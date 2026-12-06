@@ -26,13 +26,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <!-- A jam invite or a device's pairing code (nori-remote's links), from a QR code scanned by the camera or
-              a shared link. -->
+            <!-- A device's pairing code (nori-remote's link), from a QR code scanned by the camera or a shared link. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="nori" android:host="jam" />
                 <data android:scheme="nori" android:host="pair" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />

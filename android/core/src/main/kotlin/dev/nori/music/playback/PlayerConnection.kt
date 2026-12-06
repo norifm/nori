@@ -27,7 +27,6 @@ import dev.nori.music.ffi.Mirror
 import dev.nori.music.ffi.Press
 import dev.nori.music.ffi.mirrorOp
 import dev.nori.music.ffi.remote.Op
-import dev.nori.music.ffi.remote.Reach
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,7 +50,7 @@ data class PlayerState(
     val queued: Set<Int> = emptySet(),
     val radio: String? = null,
     val playing: Boolean = false,
-    /** The displayed song's clock advances, including while watching a jam. */
+    /** The displayed song's clock advances, another device's included. */
     val advancing: Boolean = playing,
     val buffering: Boolean = false,
     val shuffle: Boolean = false,
@@ -77,21 +76,8 @@ data class PlayerState(
     val playingOn: String? = null,
     /** What [playingOn] is, for its icon. */
     val playingOnKind: dev.nori.music.ffi.remote.DeviceKind? = null,
-    /** [playingOn] is the host of a jam this phone is a guest in: the page shows it, its controls go by [jam]. */
-    val jamGuest: Boolean = false,
-    /** A jam guest's controls by its role (the core's `jam_controls`): which show, and whether play joins it here again. */
-    val jam: dev.nori.music.ffi.JamControls? = null,
 ) {
     val current: Song? get() = queue.getOrNull(index)
-
-    /** Whether the page offers [control] of a jam guest's [jam]: this phone's own player offers them all. */
-    private fun offers(control: (dev.nori.music.ffi.remote.Controls) -> Reach): Boolean =
-        !jamGuest || jam?.controls?.let(control).let { it != null && it != Reach.NOWHERE }
-    val offersPlayPause: Boolean get() = offers { it.playPause }
-    val offersSkip: Boolean get() = offers { it.skip }
-    val offersSeek: Boolean get() = offers { it.seek }
-    val offersReorder: Boolean get() = offers { it.reorder }
-    val offersVolume: Boolean get() = offers { it.volume }
 }
 
 /**
@@ -122,25 +108,20 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     /**
      * The device playing elsewhere (Remotes.mirror), which the page shows and every control here acts on
-     * while there is one, or the host of a jam this phone is a guest in (Remotes.jamPlaying), shown only;
-     * null while this phone plays.
+     * while there is one; null while this phone plays.
      */
     private var mirror: Mirror? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 
-    /** The jam this phone is a guest in, while it is one: its controls go by its role. */
-    private var jamGuest = false
-
     /** A station asked for while another device played, played once the music is back here. */
     private var pendingStation: RadioStation? = null
 
-    private fun mirrored(m: Mirror?, guest: Boolean, jam: dev.nori.music.ffi.JamControls?) {
+    private fun mirrored(m: Mirror?) {
         val was = mirror
         mirror = m
-        jamGuest = guest
         when {
-            m != null -> showMirror(m, guest, jam)
+            m != null -> showMirror(m)
             // Back here: the page shows this phone's own player again.
             was != null -> {
                 _mixing.value = false
@@ -152,11 +133,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         answer(mirrorAsked)
     }
 
-    /**
-     * The mirrored device's queue and playback as the page's state; its rows are in play order already. A
-     * jam [guest]'s play button shows what [jam] says.
-     */
-    private fun showMirror(m: Mirror, guest: Boolean, jam: dev.nori.music.ffi.JamControls? = null) {
+    /** The mirrored device's queue and playback as the page's state; its rows are in play order already. */
+    private fun showMirror(m: Mirror) {
         _mixing.value = m.playing && m.mixing
         _mixOut.value = null
         val old = _state.value
@@ -167,10 +145,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             connected = true, queue = queue, index = at,
             nextIndex = m.next?.toInt() ?: -1, previousIndex = m.previous?.toInt() ?: -1,
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
-            queued = emptySet(), radio = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
+            queued = emptySet(), radio = null, playing = m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
-            jamGuest = guest, jam = jam,
         )
     }
 
@@ -181,13 +158,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         return (m.positionMs + ran).coerceIn(0, end)
     }
 
-    /**
-     * [op] for the mirrored device; shown at once, as it is expected to come out. A jam guest's goes by its
-     * role (the core's `jam_press`): to the host, or its play and pause to this phone's own listening.
-     */
+    /** [op] for the mirrored device; shown at once, as it is expected to come out. */
     private fun remote(op: Op) {
-        if (!jamGuest) return run { nori.remotes.command(op) }
-        nori.remotes.jamPress(op) { with { c -> if (op is Op.Pause) c.pause() else if (op is Op.Play) c.play() } }
+        nori.remotes.command(op)
     }
 
     /** [press] as the core asks it of the mirrored device [m] (`Mirror::op`). */
@@ -598,9 +571,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     }
 
     fun playRadio(station: RadioStation) = with { c ->
-        // A station plays on this phone (the remote protocol carries none): a jam guest's listening is
-        // the host's, and while another device plays, the music comes back here first ([mirrored]).
-        if (jamGuest) return@with
+        // A station plays on this phone (the remote protocol carries none): while another device plays,
+        // the music comes back here first ([mirrored]).
         if (mirror != null) { pendingStation = station; nori.remotes.pick(null); return@with }
         c.setMediaItem(station.toMediaItem(nori.language.words.getString(R.string.radio_artist)))
         c.prepare()
@@ -817,8 +789,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     }
     init {
         scope.launch {
-            kotlinx.coroutines.flow.combine(nori.remotes.mirror, nori.remotes.jamPlaying, nori.remotes.jamControls) { m, host, jam -> m?.let { Triple(it, false, null) } ?: host?.let { Triple(it, true, jam) } }
-                .collect { dev.nori.music.logged("remote mirror") { mirrored(it?.first, it?.second == true, it?.third) } }
+            nori.remotes.mirror.collect { dev.nori.music.logged("remote mirror") { mirrored(it) } }
         }
     }
 

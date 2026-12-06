@@ -10,8 +10,6 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dev.nori.music.Nori
 import dev.nori.music.ffi.Client
-import dev.nori.music.ffi.JamControls
-import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.Mirror
 import dev.nori.music.ffi.RelaySupport
 import dev.nori.music.ffi.Remote
@@ -21,28 +19,24 @@ import dev.nori.music.ffi.RemoteShown
 import dev.nori.music.ffi.Sight
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Op
-import dev.nori.music.ffi.remote.Reach
-import dev.nori.music.ffi.remote.isGuestKey
-import dev.nori.music.playback.PlaylistJni
 import dev.nori.music.settings.server
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /**
- * The core's remote control and jams (nori-core remote.rs) for the profile in use. A [Remote] exists only
- * while remote control or jams are switched on, or the profile is a jam guest's; otherwise every call here
- * is a null check. The core decides everything; this hands it the player, the system's mDNS and a thread.
+ * The core's remote control (nori-core remote.rs) for the profile in use. A [Remote] exists only while
+ * remote control is switched on; otherwise every call here is a null check. The core decides everything;
+ * this hands it the player, the system's mDNS and a thread.
  */
 class Remotes(private val context: Context, private val nori: Nori) {
     private val _changes = MutableStateFlow(0L)
 
-    /** Bumped whenever the devices, their states or the jam changed; screens read them again. */
+    /** Bumped whenever the devices or their states changed; screens read them again. */
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
     private val _mirror = MutableStateFlow<Mirror?>(null)
@@ -53,66 +47,16 @@ class Remotes(private val context: Context, private val nori: Nori) {
      */
     val mirror: StateFlow<Mirror?> = _mirror.asStateFlow()
 
-    private val _jam = MutableStateFlow<JamView?>(null)
-
-    /** The jam this phone hosts or is a guest in, as of the core's last change; null without one. */
-    val jam: StateFlow<JamView?> = _jam.asStateFlow()
-
-    private val _jamAdded = MutableStateFlow<Map<String, String>>(emptyMap())
-
-    /** Who asked for each song of the hosted jam's queue, by song id (the core's `jam_added`). */
-    val jamAdded: StateFlow<Map<String, String>> = _jamAdded.asStateFlow()
-
-    private val _jamPlaying = MutableStateFlow<Mirror?>(null)
-
-    /**
-     * The jam this phone is a guest in, as the player shows it (the core's `jam_playing`): the host's song,
-     * queue and playhead. Null while hosting or in no jam.
-     */
-    val jamPlaying: StateFlow<Mirror?> = _jamPlaying.asStateFlow()
-
-    private val _jamStart = MutableStateFlow(dev.nori.music.ffi.JamStart.UNAVAILABLE)
-
-    /** Where starting a jam here stands (the core's `jam_start`): every screen that offers it reads this. */
-    val jamStart: StateFlow<dev.nori.music.ffi.JamStart> = _jamStart.asStateFlow()
-
     private val _relay = MutableStateFlow(RelaySupport.UNKNOWN)
 
-    /** Whether the server relays: jams and devices elsewhere only then. */
+    /** Whether the server relays: devices elsewhere only then. */
     val relay: StateFlow<RelaySupport> = _relay.asStateFlow()
 
     /** The playback service's player while it runs; ops go to it, starting the service when it is not. */
     @Volatile var service: RemotePlayer? = null
 
-    private val _jamControls = MutableStateFlow<JamControls?>(null)
-
-    /**
-     * What this jam guest's player controls reach by its role, and what its play button shows (the core's
-     * `jam_controls`); null while hosting or in no jam.
-     */
-    val jamControls: StateFlow<JamControls?> = _jamControls.asStateFlow()
-
-    /**
-     * The playback service's: the queue the core set for a jam guest listening along (its host's songs)
-     * becomes the player's.
-     */
-    @Volatile var onGuestQueue: (() -> Unit)? = null
-        set(f) {
-            field = f
-            // A service come up after the listening began takes the queue now.
-            if (f != null) work { guestQueue = null; jamNow() }
-        }
-    /** The queue's songs the player was last given for listening along. */
-    private var guestQueue: List<String>? = null
-    /** The queue's revision [guestQueue] was read at. */
-    private var guestRev = 0L
-
-    /** The playback service's engine while it runs: a jam guest listening along plays there. */
+    /** The playback service's engine while it runs: its place is told to the remote. */
     @Volatile var engine: dev.nori.music.playback.EnginePlayer? = null
-        set(e) {
-            field = e
-            if (e != null) work { remote?.takeIf { isGuest() }?.let(e::follow) }
-        }
 
     private val main = Handler(Looper.getMainLooper())
     /** Calls into the core leave the main thread here, one at a time. */
@@ -141,19 +85,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
         override fun changed() {
             _changes.update { it + 1 }
-            work { mirrorNow(); jamNow() }
-        }
-
-        override fun jamEnded(host: String?) {
-            dev.nori.music.NoriLog.i("jam: ended (host ${host ?: "unseen"}); back to the profile before")
-            main.post { nori.jamEnded(); _ended.trySend(host) }
+            work { mirrorNow(); relayNow() }
         }
     }
-
-    private val _ended = kotlinx.coroutines.channels.Channel<String?>(kotlinx.coroutines.channels.Channel.CONFLATED)
-
-    /** The jam this phone was a guest in ended, by its host's name if seen; the guest profile is gone by then. */
-    val ended = _ended.receiveAsFlow()
 
     /** Reads the mirrored device again (on the worker) and shows it; [then] once it is shown. */
     private fun mirrorNow(then: () -> Unit = {}) {
@@ -161,36 +95,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
         main.post { _mirror.value = m; then() }
     }
 
-    /** Reads the jam and the relay again (on the worker) and shows them. */
-    private fun jamNow() {
-        val r = remote
-        val j = r?.jamView()
-        val added = if (j != null) r.jamAdded() else emptyMap()
-        val playing = if (j?.hosting == false) r.jamPlaying() else null
-        val controls = if (j?.hosting == false) r.jamControls() else null
-        val relay = r?.relay() ?: RelaySupport.UNKNOWN
-        val start = r?.jamStart() ?: dev.nori.music.ffi.JamStart.UNAVAILABLE
-        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _relay.value = relay; _jamStart.value = start }
-        if (j?.listening == dev.nori.music.ffi.Listening.PLAYING) {
-            // The queue as the follower set it in the session, not as last saved.
-            val rev = PlaylistJni.rev(nori.sessionHandle)
-            if (guestQueue == null || rev != guestRev) {
-                guestRev = rev
-                val ids = nori.session.playlistNow().songs.map { it.id }
-                val take = onGuestQueue
-                if (ids.isNotEmpty() && ids != guestQueue && take != null) { guestQueue = ids; main.post(take) }
-            }
-        } else {
-            guestQueue = null
-        }
-    }
-
-    /**
-     * This jam guest's player control [op], by its role (the core's `jam_press`): sent to the host when it
-     * reaches the jam; [here] runs (on the main thread) when it acts on this phone's own listening.
-     */
-    fun jamPress(op: Op, here: () -> Unit) = work {
-        if (remote?.jamPress(op) == Reach.HERE) main.post(here)
+    /** Reads the relay again (on the worker) and shows it. */
+    private fun relayNow() {
+        val relay = remote?.relay() ?: RelaySupport.UNKNOWN
+        main.post { _relay.value = relay }
     }
 
     /**
@@ -236,9 +144,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private fun work(f: () -> Unit) = worker.execute { runCatching(f).onFailure { dev.nori.music.NoriLog.w("remote: ${it.message}") } }
 
     /** The remote for the profile in use, built when asked for and switched on; null otherwise. Off the main thread. */
-    /** Where the music plays (the core's `destination_of`), from [mirror] and [jam] as last shown and this phone's plugin cast [cast]. */
+    /** Where the music plays (the core's `destination_of`), from [mirror] as last shown and this phone's plugin cast [cast]. */
     fun destination(cast: dev.nori.music.ffi.plugins.Cast?): dev.nori.music.ffi.Destination = dev.nori.music.ffi.destinationOf(
-        isGuest(), mirror.value?.name, cast?.let { dev.nori.music.ffi.Casting(it.device, it.kind == dev.nori.music.ffi.plugins.CastKind.SINK) }, jam.value?.hosting == true,
+        mirror.value?.name, cast?.let { dev.nori.music.ffi.Casting(it.device, it.kind == dev.nori.music.ffi.plugins.CastKind.SINK) },
     )
 
     private fun current(): Remote? = synchronized(this) {
@@ -250,14 +158,12 @@ class Remotes(private val context: Context, private val nori: Nori) {
         if (remote == null || client !== c) {
             drop()
             val p = nori.settings.effective.value
-            val kind = if (isGuest()) DeviceKind.GUEST else DeviceKind.PHONE
-            remote = Remote(c, RemoteMe(deviceName(context), kind), player, shown, discovery)
+            remote = Remote(c, RemoteMe(deviceName(context), DeviceKind.PHONE), player, shown, discovery)
             client = c
-            if (isGuest()) remote?.let { r -> engine?.follow(r) }
             if (serving) remote?.serve(p.remoteControl)
             if (watching) remote?.watch(true)
             if (sight() != Sight.SCREEN) remote?.sight(sight())
-            if (appShown && p.remoteControl && !isGuest()) remote?.discoverActive(true)
+            if (appShown && p.remoteControl) remote?.discoverActive(true)
             // Built while music plays, it hears where the player is now, not at its next change.
             remote?.let { r -> engine?.remotePlayed(r, volumePercent(context)) }
             remote?.outputsChanged(nori.plugins.castTargets.value.map(::outputOf))
@@ -266,13 +172,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote
     }
 
-    /** Whether the profile in use is a jam guest's: songs picked are asked of the host, and nothing plays here. */
-    fun isGuest() = nori.settings.value.server?.apiKey?.let { isGuestKey(it) } == true
-
     /** Whether the settings ask for a remote: read on the main thread, which never waits for the rules ([wanted]). */
     private fun asked(): Boolean {
         val p = nori.settings.effective.value
-        return p.server != null && (p.remoteControl || isGuest())
+        return p.server != null && p.remoteControl
     }
 
     /** Whether the profile in use asks for a remote at all (`ProfileRules.remote`). Off the main thread: the rules may wait for the plugins to open. */
@@ -282,7 +185,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote?.stop()
         remote = null
         client = null
-        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _relay.value = RelaySupport.UNKNOWN; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE }
+        main.post { _mirror.value = null; _relay.value = RelaySupport.UNKNOWN }
     }
 
     /** Whether the playback service is up: the device is controllable then, while remote control is on. */
@@ -292,8 +195,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         if (remote == null && !asked()) return
         work {
             // As it stands when the worker gets to it: a later word said meanwhile is the one kept.
-            // A guest's phone is no device of the host's account to control.
-            val serves = serving && nori.settings.effective.value.remoteControl && !isGuest()
+            val serves = serving && nori.settings.effective.value.remoteControl
             current()?.serve(serves)
             main.post { watchKeys(serves); watchScreen(serves) }
         }
@@ -327,7 +229,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         work {
             val r = if (on) current() else remote
             r?.sight(sight())
-            r?.discoverActive(on && nori.settings.effective.value.remoteControl && !isGuest())
+            r?.discoverActive(on && nori.settings.effective.value.remoteControl)
         }
     }
 
@@ -353,7 +255,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         work { r.sight(now) }
     }
 
-    /** A device picker or jam screen is open: other devices are followed while it is. */
+    /** A device picker is open: other devices are followed while it is. */
     fun watch(on: Boolean) = work {
         watching = on
         current()?.watch(on)
@@ -365,24 +267,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
         work { tell(r, volumePercent(context)) }
     }
 
-    /**
-     * Plays the jam this guest is in here, in step with its host, or only shows it ([on] false). The
-     * playback service starts for it.
-     */
-    fun listen(on: Boolean) {
-        // The service up: it takes the host's songs as its player's and plays (onGuestQueue).
-        if (on) main.post { nori.player.connected {} }
-        work { current()?.listen(on) }
-    }
-
-    /** Lets this jam's guests listen along, or not. */
-    fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
-    fun jamRemoteSongs(on: Boolean) = work { current()?.jamRemoteSongs(on) }
-
-    /** Moves the playback to [device], or to this phone (null). */
     /** The music goes to [output], through the device reaching it. */
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = work { current()?.castOn(output) }
 
+    /** Moves the playback to [device], or to this phone (null). */
     fun pick(device: String?) = work { current()?.pick(device) }
 
     /**
@@ -431,8 +319,6 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** The song an `Op.Star` from another device for [id] of [source] asks this phone to star (the core's `star_asked`). */
     fun starAsked(id: String, source: String?): dev.nori.music.ffi.model.ItemKey? = remote?.starAsked(id, source)
 
-    /** Asks the host of the jam this phone is a guest in for [song]. */
-
     /** Everything else a screen asks, on the worker; [then] gets the answer back on the main thread. */
     fun <T> ask(f: (Remote) -> T, then: (T) -> Unit = {}) = work {
         val r = current() ?: return@work
@@ -452,22 +338,13 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** What the screens read: the remote if there is one, without building it. */
     fun peek(): Remote? = remote
 
-    /** Opens a jam; its invite link, or null when one is open or being opened already, or it was ended first. */
-    suspend fun jamOpen(): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val r = synchronized(this@Remotes) { current() } ?: error("jams are off")
-        dev.nori.music.net.lifted { r.jamOpen() }
-    }
-
-    /** Leaves the jam this guest profile is in; its music stops here at once (the core's `jam_leave`). */
-    fun leave() = work { remote?.jamLeave() }
-
     /** The phone is on a network again: a poll that failed asks again now (the core's `network_back`). */
     fun networkBack() = work { remote?.networkBack() }
 
     /**
-     * The remote for the profile in use as it asks now: one of a profile no longer in use goes (a jam
-     * guest's with its jam, so the player is this phone's own again), and one is built if asked for. Called
-     * when the profile changes, and by the screens that offer jams, so what the core offers is known.
+     * The remote for the profile in use as it asks now: one of a profile no longer in use goes, and one is
+     * built if asked for. Called when the profile changes, and by the devices screens, so what the core
+     * offers is known.
      */
     fun refresh() = work { current() }
 

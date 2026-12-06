@@ -463,7 +463,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 val right = line.voice.toInt() == 1
                 val align = if (right) TextAlign.End else TextAlign.Start
                 Column(
-                    Modifier.fillMaxWidth().clickable(enabled = lyrics.synced && !LocalRules.current.asks) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
+                    Modifier.fillMaxWidth().clickable(enabled = lyrics.synced) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
                         .padding(vertical = 8.dp)
                         .padding(start = if (duet && right) DUET_LANE else 0.dp, end = if (duet && !right) DUET_LANE else 0.dp),
                     horizontalAlignment = if (right) Alignment.End else Alignment.Start,
@@ -602,7 +602,6 @@ private fun LyricsHeader(vm: PlayerViewModel, actions: ActionsViewModel, song: d
         }
         song?.let { s ->
             val starred = seal.of(s)
-            // A jam guest's seal would be the host's.
             val tap = LocalSealTap.current
             NoiseTitleButton(vm)
             if (LocalRules.current.stars) TitleButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, starred, rememberStamp()) { tap(s, !starred) }

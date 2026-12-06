@@ -134,7 +134,7 @@ pub struct Facts {
     pub syncing: bool,
     /// Changes waiting for the server, and dropped unsent.
     pub unsent: (u32, u32),
-    /// What the open profile offers: a jam guest's settings are this computer's own.
+    /// What the open profile offers.
     pub rules: nori_core::browse::ProfileRules,
     /// The groups whose folders the viewer shut on the profiles page, by id.
     pub folded: Vec<String>,
@@ -491,7 +491,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "lyricsPreferWords" => (tr("Prefer word-by-word lyrics"), ""),
         "tasteModel" => (tr("Keep listening history"), ""),
         "thirdPartyLookups" => (tr("Look things up online"), ""),
-        "remoteControl" => (tr("Remote control and jams"), ""),
+        "remoteControl" => (tr("Remote control"), ""),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),
         "songsAheadWifi" => (tr("Prepare songs ahead"), ""),
@@ -683,7 +683,6 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::ResetColumns => Row { kind: BUTTON, name: COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
                 // The desktop has no picker for the playlists, genres and decades to add yet.
                 SettingsAction::AddHomeSection => return None,
-                SettingsAction::JoinJam => return None,
             }
         }
         RowItem::Note { note: n } => note(match n {
@@ -727,7 +726,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 }
             };
             let mark = profile_mark(plugged, sv, &crate::words::profile_label(sv, kinds));
-            // A jam guest switches between the profiles; changing them is not its to do.
+            // Without server options in the profile in use, the profiles are only switched between.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
             let menu = if edits {
                 let moves = !nori_core::providers::profile_places(p.servers.clone(), sv.id.clone()).is_empty();
@@ -2290,7 +2289,7 @@ mod tests {
     /// A key that is optional has its button; one needed is asked for when switching on; one kept changes.
     #[test]
     fn lyrics_keys_are_asked_as_on_android() {
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Lyrics)).unwrap() as i32;
         let today = Today { month: 10, day: 19, southern: false };
         let source = |p: &StoredPrefs, id: &str| {
@@ -2311,7 +2310,7 @@ mod tests {
     #[test]
     fn home_sections_are_a_page_look_opens() {
         use nori_core::settings::{HomeKind, HomeSection, SavedServer};
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
         let server = SavedServer { id: "s".into(), home_sections: Some([HomeKind::TopSongs, HomeKind::Recent].map(HomeSection::new).to_vec()), ..SavedServer::default() };
         let p = StoredPrefs { servers: vec![server], active_server_id: "s".into(), ..StoredPrefs::default() };
@@ -2331,7 +2330,7 @@ mod tests {
     #[test]
     fn columns_are_a_page_look_opens() {
         use nori_core::settings::SongColumn;
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
         let p = StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Genre], ..StoredPrefs::default() };
         let today = Today { month: 10, day: 19, southern: false };
@@ -2349,7 +2348,7 @@ mod tests {
     fn storage_lists_each_profiles_downloads() {
         use nori_core::settings::SavedServer;
         let facts = |profiles: Vec<(String, u64)>| Facts {
-            rules: nori_core::browse::profile_rules(false),
+            rules: nori_core::browse::profile_rules(),
             download_bytes: 3 << 20,
             all_download_songs: 5,
             download_profiles: profiles,
@@ -2404,7 +2403,7 @@ mod tests {
         let home = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "l".into()], ..saved("home") };
         let prefs = StoredPrefs { servers: vec![home, saved("a"), local, saved("c")], ..Default::default() };
         let listed = |folded: &[&str]| {
-            let facts = Facts { rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+            let facts = Facts { rules: nori_core::browse::profile_rules(), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
             groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
                 .into_iter()
                 .flat_map(|(_, rs)| rs)
@@ -2439,7 +2438,7 @@ mod tests {
     /// The device played through is Sound's, last in its Output group, and nowhere on Appearance.
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let page = |page| groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER);
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
@@ -2459,21 +2458,23 @@ mod tests {
 
     #[test]
     fn tabs_are_the_pages_the_profile_opens() {
-        let names = |guest| tabs(&nori_core::browse::profile_rules(guest).settings).into_iter().map(tab_name).collect::<Vec<_>>();
+        let names = |rules: &nori_core::browse::ProfileRules| tabs(&rules.settings).into_iter().map(tab_name).collect::<Vec<_>>();
+        let rules = nori_core::browse::profile_rules();
         let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Downloads and storage", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
         if nori_core::support::support_service().is_some() {
             expected.push(words::support_title());
         }
-        assert_eq!(names(false), expected);
-        assert!(!names(true).contains(&"Library"), "a jam guest has no library settings to show");
+        assert_eq!(names(&rules), expected);
+        let without = nori_core::browse::ProfileRules { settings: rules.settings.iter().copied().filter(|p| *p != nori_core::settings_pages::SettingsPart::Library).collect(), ..rules };
+        assert!(!names(&without).contains(&"Library"), "a profile without library settings has no such tab");
     }
 
     /// About is Android's: the version that copies the report, the core's updates, what nori is built with,
     /// and its license with the licenses page.
     #[test]
     fn about_holds_the_version_updates_and_licenses() {
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let about = groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::About, OCTOBER);
         let titles: Vec<&str> = about.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(titles, ["nori", "Updates", words::under_the_hood(), words::open_source()]);

@@ -117,7 +117,6 @@ fn rules() -> ProfileRules {
     use LibrarySection::*;
     use SettingsPart::*;
     ProfileRules {
-        asks: false,
         account: false,
         playlists: false,
         downloads: false,
@@ -180,7 +179,7 @@ impl Provider for Local {
         Ok(SavedServer { folders, ..profile })
     }
 
-    fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
+    fn rules(&self, _: &SavedServer) -> ProfileRules {
         rules()
     }
 

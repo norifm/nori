@@ -3,14 +3,14 @@ name = "nori-remote"
 version.workspace = true
 edition.workspace = true
 
-# Remote control between one account's devices, and jams: the frames the relay and the LAN door carry,
-# what a controlled device admits, a jam's members and requests, the LAN's proof and door.
+# Remote control between one account's devices: the frames the relay and the LAN door carry, what a
+# controlled device admits, the LAN's proof and door.
 [lib]
 name = "nori_remote"
 
 [features]
 default = ["std"]
-# The door, the clock, jams and QR codes (made and read). Off, the frames (wire.rs), what a device admits (device.rs)
+# The door, the clock and QR codes (made and read). Off, the frames (wire.rs), what a device admits (device.rs)
 # and the LAN's proof build on `core` and `alloc`, for microcontrollers.
 std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:rqrr", "dep:getrandom", "dep:libc", "dep:windows-sys", "serde/std", "serde_json/std", "nori-model/std"]
 # The uniffi records the Android app's Kotlin bindings are generated from.
@@ -26,7 +26,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 parking_lot = { version = "0.12", optional = true }
 # HMAC-SHA256 for the LAN's same-account proof.
 sha2 = { version = "0.10", default-features = false }
-# The jam's invite as a QR code: the matrix only, each client draws it.
+# The pairing code as a QR code: the matrix only, each client draws it.
 qrcode = { version = "0.14", default-features = false, optional = true }
 nori-model = { path = "../model", default-features = false }
 getrandom = { version = "0.4", optional = true }

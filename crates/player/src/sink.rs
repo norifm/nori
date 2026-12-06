@@ -126,8 +126,6 @@ impl ChainSettings {
 pub enum Remake {
     /// The sound changed: heard at once, a device holding seconds drops them.
     Sound,
-    /// The same music made again (a follower's slip): a device holding seconds plays them first.
-    Same,
     /// The ending changed: another song follows, or another mix.
     Ending,
 }
@@ -483,12 +481,6 @@ impl<T: Track> Sink<T> {
             self.kept.mark_changed(self.run, self.made, self.run_media, &self.runner.chain, &mut self.runner.stages);
         }
         at
-    }
-
-    /// Makes the output again, the same, from the first frame the track can still replace: what the
-    /// track does to it from there on changed. Returns where it starts, as [`Sink::change`].
-    pub fn remake(&mut self) -> Option<(u64, u64)> {
-        self.splice(Remake::Same)
     }
 
     /// Scales the input kept in each timeline range by its ratio (ReplayGain changed), heard from the

@@ -4,7 +4,6 @@
 
 use crate::i18n_gen::{tr, tr_dyn};
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::time::Instant;
 
 use nori_core::client::Starrable;
@@ -27,7 +26,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use nori_core::browse::AlbumSort;
 
-use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
+use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
 use crate::art::{Art, Theme};
 use crate::lyrics::Words;
 use crate::keys::{Scope, BINDINGS};
@@ -274,12 +273,11 @@ fn table_head(f: &mut Frame, area: Rect, t: &Theme, chosen: &[SongColumn]) -> Re
     below(area, 1)
 }
 
-/// What a song row marks after its title: that a jam guest asked for the song, else its seal where the
-/// profile has favorites, as the core has it, else that it is a provider's.
+/// What a song row marks after its title: its seal where the profile has favorites, as the core has it,
+/// else that it is a provider's.
 struct Marks<'a> {
     stars: &'a Seals,
     hearts: bool,
-    asked: HashSet<&'a str>,
     tags: Tags<'a>,
 }
 
@@ -305,8 +303,8 @@ impl<'a> Tags<'a> {
 }
 
 impl<'a> Marks<'a> {
-    fn of(stars: &'a Seals, rules: &nori_core::browse::ProfileRules, devices: &'a crate::app::Devices, tags: Tags<'a>) -> Marks<'a> {
-        Marks { stars, hearts: rules.stars, asked: devices.asked(), tags }
+    fn of(stars: &'a Seals, rules: &nori_core::browse::ProfileRules, tags: Tags<'a>) -> Marks<'a> {
+        Marks { stars, hearts: rules.stars, tags }
     }
 
     fn favorite(&self, s: &Song) -> bool {
@@ -314,9 +312,7 @@ impl<'a> Marks<'a> {
     }
 
     fn mark(&self, s: &Song) -> (&'static str, bool) {
-        if self.asked.contains(s.id.as_str()) {
-            (crate::text::asked(), false)
-        } else if self.favorite(s) {
+        if self.favorite(s) {
             (SEAL, true)
         } else if s.is_provider() {
             (crate::text::remote(), false)
@@ -774,10 +770,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let view = app.view;
     let lines = app.library_lines();
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
+    let App { library: l, hits, seals, rules, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
-    let marks = Marks::of(seals, rules, devices, tags);
+    let marks = Marks::of(seals, rules, tags);
     let chosen = table_columns(prefs, PageKind::Songs);
     let reading = match view {
         View::Albums => Reading::Albums,
@@ -878,9 +874,9 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
 /// What this device played, newest first.
 fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, seals, rules, devices, prefs, settings, .. } = app;
+    let App { library: l, hits, seals, rules, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
-    let marks = Marks::of(seals, rules, devices, tags);
+    let marks = Marks::of(seals, rules, tags);
     let chosen = table_columns(prefs, PageKind::Songs);
     let body = heading(f, area, View::History.name(), "", t);
     let words = [(Span::styled(crate::text::listening_stats(), Style::default().fg(t.ink)), Button::Stats), (Span::styled(crate::text::clear_history(), t.dim()), Button::ClearHistory)];
@@ -1044,9 +1040,9 @@ fn top_list(title: &str, rows: &[(String, String, u32)], w: usize, t: &Theme) ->
 
 fn favorites(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
+    let App { library: l, hits, seals, rules, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
-    let marks = Marks::of(seals, rules, devices, tags);
+    let marks = Marks::of(seals, rules, tags);
     let chosen = table_columns(prefs, PageKind::Songs);
     let caption = l.favorites.ready().map_or(String::new(), |v| crate::text::count(v.len() as u64, "song", "songs"));
     let body = heading(f, area, View::Favorites.name(), &caption, t);
@@ -1103,10 +1099,10 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     put(f, Paragraph::new(Line::from(line)), row_of(area, 1));
     let body = below(area, 3);
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { search: s, hits, seals, rules, devices, prefs, settings, .. } = app;
+    let App { search: s, hits, seals, rules, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
-    let marks = Marks::of(seals, rules, devices, tags);
+    let marks = Marks::of(seals, rules, tags);
     let chosen = table_columns(prefs, PageKind::Search);
     let lit = focused && !s.editing;
     let mut sel = s.sel;
@@ -1199,9 +1195,9 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let actions = app.page_actions();
     let rules_read = app.smart_read_only();
     let missing = app.page_missing();
-    let App { pages, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
+    let App { pages, hits, seals, rules, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
-    let marks = Marks::of(seals, rules, devices, tags);
+    let marks = Marks::of(seals, rules, tags);
     let Some(p) = pages.last_mut() else { return };
     let page_kind = crate::app::page_kind(p);
     let chosen = table_columns(prefs, page_kind);
@@ -1785,17 +1781,16 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
 }
 
 /// Where the music plays: this computer first, then the account's other devices with what each plays,
-/// the one playing ticked; then the jam.
+/// the one playing ticked.
 fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let rows = app.devices.rows();
     let body = Rect { height: area.height.min(rows.len() as u16), ..area };
-    let here = matches!(app.devices.destination(app.guest()), nori_core::destination::Destination::Here { .. });
+    let here = matches!(app.devices.destination(), nori_core::destination::Destination::Here);
     let App { devices, hits, .. } = app;
     let d = &*devices;
     let active = d.active.as_ref().map(|(id, _)| id.as_str());
     let tick = |on: bool| Span::styled(if on { "✓ " } else { "  " }, t.current());
     let name = |s: &str, on: bool| Span::styled(s.to_string(), if on { t.current() } else { bold().fg(t.ink) });
-    let listeners = d.listeners().len();
     let mut sel = d.sel;
     list(f, body, &mut sel, rows.len(), ListRef::Devices, hits, t, focused, &|i, w| match rows[i] {
         DeviceRow::Here => {
@@ -1816,9 +1811,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let x = &d.list[k];
             Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
-        DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&crate::text::jam_strip(listeners), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
-        DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
-        DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
         DeviceRow::PairedTitle => Line::from(Span::styled(format!("  {}", crate::text::paired_title()), t.dim())),
         DeviceRow::Paired(k) => {
             let x = &d.paired[k];
@@ -1840,18 +1832,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
     });
     devices.sel = sel;
-    let mut y = body.y + body.height + 1;
-    let notes = [(devices.jam_start == Some(nori_core::remote::JamStart::Unsupported), crate::text::jam_unsupported())];
-    for (_, note) in notes.into_iter().filter(|(on, _)| *on) {
-        for l in wrap(note, area.width as usize) {
-            if y >= area.y + area.height {
-                return;
-            }
-            text(f, Rect { y, height: 1, ..area }, &l, t.dim());
-            y += 1;
-        }
-        y += 1;
-    }
 }
 
 /// The current mix and the planned transition.
@@ -1906,9 +1886,9 @@ fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str
     }
 }
 
-/// The queue: its head with how much is left, clear, shuffle and repeat, then the jam's rows and the songs.
+/// The queue: its head with how much is left, clear, shuffle and repeat, then the songs.
 fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
-    let rows = app.queue_rows();
+    let rows = app.queue_order();
     if rows.is_empty() {
         let lines = vec![Line::from(Span::styled(tr("The queue is empty"), bold())), Line::from(Span::styled(tr("enter plays, a adds to the queue"), t.dim()))];
         put(f, Paragraph::new(lines), Rect { height: area.height.min(2), ..area });
@@ -1920,68 +1900,34 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         let from = app.queue_from.as_deref().map(|album| Span::styled(format!("  {}", crate::text::queue_from(album)), t.dim()));
         let left: Vec<_> = [Span::styled(crate::text::up_next(), bold().fg(t.ink))].into_iter().chain(from).chain([Span::styled(format!("  {}", crate::text::songs_caption(q.len, secs)), t.dim())]).collect();
         put(f, Paragraph::new(Line::from(left)), head);
-        // Shuffle and repeat are the queue's, the host's in a jam; before them, what the whole queue offers.
-        if !app.guest() {
-            let (shuffle, repeat) = (q.shuffle, q.repeat);
-            let lit = |on: bool| if on { t.current() } else { t.dim() };
-            let offers = app.queue_offers().into_iter().map(|a| match a {
-                nori_core::menus::QueueAction::Clear => (Span::styled(crate::text::clear(), t.dim()), Button::Clear),
-                nori_core::menus::QueueAction::AddToPlaylist => (Span::styled(crate::text::save(), t.dim()), Button::Keep),
-            });
-            let words: Vec<_> = offers
-                .chain([
-                    (Span::styled(crate::text::shuffle(), lit(shuffle)), Button::Shuffle),
-                    (Span::styled(crate::text::repeat_word(repeat), lit(repeat != nori_core::rules::REPEAT_OFF)), Button::Repeat),
-                ])
-                .collect();
-            let w: u16 = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>() - 3;
-            buttons(f, &mut app.hits, Rect { x: head.x + head.width.saturating_sub(w + 1), width: w, ..head }, &words);
-        }
+        // Shuffle and repeat are the queue's; before them, what the whole queue offers.
+        let (shuffle, repeat) = (q.shuffle, q.repeat);
+        let lit = |on: bool| if on { t.current() } else { t.dim() };
+        let offers = app.queue_offers().into_iter().map(|a| match a {
+            nori_core::menus::QueueAction::Clear => (Span::styled(crate::text::clear(), t.dim()), Button::Clear),
+            nori_core::menus::QueueAction::AddToPlaylist => (Span::styled(crate::text::save(), t.dim()), Button::Keep),
+        });
+        let words: Vec<_> = offers
+            .chain([
+                (Span::styled(crate::text::shuffle(), lit(shuffle)), Button::Shuffle),
+                (Span::styled(crate::text::repeat_word(repeat), lit(repeat != nori_core::rules::REPEAT_OFF)), Button::Repeat),
+            ])
+            .collect();
+        let w: u16 = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>() - 3;
+        buttons(f, &mut app.hits, Rect { x: head.x + head.width.saturating_sub(w + 1), width: w, ..head }, &words);
     }
     let body = below(area, 2);
-    let listeners: Vec<String> = app.devices.listeners().iter().map(|m| crate::text::jam_member(&m.name, m.role)).collect();
-    let note = app.downloads_note();
-    let along = app.along_note();
-    let chosen = app.queue_sel.at;
-    let App { queue, queue_sel, hits, devices, .. } = app;
+    let App { queue, queue_sel, hits, .. } = app;
     let current = queue.as_ref().map_or(-1, |q| q.index);
-    let asks = devices.asks();
-    let hosting = devices.jam.as_ref().is_some_and(|j| j.hosting);
-    let strip = devices.jam_strip().unwrap_or_default();
-    let here = devices.listening() != nori_core::remote::Listening::Watching;
-    let playing_here = devices.listening() == nori_core::remote::Listening::Playing;
     let cur = t.current();
-    list(f, body, queue_sel, rows.len(), ListRef::Queue, hits, t, focused, &|row, w| match rows[row] {
-        QueueRow::Jam => spread(vec![Span::styled(strip.clone(), cur)], Span::styled(if hosting { crate::text::jam_invite() } else { "" }, t.dim()), w),
-        QueueRow::Listeners => Line::from(Span::styled(fit(&format!("  {}", listeners.join(", ")), w).into_owned(), Style::default().fg(t.ink))),
-        QueueRow::Listen => {
-            // Asked for, it is lit whether or not the host lets it play (the note under it says why not).
-            let words = if playing_here { crate::text::playing_here() } else { crate::text::listen_here() };
-            let (keys, style) = if here { (crate::text::stop_keys(), cur) } else { (crate::text::listen_keys(), Style::default().fg(t.ink)) };
-            spread(vec![Span::raw("  "), Span::styled(words, style)], Span::styled(if row == chosen { keys } else { "" }, t.dim()), w)
-        }
-        QueueRow::AlongNote(n) => Line::from(Span::styled(format!("{:>w$}{}", "", along[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
-        QueueRow::Asking => Line::from(Span::styled(format!("  {}", crate::text::you_asked()), t.dim().add_modifier(Modifier::BOLD))),
-        // The keys show on the request chosen.
-        QueueRow::Ask(k) => {
-            let p = asks[k];
-            let keys = if hosting && rows.get(chosen).and_then(|r| r.ask()) == Some(k) { crate::text::jam_decide() } else { "" };
-            let who = if hosting { crate::text::jam_asked(&p.from_name) } else { crate::text::jam_waiting(devices.host()) };
-            let asked = vec![Span::raw("  "), Span::styled(p.song.title.clone(), Style::default().fg(t.ink)), Span::styled(who, t.dim())];
-            spread(asked, Span::styled(keys, t.dim()), w)
-        }
-        QueueRow::Downloads(_, n) => Line::from(Span::styled(format!("{:>w$}{}", "", note[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
-        QueueRow::End => Line::from(Span::styled(format!("  {}", if hosting { crate::text::jam_end() } else { crate::text::jam_leave() }), t.dim())),
-        QueueRow::Song(i) => {
-            let Some(s) = queue.as_ref().and_then(|q| q.songs.get(i)) else { return Line::from("") };
-            let playing = i as i32 == current;
-            let mark = if playing { "▶ " } else { "  " };
-            let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
-            // Who asked for it before the artist, which is cut first.
-            let by = devices.added.get(&s.id).map(|by| Span::styled(format!(" · {by}"), t.dim()));
-            let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
-            spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
-        }
+    list(f, body, queue_sel, rows.len(), ListRef::Queue, hits, t, focused, &|row, w| {
+        let i = rows[row];
+        let Some(s) = queue.as_ref().and_then(|q| q.songs.get(i)) else { return Line::from("") };
+        let playing = i as i32 == current;
+        let mark = if playing { "▶ " } else { "  " };
+        let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
+        let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style), Span::styled(format!("  {}", s.artist), t.dim())];
+        spread(spans.to_vec(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
     });
 }
 
@@ -2188,7 +2134,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let x = area.x;
     seek_line(f, app, t, [Rect { x, width: time, ..row(y) }, Rect { x: x + time + 1, width: track_w, ..row(y) }, Rect { x: x + time + 2 + track_w, width: time, ..row(y) }]);
     y += 2;
-    let buttons = offered_buttons(app);
+    let buttons = [Button::Previous, Button::Toggle, Button::Next];
     let step = 6;
     let span = step * buttons.len().saturating_sub(1) as u16 + 1;
     let x0 = area.x + (time + 1 + track_w.min(w) / 2).saturating_sub(span / 2);
@@ -2286,16 +2232,12 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
     put(f, Block::default().style(t.raised()), area);
     let bar = crate::chrome::now(area);
-    // A jam guest's play is its own listening, with or without a song yet.
-    if (app.song.is_some() || app.devices.controls.is_some()) && offered_buttons(app).contains(&Button::Toggle) {
+    if app.song.is_some() {
         transport_button(f, app, t, Button::Toggle, bar.toggle);
     }
     let song = app.song.clone();
     // Right-aligned on the song's line: what is on, then the seal.
     let mut marks: Vec<(Span<'static>, Button)> = Vec::new();
-    if let Some(strip) = app.devices.jam_strip() {
-        marks.push((Span::styled(strip, t.current()), Button::Panel(if app.guest() { Panel::Queue } else { Panel::Devices })));
-    }
     if app.queue_shuffled() {
         marks.push((Span::styled(crate::text::shuffle(), t.current()), Button::Shuffle));
     }
@@ -2338,18 +2280,9 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
 }
 
-/// The transport buttons the player offers, in order. A jam guest's are those its role offers.
-fn offered_buttons(app: &App) -> Vec<Button> {
-    let offered = |b: Button| match b {
-        Button::Toggle => app.offers(|c| c.play_pause),
-        _ => app.offers(|c| c.skip),
-    };
-    [Button::Previous, Button::Toggle, Button::Next].into_iter().filter(|b| offered(*b)).collect()
-}
-
 /// A transport glyph at `r`: bare, reversed for a moment after a press.
 fn transport_button(f: &mut Frame, app: &mut App, t: &Theme, b: Button, r: Rect) {
-    let playing = app.devices.controls.map_or(app.now.state == State::Playing, |c| c.playing);
+    let playing = app.now.state == State::Playing;
     let glyph = match b {
         Button::Previous => "⏮",
         Button::Toggle if app.now.buffering => "⋯",
@@ -2377,9 +2310,7 @@ fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, [a, track, b]: [Rect; 3]) 
     let mix = app.now.mix_out.and_then(|m| m.on_bar(len));
     track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, mix, t);
     app.seek_rect = track;
-    if app.offers(|c| c.seek) {
-        app.hits.push((track, Hit::Seek));
-    }
+    app.hits.push((track, Hit::Seek));
 }
 
 /// A bar of `share` in `r`: heavy in ink up to it, a hairline after, quiet ink over `mark` (start and end,
@@ -2946,14 +2877,6 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
         }
         Overlay::Smart(editor) => smart_editor(f, area, editor, hits, t),
-        Overlay::JamSettings => {
-            let r = centred(area, 64, 8);
-            let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);
-            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs).into_iter().map(Line::from).collect());
-            lines.push(Line::from(""));
-            lines.push(Line::from(crate::text::jam_settings_back()));
-            put(f, Paragraph::new(lines), inner);
-        }
         // The seal in its season's accent, as a stamp, and the thanks under it.
         Overlay::Thanks { season } => {
             let accent = nori_look::theme::palette(Some(*season), 1, 1, false, app.dark, false).accent;
@@ -2970,27 +2893,6 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let r = centred(area, 24, lines.len() as u16 + 3);
             let inner = popup(f, r, Span::raw(""), t);
             put(f, Paragraph::new(lines).alignment(Alignment::Center), inner);
-        }
-        Overlay::Invite { link } => {
-            let code = nori_core::remote::qr_code(link.clone());
-            let qr = code.as_ref().map(qr_lines).unwrap_or_default();
-            let qr_w = qr.first().map_or(0, |l| l.width() as u16);
-            let fits = qr_w + 4 <= area.width && qr.len() as u16 + 8 <= area.height;
-            let w = (qr_w.max(link.width() as u16) + 6).min(area.width);
-            let link_lines = wrap(link, w.saturating_sub(4) as usize);
-            let mut lines: Vec<Line> = Vec::new();
-            if fits {
-                lines.extend(qr);
-                lines.push(Line::from(""));
-            } else {
-                lines.push(Line::from(Span::styled(crate::text::invite_room(), t.dim())));
-            }
-            lines.push(Line::from(Span::styled(crate::text::invite_how(), t.dim())));
-            lines.push(Line::from(crate::text::jam_settings_key()));
-            lines.extend(link_lines.into_iter().map(|l| Line::from(Span::styled(l, Style::default().fg(t.ink)))));
-            let r = centred(area, w, lines.len() as u16 + 4);
-            let inner = popup(f, r, Span::styled(crate::text::invite_title(), bold().fg(t.ink)), t);
-            put(f, Paragraph::new(lines).alignment(Alignment::Center), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner });
         }
         Overlay::Pair { text: typed, error, busy } => {
             let code = devices.pairing.clone().and_then(nori_core::remote::qr_code);
@@ -3086,26 +2988,6 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let r = centred(area, w, lines.len() as u16 + 3);
             let inner = popup(f, r, Span::styled(crate::text::add_repo_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
-        }
-        Overlay::Join { text: typed, error, busy } => {
-            let w = 72.min(area.width);
-            let r = centred(area, w, 7);
-            let inner = popup(f, r, Span::styled(crate::text::join_title(), bold().fg(t.ink)), t);
-            let iw = inner.width.saturating_sub(2) as usize;
-            // The end of a long link, where typing goes.
-            let shown: String = typed.chars().rev().take(iw.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
-            let (said, style) = match (error, *busy) {
-                (Some(e), _) => (e.clone(), Style::default().fg(Color::LightRed)),
-                (None, true) => (crate::text::joining().to_string(), t.dim()),
-                (None, false) => (String::new(), t.dim()),
-            };
-            let lines = vec![
-                Line::from(Span::styled(crate::text::join_how(), t.dim())),
-                Line::from(Span::styled(format!("{shown}▏"), Style::default().fg(t.ink))),
-                Line::from(""),
-                Line::from(Span::styled(said, style)),
-            ];
-            put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });
         }
         Overlay::Account { kind, ways, user, pasting, text: typed, flow, no_window } => {
             let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });

@@ -15,12 +15,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.nori.music.Nori
 import dev.nori.music.downloads.ACTION_OPEN_DOWNLOADS
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
-import dev.nori.music.app.ui.say
 import dev.nori.music.app.ui.App
 import dev.nori.music.settings.loggedIn
 
@@ -76,7 +74,7 @@ class MainActivity : ComponentActivity() {
         val recomposer = window.decorView.createLifecycleAwareWindowRecomposer(dev.nori.music.app.ui.AppMotion, lifecycle)
         // Only a fresh launch: a recreated activity (rotation) already went where its intent asked.
         if (savedInstanceState == null) launchRoute.value = routeOf(intent)
-        if (savedInstanceState == null) joinJam(intent)
+        if (savedInstanceState == null) offerPairing(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         setContent(recomposer) {
             val prefs by Nori.get(this).settings.prefs.collectAsState()
@@ -119,30 +117,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         routeOf(intent)?.let { launchRoute.value = it }
-        joinJam(intent)
+        offerPairing(intent)
     }
 
-    /** A jam invite opened: this phone joins as a guest, and the app shows the host's playback (App, LocalRules). */
-    private fun joinJam(intent: Intent?) {
+    /** A device's pairing link opened from outside: the app asks before pairing (PairingRequest). */
+    private fun offerPairing(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
-        if (dev.nori.music.ffi.pairingValid(link)) {
-            remote.offerPairing(link)
-            return
-        }
-        val uri = intent.data
-        val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
-        if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
-        lifecycleScope.launch {
-            val message = try {
-                say.jamJoin(Nori.get(this@MainActivity).joinJam(link))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                dev.nori.music.NoriLog.w("could not join the jam", e)
-                say.jamFailure(e, joining = true)
-            }
-            message?.let(actions::tell)
-        }
+        if (dev.nori.music.ffi.pairingValid(link)) remote.offerPairing(link)
     }
 
     /** What an intent from outside asks for: the download notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */

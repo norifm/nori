@@ -147,7 +147,6 @@ pub enum SettingsAction {
     ClearCovers,
     ClearLyrics,
     AddServer,
-    JoinJam,
     CheckUpdate,
     /// Saves the settings, sound profiles and plugins to a file, sealed with a password (nori-backup).
     MakeBackup,
@@ -544,8 +543,7 @@ impl Page<'_> {
         let mut devices = vec![self.setting("remoteControl")];
         match self.client {
             SettingsClient::Phone => devices.push(self.setting("queueOffer")),
-            SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),
-            SettingsClient::Desktop => {}
+            SettingsClient::Terminal | SettingsClient::Desktop => {}
         }
         out.push((SectionId::Devices, devices));
         out

@@ -155,7 +155,7 @@ impl Root {
 
     /// The active profile's connections (its proxy, its server's headers and TLS; a group's members' each
     /// to their own server), or plain ones while no profile is saved: for what reaches the web outside a
-    /// session, a jam joined or plugins before one opens.
+    /// session, or plugins before one opens.
     pub fn http(&self) -> Arc<Http> {
         let prefs = self.app.settings.current().unwrap_or_default();
         match prefs.active_server() {

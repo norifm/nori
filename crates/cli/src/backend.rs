@@ -66,22 +66,16 @@ pub enum Msg {
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// The core's star marks moved (a heart pressed here or on another device), or what its seals read did.
     Starred,
-    /// The other devices, the one playing or the jam changed: read them again.
+    /// The other devices or the one playing changed: read them again.
     Remote,
     /// What plugins override of the settings changed: the settings are read again.
     Overridden,
-    /// Whether the jam asked for opened, or why not.
-    Jam(Result<(), nori_core::remote::JamError>),
     /// A device paired (its name), or what to say of why not.
     Paired(Result<String, String>),
     /// A smart playlist read for the editor; a save, and the playlist's id; a delete.
     SmartOpened(Result<nori_core::SmartRecord, NetError>),
     SmartSaved(Result<String, nori_core::smart_form::SaveError>),
     SmartDeleted(Result<(), NetError>),
-    /// Someone's jam joined (what the guest profile signs in with), or why not.
-    Joined(Result<nori_core::remote::JamPass, String>),
-    /// This guest left its jam, or the jam ended: what to say.
-    Left(String),
     /// How signing the account in went.
     SignedIn(nori_core::providers::SignInResult),
     #[cfg(feature = "sign-in-window")]
@@ -168,13 +162,10 @@ impl Msg {
             Msg::SupportMonthly(r) => format!("support monthly: {r:?}"),
             Msg::SupportRefreshed => "support refreshed".into(),
             Msg::Overridden => "overrides".into(),
-            Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
-            Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::SmartOpened(r) => format!("smart playlist read: {}", r.is_ok()),
             Msg::SmartSaved(r) => format!("smart playlist saved: {}", r.is_ok()),
             Msg::SmartDeleted(r) => format!("smart playlist deleted: {}", r.is_ok()),
-            Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
             Msg::SignedIn(r) => format!("signed in: {}", matches!(r, nori_core::providers::SignInResult::SignedIn { .. })),
@@ -499,16 +490,6 @@ impl Session {
         self.host.search_server(query, net_error);
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
-        let Some(r) = self.remote() else { return };
-        let (tx, me) = (self.tx.clone(), self.id);
-        nori_host::spawn("nori-jam", move || {
-            let opened = block_on(r.jam_open()).map(drop);
-            let _ = tx.send(Msg::From(me, Box::new(Msg::Jam(opened))));
-        });
-    }
-
     /// Pairs with the device whose code `link` is; [`Msg::Paired`] says how it went.
     pub fn pair(&self, link: String) {
         let Some(r) = self.remote() else { return };
@@ -544,14 +525,6 @@ impl Session {
             let _ = tx.send(Msg::From(me, Box::new(Msg::SmartDeleted(block_on(form.delete(&client))))));
         });
     }
-
-    /// Leaves the jam this guest is in, at once ([`Msg::Left`]); the relay is told on the way.
-    pub fn jam_leave(&self) {
-        if let Some(r) = self.remote() {
-            r.jam_leave();
-        }
-        let _ = self.tx.send(Msg::Left(crate::text::jam_left().into()));
-    }
 }
 
 /// A session's report as the event loop takes it.
@@ -559,7 +532,6 @@ fn worded(s: Said) -> Option<Msg> {
     let note = |text: String, error: bool| Msg::Note { text, error };
     Some(match s {
         Said::Remote => Msg::Remote,
-        Said::JamEnded { host } => Msg::Left(crate::text::jam_ended(host.as_deref())),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,

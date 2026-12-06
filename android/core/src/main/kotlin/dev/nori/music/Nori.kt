@@ -37,7 +37,7 @@ import dev.nori.music.settings.loggedIn
 @OptIn(UnstableApi::class)
 class Nori private constructor(private val context: Context) {
     val settings = Settings(context)
-    /** Words said outside a screen (notifications, the car, widgets, a jam's) in the app's language. */
+    /** Words said outside a screen (notifications, the car, widgets) in the app's language. */
     val language = AppLanguage(context) { settings.value.language }
 
     /** The app's queue: the list, its songs, its rules. Every profile's core works over it. */
@@ -226,65 +226,23 @@ class Nori private constructor(private val context: Context) {
     val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
     val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
-    /** Where the profiles' changes a caller doesn't wait for go on, on the main thread as the UI's do. */
-    private val mainScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
     val widgets = dev.nori.music.playback.PlacedWidgets(context)
     /** A player for a plugin's looping sleeve; the screen's view model makes one when it first shows one. [onFailed] gets an HTTP status. */
     fun motionPlayer(onFailed: (Int) -> Unit) = dev.nori.music.playback.MotionPlayer(context, http, sources, onFailed)
     /** Each output device's own sound; built when the playback service first sees a device. */
     val deviceSound by lazy { dev.nori.music.playback.DeviceSound(settings, { core }, { client }, { http.metered }) }
-    /** Remote control and jams; nothing runs unless they are switched on (or this is a jam guest). */
+    /** Remote control; nothing runs unless it is switched on. */
     val remotes = dev.nori.music.remote.Remotes(context, this)
 
     /**
      * What the app offers over the profile in use: as its core has them once it is open (an account whose
      * session ended offers what a signed-out one does), else the core's `rules_of` over the saved profile.
-     * A jam guest's browses its host's library and asks for songs, and does none of the account's work.
      */
     val rules: dev.nori.music.ffi.library.ProfileRules get() =
         _reportedRules.value?.takeIf { it.first == settings.value.activeServerId }?.second
-            ?: plugins.rulesOf(settings.value.server ?: dev.nori.music.settings.newServer(""), remotes.isGuest())
+            ?: plugins.rulesOf(settings.value.server ?: dev.nori.music.settings.newServer(""))
     val player = PlayerConnection(context, this)
-
-    /**
-     * Joins the jam an invite [link] names (the core's `jam_join`, which knows this phone's own invites):
-     * once joined, the guest profile it gives is the one in use, and leaving drops it again (the profile
-     * in use before takes over). What it came to.
-     */
-    suspend fun joinJam(link: String): dev.nori.music.ffi.JamJoin = withContext(Dispatchers.IO) {
-        val joined = lifted { dev.nori.music.ffi.jamJoin(transport, settings.core, remotes.peek(), link, dev.nori.music.remote.Remotes.deviceName(context)) }
-        if (joined is dev.nori.music.ffi.JamJoin.Joined) {
-            val guest = dev.nori.music.ffi.jamProfile(joined.pass, settings.value.server, dev.nori.music.ffi.settings.newServerId(), language.words.getString(dev.nori.music.core.R.string.jam_profile))
-            dev.nori.music.ffi.jamJoining(settings.core)
-            withContext(Dispatchers.Main) { activate(guest) }
-        }
-        joined
-    }
-
-    /**
-     * Leaves the jam, at once: its music stops, and a jam guest profile goes and the one in use before it
-     * opens again. The relay is told on the way (the core's `jam_leave`). A device of the host's own
-     * account following along has no guest profile: its own stays. Main thread.
-     */
-    fun leaveJam() {
-        if (remotes.isGuest()) leaveGuestProfile() else remotes.leave()
-    }
-
-    /** The jam this guest profile was in ended (the core's `jam_ended`): left as on Leave. Main thread. */
-    fun jamEnded() {
-        if (remotes.isGuest()) leaveGuestProfile()
-    }
-
-    /**
-     * Opens the profile in use before the jam again, which drops the guest profile and tells the relay
-     * ([activate]); which one that is is the core's (`jam_return`). With none left, the guest profile just goes.
-     */
-    private fun leaveGuestProfile() {
-        val list = dev.nori.music.ffi.jamReturn(settings.core, settings.value.serverList())
-        val back = list.servers.firstOrNull { it.id == list.activeServerId }
-        if (back != null) activate(back) else { remotes.leave(); settings.value.server?.let { removeLater(it.id) } }
-    }
 
     /** The app's own updates from its GitHub releases; nothing is asked until the app starts it. */
     val updates = dev.nori.music.update.Updates(context, { http }, { client })
@@ -368,15 +326,10 @@ class Nori private constructor(private val context: Context) {
         accepted
     }
 
-    /**
-     * Makes [profile] the active server (adding or replacing it in the saved list). A jam guest's profile
-     * switched away from is left: the jam is told, and the profile goes.
-     */
+    /** Makes [profile] the active server (adding or replacing it in the saved list). */
     fun activate(profile: SavedServer) {
         // Each profile's downloads run only while it is in use, through its own connections.
         downloads.switching()
-        val leftJam = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isGuestKey(it.apiKey) && it.id != profile.id }
-        if (leftJam != null) remotes.leave()
         // The playback service saves the queue it plays to the profile it was, and takes up this one's.
         // The old core is dropped, not closed: a request may still be using it, and the cleaner frees it.
         synchronized(lock) { opened = null; _unopened.value = null }
@@ -385,7 +338,6 @@ class Nori private constructor(private val context: Context) {
         library.onServerChanged()
         library.onProfileChanged()
         remotes.refresh()
-        leftJam?.let { removeLater(it.id) }
         rescan()
     }
 
@@ -499,11 +451,6 @@ class Nori private constructor(private val context: Context) {
     }
 
     suspend fun logout() = settings.value.server?.let { removeServer(it.id) }
-
-    /** [removeServer] from where nothing waits for it, on the main thread; a failure is logged. */
-    private fun removeLater(id: String) {
-        mainScope.launch { logged("removing a profile") { removeServer(id) } }
-    }
 
     /**
      * Removed profile [id]'s rows in the app's database, and its downloads with their files; a whole library

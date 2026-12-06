@@ -1,7 +1,7 @@
 //! The session a plugin reaches (`session`, `subsonic`, `sign-in`), each part behind its manifest's
 //! permission. What is playing comes from the client's [`Moment`]s, the queue and the library from the
 //! open profile's [`Library`] (the core's), and controls go to the client's player ([`Control`]), so
-//! its own rules (a jam's, the skip rules) apply as for a press.
+//! its own rules (the skip rules) apply as for a press.
 
 use std::sync::Arc;
 

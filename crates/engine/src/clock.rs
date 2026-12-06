@@ -10,7 +10,7 @@ use nori_time::{Duration, Instant};
 pub trait Clock: Clone + Send + 'static {
     /// Monotonic milliseconds since creation.
     fn now_ms(&self) -> i64;
-    /// [`Clock::now_ms`] in µs, from any thread: a followed device's place is timed on it.
+    /// [`Clock::now_ms`] in µs, from any thread.
     fn now_us(&self) -> i64 {
         self.now_ms() * 1000
     }

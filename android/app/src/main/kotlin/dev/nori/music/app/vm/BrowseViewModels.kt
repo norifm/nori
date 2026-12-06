@@ -138,7 +138,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch { nori.player.state.collect { s -> if (_offer.value != null && logged("home offer") { offered.still(s.current?.key, s.playing) } == false) _offer.value = null } }
     }
 
-    /** Asked each time the page comes into sight; a jam guest's Home is the host's, and the core offers nothing. */
+    /** Asked each time the page comes into sight. */
     fun lookForOffer() {
         val asked = nori.player.state.value
         viewModelScope.launch {
@@ -176,18 +176,6 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     /** True while a manual refresh is running, so the page can show that it is and then stop. */
     val refreshing: StateFlow<Boolean> = _refreshing
 
-    private val _closedToGuests = MutableStateFlow(false)
-    /**
-     * The jam host's server refused a shelf to this guest (an octo-fiesta from before it shared the
-     * library with guests): the page says so instead of standing empty.
-     */
-    val closedToGuests: StateFlow<Boolean> = _closedToGuests
-
-    private fun failed(e: Throwable) {
-        val code = (e as? dev.nori.music.ffi.model.CoreException.Api)?.code ?: (e as? dev.nori.music.ffi.net.NetException.Api)?.code
-        if (code == 50 && !nori.rules.account) _closedToGuests.value = true
-    }
-
     /**
      * What each shelf is and where it comes from is the core's (browse.rs); this only makes the requests.
      * Each starts from [kept], the shelf as the page opened with it, and moves only when an answer differs.
@@ -199,21 +187,21 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
                 .map<List<Album>, Shelf> { Shelf.Albums(section, it) }
                 .catch { emit(Shelf.Albums(section, emptyList())) }.onStart { emit(kept) }
             else refreshes.flatMapLatest { nori.library.shelfAlbums(shelf) }.map<List<Album>, Shelf> { Shelf.Albums(section, it) }
-                .catch { failed(it); emit(Shelf.Albums(section, emptyList())) }.onStart { emit(kept) }
+                .catch { emit(Shelf.Albums(section, emptyList())) }.onStart { emit(kept) }
         }
         is HomeShelf.Genre, is HomeShelf.Decade -> refreshes.flatMapLatest { nori.library.shelfAlbums(shelf) }.map<List<Album>, Shelf> { Shelf.Albums(section, it) }
-            .catch { failed(it); emit(Shelf.Albums(section, emptyList())) }.onStart { emit(kept) }
+            .catch { emit(Shelf.Albums(section, emptyList())) }.onStart { emit(kept) }
         is HomeShelf.Playlists -> combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
             .map<List<Playlist>, Shelf> { Shelf.Playlists(section, it.take(shelf.take.toInt())) }
             .catch { emit(Shelf.Playlists(section, emptyList())) }.onStart { emit(kept) }
         // Worth reading again after a refresh, which is the one thing that changes what the index holds.
         is HomeShelf.Songs -> refreshes.flatMapLatest {
-            flow<Shelf> { emit(Shelf.Songs(section, runCatching { nori.library.browseSongs(shelf.sort, shelf.descending, false, null, 0, shelf.limit.toInt()) }.onFailure(::failed).getOrDefault(emptyList()))) }
+            flow<Shelf> { emit(Shelf.Songs(section, runCatching { nori.library.browseSongs(shelf.sort, shelf.descending, false, null, 0, shelf.limit.toInt()) }.getOrDefault(emptyList()))) }
         }.onStart { emit(kept) }
         // The server's answer when it differs from what is kept, where the playlist is kept.
         is HomeShelf.Playlist -> refreshes.flatMapLatest {
             flow<Shelf> { emit(nori.library.shelfRefreshed(shelf)?.let { shelfOf(section, shelf, it) } ?: kept) }
-        }.catch { failed(it); emit(kept) }.onStart { emit(kept) }
+        }.catch { emit(kept) }.onStart { emit(kept) }
         HomeShelf.ForYou -> flowOf(kept)
     }
 
@@ -253,7 +241,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             // The feed with whether the sources answered: kept with something in it, or asked since (none changed:
             // what they keep; failed: what was kept).
             val feed = refreshes.flatMapLatest {
-                flow { emit((nori.library.homeFeedRefreshed() ?: nori.library.homeFeedKept().orEmpty()) to true) }.catch { failed(it); emit(keptFeed to true) }
+                flow { emit((nori.library.homeFeedRefreshed() ?: nori.library.homeFeedKept().orEmpty()) to true) }.catch { emit(keptFeed to true) }
             }.onStart { emit(keptFeed to keptFeed.isNotEmpty()) }
             if (!library) {
                 kept?.let { emit(HomeUi(feed = keptFeed, places = it.places, reading = keptFeed.isEmpty())) }

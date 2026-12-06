@@ -425,8 +425,8 @@
     <string name="settings_hint_lyrics_cache">Wyczyść pamięć podręczną tekstów. Teksty z sieci zostaną wyszukane ponownie</string>
     <string name="settings_hint_licences">Otwarte biblioteki, czcionki, dane i ich licencje</string>
     <string name="settings_section_devices">Pozostałe urządzenia</string>
-    <string name="settings_remote_control">Zdalne sterowanie i wspólne słuchanie</string>
-    <string name="settings_hint_remote_control">Zdalne sterowanie, odtwarzanie na innym urządzeniu, sesja grupowa, wspólne słuchanie</string>
+    <string name="settings_remote_control">Zdalne sterowanie</string>
+    <string name="settings_hint_remote_control">Zdalne sterowanie, odtwarzanie na innym urządzeniu</string>
     <string name="settings_headphone_sound">Dźwięk słuchawek</string>
     <string name="settings_headphone_natural">Naturalny</string>
     <string name="settings_headphone_wide">Szeroki</string>
@@ -449,8 +449,6 @@
     <string name="settings_motion_eink">E-ink</string>
     <string name="settings_playlist_notes">Notatki playlisty</string>
     <string name="settings_hint_playlist_notes">Opis playlisty. Tekst pod nazwą playlisty</string>
-    <string name="jam_remote_songs">Zezwalaj na utwory z innych źródeł</string>
-    <string name="jam_remote_songs_line">Goście mogą prosić o utwory od zewnętrznych dostawców.</string>
     <string name="download_mobile_title">Pobrać przez sieć komórkową?</string>
     <string name="download_mobile_text">Brak połączenia z Wi-Fi. Utwory zostaną pobrane przez sieć komórkową.</string>
     <string name="download_mobile_yes">Pobierz</string>
@@ -464,6 +462,9 @@
     <string name="pair_paste_hint">Skopiuj link do parowania z drugiego urządzenia i wklej go tutaj.</string>
     <string name="pair_paste_instead">Lub wklej link</string>
     <string name="pair_show">Kod tego telefonu</string>
+    <string name="copy_link">Skopiuj link</string>
+    <string name="link_copied">Skopiowano link</string>
+    <string name="share_link">Udostępnij</string>
     <string name="pair_hint">Zeskanuj kod w nori na drugim urządzeniu lub prześlij mu link. Sparowane urządzenia mogą w tej sieci odtwarzać muzykę i sterować sobą nawzajem.</string>
     <string name="pair_link">Wklej link do parowania</string>
     <string name="pair_confirm">Sparować z %1$s?</string>

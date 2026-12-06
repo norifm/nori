@@ -239,17 +239,6 @@ fn a_profile_without_a_proxy_connects_directly() {
     assert_eq!(get(&Http::for_profile(&SavedServer::default(), std::path::Path::new("")), &url).unwrap(), "GET /rest/ping HTTP/1.1");
 }
 
-/// A jam's guest profile goes through the proxy of the profile it was joined from, as the join did, so
-/// the relay never sees this device's own address.
-#[test]
-fn a_jam_guest_goes_through_the_joining_profiles_proxy() {
-    let (port, heard) = proxy(None);
-    let pass = nori_core::remote::JamPass { url: "http://relay.example".into(), api_key: "k".into(), kind: Default::default() };
-    let guest = nori_core::remote::jam_profile(pass, Some(profile(port, None)), "guest".into(), "Jam".into());
-    assert_eq!(get(&Http::for_profile(&guest, std::path::Path::new("")), "http://relay.example/rest/ping").unwrap(), "GET /rest/ping HTTP/1.1");
-    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("relay.example:80", "GET /rest/ping HTTP/1.1"));
-}
-
 /// In a group, a member's server is reached through that member's proxy, by the API and a song, and
 /// another member's without it; a third party's request goes through the proxy by the member's door, and
 /// around it by the group's own.

@@ -724,8 +724,7 @@ mod native {
     fn only_navidrome_has_smart_playlists_and_a_password_edits_them() {
         let password = listener();
         let key = ServerConfig { api_key: Some("k".into()), ..listener() };
-        let guest = ServerConfig { api_key: Some(nori_remote::guest_key("k")), ..listener() };
-        for (server, config, smart, edits) in [("navidrome", &password, true, true), ("navidrome", &key, true, false), ("navidrome", &guest, false, false), ("gonic", &password, false, false)] {
+        for (server, config, smart, edits) in [("navidrome", &password, true, true), ("navidrome", &key, true, false), ("gonic", &password, false, false)] {
             let fake = Arc::new(Fake::default());
             let c = client(fake.clone(), config.clone());
             let offered = |r: ProfileRules| (r.smart_playlists, r.edits_rules);

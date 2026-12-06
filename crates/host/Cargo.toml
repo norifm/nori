@@ -72,7 +72,7 @@ nori-http = { path = "../http", features = ["testing"] }
 nori-queue = { path = "../queue", features = ["testing"] }
 nori-engine = { path = "../engine", features = ["testing"] }
 nori-testdir = { path = "../testdir" }
-# The test plugin, whose provider has no Subsonic server (tests/lan_jam.rs).
+# The test plugin, whose provider has no Subsonic server (tests/lan_remote.rs).
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # A cover too large for the media controls, made in the test (remote.rs).
 image-webp = "0.2"

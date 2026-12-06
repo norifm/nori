@@ -35,23 +35,6 @@ internal enum class EngineState {
     }
 }
 
-/**
- * How the engine follows a jam's host (nori-engine's `Followed`): the music [playing] there, and this
- * phone's own pause [held] holding it here.
- */
-internal enum class Followed(val playing: Boolean, val held: Boolean) {
-    HOST_PAUSED(false, false),
-    PLAYING(true, false),
-    HELD_HOST_PAUSED(false, true),
-    HELD_HOST_PLAYING(true, true);
-
-    companion object {
-        private val all = entries.toTypedArray()
-        /** The engine's `EVENT_FOLLOWING` code: -1 not following, else bit 0 [playing] and bit 1 [held]. */
-        fun of(code: Int): Followed? = if (code < 0) null else all[code and 3]
-    }
-}
-
 /** A jump the next state says once, so the session and its controllers anchor their clocks there. */
 internal enum class Discontinuity {
     NONE,

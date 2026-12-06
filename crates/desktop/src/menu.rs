@@ -60,8 +60,6 @@ impl MenuBar {
                 &PredefinedMenuItem::separator(),
                 &item("shuffle", tr("Shuffle"), None),
                 &item("repeat", tr("Repeat"), None),
-                &PredefinedMenuItem::separator(),
-                &item("join-jam", tr("Join a Jam…"), None),
             ],
         );
         let view = Submenu::with_items(

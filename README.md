@@ -26,8 +26,7 @@
   and a sound profile for each output.
 - It finds the lyrics: your server's, and those of eleven online services, timed against the singing,
   word by word where a service has that.
-- It plays together. Control one device from another, or host a jam that guests join with a link or a
-  QR code.
+- It plays together. Control one device from another, paired with a link or a QR code.
 - It grows with plugins. YouTube Music and SoundCloud fill your library with their albums, playlists and
   likes. Other plugins add battery and noise control for Soundcore and Sony headphones, new sounds, and
   AutoMix tuning, from nori's own repo or one you trust.

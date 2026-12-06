@@ -8,10 +8,8 @@ use std::sync::Arc;
 use nori_host::desktop::{Output, ProfileRemoved, Root};
 use std::time::Instant;
 
-use nori_core::remote::wire::Op;
 use nori_core::providers::flow::{AddDo, AddEvent, SignInEvent};
 use nori_core::providers::AfterAdding;
-use nori_core::remote::JamStart;
 use nori_core::settings::SavedServer;
 use nori_host::player::{Playback, QueueShown};
 use nori_host::remote::Elsewhere;
@@ -143,7 +141,7 @@ struct Runner {
     /// A cover arrived while unfocused: repaint when focus returns.
     unseen_cover: bool,
     /// Whose playback the player shows, as last read: this computer's, the device playing while it is
-    /// another one (its controls go there), or a guest's jam.
+    /// another one (its controls go there).
     playback: Playback,
     /// The queue shown, as last read.
     queue: Option<QueueShown>,
@@ -281,7 +279,7 @@ impl Runner {
     /// Opens `profile` on fresh screens showing `view`; `added` says what follows when it was just added.
     fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>, view: View) {
         if let Some(s) = self.session.take() {
-            s.close_for(Some(&profile));
+            s.end();
         }
         (self.playback, self.queue) = (Playback::Here, None);
         self.waiting = self.root.plugins().kinds.waits(profile.clone()).map(|_| profile.clone());
@@ -681,7 +679,7 @@ impl Runner {
                     self.repaint = true;
                 }
             }
-            Msg::Remote | Msg::Jam(_) => self.remote_read(app),
+            Msg::Remote => self.remote_read(app),
             Msg::Overridden => prefs_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
@@ -754,28 +752,6 @@ impl Runner {
                 app.handle(m);
                 return self.reopen(app);
             }
-            // The guest profile opens in place of the user's own, which opens again on leaving.
-            Msg::Joined(Ok(pass)) => {
-                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::jam_guest());
-                prefs_changed(app);
-                return self.open(app, guest, None, View::Home);
-            }
-            Msg::Left(said) => {
-                match nori_host::jam_left(&self.root.app.settings) {
-                    Some(p) => {
-                        prefs_changed(app);
-                        self.open(app, p, None, View::Home);
-                    }
-                    None => {
-                        if let Some(s) = self.session.take() {
-                            s.close_for(None);
-                        }
-                        prefs_changed(app);
-                        app.session_ended();
-                    }
-                }
-                return app.say(said.clone(), false);
-            }
             Msg::LoggedIn(Ok(p)) => {
                 let added = match app.login.flow.on(AddEvent::Accepted) {
                     AddDo::Open { added } => added,
@@ -803,38 +779,26 @@ impl Runner {
         app.handle(m);
     }
 
-    /// Reads the other devices, the device playing and the jam hosted or joined into `app`. Playback
-    /// moving to another device or back starts the player over from what it then shows; a jam guest's
-    /// player shows the jam.
+    /// Reads the other devices and the device playing into `app`. Playback moving to another device or
+    /// back starts the player over from what it then shows.
     fn remote_read(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let remote = s.remote();
-        let guest = s.guest;
-        let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
         let d = &mut app.devices;
-        // A guest's music is the jam's: it moves to no other device.
-        d.on = remote.is_some() && !guest;
+        d.on = remote.is_some();
         d.pairing = remote.as_ref().filter(|_| d.on).and_then(|r| r.pairing_link());
         d.paired = remote.as_ref().filter(|_| d.pairing.is_some()).map(|r| r.paired()).unwrap_or_default();
-        d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
-            JamStart::Offered | JamStart::Starting | JamStart::Hosting if !jams => JamStart::Unavailable,
-            start => start,
-        });
         d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
         d.reached = remote.as_ref().filter(|_| d.on).map(|r| r.outputs()).unwrap_or_default();
         if let Some(r) = &remote {
             let names = nori_core::remote::device_names(d.list.clone(), r.me(), crate::text::kind_words());
             d.list.iter_mut().zip(names).for_each(|(x, name)| x.name = name);
         }
-        let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
-        (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
         let playback = s.playback();
         let e = playback.mirrored();
-        d.controls = e.filter(|_| guest).and_then(|e| e.jam_controls());
         let moved = e.is_some() != self.playback.mirrored().is_some();
-        let device = e.filter(|_| !guest);
-        d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
-        d.hearts = device.map(|e| e.mirror.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
+        d.active = e.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
+        d.hearts = e.map(|e| e.mirror.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
         if let Some(v) = e.and_then(|e| e.volume()) {
             app.volume = v;
         }
@@ -846,8 +810,7 @@ impl Runner {
             self.heard = None;
             app.heard(None);
         }
-        // The system's media controls follow a jam's playback; another device's they do not show.
-        if moved || (e.is_some() && playback.shown_to_system()) {
+        if moved {
             s.mpris_changed();
         }
         self.playback = playback;
@@ -862,13 +825,12 @@ impl Runner {
     }
 
     /// Reads the playback the player shows into `app`: this computer's, the device's playing elsewhere
-    /// or the jam's, with its queue, copying strings only when the song or the queue changed.
+    /// with its queue, copying strings only when the song or the queue changed.
     fn follow(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let devices_open = app.full && app.panel == Panel::Devices;
         s.output_picker(devices_open);
-        // A guest follows its jam all along.
-        if let Some(r) = s.remote().filter(|_| !s.guest) {
+        if let Some(r) = s.remote() {
             r.watch(devices_open);
         }
         let now = s.now();
@@ -1056,14 +1018,6 @@ impl Runner {
                 return;
             }
             Cmd::RepairSaid => return self.root.app.settings.repair_said(),
-            Cmd::JoinJam(link) => {
-                let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.session.as_ref().and_then(|s| s.remote()), self.root.app.settings.clone());
-                nori_host::spawn("nori-jam-join", move || {
-                    let joined = nori_host::jam_join(http, &settings, link, &nori_host::device_name(), remote);
-                    let _ = tx.send(Msg::Joined(joined.map_err(|e| crate::text::jam_join_failed(&e))));
-                });
-                return;
-            }
             Cmd::ImportCert { profile, path, password } => {
                 app.cert_imported(nori_core::cert::import_client_cert_file(self.root.data(), *profile, std::path::Path::new(&path), password));
                 return;
@@ -1091,7 +1045,7 @@ impl Runner {
                     }
                 }
                 prefs_changed(app);
-                // Remote control or jams may have come or gone.
+                // Remote control may have come or gone.
                 self.remote_read(app);
                 return;
             }
@@ -1176,7 +1130,7 @@ impl Runner {
                 // The session open on a group that goes closes before its rows do.
                 if after == InUseAfter::Went {
                     if let Some(s) = self.session.take() {
-                        s.close_for(None);
+                        s.end();
                     }
                 }
                 self.root.groups_removed(&emptied);
@@ -1203,7 +1157,7 @@ impl Runner {
                 let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
                 if active.is_some() {
                     if let Some(s) = self.session.take() {
-                        s.close_for(None);
+                        s.end();
                     }
                 }
                 match self.root.remove_profile(&id) {
@@ -1252,7 +1206,6 @@ impl Runner {
             Cmd::Seek(ms) => s.seek(ms),
             Cmd::Volume(v) => {
                 s.set_volume(v);
-                // A guest's volume is this computer's, while the player shows the jam.
                 if !matches!(self.playback, Playback::There(_)) {
                     self.root.app.settings.keep_app_value(own::VOLUME, s.volume().to_string());
                 }
@@ -1368,29 +1321,6 @@ impl Runner {
                     r.forget(id);
                 }
             }
-            Cmd::JamStart => s.jam_open(),
-            Cmd::JamEnd => {
-                if let Some(r) = s.remote() {
-                    r.jam_close();
-                }
-            }
-            Cmd::JamDecide(request, accept) => {
-                if let Some(r) = s.remote() {
-                    r.jam_act(Op::Decide { request, accept });
-                }
-            }
-            Cmd::LeaveJam => s.jam_leave(),
-            Cmd::JamAlong(on) => {
-                if let Some(r) = s.remote() { r.jam_along(on); }
-            }
-            Cmd::JamRemoteSongs(on) => {
-                if let Some(r) = s.remote() { r.jam_remote_songs(on); }
-            }
-            Cmd::Listen(on) => {
-                if let Some(r) = s.remote() {
-                    r.listen(on);
-                }
-            }
             Cmd::Level(level, v) => sound_edited(s, app, self.root.app.settings.edit_level(level, v).map(|(e, _)| e)),
             Cmd::Graphic(i, gain) => sound_edited(s, app, self.root.app.settings.edit_graphic(i, gain).map(|(e, _)| e)),
             Cmd::Band(i, band) => sound_edited(s, app, self.root.app.settings.edit_band(i, band).map(|(e, _)| e)),
@@ -1475,7 +1405,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::Home(_) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::Home(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 

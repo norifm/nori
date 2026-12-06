@@ -49,7 +49,6 @@ impl RemotePlayer for Quiet {
 impl RemoteShown for Quiet {
     fn changed(&self) {}
     fn marks_changed(&self) {}
-    fn jam_ended(&self, _: Option<String>) {}
 }
 
 /// The phone: playing song `a` of its queue, controllable from the account's devices nearby; its door.

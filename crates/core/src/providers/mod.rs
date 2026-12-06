@@ -8,7 +8,6 @@ pub(crate) mod subsonic;
 mod plugin;
 #[cfg(feature = "plugins")]
 mod plugged;
-pub(crate) mod hosted;
 mod group;
 pub mod local;
 pub mod flow;
@@ -45,8 +44,8 @@ pub trait Provider: Send + Sync {
     /// Checks `profile` before it is kept; the profile to keep.
     async fn check(&self, transport: Arc<dyn Transport>, profile: SavedServer) -> NetResult<SavedServer>;
 
-    /// What the app offers over saved `profile`; `guest` when it is a jam guest's.
-    fn rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules;
+    /// What the app offers over saved `profile`.
+    fn rules(&self, profile: &SavedServer) -> ProfileRules;
 
     /// Points `core` at `profile`: what its library is kept under, its rules and its account.
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()>;
@@ -737,18 +736,14 @@ impl Kinds {
         self.kinds().iter().filter_map(|k| self.provider(k)).map(|p| p.info()).collect()
     }
 
-    /// What the app offers over saved `profile`; `guest` when it is a jam guest's.
-    pub fn rules_of(&self, profile: SavedServer, guest: bool) -> ProfileRules {
-        self.or_subsonic(&profile.kind).rules(&profile, guest)
+    /// What the app offers over saved `profile`.
+    pub fn rules_of(&self, profile: SavedServer) -> ProfileRules {
+        self.or_subsonic(&profile.kind).rules(&profile)
     }
 
-    /// What saved `profile` waits for before it opens here; None for one that opens. A LAN jam's guest
-    /// profile opens through its host, whatever its kind.
+    /// What saved `profile` waits for before it opens here; None for one that opens.
     pub fn waits(&self, profile: SavedServer) -> Option<ProfileWait> {
         let ServerKind::Plugin { id } = profile.kind else { return None };
-        if nori_remote::lan::guest_secret(&profile.api_key).is_some() {
-            return None;
-        }
         #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             let has = |list: Vec<nori_plugins::Installed>| list.iter().any(|i| i.manifest.id == id);
@@ -870,18 +865,17 @@ pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &cra
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
-/// ([`crate::settings::servers_activated`]). A jam's guest profile lasts only while it is the one open.
+/// ([`crate::settings::servers_activated`]).
 pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: SavedServer) -> crate::settings::StoredPrefs {
-    prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
     let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
     let list = crate::settings::servers_activated(list, profile);
     (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
     prefs
 }
 
-/// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
+/// Whether saved profile `id` can join a group: it is a profile, not a group.
 fn groupable(servers: &[SavedServer], id: &str) -> bool {
-    servers.iter().any(|s| s.id == id && !s.is_group() && !nori_remote::is_guest_key(&s.api_key))
+    servers.iter().any(|s| s.id == id && !s.is_group())
 }
 
 /// What dropping one saved profile on another in a profile list does.
@@ -895,8 +889,8 @@ pub enum ProfileDrop {
 }
 
 /// What dropping saved profile `id` on `onto` does ([`ProfileDrop`]); None where that drop isn't offered:
-/// a group or a jam's guest dropped, or dropped on itself, on the group it is in, on a profile in a group,
-/// on a guest, or, itself in a group, on a profile.
+/// a group dropped, or dropped on itself, on the group it is in, on a profile in a group, or, itself in a
+/// group, on a profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Option<ProfileDrop> {
     let target = servers.iter().find(|s| s.id == onto)?;
@@ -911,8 +905,8 @@ pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Opti
 }
 
 /// Where saved profile `id`'s Move to group offers to put it: each group it is not in, after its
-/// members, then on its own, right after the group it leaves, when it is in one. None for a group or a
-/// jam's guest: a group never goes into a group.
+/// members, then on its own, right after the group it leaves, when it is in one. None for a group: a
+/// group never goes into a group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_places(servers: Vec<SavedServer>, id: String) -> Vec<ProfilePlace> {
     if !groupable(&servers, &id) {
@@ -942,7 +936,7 @@ pub struct ProfileSlot {
 /// ([`crate::settings::profile_rows`]), is let go: with `above` of the page's other rows over it (a held
 /// group's members move with it, and count as none), `under` once it is held under the whole list. A
 /// profile between a group's header and the row after its last member joins the group there, and leaves
-/// a last group by going under the list; one held where it is stays as it is. A group, or a jam's guest,
+/// a last group by going under the list; one held where it is stays as it is. A group
 /// goes only among the listed, past the members of a group it is held over. None for one not saved.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_slot(servers: Vec<SavedServer>, folded: Vec<String>, id: String, above: u32, under: bool) -> Option<ProfileSlot> {
@@ -1029,7 +1023,7 @@ impl Core {
         self.provider().cover_prefix(self)
     }
 
-    /// Remote control and jams go over the LAN alone, never a server's relay: the profile has no
+    /// Remote control goes over the LAN alone, never a server's relay: the profile has no
     /// Subsonic server ([`Provider::subsonic_api`]), or it plays from several sources, which no one
     /// server has.
     pub(crate) fn lan_only(&self) -> bool {
@@ -1047,9 +1041,9 @@ impl Core {
     }
 
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
-    /// resolved) lasts as long as the profile. A LAN jam host's answering for `kind` is not it.
+    /// resolved) lasts as long as the profile.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
-        let installed = self.provider.read().kind == kind && self.lan_jam.read().is_none();
+        let installed = self.provider.read().kind == kind;
         if !installed {
             let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
             self.install(kind, p);
@@ -1060,24 +1054,10 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Points the core at saved `profile` through its kind's provider; a LAN jam's guest profile, of
-    /// whatever kind, through its host ([`hosted::HostedProvider`]). Clears the library when the profile
+    /// Points the core at saved `profile` through its kind's provider. Clears the library when the profile
     /// now names another server, user or kind.
     pub fn configure_profile(&self, profile: SavedServer) -> nori_model::Result<()> {
-        let provider = match nori_remote::lan::guest_secret(&profile.api_key) {
-            Some(secret) => {
-                *self.lan_jam.write() = Some((profile.url.clone(), secret.to_string()));
-                let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
-                *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone() };
-                provider
-            }
-            None => {
-                // Installed while the jam's credential still says whether the host's provider is in.
-                let provider = self.install_kind(profile.kind.clone())?;
-                *self.lan_jam.write() = None;
-                provider
-            }
-        };
+        let provider = self.install_kind(profile.kind.clone())?;
         provider.configure(self, &profile)?;
         self.load_favorites_here()
     }
@@ -1514,13 +1494,11 @@ mod tests {
     fn grouping() -> Vec<SavedServer> {
         let profile = |id: &str| SavedServer { id: id.into(), ..Default::default() };
         let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
-        vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["c"]), profile("c"), profile("d"), guest]
+        vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["c"]), profile("c"), profile("d")]
     }
 
     /// A profile dropped on a group joins it; on a profile in no group, itself in none, the two make a
     /// group. A group never goes into a group, and no drop is offered on itself, its own group, a member,
-    /// or with a guest.
     #[test]
     fn drops_are_offered_by_what_meets() {
         let servers = grouping();
@@ -1535,8 +1513,6 @@ mod tests {
             ("b", "b", None),
             ("a", "g", None),
             ("b", "c", None),
-            ("guest", "g", None),
-            ("b", "guest", None),
             ("b", "gone", None),
         ] {
             assert_eq!(drop(id, onto), want, "{id} on {onto}");
@@ -1544,7 +1520,7 @@ mod tests {
     }
 
     /// Move to group offers each group a profile is not in, then on its own, right after the group it
-    /// leaves, when it is in one; a group and a guest go nowhere.
+    /// leaves, when it is in one; a group goes nowhere.
     #[test]
     fn a_profile_is_offered_the_groups_it_is_not_in() {
         let servers = grouping();
@@ -1554,18 +1530,17 @@ mod tests {
         assert_eq!(places("a"), [group("h"), alone("b")]);
         assert_eq!(places("c"), [group("g"), alone("d")]);
         assert_eq!(places("b"), [group("g"), group("h")]);
-        assert!(places("g").is_empty() && places("guest").is_empty());
+        assert!(places("g").is_empty());
     }
 
-    /// A row held on the profiles page a, g [b, c], d, h [], e, guest goes where the rows around it say: a
+    /// A row held on the profiles page a, g [b, c], d, h [], e goes where the rows around it say: a
     /// profile between a folder's header and the row after its last member joins it there, a group or a
-    /// guest only among the listed, and what is held where it is stays as it is.
+    /// group only among the listed, and what is held where it is stays as it is.
     #[test]
     fn a_held_row_is_let_go_in_a_folder_or_the_list() {
         let profile = |id: &str| SavedServer { id: id.into(), ..Default::default() };
         let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
-        let servers = vec![profile("a"), group("g", &["b", "c"]), profile("b"), profile("c"), profile("d"), group("h", &[]), profile("e"), guest];
+        let servers = vec![profile("a"), group("g", &["b", "c"]), profile("b"), profile("c"), profile("d"), group("h", &[]), profile("e")];
         let into = |g: &str, before: Option<&str>| ProfilePlace::Group { group: g.into(), before: before.map(String::from) };
         let alone = |before: Option<&str>| ProfilePlace::Alone { before: before.map(String::from) };
         // (held, folded, rows over its middle, under the list) -> its place, the rows over it there
@@ -1575,8 +1550,8 @@ mod tests {
             ("d", vec![], 2, false, into("g", Some("b")), 2),
             ("d", vec![], 1, false, alone(Some("g")), 1),
             ("d", vec![], 5, false, into("h", None), 5),
-            ("d", vec![], 6, false, alone(Some("guest")), 6),
-            ("d", vec![], 9, true, alone(None), 7),
+            ("d", vec![], 6, false, alone(None), 6),
+            ("d", vec![], 9, true, alone(None), 6),
             ("d", vec!["g"], 2, false, alone(Some("h")), 2),
             ("d", vec!["g"], 1, false, alone(Some("g")), 1),
             ("d", vec!["h"], 5, false, alone(Some("e")), 5),
@@ -1590,8 +1565,6 @@ mod tests {
             ("g", vec![], 3, false, alone(Some("e")), 3),
             ("h", vec![], 2, false, alone(Some("d")), 4),
             ("h", vec![], 3, false, alone(Some("d")), 4),
-            ("guest", vec![], 3, false, alone(Some("d")), 4),
-            ("guest", vec![], 6, false, alone(Some("e")), 6),
         ];
         for (id, folded, above, under, to, at) in cases {
             let folded: Vec<String> = folded.into_iter().map(String::from).collect();
@@ -1636,50 +1609,22 @@ mod tests {
         }
     }
 
-    /// A jam's guest profile lasts only while it is the one open.
-    #[test]
-    fn activating_another_profile_drops_a_jam_guest() {
-        let own = saved("own", ServerKind::Subsonic, "http://own", "ann");
-        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..saved("g", ServerKind::Subsonic, "http://friend", "") };
-        let prefs = crate::settings::StoredPrefs { servers: vec![own.clone(), guest.clone()], active_server_id: "g".into(), ..Default::default() };
-        let ids = |p: &crate::settings::StoredPrefs| p.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&profile_activated(prefs.clone(), guest)), ["own", "g"], "opened again, it stays");
-        let after = profile_activated(prefs, own);
-        assert_eq!((ids(&after), after.active_server_id.as_str()), (vec!["own".to_string()], "own"));
-    }
-
     /// A plugin's kind without the plugin has no provider: it is not offered, its form is never
-    /// ready, and a profile saved with it does not open (a LAN jam guest's opens through its host).
+    /// ready, and a profile saved with it does not open.
     #[test]
     fn a_kind_without_its_plugin_has_no_provider() {
         let k = Kinds::builtin();
         assert_eq!(k.providers().into_iter().map(|p| p.kind).collect::<Vec<_>>(), vec![ServerKind::Subsonic]);
         let missing = ServerKind::Plugin { id: "fm.nori.youtube-music".into() };
-        let guest = SavedServer { api_key: nori_remote::guest_key("lan-secret"), ..saved("g", missing.clone(), "http://10.0.0.2:4000", "") };
-        assert_eq!([k.waits(saved("p", missing.clone(), "", "")), k.waits(saved("s", ServerKind::Subsonic, "", "")), k.waits(guest)], [Some(ProfileWait::NoPlugins), None, None]);
+        assert_eq!([k.waits(saved("p", missing.clone(), "", "")), k.waits(saved("s", ServerKind::Subsonic, "", ""))], [Some(ProfileWait::NoPlugins), None]);
         assert!(!k.server_ready(saved("p", missing.clone(), "", "")));
         let core = Core::new(String::new(), "k".into(), Default::default()).unwrap();
         assert!(core.configure_profile(saved("p", missing, "https://x", "u")).is_err());
         assert!(core.configure_profile(saved("p", ServerKind::Subsonic, "https://x", "u")).is_ok());
     }
 
-    /// A LAN jam's guest profile plays through its host, keeping the host's kind, even one not here; the
-    /// next profile of that kind has its own provider again.
-    #[test]
-    fn a_lan_guest_plays_through_its_host_whatever_its_kind() {
-        let core = Core::new(String::new(), "k".into(), Default::default()).unwrap();
-        for kind in [ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, ServerKind::Subsonic] {
-            let guest = SavedServer { api_key: nori_remote::guest_key("lan-secret"), ..saved("g", kind.clone(), "http://10.0.0.2:4000", "") };
-            core.configure_profile(guest).unwrap();
-            assert_eq!(core.kind(), kind);
-            assert!(core.lan_only() && core.lan_jam.read().is_some(), "{kind:?} through the host");
-        }
-        core.configure_profile(saved("p", ServerKind::Subsonic, "https://x", "u")).unwrap();
-        assert!(!core.lan_only() && core.lan_jam.read().is_none(), "a server's own provider");
-    }
-
-    /// A profile of several sources has no one server to relay remote control and jams: they go over
-    /// the LAN, as for a profile with no server.
+    /// A profile of several sources has no one server to relay remote control: it goes over the LAN, as
+    /// for a profile with no server.
     #[test]
     fn a_profile_of_several_sources_is_reached_over_the_lan() {
         let core = Core::new(String::new(), "k".into(), Default::default()).unwrap();

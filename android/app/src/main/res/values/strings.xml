@@ -462,10 +462,10 @@
     <string name="settings_hint_covers">Clear the covers. They are fetched again when needed</string>
     <string name="settings_hint_lyrics_cache">Clear the lyrics cache. Lyrics found online are looked up again</string>
     <string name="settings_hint_licences">Open source libraries, fonts and data, and their terms</string>
-    <!-- Remote control and jams (Settings > Library > Other devices). -->
+    <!-- Remote control (Settings > Library > Other devices). -->
     <string name="settings_section_devices">Other devices</string>
-    <string name="settings_remote_control">Remote control and jams</string>
-    <string name="settings_hint_remote_control">Remote control, play on another device, Jam, group session, listen together</string>
+    <string name="settings_remote_control">Remote control</string>
+    <string name="settings_hint_remote_control">Remote control, play on another device</string>
     <!-- Settings > Plugins: one switch over every plugin. -->
     <string name="settings_headphone_sound">Headphone sound</string>
     <string name="settings_headphone_natural">Natural</string>
@@ -489,8 +489,6 @@
     <string name="settings_motion_eink">E-ink</string>
     <string name="settings_playlist_notes">Playlist notes</string>
     <string name="settings_hint_playlist_notes">Playlist descriptions. The text under a playlist\'s name</string>
-    <string name="jam_remote_songs">Allow remote songs</string>
-    <string name="jam_remote_songs_line">Guests can request songs from external providers.</string>
     <string name="download_mobile_title">Download on mobile data?</string>
     <string name="download_mobile_text">You’re not on Wi-Fi. The songs will download over mobile data now.</string>
     <string name="download_mobile_yes">Download</string>
@@ -504,6 +502,9 @@
     <string name="pair_paste_hint">Copy the pairing link on your other device and paste it here.</string>
     <string name="pair_paste_instead">Paste a link instead</string>
     <string name="pair_show">This phone’s code</string>
+    <string name="copy_link">Copy link</string>
+    <string name="link_copied">Link copied</string>
+    <string name="share_link">Share</string>
     <string name="pair_hint">Scan it with nori on your other device, or send it the link. Paired devices play and control each other on this network.</string>
     <string name="pair_link">Paste a pairing link</string>
     <string name="pair_confirm">Pair with %1$s?</string>

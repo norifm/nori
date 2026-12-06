@@ -334,7 +334,6 @@ fn small_terminals() {
             draw(&mut a, w, h);
         }
         a.devices.on = true;
-        a.devices.jam = Some(jam());
         for p in [Panel::Queue, Panel::Lyrics, Panel::Devices] {
             a.set_panel(p);
             draw(&mut a, w, h);
@@ -1097,7 +1096,7 @@ fn queue_panel_editing() {
     assert_eq!((a.full, a.focus), (false, Focus::Main));
 }
 
-/// Clear is offered only while songs follow the one playing, and never to a jam guest.
+/// Clear is offered only while songs follow the one playing.
 #[test]
 fn queue_clear_needs_songs_after() {
     let mut a = app();
@@ -1962,55 +1961,18 @@ fn device(id: &str, name: &str, kind: nori_core::remote::wire::DeviceKind, playi
     nori_core::remote::RemoteDevice { id: id.into(), name: name.into(), kind, state, now, age_ms: 0, nearby: true, refused: None }
 }
 
-/// A hosted jam with two listeners and two requests, the first a provider's song.
-fn jam() -> nori_core::remote::JamView {
-    use nori_core::remote::wire::{Entry, JamMember, Pending, Role};
-    let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
-    let ask = |request, from: &str, title: &str, provider| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { title: title.into(), ..Default::default() }, provider };
-    nori_core::remote::JamView {
-        hosting: true,
-        remote_songs: false,
-        link: Some("http://octo:5274/nori/jam#s=http%3A%2F%2Focto%3A5274&k=c1a952e53165572a6349ca04fa2e3b8a".into()),
-        you: "me".into(),
-        members: vec![member("me", "Mac", Role::Host), member("gus", "gus", Role::Guest), member("dee", "Dee", Role::Admin)],
-        pending: vec![ask(7, "Gus", "Wish", true), ask(12, "Dee", "Blue", false)],
-        queue: None,
-        age_ms: 0,
-        refused: None,
-        along: true,
-        listening: nori_core::remote::Listening::Watching,
-    }
-}
-
-#[test]
-fn room_settings_replace_the_invite() {
-    let mut a = app();
-    a.devices.jam = Some(jam());
-    a.overlay = Some(Overlay::Invite { link: a.devices.jam.as_ref().unwrap().link.clone().unwrap() });
-    key(&mut a, KeyCode::Char('s'));
-    let screen = draw(&mut a, 100, 30);
-    assert!(screen.contains("Allow remote songs: off"));
-    key(&mut a, KeyCode::Char('l'));
-    assert!(matches!(a.cmds.last(), Some(Cmd::JamAlong(false))));
-    key(&mut a, KeyCode::Char('r'));
-    assert!(matches!(a.cmds.last(), Some(Cmd::JamRemoteSongs(true))));
-    key(&mut a, KeyCode::Esc);
-    assert!(matches!(a.overlay, Some(Overlay::Invite { .. })));
-}
-
 #[test]
 fn devices_panel() {
     use nori_core::remote::wire::DeviceKind;
     let mut a = app();
     key(&mut a, KeyCode::Char('C'));
-    assert!(!a.full, "nothing to show while remote control and jams are off");
+    assert!(!a.full, "nothing to show while remote control is off");
     assert!(a.note.as_ref().is_some_and(|n| n.0 == crate::text::remote_off()));
     key(&mut a, KeyCode::Char('F'));
     assert!(!draw(&mut a, 160, 30).lines().next().unwrap().contains("Devices"), "no tab either");
     key(&mut a, KeyCode::Esc);
 
     a.devices.on = true;
-    a.devices.jam_start = Some(nori_core::remote::JamStart::Offered);
     a.devices.list = vec![device("desk", "Desk", DeviceKind::Desktop, Some("Wish")), device("pixel", "Pixel", DeviceKind::Phone, None)];
     key(&mut a, KeyCode::Char('C'));
     assert_eq!((a.full, a.panel, a.focus), (true, Panel::Devices, Focus::Panel));
@@ -2021,7 +1983,7 @@ fn devices_panel() {
     let under = |name: &str| s.lines().skip_while(|l| !l.contains(name)).nth(1).unwrap_or_default().to_string();
     assert!(row("Desk").contains("computer") && under("Desk").contains("  Wish · Artist"), "what each plays, under it:\n{s}");
     assert!(row("Pixel").contains("phone") && under("Pixel").contains("  Idle"), "{s}");
-    assert!(s.contains("Start a jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
+    assert!(s.lines().next().unwrap().contains("Devices"), "{s}");
 
     // Enter moves the music there; the keys step device by device.
     key(&mut a, KeyCode::Down);
@@ -2035,13 +1997,6 @@ fn devices_panel() {
     key(&mut a, KeyCode::Char('g'));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(None)), "back here");
-    key(&mut a, KeyCode::Char('G'));
-    key(&mut a, KeyCode::Enter);
-    assert!(matches!(a.overlay, Some(Overlay::Join { .. })), "the last row joins someone's jam");
-    key(&mut a, KeyCode::Esc);
-    key(&mut a, KeyCode::Up);
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamStart));
 
     // Reopened, it selects the device playing.
     key(&mut a, KeyCode::Char('C'));
@@ -2103,95 +2058,6 @@ fn another_device_playing_shows_in_the_player_bar() {
     assert_eq!((a.full, a.panel), (true, Panel::Devices));
 }
 
-#[test]
-fn jam_header_and_requests_in_the_queue() {
-    let mut a = app();
-    a.devices.on = true;
-    a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
-    a.devices.jam = Some(jam());
-    a.devices.added.insert("s2".into(), "Gus".into());
-    a.queue = Some(queue_of(5, 1));
-    key(&mut a, KeyCode::Char('Q'));
-    let s = draw(&mut a, 160, 30);
-    dump("jam-queue", &s);
-    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    assert!(row("Jam · 2 listening").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
-    assert!(row("Wish · asked by Gus").contains("  Wish") && row("Blue · asked by Dee").contains("  Blue"), "{s}");
-    assert!(!s.contains("⏎ add · d no"), "the keys only on the request chosen:\n{s}");
-    // The note is whole under the provider's song and wraps in a narrower panel.
-    let under = |s: &str, n: usize| s.lines().skip_while(|l| !l.contains("Wish · asked")).skip(1).take(n).map(str::trim).collect::<Vec<_>>().join(" ");
-    assert_eq!(under(&s, 1), crate::text::jam_downloads(), "{s}");
-    assert_eq!(s.matches(crate::text::jam_downloads()).count(), 1, "only under the provider's song:\n{s}");
-    let narrow = draw(&mut a, 36, 40);
-    assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
-    assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
-    assert!(s.contains("End the jam") && s.contains("Jam · 2 listening"), "{s}");
-
-    // Opens on the song playing, below the jam's rows.
-    assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Jump(1)));
-    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
-    at(&mut a, crate::app::QueueRow::Ask(0));
-    let s = draw(&mut a, 160, 30);
-    assert!(s.lines().any(|l| l.contains("Wish · asked by Gus") && l.contains("⏎ add · d no")) && s.matches("⏎ add").count() == 1, "{s}");
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(7, true)));
-    at(&mut a, crate::app::QueueRow::Downloads(0, 0));
-    key(&mut a, KeyCode::Char('d'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(7, false)), "its note is the request's");
-    at(&mut a, crate::app::QueueRow::Ask(1));
-    key(&mut a, KeyCode::Char('d'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(12, false)));
-    assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Remove(_))), "a refusal is no song taken out");
-    at(&mut a, crate::app::QueueRow::End);
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamEnd));
-    at(&mut a, crate::app::QueueRow::Jam);
-    key(&mut a, KeyCode::Enter);
-    assert!(matches!(&a.overlay, Some(Overlay::Invite { link }) if link.starts_with("http://octo:5274/nori/jam#")));
-
-    // The player bar says the jam is on.
-    a.overlay = None;
-    key(&mut a, KeyCode::Esc);
-    let s = draw(&mut a, 160, 30);
-    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 listening"), "by the song playing:\n{s}");
-}
-
-#[test]
-fn a_jam_starts_around_the_song_picked() {
-    let mut a = app();
-    a.go(View::Songs);
-    let songs = vec![song("1", "One", 200), song("2", "Two", 200)];
-    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(songs.clone(), false))));
-    key(&mut a, KeyCode::Down);
-    a.cmds.clear();
-    key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jams_off()), "jams off");
-    a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Unsupported), ..Default::default() };
-    key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jam_unsupported()), "no relay");
-
-    a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Offered), ..Default::default() };
-    key(&mut a, KeyCode::Char('i'));
-    let origin = Some(nori_core::PageOrigin::new(nori_core::OriginKind::Songs, ""));
-    assert_eq!(a.cmds, [Cmd::Play { songs, start: 1, shuffle: false, from: origin }, Cmd::JamStart]);
-    // Opened, it shows its invite over the queue.
-    a.devices.jam = Some(jam());
-    a.handle(Msg::Jam(Ok(())));
-    assert!(matches!(a.overlay, Some(Overlay::Invite { .. })) && a.panel == Panel::Queue);
-    // A jam on already: the invite again, nothing replayed.
-    a.overlay = None;
-    a.cmds.clear();
-    key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && matches!(a.overlay, Some(Overlay::Invite { .. })));
-    use nori_core::remote::JamError;
-    a.handle(Msg::Jam(Err(JamError::Local { reason: "No local network address is available".into() })));
-    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("Check your local network") && !n.0.contains("octo-fiesta")));
-    a.handle(Msg::Jam(Err(JamError::UnsupportedRelay)));
-    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("octo-fiesta")));
-}
-
 /// The screen as a camera sees it on a dark terminal: a cell's upper and lower halves lit where the code
 /// is drawn white, every other cell dark; `px` pixels a module.
 fn photographed(buf: &ratatui::buffer::Buffer, px: usize) -> (usize, usize, Vec<u8>) {
@@ -2214,218 +2080,26 @@ fn photographed(buf: &ratatui::buffer::Buffer, px: usize) -> (usize, usize, Vec<
 }
 
 #[test]
-fn the_invite_code_scans_from_the_screen() {
-    let link = jam().link.unwrap();
+fn the_pairing_code_scans_from_the_screen() {
+    let link = format!("nori://pair#k={}&d=mac&a=10.0.0.2%3A41234&n=Mac", "ab".repeat(32));
     let mut a = app();
-    a.overlay = Some(Overlay::Invite { link: link.clone() });
+    a.devices.pairing = Some(link.clone());
+    a.overlay = Some(Overlay::Pair { text: String::new(), error: None, busy: false });
     let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
     t.draw(|f| crate::ui::draw(f, &mut a, None, moment())).unwrap();
     let buf = t.backend().buffer().clone();
     let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
-    dump("invite", &s);
-    assert!(s.contains(&link) && s.contains("Scan with a phone"), "{s}");
+    dump("pairing-code", &s);
+    assert!(s.contains("Scan this code"), "{s}");
     let (w, h, px) = photographed(&buf, 4);
     let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| px[y * w + x]);
     let grids = image.detect_grids();
     assert_eq!(grids.len(), 1, "one code on the screen");
     assert_eq!(grids[0].decode().map(|(_, text)| text).ok(), Some(link.clone()));
 
-    // Too small a window: the link alone, and why.
+    // Too small a window: no code, and why.
     let s = draw(&mut a, 60, 20);
-    assert!(s.contains(crate::text::invite_room()) && !s.contains('▀'), "{s}");
-}
-
-/// A jam Desk hosts and this terminal is a guest in, as Gus: Dee listens too, and each asked for a song.
-fn guest_jam() -> nori_core::remote::JamView {
-    use nori_core::remote::wire::{Entry, JamMember, Pending, Role};
-    let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
-    let ask = |request, from: &str, id: &str, title: &str| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { id: id.into(), title: title.into(), ..Default::default() }, provider: true };
-    nori_core::remote::JamView {
-        hosting: false,
-        remote_songs: false,
-        link: None,
-        you: "gus".into(),
-        members: vec![member("desk", "Desk", Role::Host), member("gus", "Gus", Role::Guest), member("dee", "Dee", Role::Guest)],
-        pending: vec![ask(1, "Gus", "2", "Two"), ask(2, "Dee", "1", "One")],
-        queue: None,
-        age_ms: 0,
-        refused: None,
-        along: true,
-        listening: nori_core::remote::Listening::Watching,
-    }
-}
-
-/// An app open on a jam guest's profile, in `guest_jam`.
-fn guest() -> App {
-    let mut a = app();
-    a.rules = nori_core::browse::profile_rules(true);
-    a.devices.jam = Some(guest_jam());
-    a
-}
-
-#[test]
-fn joining_a_jam_with_its_invite_link() {
-    let link = "https://octo.example/nori/jam#s=https%3A%2F%2Focto.example&k=c1a952e5";
-    let mut a = app();
-    key(&mut a, KeyCode::Char('o'));
-    chars(&mut a, "hello");
-    key(&mut a, KeyCode::Enter);
-    let s = draw(&mut a, 120, 30);
-    dump("join", &s);
-    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That is not a jam invite"), "{s}");
-    assert!(a.cmds.is_empty());
-    a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
-    a.handle(Msg::Paste(link.into()));
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds, [Cmd::JoinJam(link.into())]);
-    assert!(draw(&mut a, 120, 30).contains(crate::text::joining()));
-    key(&mut a, KeyCode::Char('x'));
-    assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
-    a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
-    let s = draw(&mut a, 120, 30);
-    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
-    key(&mut a, KeyCode::Esc);
-    assert!(a.overlay.is_none());
-
-    // The link pasted anywhere offers to join; other text searches.
-    a.handle(Msg::Paste(link.into()));
-    assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link));
-    a.overlay = None;
-    a.handle(Msg::Paste("blue".into()));
-    assert!(a.overlay.is_none() && a.view == View::Search && a.search.text == "blue");
-
-    // And from the settings, under Other devices.
-    a.go(View::Settings);
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::jam_join())).expect("the button");
-    while a.settings.row.at < at {
-        key(&mut a, KeyCode::Down);
-    }
-    key(&mut a, KeyCode::Enter);
-    assert!(matches!(a.overlay, Some(Overlay::Join { .. })));
-}
-
-#[test]
-fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
-    let mut a = guest();
-    a.go(View::Songs);
-    assert!(!a.cmds.contains(&Cmd::Load(Req::Playlists)), "the host's playlists are not the guest's");
-    let songs = vec![song("1", "One", 200), song("2", "Two", 200), song("3", "Three", 200)];
-    star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("3"), true);
-    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(songs.clone(), true))));
-    let s = draw(&mut a, 160, 30);
-    dump("guest-songs", &s);
-    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    assert!(row("Two").contains("Asked"), "the song this guest asked for:\n{s}");
-    assert!(!row("One ").contains("Asked") && !row("Three").contains('好'), "another's request, and no seals:\n{s}");
-    for gone in ["Downloads", "Playlists", "Favorites"] {
-        assert!(!s.contains(gone), "{gone} is the account's:\n{s}");
-    }
-    assert!(s.contains("Settings"), "this computer's own, a guest's too:\n{s}");
-    assert!(s.contains("Jam · Desk · 2 listening") && !s.contains('▶'), "the jam, and no controls:\n{s}");
-
-    // Picking a song plays it, which the session asks the host for; the account's keys do nothing.
-    a.cmds.clear();
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds, [Cmd::Play { songs, start: 0, shuffle: false, from: Some(nori_core::PageOrigin::new(nori_core::OriginKind::Songs, "")) }]);
-    a.cmds.clear();
-    for k in ['f', 'D', ' ', 'n', 's', 'i', '5'] {
-        key(&mut a, KeyCode::Char(k));
-    }
-    assert!(a.cmds.is_empty() && a.view == View::Songs, "{:?} {:?}", a.cmds, a.view);
-    key(&mut a, KeyCode::Char('a'));
-    assert_eq!(a.cmds, [Cmd::Enqueue(vec![song("1", "One", 200)], false)]);
-}
-
-/// A jam guest's player offers what its role reaches (Spotify's Jam): listening along, play and pause of
-/// its own, saying so while it paused here; an admin's skips are the host's too. Shuffle and repeat
-/// stay the host's.
-#[test]
-fn a_guests_controls_go_by_its_role() {
-    use nori_core::remote::wire::Role;
-    use nori_core::remote::{Controls, JamControls};
-    let mut a = guest();
-    a.go(View::Songs);
-    a.song = Some(song("h1", "Host song", 200));
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true),
-        asks: true,
-        playing: false, paused_here: true });
-    let s = draw(&mut a, 160, 30);
-    dump("guest-paused-here", &s);
-    assert!(s.contains(" ▶ ") && s.contains(crate::text::jam_paused_here()), "play, and paused here:\n{s}");
-    a.full = true;
-    let s = draw(&mut a, 160, 30);
-    assert!(!s.contains('⏮') && !s.contains("Shuffle"), "play only:\n{s}");
-    a.full = false;
-    a.cmds.clear();
-    for k in [' ', 'n', 's'] {
-        key(&mut a, KeyCode::Char(k));
-    }
-    assert_eq!(a.cmds, [Cmd::Toggle], "its play, not a skip");
-
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true),
-        asks: false, playing: true, paused_here: false });
-    assert!(draw(&mut a, 160, 30).contains("Jam · Desk"));
-    a.full = true;
-    let s = draw(&mut a, 160, 30);
-    assert!(s.contains('⏮') && s.contains('⏭'), "the host's skips:\n{s}");
-    a.full = false;
-    a.cmds.clear();
-    for k in [' ', 'n', 's'] {
-        key(&mut a, KeyCode::Char(k));
-    }
-    assert_eq!(a.cmds, [Cmd::Toggle, Cmd::Next]);
-}
-
-#[test]
-fn a_guests_queue_shows_the_jam() {
-    let mut a = guest();
-    a.devices.added.insert("s2".into(), "Gus".into());
-    a.queue = Some(queue_of(4, 1));
-    key(&mut a, KeyCode::Char('Q'));
-    let s = draw(&mut a, 160, 30);
-    dump("guest-queue", &s);
-    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Jam · Desk · 2 listening", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
-    assert!(!s.contains("One") && !row("Jam · Desk").contains("invite") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
-
-    // Opens on the song playing, which a guest cannot jump to or take out.
-    assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
-    for k in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('J')] {
-        key(&mut a, k);
-    }
-    assert!(a.cmds.is_empty(), "{:?}", a.cmds);
-    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
-    at(&mut a, crate::app::QueueRow::Ask(0));
-    key(&mut a, KeyCode::Enter);
-    key(&mut a, KeyCode::Char('d'));
-    assert!(a.cmds.is_empty(), "the host decides");
-
-    // Listen here: asked for, then playing here, or why not.
-    at(&mut a, crate::app::QueueRow::Listen);
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Listen(true)));
-    a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::HostOff;
-    let s = draw(&mut a, 160, 30);
-    assert!(s.contains("Listen here") && s.contains("⏎ stop") && s.contains("The host doesn't let guests"), "{s}");
-    a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::Playing;
-    let s = draw(&mut a, 160, 30);
-    assert!(s.contains("Playing here") && s.contains("⏎ stop") && !s.contains("The host doesn't"), "{s}");
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Listen(false)));
-
-    // Leave.
-    at(&mut a, crate::app::QueueRow::End);
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::LeaveJam));
-    // The player bar's jam opens the queue.
-    key(&mut a, KeyCode::Esc);
-    a.panel = Panel::Lyrics;
-    draw(&mut a, 160, 30);
-    let line = hit_rect(&a, Hit::Button(crate::app::Button::Panel(Panel::Queue)));
-    click(&mut a, line.x + 3, line.y);
-    assert_eq!((a.full, a.panel), (true, Panel::Queue));
+    assert!(s.contains(crate::text::pair_room()) && !s.contains('▀'), "{s}");
 }
 
 /// The main screens with a library in them, at a terminal's usual size and a wide one: each shows what it
@@ -2516,7 +2190,7 @@ fn home_offers_the_queue_left_and_the_mixes() {
     use nori_core::library::{QueueBy, QueueOffer};
     use nori_core::mixes::board::{MixName, MixTile};
     let mut a = app();
-    a.rules = nori_core::browse::profile_rules(false);
+    a.rules = nori_core::browse::profile_rules();
     a.go(View::Home);
     assert!(a.cmds.contains(&Cmd::LookForOffer), "{:?}", a.cmds);
     let songs = vec![song("o1", "Left Off", 200), song("o2", "Next Up", 200)];
@@ -2586,7 +2260,7 @@ fn home_offers_the_queue_left_and_the_mixes() {
 fn page_heads_offer_what_the_core_says() {
     use nori_core::menus::{DownloadAct, PageAction, SongDownload};
     let mut a = app();
-    a.rules = nori_core::browse::profile_rules(false);
+    a.rules = nori_core::browse::profile_rules();
     a.open_album("al-1".into(), None);
     let songs = vec![song("1", "One", 200), song("2", "Two", 200), song("3", "Three", 200)];
     a.handle(Msg::Data(Req::Album("al-1".into(), None), Ok(Data::Album(Box::new(nori_core::AlbumDetail::new(album("al-1", "Record"), songs.clone(), vec![]))))));
@@ -2679,7 +2353,7 @@ fn a_mixs_menu_plays_it_next() {
     use crate::menu::{MenuAct, MenuLine};
     use nori_core::mixes::board::{MixName, MixTile};
     let mut a = app();
-    a.rules = nori_core::browse::profile_rules(false);
+    a.rules = nori_core::browse::profile_rules();
     a.go(View::Home);
     a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(vec![MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }]))));
     while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::ForYou)) {
@@ -2704,13 +2378,13 @@ fn the_menu_lists_what_the_core_offers() {
     use crate::menu::{MenuAct, MenuLine};
     use nori_core::menus::SongAction;
     let mut a = app();
-    a.rules = nori_core::browse::profile_rules(false);
+    a.rules = nori_core::browse::profile_rules();
     a.open_album("al-1".into(), None);
     let songs = vec![Song { album_id: Some("al-1".into()), artist_id: Some("ar-1".into()), ..song("1", "One", 200) }, song("2", "Two", 200)];
     a.handle(Msg::Data(Req::Album("al-1".into(), None), Ok(Data::Album(Box::new(nori_core::AlbumDetail::new(album("al-1", "Record"), songs.clone(), vec![]))))));
     key(&mut a, KeyCode::Char('m'));
     let Some(Overlay::Menu { lines, folded, .. }) = &a.overlay else { panic!("no menu") };
-    let core: Vec<MenuLine> = nori_core::menus::song_menu(songs[0].clone(), false, false, nori_core::menus::SongDownload::None, false, false, true, true, true, true, true, a.rules.radio, false, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, "al-1")))
+    let core: Vec<MenuLine> = nori_core::menus::song_menu(songs[0].clone(), false, false, nori_core::menus::SongDownload::None, false, false, true, true, true, true, true, a.rules.radio, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, "al-1")))
         .into_iter()
         .filter(|i| !i.more && !matches!(i.action, SongAction::Details | SongAction::Share | SongAction::AddToLibrary))
         .map(|i| MenuLine::Act(MenuAct::Song(i.action)))
@@ -4164,7 +3838,7 @@ fn two_profiles_make_a_group_from_move_to_group() {
     let sv = |id: &str| SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv("a"), sv("b")], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "b"));
     key(&mut a, KeyCode::Char('a'));
     let s = draw(&mut a, 140, 40);
@@ -4188,7 +3862,7 @@ fn a_group_menu_switches_its_sources() {
     let a1 = SavedServer { id: "a".into(), name: "A".into(), url: "http://a".into(), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![g, a1], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
     key(&mut a, KeyCode::Char('m'));
     let s = draw(&mut a, 140, 40);
@@ -4207,7 +3881,7 @@ fn a_profile_moves_into_and_out_of_a_group() {
     let g = SavedServer { id: "g".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["a".into()], ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![g, sv("a"), sv("b")], active_server_id: "b".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     let listed = |a: &mut App| {
         let pages = a.settings.pages(&a.prefs.clone()).to_vec();
         SettingsView::lines(&pages).iter().filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect::<Vec<_>>()
@@ -4255,7 +3929,7 @@ fn a_profile_takes_a_picture_from_a_file() {
     let sv = SavedServer { id: "a".into(), name: "Ann".into(), url: "http://a".into(), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv.clone()], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('i'));
@@ -4283,14 +3957,21 @@ fn a_profile_takes_a_picture_from_a_file() {
     assert_eq!(a.cmds.pop(), Some(Cmd::ProfileIcon("a".into(), ProfileIcon::Letter)));
 }
 
-/// The profiles are listed in their saved order; K and J move one a row, where the core places it. A jam
-/// guest's stay put.
+/// What a profile offers without a server's options: its profiles stay as they are.
+fn without_server_options() -> nori_core::browse::ProfileRules {
+    let rules = nori_core::browse::profile_rules();
+    let settings = rules.settings.iter().copied().filter(|p| *p != nori_core::settings_pages::SettingsPart::ServerOptions).collect();
+    nori_core::browse::ProfileRules { settings, ..rules }
+}
+
+/// The profiles are listed in their saved order; K and J move one a row, where the core places it. Without
+/// a server's options they stay put.
 #[test]
 fn a_profile_moves_with_k_and_j() {
     let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     a.cmds.clear();
     let s = draw(&mut a, 140, 40);
@@ -4308,7 +3989,7 @@ fn a_profile_moves_with_k_and_j() {
     key(&mut a, KeyCode::Char('K'));
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "c".into(), to: alone("b"), emptied: Vec::new() }));
 
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: without_server_options(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "b"));
     key(&mut a, KeyCode::Char('K'));
     key(&mut a, KeyCode::Char('J'));
@@ -4316,14 +3997,14 @@ fn a_profile_moves_with_k_and_j() {
     assert!(!draw(&mut a, 140, 40).contains("K J move"));
 }
 
-/// d on a profile or a group asks first, as Android does, then removes it; a jam guest's profiles stay.
+/// d on a profile or a group asks first, as Android does, then removes it; without a server's options they stay.
 #[test]
 fn a_profile_or_group_is_removed_after_asking() {
     let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
     let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["m".into()], ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv("a"), group, sv("m")], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     for (id, name) in [("a", "A"), ("g", "Home")] {
         select_row(&mut a, |r| matches!(r, Row::Server { id: at, .. } if at == id));
         assert!(draw(&mut a, 140, 40).contains("d remove"), "the row's keys at the foot");
@@ -4334,7 +4015,7 @@ fn a_profile_or_group_is_removed_after_asking() {
         key(&mut a, KeyCode::Enter);
         assert_eq!(a.cmds.pop(), Some(Cmd::RemoveProfile(id.into())));
     }
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: without_server_options(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('d'));
@@ -4342,7 +4023,7 @@ fn a_profile_or_group_is_removed_after_asking() {
 }
 
 /// i on a profile or a group offers the icons the core has, as Android names them, the one it shows picked;
-/// picking one sets it. A jam guest's profiles keep theirs.
+/// picking one sets it. Without a server's options they keep theirs.
 #[test]
 fn a_profile_or_group_picks_its_icon() {
     use nori_core::settings::ProfileIcon;
@@ -4351,7 +4032,7 @@ fn a_profile_or_group_picks_its_icon() {
     let member = nori_core::settings::SavedServer { id: "m".into(), url: "http://m".into(), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv, group, member], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     for (id, shown, pick) in [("a", "Singing", ProfileIcon::Think), ("g", "Letter · H", ProfileIcon::Talking)] {
         select_row(&mut a, |r| matches!(r, Row::Server { id: at, .. } if at == id));
         assert!(draw(&mut a, 140, 40).contains("i icon"), "the row's keys at the foot");
@@ -4370,10 +4051,10 @@ fn a_profile_or_group_picks_its_icon() {
         key(&mut a, KeyCode::Enter);
         assert_eq!(a.cmds.pop(), Some(Cmd::ProfileIcon(id.into(), pick)));
     }
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: without_server_options(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     key(&mut a, KeyCode::Char('i'));
-    assert!(!matches!(a.overlay, Some(Overlay::Picker { .. })), "no picker for a jam guest");
+    assert!(!matches!(a.overlay, Some(Overlay::Picker { .. })), "no picker without a server's options");
 }
 
 /// A group of two accounts on one server lists them by account: on its line while shut, as its members'
@@ -4384,7 +4065,7 @@ fn a_groups_members_are_called_by_their_accounts() {
     let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into(), "b".into()], ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![group, account("a", "admin"), account("b", "bob")], active_server_id: "g".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
     let open = draw(&mut a, 140, 40);
     assert!(open.contains("    admin") && open.contains("    bob"), "{open}");
@@ -4423,7 +4104,7 @@ fn a_profiles_scrobbling_accounts_are_switched_removed_and_added() {
     let sv = nori_core::settings::SavedServer { id: "a".into(), url: "http://a".into(), scrobblers: vec![lb], ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     a.cmds.clear();
     let change = |a: &mut App| match a.cmds.pop() {
@@ -5441,7 +5122,7 @@ fn smart_record(editable: bool) -> nori_core::SmartRecord {
 fn smart_playlists(edits_rules: bool) -> App {
     let mut a = app();
     in_use(&mut a, "music.example");
-    a.rules = nori_core::browse::ProfileRules { smart_playlists: true, edits_rules, ..nori_core::browse::profile_rules(false) };
+    a.rules = nori_core::browse::ProfileRules { smart_playlists: true, edits_rules, ..nori_core::browse::profile_rules() };
     a.go(View::Playlists);
     let smart = nori_core::Playlist { id: "sp".into(), name: "Loud".into(), smart: Some(nori_core::model::Smart { editable: true, unread: false }), ..Default::default() };
     let plain = nori_core::Playlist { id: "pl".into(), name: "Morning".into(), ..Default::default() };

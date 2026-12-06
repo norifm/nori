@@ -597,47 +597,6 @@ fn listens_with_a_real_model(core: &Arc<Core>, current: &Mutex<Arc<Client>>, dir
     assert!(nori_core::model_download::read(&kept).is_err());
 }
 
-/// A jam guest's queue: the host's songs, set anew only when its song and the next are not in a row.
-#[test]
-fn a_guest_queues_the_host_songs_once() {
-    let dir = nori_testdir::TempDir::new("guest");
-    let (core, _client) = common::own_core(&dir, |p| p.auto_fill = Some(nori_core::settings::AutoFillKind::Songs));
-    let song = |id: &str| Song { id: id.into(), title: id.into(), ..Default::default() };
-    let lead = |ids: &[&str], index: usize| nori_core::remote::Lead {
-
-        mix_place: None,
-        songs: ids.iter().map(|id| song(id)).collect(),
-        index,
-        ms: 0.0,
-        at_us: 0,
-        there_us: 0,
-        rate: 1.0,
-        playing: true,
-        speed: 1.0,
-        pitch: 1.0,
-        mix: None,
-    };
-    let s = &core.session;
-    assert_eq!(nori_engine::core::queued_for(s, &lead(&["a", "b", "c"], 0)), (0, true));
-    // The host moved on and its window with it: the queue here already has b then c.
-    assert_eq!(nori_engine::core::queued_for(s, &lead(&["a", "b", "c", "d"], 1)), (1, false));
-    // A song put next there: queued anew.
-    assert_eq!(nori_engine::core::queued_for(s, &lead(&["b", "x", "c"], 0)), (0, true));
-    assert_eq!(s.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["b", "x", "c"]);
-
-    let mut mixing = lead(&["a", "b", "x", "c"], 1);
-    mixing.mix_place = Some((0, 29_000.0, 1.0));
-    assert_eq!(
-        nori_engine::core::queued_for(s, &mixing),
-        (1, true),
-        "joining the mix needs its outgoing entry too"
-    );
-    assert_eq!(s.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["a", "b", "x", "c"]);
-    // Near its end, autofill on here: the host's queue is the host's to fill.
-    s.moved_to(1);
-    assert!(!s.song_arrived().fill, "nothing fetched for it here");
-}
-
 /// Addresses `addr:<name>` resolve to the URL `https://served/<name>?<n>`, `n` counting the resolves
 /// since the last refusal; refusals counted.
 #[derive(Default)]

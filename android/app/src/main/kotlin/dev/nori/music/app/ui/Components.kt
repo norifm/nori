@@ -4,7 +4,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import dev.nori.music.settings.label
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
-import dev.nori.music.app.R
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.animateColorAsState
@@ -564,7 +563,6 @@ fun SongRow(
             // before it. A list of favourites so keeps its seals one above another, and a mark alone takes
             // the place by the ⋯, the title running on into the room the other leaves.
             // No row has its time: a song's info says how long it is.
-            // A jam guest's seals would be the host's: none are shown.
             val rules = LocalRules.current
             val sealed = rules.stars && song.starred
             // As wide as its mark, which grows in and shrinks away by itself; nothing when there is none. In a
@@ -573,11 +571,6 @@ fun SongRow(
             Box(downloadSlot, Alignment.Center) { DownloadSlot(song.key, downloaded, tint, pageWhole) }
             // The table's Favorite column is the seal, where it was chosen; a phone row keeps it beside the ⋯.
             if (sealed && !inTable) Icon(Kanji.Sealed, say.favourite, Modifier.padding(start = MARK_GAP).size(MARK), LocalLook.current.color(CoverLook.ACCENT))
-            // A song a jam guest asked for says so by the ⋯ until the host decides.
-            if (rules.asks && song.id in LocalAsked.current.value) Text(
-                words(R.string.jam_asked_mark), Modifier.padding(start = MARK_GAP),
-                style = MaterialTheme.typography.bodySmall, color = scheme.onSurface, maxLines = 1, softWrap = false,
-            )
             IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
         }
       }

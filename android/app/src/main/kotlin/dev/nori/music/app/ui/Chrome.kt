@@ -450,9 +450,6 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
         // The tap has to be a child of the drag detectors, not a sibling behind them: a pointerInput
         // waiting for drag slop swallows a tap offered to a clickable further up the same chain.
         Surface(onClick = onOpen, color = Color.Transparent, contentColor = content) {
-        Column {
-        // The jam this phone hosts or is a guest in.
-        val jam by vm.jamStrip.collectAsStateWithLifecycle()
         Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // What is playing slides aside for the next (or last) song, which comes in from the other
             // edge already showing; the buttons stay where they are. Radio has no neighbours.
@@ -510,29 +507,24 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
             // The headphones' noise control where a plugin offers it, then the one judgement worth making without
             // opening the player: whether this is a song to keep. Apple has
             // only the transport here; the owner asked for the favorite, and the bar has the room for it because
-            // the title beside it is already allowed to run out of space gracefully. The skip is a swipe away. A
-            // jam guest's seal would be the host's; its play is the one its role offers.
+            // the title beside it is already allowed to run out of space gracefully. The skip is a swipe away.
             Row(
                 Modifier.graphicsLayer {
                     alpha = if (sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { look.color(CoverLook.ACCENT) }) } }
-            if (!state.jamGuest) {
-                NoiseAppearing(if (jam == null) noiseHeadphones(state.playingOn) else null) { d ->
-                    Box(standing) { NoiseButton(d, 22.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { content }) }
-                }
-                // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
-                val tap = LocalSealTap.current
-                if (LocalRules.current.stars) song?.let { s ->
-                    val starred = seal.of(s)
-                    Box(standing) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
-                }
+            NoiseAppearing(noiseHeadphones(state.playingOn)) { d ->
+                Box(standing) { NoiseButton(d, 22.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { content }) }
             }
-            if (state.offersPlayPause) IconButton(vm::toggle, standing) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
+            val tap = LocalSealTap.current
+            if (LocalRules.current.stars) song?.let { s ->
+                val starred = seal.of(s)
+                Box(standing) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
             }
-        }
+            IconButton(vm::toggle, standing) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            }
         }
         }
     }

@@ -156,8 +156,8 @@ pub fn shelf_read(shelf: &HomeShelf) -> Option<Read> {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// The sections of the profile's Home, in the order kept: a jam guest's only the server's album
-    /// shelves, "For you" only where there are mixes (`browse::home_sections_shown`).
+    /// The sections of the profile's Home, in the order kept: a profile without an account's only the
+    /// server's album shelves, "For you" only where there are mixes (`browse::home_sections_shown`).
     pub fn home_sections(&self) -> Vec<HomeSection> {
         home_sections_shown(self.core.home_sections_of(&self.core.id), &self.core.rules())
     }

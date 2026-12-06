@@ -25,14 +25,9 @@ The core has four providers:
 | `Subsonic` | `providers/subsonic/` | Every client |
 | `Local` | `providers/local/` | Every client, offered where the client gives the device's files |
 | `PluginProvider` | `providers/plugin.rs` | The `plugins` feature of `nori-core`: Android, the desktop app, the terminal app |
-| `HostedProvider` | `providers/hosted.rs` | Every native client |
 
 `PluginProvider` answers the trait through the plugin's `provider` export in `wit/plugin.wit`. See
 [Plugins](plugins.md) for the plugin side.
-
-`HostedProvider` is the provider of a LAN jam's guest profile. It sends the guest's reads and stream
-lookups to the host's door. The host answers them with its own provider. The guest then fetches the
-resolved stream URLs itself. So a guest needs neither the host's plugin nor its account.
 
 The reverse direction is `providers/plugged.rs`: it gives plugins the open profile (its queue, its
 library and its Subsonic API). Every client hands the profile's client over with `Kinds::open_client`.
@@ -63,14 +58,6 @@ A saved profile of a plugin kind does not open while its plugin does not run on 
 
 The client shows the wait in place of the profile and opens the profile once its plugin runs.
 
-A LAN jam's guest profile never waits. It keeps the host's kind, because its songs are that provider's,
-but it plays through the host. `Core::configure_profile` gives it a `HostedProvider`.
-
-A group's guest keeps the kind `group`, but its core is no group: it has no members, and every item is
-its host's. The pages the host gives it name each member's item by an id that carries the member
-(`ItemKey::text`), and the guest names the songs of the host's queue the same way. The host takes each
-id a guest sends back to that member (`hosted::guest_song`, `hosted::host_song`).
-
 `ServerKind::from_id` reads the stored kind `youtubeMusic` as a profile of the `fm.nori.youtube-music`
 plugin, without its user name. The user signs in again through the plugin.
 
@@ -85,7 +72,7 @@ through. Many methods have defaults, so a provider writes only what it has.
 | `info` | The add form's fields (`FieldSpec`) and the ways the account signs in (`SignIn`) |
 | `ready` | Whether the add form can be sent |
 | `check` | The checked profile to keep, after asking the server |
-| `rules` | The profile's `ProfileRules`, also for a jam guest |
+| `rules` | The profile's `ProfileRules` |
 | `configure` | Points the `Core` at the profile: its library key, rules and account |
 | `subsonic_api` | Whether a Subsonic server takes the core's account work |
 | `favorites_here` | Whether favorites the account cannot keep stay on this device |
@@ -349,8 +336,7 @@ in the group, which keeps nori's own playlists.
 The rest reaches the group through its members' rows (plays, song stats, mix exclusions, song
 analysis, cached lyrics, device-kept favorites, downloads) or is app-wide (sound profiles, quality,
 Home's rows). Not carried over: the mix board and the autofill rotation, which are drawn again; the
-server's play history, which a group has no account to read; and the profile a jam returns to
-(`host.beforeJam`), which stays the profile alone.
+server's play history, which a group has no account to read.
 
 ### Rows kept per source
 
@@ -431,7 +417,7 @@ Over FFI the key is a record (`source`, `id`). Kotlin builds it from a song's fi
 keys into media ids and back with `item_key_texts` and `item_keys_of`, one call per list.
 
 Other devices hear of the profile's own songs alone (`ItemKey::own_id`): the server's play queue, a
-jam's lyrics and transitions. A queue's seals carry their source ([Favorite marks](#favorite-marks)).
+lyrics and transitions. A queue's seals carry their source ([Favorite marks](#favorite-marks)).
 
 ### Covers
 
@@ -474,12 +460,11 @@ asks the core: `Core::starred_in` for one item, `Core::seals` for a list. It ask
   (`Remote::star_where_playing`). A device of an older version names no source: its seal stars the song
   of the queue with that id, and nothing when songs of two sources there share it (`Remote::star_asked`).
 
-### Remote control and jams
+### Remote control
 
 No one server has every member. So a group reaches other devices over the LAN alone (`Core::lan_only`),
-as a profile with no server does. Jams open on the LAN door, and pairing is by
-code or link. A guest reads through its host, across the host's sources. A queue sent to a controlled
-device is refused while it holds another source's song (`Refusal::OtherSource`).
+as a profile with no server does. Pairing is by code or link. A queue sent to a controlled device is
+refused while it holds another source's song (`Refusal::OtherSource`).
 
 ### One copy of an item
 
@@ -648,7 +633,6 @@ grants through the system's picker.
   server.
 - Remote control works. Songs never go to another device: `Refusal::DeviceFiles` refuses them, either
   way.
-- A LAN jam's guest cannot listen along: the host resolves no stream for it.
 
 ## Add a provider
 

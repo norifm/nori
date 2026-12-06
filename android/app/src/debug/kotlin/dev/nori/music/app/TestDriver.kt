@@ -72,7 +72,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
     val config = androidx.compose.ui.platform.LocalConfiguration.current
     val wide by androidx.compose.runtime.rememberUpdatedState(dev.nori.music.app.ui.isWide(config.screenWidthDp, config.screenHeightDp))
     DisposableEffect(controller) {
-        // "queue" is the player on its queue (where a jam's header is), "lyrics" on its lyrics, "devices" the devices sheet.
+        // "queue" is the player on its queue, "lyrics" on its lyrics, "devices" the devices sheet.
         val open = { route: String ->
             when (route) {
                 "player" -> sheet.open()
@@ -151,7 +151,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
             act = { what -> TestActions.act(context, actions, what, player2, settings) },
         )
         TestHooks.install(handles)
-        // An app crossfading out (a profile switched, a jam joined or left) takes only its own handles: the
+        // An app crossfading out (a profile switched) takes only its own handles: the
         // newest content still alive keeps them, whichever of the two the crossfade kept.
         onDispose { TestHooks.remove(handles) }
     }

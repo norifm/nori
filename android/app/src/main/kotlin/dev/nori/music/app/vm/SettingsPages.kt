@@ -315,7 +315,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsAction.MAKE_BACKUP -> R.string.settings_back_up to R.string.settings_hint_backup
         SettingsAction.RESTORE_BACKUP -> R.string.settings_restore to R.string.settings_hint_backup
         SettingsAction.RESET_COLUMNS -> R.string.settings_use_default_columns to 0
-        SettingsAction.ADD_SERVER, SettingsAction.JOIN_JAM, SettingsAction.ADD_HOME_SECTION -> null
+        SettingsAction.ADD_SERVER, SettingsAction.ADD_HOME_SECTION -> null
     }
     is RowItem.Stored -> R.string.settings_stored to R.string.settings_hint_stored
     else -> null
@@ -727,7 +727,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingsAction.MAKE_BACKUP -> backupRow(false, enabled)
             SettingsAction.RESTORE_BACKUP -> backupRow(true, enabled)
             SettingsAction.RESET_COLUMNS -> SettingRow.Button(str(R.string.settings_use_default_columns), "columnReset")
-            SettingsAction.JOIN_JAM, SettingsAction.ADD_HOME_SECTION -> null
+            SettingsAction.ADD_HOME_SECTION -> null
         }
     }
 

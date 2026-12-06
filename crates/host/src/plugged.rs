@@ -1,5 +1,5 @@
 //! An open session as its plugins reach it: their controls go through the session's own (so the remote
-//! and jam rules apply, as for a press), and the engine's events become the player's moments the plugin
+//! rules apply, as for a press), and the engine's events become the player's moments the plugin
 //! host tells its hooks of.
 
 use nori_engine::{Event, State};

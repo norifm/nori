@@ -141,9 +141,9 @@ via nori-core):
 | cli, desktop | terminal (ratatui) and desktop (Slint) clients |
 | sign-in-window | desktop: a provider's sign-in page in the system web view, the client's own binary run as a second process |
 | desktop-ui | the desktop client's Slint interface (`ui/app.slint`), its own crate so Rust edits don't recompile it |
-| remote | remote control and jams: one protocol (wire.rs) over octo-fiesta's relay or the LAN door (lan.rs); what a controlled device admits (device.rs), a jam's members and requests (jam.rs) |
+| remote | remote control: one protocol (wire.rs) over octo-fiesta's relay or the LAN door (lan.rs); what a controlled device admits (device.rs) |
 | tasks, time | where async work runs (one thread per executor); the one clock every crate reads |
-| host | the session every client shares (terminal and desktop today; Android is moving onto it): engine, queue saving, remote and jams, config, index sync, media controls |
+| host | the session every client shares (terminal and desktop today; Android is moving onto it): engine, queue saving, remote control, config, index sync, media controls |
 | uniffi-jni-runtime, uniffi-bindgen | upstream uniffi JNI runtime with changes marked `NORI`; Kotlin binding generator |
 | testdir | `TempDir` for tests; every test that writes files uses it |
 
@@ -173,8 +173,7 @@ the owner asked to save, research and plans (`docs/research/plugins.md` is the p
 
 - Every decision lives once, in Rust, tested there; the clients (Kotlin, Slint, ratatui) are
   shells over it. How music plays or sounds goes in `crates/player`/`crates/engine`; what a session
-  does (queue saving, skip after an error, autofill, remote control and jam rules, what a guest may
-  do) goes in the core or `crates/host`. A client keeps only what its platform forces on it: drawing,
+  does (queue saving, skip after an error, autofill, remote control rules) goes in the core or `crates/host`. A client keeps only what its platform forces on it: drawing,
   words, and the OS hooks (media3 service and `Player`, AudioTrack/MediaCodec, OkHttp, NSD, routes,
   permissions, cpal). Kotlin only decodes, outputs and asks.
 - A feature is built in Rust first, then wired into every client that has the screen for it. Before

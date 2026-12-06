@@ -2,7 +2,7 @@
 
 mod code_sign_in;
 mod identities;
-mod lan_jam;
+mod lan_remote;
 mod plugin_library;
 mod plugin_parts;
 mod plugin_restart;

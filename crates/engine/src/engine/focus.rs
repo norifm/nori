@@ -41,12 +41,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         granted
     }
 
-    /// The listener paused, or the music went elsewhere: the focus is given back. Not while following
-    /// another device, whose play is heard here again on play.
+    /// The listener paused, or the music went elsewhere: the focus is given back.
     pub(super) fn focus_paused(&mut self) {
-        if self.following.is_some() {
-            return;
-        }
         let Focused { state, request, .. } = &mut self.focus;
         state.paused(|| {
             if let Some(r) = request.as_mut() {
@@ -66,18 +62,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let step = self.focus.state.changed(change, wants_play, |f, nori| app.audio_focus(f, nori));
         self.p.app.log(&format!("audio focus {change:?}: {step:?}, {:?}", self.focus.state.hold));
         match step {
-            Step::Pause => match self.following.as_mut() {
-                Some(f) => {
-                    f.hold(true);
-                    self.pause(now, self.settings.fade_ms);
-                }
-                None => self.obey(Command::Pause(None), now),
-            },
-            Step::Resume => match self.following.as_mut() {
-                Some(f) => f.hold(false),
-                None if self.away.is_some() => self.obey(Command::Play, now),
-                None => self.play(),
-            },
+            Step::Pause => self.obey(Command::Pause(None), now),
+            Step::Resume if self.away.is_some() => self.obey(Command::Play, now),
+            Step::Resume => self.play(),
             Step::Stay => {}
         }
         self.say_hold();

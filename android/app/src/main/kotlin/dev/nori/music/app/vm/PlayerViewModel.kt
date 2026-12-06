@@ -85,25 +85,6 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         else nori.coreNow?.let { c -> logged("queue rows") { c.queueRows(queue.size.toUInt(), shuffle, shown) } }
             ?: dev.nori.music.ffi.QueueRows(emptyList(), !shuffle, emptyList(), -1, null)
 
-    /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
-    data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
-
-    /**
-     * The jam this phone hosts or is a guest in, for the "Jam · 2 listening" strips (the host not counted
-     * among the listeners); null without one.
-     */
-    val jamStrip: StateFlow<JamStripState?> = nori.remotes.jam
-        .map { j ->
-            j?.let { v ->
-                val host = v.members.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }
-                JamStripState(if (v.hosting) null else host?.name.orEmpty(), v.members.count { it.role != dev.nori.music.ffi.remote.Role.HOST }, !v.hosting && v.listening == dev.nori.music.ffi.Listening.WATCHING)
-            }
-        }
-        .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    /** Who asked for each song of the jam, by song id: the queue's "added by" chips. */
-    val jamAdded: StateFlow<Map<String, String>> = nori.remotes.jamAdded
-
     /** Just the play/pause flag, for the same reason: the marked row's bars move only while it sounds. */
     val advancing: StateFlow<Boolean> = state.map { it.advancing }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 

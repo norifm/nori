@@ -87,8 +87,6 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun onCpu(h: Long): Boolean
     /** Song ms per real ms: the speed times a mix's tempo. */
     @JvmStatic @CriticalNative external fun pace(h: Long): Float
-    /** Plays along with the jam whose guest [remote] is (`Remote.uniffiCloneHandle()`, taken over) while it listens along. */
-    @JvmStatic @CriticalNative external fun follow(h: Long, remote: Long)
     /** A plugin's cast takes the engine's audio while it runs ([plugins] `Plugins.uniffiCloneHandle()`, taken over), with [covers]' covers (`CoverLoader.handle`). */
     @JvmStatic @CriticalNative external fun castTo(h: Long, plugins: Long, covers: Long)
     @JvmStatic @CriticalNative external fun gainReductionDb(h: Long): Float
@@ -300,34 +298,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     var onBridge: (() -> Boolean)? = null
     /** Paused a long while (nori-engine's `Event::LongPause`): the engine let its output go, and opens it again on play. */
     var onLongPause: (() -> Unit)? = null
-    /** Listening along to a jam began or ended ([following]), after the player's state took it in. */
-    var onFollowingChanged: (() -> Unit)? = null
-    /**
-     * How the engine follows a jam's host (nori-engine's `Event::Following`), null while it does not. While
-     * it follows, wanting to play is the engine's word: the host pausing pauses here too, as a remote change.
-     */
-    private var led: Followed? = null
-    /** Following a jam's host. */
-    val following: Boolean get() = led != null
-    /** The controls offered ([offer]). */
-    private var commands: Player.Commands = COMMANDS
-
-    /** Offers the controls a jam guest's role reaches with ([jam], the core's `jam_controls`), or all of them (null). */
-    fun offer(jam: dev.nori.music.ffi.JamControls?) {
-        val c = jam?.controls
-        val none = dev.nori.music.ffi.remote.Reach.NOWHERE
-        val offered = if (c == null) COMMANDS else COMMANDS.buildUpon().apply {
-            if (c.playPause == none) remove(Player.COMMAND_PLAY_PAUSE)
-            if (c.skip == none) removeAll(
-                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
-            )
-            if (c.seek == none) removeAll(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD)
-        }.build()
-        if (offered == commands) return
-        commands = offered
-        invalidateState()
-    }
 
     // ---- what the service asks of it directly ----
 
@@ -373,14 +343,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     internal fun remotePlayed(remote: dev.nori.music.ffi.Remote, volume: Int?) = RustPlayerJni.remotePlayed(h, remote.uniffiCloneHandle(), volume ?: -1)
     /** How fast the place moves: the speed times a mix's tempo. */
     val pace: Float get() = RustPlayerJni.pace(h)
-    /** Plays along with the jam whose guest [remote] is, while it listens along (the core says when). */
-    fun follow(remote: dev.nori.music.ffi.Remote) = RustPlayerJni.follow(h, remote.uniffiCloneHandle())
-    /** Shows the queue and place the engine set while following a jam. */
-    fun showFollowingQueue(mediaItems: List<MediaItem>, index: Int) {
-        replaceItems(mediaItems)
-        current = index.coerceIn(0, (items.size - 1).coerceAtLeast(0))
-        invalidateState()
-    }
     /** The sound chain is in the samples' path, and what its limiter takes off, dB: see [Equalizer.inChain]. */
     val chainIn: Boolean get() = RustPlayerJni.chainIn(h)
     /** The ear is on music the CPU made, through the engine's own output: where [chainIn] says anything. */
@@ -464,13 +426,13 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     override fun getState(): State {
         val state = playbackState()
         val b = State.Builder()
-            .setAvailableCommands(commands)
+            .setAvailableCommands(COMMANDS)
             .setPlayWhenReady(want.playWhenReady, whyPlayWhenReady)
             .setPlaybackState(state)
             .setPlaybackSuppressionReason(want.suppression)
             .setRepeatMode(repeat)
             .setShuffleModeEnabled(shuffle)
-            // media3 has nothing loading while idle or ended (the engine may be, following a jam's host).
+            // media3 has nothing loading while idle or ended.
             .setIsLoading(loading > 0 && state != Player.STATE_IDLE && state != Player.STATE_ENDED)
             .setAudioAttributes(ATTRIBUTES)
             .setPlaylist(timeline(), Tracks.EMPTY, announcement() ?: decided())
@@ -527,11 +489,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         // Every change of "wants to play" is in the log with its cause: a page that reads paused over music
         // playing is told apart from the engine's word, a call, or headphones.
         if (playWhenReady != want.playWhenReady) dev.nori.music.NoriLog.i("rust player: ${if (playWhenReady) "play" else "pause"} asked for")
-        // Listening along, wanting to play is the engine's word ([onFollowing]): play joins the host, once it plays.
-        if (!following) {
-            want = if (playWhenReady) Want.PLAYING else Want.PAUSED
-            whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
-        }
+        want = if (playWhenReady) Want.PLAYING else Want.PAUSED
+        whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
         // The audio focus is the engine's: it asks for it before playing (a refusal is its focus event)
         // and gives it back on a pause.
         if (playWhenReady) {
@@ -541,25 +500,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         follow()
         return done()
-    }
-
-    /** The engine's word on following a jam's host ([led]): the host's pause and play are this player's too. */
-    private fun onFollowing(now: Followed?) {
-        val was = led
-        led = now
-        // Listening along ended (the jam left, or only watched now): the engine paused, and so is this.
-        if (now == null && was == null) return
-        // Listening along began: the engine plays the host's music by itself, so media3's player is ready for it.
-        if (was == null && now != null && !prepared) {
-            prepared = true
-            clearError()
-        }
-        val plays = now == Followed.PLAYING
-        if (plays != want.playWhenReady) {
-            dev.nori.music.NoriLog.i("rust player: ${if (plays) "plays" else "pauses"} with the jam's host")
-            want = if (plays) Want.PLAYING else Want.PAUSED
-            whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
-        }
     }
 
     override fun handlePrepare(): ListenableFuture<*> {
@@ -724,7 +664,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private val drain = Runnable {
         var remoteChanged = false
         var longPause = false
-        val wasFollowing = following
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
@@ -741,7 +680,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_MIXING -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
                 EVENT_MIX_OUT -> PlaybackService.onMixingChanged?.invoke()
                 EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
-                EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                 EVENT_WAITING -> remoteChanged = true
                 EVENT_LONG_PAUSE -> longPause = true
                 EVENT_FOCUS -> onFocusHold(arg)
@@ -759,7 +697,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
         if (longPause) onLongPause?.invoke()
-        if (following != wasFollowing) onFollowingChanged?.invoke()
     }
 
     private fun onState(state: EngineState) {
@@ -1153,7 +1090,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         const val EVENT_MIXING = 9
         const val EVENT_PLACED = 10
         const val EVENT_LANDED = 11
-        const val EVENT_FOLLOWING = 12
         const val EVENT_WAITING = 13
         const val EVENT_LONG_PAUSE = 14
         const val EVENT_FOCUS = 15

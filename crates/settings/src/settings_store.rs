@@ -169,14 +169,22 @@ impl SettingsStore {
         if !raw.is_empty() && !chosen && profiles_parametric(&c) {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
+        let before = c.query_row("SELECT value FROM app_kv WHERE key=?1", [crate::settings::BEFORE_JAM], |r| r.get::<_, String>(0)).optional()?;
+        let guests = crate::settings::jam_guests_dropped(&mut prefs, before.as_deref());
         let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::merged(&raw) || crate::settings::home_unsectioned(&raw) {
+        if !guests.is_empty() || raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::merged(&raw) || crate::settings::home_unsectioned(&raw) {
             let tx = c.transaction()?;
             put(&tx, &prefs)?;
             // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
             // it, written with the settings that make it one, so an upgrade that stops is made again whole.
             for from in crate::settings::merged_ids(&raw) {
                 db::rows_grouped(&tx, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
+            }
+            for guest in &guests {
+                db::forget_server(&tx, &crate::settings::server_db_id(guest))?;
+            }
+            if before.is_some() {
+                tx.execute("DELETE FROM app_kv WHERE key=?1", [crate::settings::BEFORE_JAM])?;
             }
             tx.commit()?;
         }
@@ -1136,6 +1144,41 @@ mod tests {
         migrated.prefs.remote_control = false;
         write(&mut migrated.db.lock(), &migrated.prefs).unwrap();
         assert!(!SettingsStore::open(&path, Writer::default()).unwrap().prefs.remote_control);
+    }
+
+    /// A profile a jam saved for its guest is dropped with its rows as the settings open. Open, the
+    /// profile held before the jam opens in its place, else the first saved; one not open changes nothing.
+    #[test]
+    fn a_jam_guest_profile_is_dropped_on_opening() {
+        // (open, kept before the jam, then open, guests left)
+        let cases = [("g", Some("b"), "b"), ("g", Some("gone"), "a"), ("g", None, "a"), ("b", Some("a"), "b")];
+        for (n, (open, before, then)) in cases.into_iter().enumerate() {
+            let dir = nori_testdir::TempDir::new(&format!("jam-guest-{n}"));
+            let path = dir.join("nori.db").display().to_string();
+            {
+                // The profiles' own tables, made as a core opened for each.
+                let mut c = db::open(&path, "a").unwrap();
+                let saved = |id: &str, api_key: &str| crate::settings::SavedServer { id: id.into(), api_key: api_key.into(), ..Default::default() };
+                let servers = vec![saved("a", ""), saved("g", "nori-jam-k"), saved("b", "")];
+                write(&mut c, &StoredPrefs { servers, active_server_id: open.into(), ..Default::default() }).unwrap();
+                for server in ["g", "a"] {
+                    c.execute("INSERT INTO mix_excluded(server, song_id) VALUES (?1, 's')", [server]).unwrap();
+                }
+                if let Some(before) = before {
+                    c.execute("INSERT INTO app_kv VALUES (?1, ?2)", [crate::settings::BEFORE_JAM, before]).unwrap();
+                }
+            }
+            let store = SettingsStore::open(&path, Writer::default()).unwrap();
+            assert_eq!(store.prefs.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"], "case {n}");
+            assert_eq!(store.prefs.active_server_id, then, "case {n}");
+            let c = store.db.lock();
+            let rows = |server: &str| c.query_row("SELECT COUNT(*) FROM mix_excluded WHERE server=?1", [server], |r| r.get::<_, i64>(0)).unwrap();
+            assert_eq!((rows("g"), rows("a")), (0, 1), "the guest's rows go, the others stay: case {n}");
+            let left: i64 = c.query_row("SELECT COUNT(*) FROM app_kv WHERE key=?1", [crate::settings::BEFORE_JAM], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "case {n}");
+            drop(c);
+            assert_eq!(read(&store.db.lock()).unwrap().len(), read(&SettingsStore::open(&path, Writer::default()).unwrap().db.lock()).unwrap().len(), "opened again, nothing more changes: case {n}");
+        }
     }
 
     /// AutoMix stored as a switch: on is Smooth, off is Off, and the choice is written at once.

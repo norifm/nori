@@ -31,14 +31,14 @@ impl Provider for Group {
     }
 
     /// Until its members open: what each of them offers is the group's ([`Core::source_added`]).
-    fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
+    fn rules(&self, _: &SavedServer) -> ProfileRules {
         crate::browse::group_rules(Vec::new())
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         core.serves(&format!("group:{}", profile.id))?;
         *core.server.write() = crate::api::Server::default();
-        core.set_rules(self.rules(profile, false));
+        core.set_rules(self.rules(profile));
         *core.account.write() = None;
         Ok(())
     }

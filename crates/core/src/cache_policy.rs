@@ -68,7 +68,7 @@ pub enum Read {
     /// Never kept, so octo-fiesta's provider results show; one big page since the proxy repeats them per offset.
     Search { query: String, songs: i32, albums: i32, artists: i32 },
     /// Every song of the source, `count` from `offset`, in its order: the songs list of a profile that
-    /// keeps no offline index (a jam guest's).
+    /// keeps no offline index.
     SongPage { offset: i32, count: i32 },
     RandomSongs { size: i32, genre: Option<String> },
     /// `count` of the genre's songs from `offset`.
@@ -892,19 +892,19 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_lists_the_servers_songs_and_an_account_its_index() {
-        let (c, fake) = setup();
-        c.core.configure(crate::ServerConfig { url: "h".into(), api_key: Some(nori_remote::guest_key("k")), ..Default::default() }).unwrap();
-        assert!(c.core.rules().asks);
-        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);
-        let page = block(c.songs_listed("title".into(), false, false, 0, 0, 0)).unwrap();
-        assert!(page.exhausted && page.songs.iter().map(|s| s.id.as_str()).eq(["s9"]));
-        assert!(fake.asked()[0].contains("search3?") && fake.asked()[0].contains("&query=&songCount="), "{}", fake.asked()[0]);
-
-        c.core.configure(crate::ServerConfig { url: "h".into(), user: "ann".into(), password: "pw".into(), ..Default::default() }).unwrap();
-        assert!(!c.core.rules().asks);
-        assert!(block(c.songs_listed("title".into(), false, false, 0, 0, 0)).unwrap().songs.is_empty(), "nothing indexed");
-        assert_eq!(fake.asked().len(), 1, "the index, not the server");
+    fn an_unindexed_profile_lists_the_servers_songs_and_an_indexed_one_its_index() {
+        for (indexed, listed, asked) in [(false, vec!["s9"], 1), (true, vec![], 0)] {
+            let (c, fake) = setup();
+            c.core.configure(crate::ServerConfig { url: "h".into(), user: "ann".into(), password: "pw".into(), ..Default::default() }).unwrap();
+            c.core.set_rules(crate::browse::ProfileRules { indexed, ..c.core.rules() });
+            fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);
+            let page = block(c.songs_listed("title".into(), false, false, 0, 0, 0)).unwrap();
+            assert_eq!(page.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), listed, "indexed {indexed}");
+            assert_eq!(fake.asked().len(), asked, "indexed {indexed}");
+            if !indexed {
+                assert!(page.exhausted && fake.asked()[0].contains("search3?") && fake.asked()[0].contains("&query=&songCount="), "{}", fake.asked()[0]);
+            }
+        }
     }
 
     /// Saved provider pages keep only the latest few, and one too old shows no more.

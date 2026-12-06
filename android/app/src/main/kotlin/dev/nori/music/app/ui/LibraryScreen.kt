@@ -573,7 +573,7 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
 
 /**
  * Every indexed song, sorted; with [decade] set, only that decade. Reads the offline index, or the server's
- * list in its own order where the profile keeps none (a jam guest's).
+ * list in its own order where the profile keeps none.
  */
 @Composable
 fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? = null, vm: SongsViewModel = viewModel(key = "songs-$decade")) {

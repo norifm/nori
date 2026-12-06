@@ -45,14 +45,12 @@ Once open, the session does this work for the client:
   client draws Home's first frame from one read.
 - It says what the player shows (`crates/host/src/player.rs`: `Now`, `QueueShown`, `Playback`). The
   answer is the same for every client and for the system's media controls.
-- It runs remote control and jams while they are on (`crates/host/src/remote.rs`), and joins a jam as a
-  guest. A LAN jam's guest searches and streams through its host, so any native client joins any LAN
-  jam, with or without plugins.
+- It runs remote control while it is on (`crates/host/src/remote.rs`).
 - It looks for the account's device that plays while the client says it is in sight (`in_sight`).
 
 The session reports through `Said`, from any thread, and the client words each report. After
 `Said::Working`, the client reads `progress` once a second until it answers `None`. A client that
-replaces its session calls `close_for` with the profile that takes over.
+replaces its session calls `end`.
 
 ### The desktop parts
 
@@ -196,7 +194,7 @@ A saved profile's form opens its advanced part when one of the advanced fields t
 has a value (`advanced_shown`).
 
 `skips_proxy(host)` decides which connections go around the proxy. A proxy elsewhere cannot reach the
-user's own network, so local remote control and jams would break through it.
+user's own network, so local remote control would break through it.
 
 | Destination | Goes |
 | --- | --- |
@@ -226,8 +224,8 @@ The clients apply the rule as follows:
   `GIO_MODULE_DIR` pointing elsewhere), every https page shows only "TLS support is not available".
   The window checks before it opens and the client gets `NoWindow::NoTls`, saying what to install,
   with pasting below.
-- What reaches the web outside a session goes over the active profile's connections too: a jam joined
-  (`Root::http` on the desktop and terminal apps), and plugins' requests before a session opens.
+- What reaches the web outside a session goes over the active profile's connections too: plugins'
+  requests before a session opens (`Root::http` on the desktop and terminal apps).
 
 Plugins' sockets, the cast sinks, the LAN door and mDNS never use the proxy: they open their own
 sockets. Plugins' HTTP requests, remote-control polls, a provider's streams and a moving cover use the

@@ -1550,7 +1550,7 @@ pub fn this_computer() -> &'static str {
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> nori_core::remote::KindWords {
-    nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into(), guest: tr("guest").into() }
+    nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into() }
 }
 
 /// The player's strip while another device plays.
@@ -1558,14 +1558,13 @@ pub fn playing_on(device: &str) -> String {
     tr("Playing on {device}").replace("{device}", device)
 }
 
-/// A nori device's glyph (app.slint's `Glyphs.device`): a computer, a phone, a terminal, a guest.
+/// A nori device's glyph (app.slint's `Glyphs.device`): a computer, a phone, a terminal.
 pub fn device_glyph(kind: nori_core::remote::wire::DeviceKind) -> i32 {
     use nori_core::remote::wire::DeviceKind;
     match kind {
         DeviceKind::Desktop => 0,
         DeviceKind::Phone => 1,
         DeviceKind::Terminal => 2,
-        DeviceKind::Guest => 3,
     }
 }
 
@@ -1627,7 +1626,6 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
         Some(Refusal::NotAllowed) => tr("That device said no."),
         Some(Refusal::Unknown) => tr("That is no longer there."),
-        Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
         Some(Refusal::DeviceFiles) => tr("Its songs are files on one device and play only there."),
         None => "",
@@ -1640,119 +1638,6 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
         active,
         note: note.into(),
     }
-}
-
-/// Who listens in the jam: "2 listening".
-pub fn jam_listening(n: usize) -> String {
-    match n {
-        0 => tr("No one yet").into(),
-        n => tr("{n} listening").replace("{n}", &n.to_string()),
-    }
-}
-
-/// The jam as the player's strip says it: "Jam · 2 listening".
-pub fn jam_strip(n: usize) -> String {
-    tr("Jam · {value}").replace("{value}", &jam_listening(n).to_lowercase())
-}
-
-/// A guest's strip: "Jam · Desk · 2 listening".
-pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n).to_lowercase()).to_string())])
-}
-
-/// Under a song a guest asked for.
-pub fn jam_waiting(host: &str) -> String {
-    tr("Waiting for {host}").replace("{host}", host)
-}
-
-/// Beside a song a guest asked for, in the lists.
-pub fn asked() -> &'static str {
-    tr("Asked")
-}
-pub fn jam_guest() -> &'static str {
-    tr("Jam")
-}
-pub fn not_an_invite() -> &'static str {
-    tr("That is not a jam invite. Paste the whole link the host sent you.")
-}
-pub fn jam_left() -> &'static str {
-    tr("You left the jam")
-}
-/// Beside a jam guest's song while it paused its own listening: play joins the jam again.
-pub fn jam_paused_here() -> &'static str {
-    tr("Paused here · Jam still playing")
-}
-
-pub fn jam_ended(host: Option<&str>) -> String {
-    host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
-}
-
-/// Why a jam was not joined.
-pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
-    match e {
-        nori_host::JoinError::Own => tr("That's your own jam").into(),
-        nori_host::JoinError::Ended => tr("This jam has ended. Ask the host for a new invite.").into(),
-        nori_host::JoinError::Failed(e) => jam_failed(e, false),
-    }
-}
-
-pub fn jam_asked(from: &str) -> String {
-    tr("Asked by {from}").replace("{from}", from)
-}
-
-/// Under a provider's song asked for: accepting it makes the server download it.
-pub fn jam_downloads() -> &'static str {
-    tr("Downloaded to your server if accepted")
-}
-
-pub fn jam_role(role: nori_core::remote::wire::Role) -> &'static str {
-    use nori_core::remote::wire::Role;
-    match role {
-        Role::Host => tr("Host"),
-        Role::Admin => tr("Admin"),
-        Role::Guest => tr("Guest"),
-    }
-}
-
-/// Why a guest asking to listen along does not, if it does not.
-pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
-    use nori_core::remote::Listening;
-    match l {
-        Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
-        Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
-    }
-}
-
-pub fn jam_unsupported() -> &'static str {
-    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
-}
-pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
-    use nori_core::remote::JamError;
-    let action = if hosting { tr("start") } else { tr("join") };
-    let help = match e {
-        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
-        JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
-        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
-        JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
-        JamError::Request { error } => match error {
-            NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
-            NetError::Transport { kind: FailureKind::Tls, .. } => tr("The server's certificate was not accepted. Check the server address and certificate.").into(),
-            NetError::Transport { .. } if hosting => tr("Could not reach the server. Check your connection and server address.").into(),
-            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the jam is still open.").into(),
-            NetError::Http { status: 401 | 403 } if hosting => tr("The server denied access. Check your server sign-in.").into(),
-            NetError::Http { status: 401 | 403 } if !hosting => tr("The host refused the invite. Ask for a fresh link.").into(),
-            NetError::Http { status: 404 } if !hosting => tr("The host could not find the jam. Ask for a fresh link.").into(),
-            NetError::Http { status } => tr("The request failed (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
-            _ => tr("The request failed. Check the connection and try again.").into(),
-        },
-    };
-    message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
-}
-/// Under the invite, when the server's address is a home network's.
-pub fn jam_home_only(address: &str) -> String {
-    tr("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.").replace("{address}", address)
 }
 
 /// The undo pill after a song is taken out of the queue.
@@ -2300,16 +2185,13 @@ mod tests {
     #[test]
     fn errors_point_to_the_failed_operation() {
         use nori_core::backup::{RestoreWarning, Restored};
-        use nori_core::remote::{JamError, PairError};
+        use nori_core::remote::PairError;
         use nori_host::desktop::BackupFailure;
         use nori_plugins::{PluginRestored, PluginReturn};
 
         let error = NetError::Http { status: 503 };
         assert!(playlist_load_failed(&error).contains("load playlists (HTTP 503)"));
         assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
-        assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
-        assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
-        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
         assert!(pair_failed(PairError::Incompatible, Some("Desk")).contains("Update nori on both devices"));
         assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
         assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));

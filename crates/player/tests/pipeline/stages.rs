@@ -130,8 +130,8 @@ fn tremolo(maker: &std::sync::Arc<MakesTremolo>, depth: f64) -> StageSpec {
     StageSpec { maker: maker.clone(), slot: Slot::Master, rows: vec![depth] }
 }
 
-/// What a song sounds like through a tremolo stage, made again from what the output still holds at
-/// `remade_ms` if given.
+/// What a song sounds like through a tremolo stage, its chain changed at `remade_ms` if given (the
+/// equalizer kept in, which is no change to the sound): the output is made again from what it still holds.
 fn through_tremolo(song: &[i16], remade_ms: Option<i64>) -> Vec<i16> {
     let maker = std::sync::Arc::new(MakesTremolo);
     let mut p = Player::new(vec![track("a", song)]);
@@ -139,7 +139,7 @@ fn through_tremolo(song: &[i16], remade_ms: Option<i64>) -> Vec<i16> {
     p.play_from(0);
     if let Some(ms) = remade_ms {
         p.run_for(ms);
-        p.remake();
+        p.set_chain(nori_player::pipeline::ChainSettings { keep_eq: true, ..p.sink.settings().clone() });
     }
     assert!(p.run_to_end(60_000));
     p.sink.heard_samples()

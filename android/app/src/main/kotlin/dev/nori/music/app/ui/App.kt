@@ -245,23 +245,14 @@ val LocalSealTap = staticCompositionLocalOf<(dev.nori.music.ffi.model.Song, Bool
 /** Says one line in the app's message pill at the top ([ActionsViewModel.tell]). */
 val LocalMessages = staticCompositionLocalOf<(String) -> Unit> { {} }
 
-/**
- * What the app offers over the profile in use (the core's `profile_rules`): a jam guest's is the same app
- * over its host's library, read only, where a song played or queued is asked of the host.
- */
-val LocalRules = staticCompositionLocalOf { dev.nori.music.ffi.library.profileRules(false) }
+/** What the app offers over the profile in use (the core's `profile_rules`). */
+val LocalRules = staticCompositionLocalOf { dev.nori.music.ffi.library.profileRules() }
 
 /** The member profile whose mark a cover shows, by the source id its item carries; empty where no marks show. */
 val LocalSourceMarks = staticCompositionLocalOf<Map<String, dev.nori.music.ffi.settings.SavedServer>> { emptyMap() }
 
 /** What each source of the open profile is called, by the id its items carry (null: its own). */
 val LocalSourceNames = staticCompositionLocalOf<Map<String?, String>> { emptyMap() }
-
-/**
- * The songs a jam guest asked for that the host has not decided on yet, by id: their rows say "Asked". Read
- * by the rows, so a request changes them and nothing else.
- */
-val LocalAsked = staticCompositionLocalOf<androidx.compose.runtime.State<Set<String>>> { androidx.compose.runtime.mutableStateOf(emptySet()) }
 
 /** Whether the lyrics keep the screen on (LyricsView), so burn-in protection covers them too. */
 val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.MutableState<Boolean>> { androidx.compose.runtime.mutableStateOf(false) }
@@ -282,7 +273,7 @@ private val tabs = listOf(
  * What the app's screens are built for: a new one builds them again. [unopened] is why the profile did not
  * open, shown instead of them.
  */
-private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?)
+private data class Session(val loggedIn: Boolean, val profile: String?, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?)
 
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
@@ -296,18 +287,16 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         dev.nori.music.app.TestLogin(settings)
         // The room the repair notice takes at the top, which the app's passing messages show under.
         val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-        // A jam guest's profile is the same app over its host's library, started afresh on joining and on leaving.
-        val guest = remember(prefs.activeServerId, prefs.server?.apiKey) { prefs.server?.apiKey?.let { dev.nori.music.ffi.remote.isGuestKey(it) } == true }
         val kind = prefs.server?.kind ?: dev.nori.music.ffi.settings.ServerKind.Subsonic
         val unopened by settings.unopened.collectAsStateWithLifecycle()
         // Sign-in fades to the app: the screens are different enough that a direction would invent a
         // relationship they do not have. Each profile starts afresh: its own screens and their view models,
         // as does one that opens after it did not.
         androidx.compose.animation.Crossfade(
-            targetState = Session(prefs.loggedIn, prefs.activeServerId, guest, kind, unopened.takeIf { prefs.loggedIn }),
+            targetState = Session(prefs.loggedIn, prefs.activeServerId, kind, unopened.takeIf { prefs.loggedIn }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
-        ) { (loggedIn, _, guest, kind, unopened) ->
+        ) { (loggedIn, _, kind, unopened) ->
         if (!loggedIn) {
             WelcomePages(settings)
             return@Crossfade
@@ -324,12 +313,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         // A provider account's name (its `user`) brings its library and hearts.
         val account = prefs.server?.user.orEmpty()
         val reported by settings.reportedRules.collectAsStateWithLifecycle()
-        val rules = remember(guest, kind, account, reported) { settings.rules() }
+        val rules = remember(kind, account, reported) { settings.rules() }
         val home = "home"
-        // A guest follows the host while the app is in sight: what plays, the queue, its requests.
-        val remote: dev.nori.music.app.vm.RemoteViewModel = viewModel()
-        if (guest) androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { remote.watch(true); onPauseOrDispose { remote.watch(false) } }
-        val asked = remote.asked.collectAsStateWithLifecycle()
 
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
@@ -361,11 +346,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
         }
         val nav = remember(controller) { Nav(controller, sheet, pages) }
-        // A jam just joined opens on it: the player, turned to the queue with the jam over it.
-        if (guest) {
-            var arrived by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-            LaunchedEffect(Unit) { if (!arrived) { arrived = true; nav.player(Panel.QUEUE) } }
-        }
         val actions: ActionsViewModel = viewModel()
         val player: PlayerViewModel = viewModel()
         val snackbar = remember { SnackbarHostState() }
@@ -375,15 +355,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         var menuPage by remember { mutableStateOf<dev.nori.music.ffi.model.PageOrigin?>(null) }
         var menuEdits by remember { mutableStateOf<dev.nori.music.app.vm.RowEdits?>(null) }
         var devicesOpen by remember { mutableStateOf(false) }
-        // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
-        // while this activity is started: an invite opened from another app's task left a second one
-        // stopped behind it, and that one would take the note and show it unseen.
         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-        if (!guest) LaunchedEffect(Unit) {
-            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                remote.ended.collect { snackbar.showSnackbar(say.jamEnded(it), withDismissAction = true) }
-            }
-        }
         LaunchedEffect(Unit) {
             // Latest, not in turn: showing a message suspends until it goes away, so a plain collect
             // could not even see the next one until the last had sat out its four seconds - a quick
@@ -416,7 +388,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
         }
 
-        if (!guest) SignInFlow(settings, kind)
+        SignInFlow(settings, kind)
 
         // The debug build's test bridge drives the app through this (src/debug TestDriver.kt); every
         // other build has an empty one (src/noTest), so a release carries none of it.
@@ -476,7 +448,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalSongTable provides songTable,
             LocalSourceMarks provides settings.sourceMarks.collectAsStateWithLifecycle().value,
             LocalSourceNames provides settings.sourceNames.collectAsStateWithLifecycle().value,
-            LocalAsked provides asked,
             LocalEinkScreen provides (prefs.motion == dev.nori.music.ffi.settings.Motion.EINK),
             LocalHiddenBars provides hiddenBars,
         ) {
@@ -730,8 +701,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             SongMenu(menuSong, actions, onDismiss = { menuSong = null }, player = player.takeIf { menuFromPlayer }, page = menuPage.takeUnless { menuFromPlayer }, edits = menuEdits.takeUnless { menuFromPlayer })
             CardMenu(menuCard, actions, onDismiss = { menuCard = null })
             DevicesHost(devicesOpen) { devicesOpen = false }
-            // A jam that would not start says so, whichever menu started it.
-            if (prefs.remoteControl && rules.remote) JamFailures(actions)
             LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
         }
         }

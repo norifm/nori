@@ -159,7 +159,7 @@ internal fun BrowserSignInLinks(url: String, tag: String, prominent: Boolean = f
     if (autoOpen) LaunchedEffect(url) { open() }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         PillButton(words.word(R.string.sign_in_open_browser), Iconoir.ShareIos, ::open, Modifier.fillMaxWidth().testTag("$tag-open"), prominent = prominent)
-        PillButton(words.word(if (copied == true) R.string.jam_link_copied else R.string.jam_copy_link), Iconoir.Copy, {
+        PillButton(words.word(if (copied == true) R.string.link_copied else R.string.copy_link), Iconoir.Copy, {
             copied = runCatching {
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, url)) != null
             }.getOrDefault(false)

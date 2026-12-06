@@ -3,7 +3,7 @@
 //! bar; the full player replaces the page with its song and a panel, and [`Focus`] says which has the keys.
 
 use crate::i18n_gen::tr;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
@@ -20,8 +20,7 @@ use nori_core::settings::{HomeKind, HomeSection};
 use nori_core::setup::{SetupAnswer, SetupStep};
 use nori_core::client::Starrable;
 use nori_core::playlist::PlaylistView;
-use nori_core::remote::wire::Pending;
-use nori_core::remote::{Controls, JamControls, JamStart, JamView, Listening, Reach, RemoteDevice};
+use nori_core::remote::RemoteDevice;
 use nori_core::search::SearchView;
 use nori_core::settings::{EqLevel, SavedServer, ServerKind, SoundBand, StoredPrefs, TapAction};
 use nori_core::settings_store::SoundTool;
@@ -104,7 +103,7 @@ pub enum Panel {
     #[default]
     Lyrics,
     Queue,
-    /// Where the music plays: this computer or another device (remote control), and the jam.
+    /// Where the music plays: this computer or another device (remote control).
     Devices,
 }
 
@@ -242,12 +241,6 @@ pub enum Cmd {
     Pick(Option<String>),
     /// The music goes to this speaker, through the device reaching it.
     CastOn(nori_core::remote::ReachedOutput),
-    JamStart,
-    JamEnd,
-    /// Accepts (true) or refuses a jam request.
-    JamDecide(u64, bool),
-    /// Joins the jam this invite link is to.
-    JoinJam(String),
     /// The account sheet, as the session has the account.
     OfferSignIn,
     /// The provider's sign-in page in a window, or the pasted cookies.
@@ -269,11 +262,6 @@ pub enum Cmd {
     SmartDelete(Box<nori_core::smart_form::SmartForm>),
     /// Forgets the paired device with this id.
     Forget(String),
-    LeaveJam,
-    /// A jam guest listens along (plays the host's music here, in step), or only watches.
-    Listen(bool),
-    JamAlong(bool),
-    JamRemoteSongs(bool),
     Plugin(PluginCmd),
     Quit,
 }
@@ -373,10 +361,6 @@ impl Cmd {
             Cmd::Device(d) => format!("device {d}"),
             Cmd::Pick(d) => format!("play on {d:?}"),
             Cmd::CastOn(o) => format!("cast on {} through {}", o.output.name, o.via),
-            Cmd::JamStart => "start a jam".into(),
-            Cmd::JamEnd => "end the jam".into(),
-            Cmd::JamDecide(r, yes) => format!("jam request {r} accepted={yes}"),
-            Cmd::JoinJam(_) => "join a jam".into(),
             Cmd::OfferSignIn => "offer to sign in".into(),
             Cmd::SignInWindow => "sign-in window".into(),
             Cmd::SignIn(_) => "sign in with pasted cookies".into(),
@@ -388,10 +372,6 @@ impl Cmd {
             Cmd::SmartSave(_) => "save a smart playlist".into(),
             Cmd::SmartDelete(_) => "delete a smart playlist".into(),
             Cmd::Forget(_) => "forget a paired device".into(),
-            Cmd::LeaveJam => "leave the jam".into(),
-            Cmd::JamAlong(on) => format!("room listening along {on}"),
-            Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
-            Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
             Cmd::Plugin(c) => format!("plugin {c:?}"),
@@ -1214,13 +1194,11 @@ impl Now {
     }
 }
 
-/// Remote control and jams as the runner last read them from the session; empty while both are off.
+/// Remote control as the runner last read it from the session; empty while it is off.
 #[derive(Default)]
 pub struct Devices {
-    /// Remote control or jams are switched on.
+    /// Remote control is switched on.
     pub on: bool,
-    /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
-    pub jam_start: Option<JamStart>,
     /// This computer's pairing code, where its profile pairs device by device.
     pub pairing: Option<String>,
     /// The devices paired with this one.
@@ -1232,12 +1210,6 @@ pub struct Devices {
     pub active: Option<(String, String)>,
     /// Hearts as the device playing shows them, by song, while it is another one.
     pub hearts: HashMap<nori_core::ItemKey, bool>,
-    /// The jam this computer hosts, or is a guest in.
-    pub jam: Option<JamView>,
-    /// Who asked for each song that came in through the jam, by song id.
-    pub added: HashMap<String, String>,
-    /// A jam guest's controls by its role: what its keys reach, and what the player says.
-    pub controls: Option<JamControls>,
     /// The plugins whose rows show here too, those controlling a device among them.
     pub plugins: Vec<nori_plugins::PluginCard>,
     /// The connected devices plugins control.
@@ -1307,10 +1279,6 @@ pub enum DeviceRow {
     /// Index into [`Devices::list`]: its name, then what it plays.
     Device(usize),
     Playing(usize),
-    /// Starts a jam, or shows the one hosted.
-    Jam,
-    /// Joins someone's jam.
-    Join,
     /// The title over the paired devices.
     PairedTitle,
     /// Index into [`Devices::paired`].
@@ -1331,10 +1299,9 @@ pub enum DeviceRow {
 }
 
 impl Devices {
-    /// Where the music plays (`nori_core::destination::destination_of`), for a jam guest's profile or not.
-    pub fn destination(&self, guest: bool) -> nori_core::destination::Destination {
-        let hosting = self.jam.as_ref().is_some_and(|j| j.hosting);
-        nori_core::destination::destination_of(guest, self.active.as_ref().map(|(_, name)| name.clone()), self.cast.as_ref().map(Into::into), hosting)
+    /// Where the music plays (`nori_core::destination::destination_of`).
+    pub fn destination(&self) -> nori_core::destination::Destination {
+        nori_core::destination::destination_of(self.active.as_ref().map(|(_, name)| name.clone()), self.cast.as_ref().map(Into::into))
     }
 
     /// The panel's rows, the plugins' last.
@@ -1359,10 +1326,6 @@ impl Devices {
         if self.on {
             rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
             rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
-            if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
-                rows.push(DeviceRow::Jam);
-            }
-            rows.push(DeviceRow::Join);
             if self.pairing.is_some() {
                 rows.push(DeviceRow::PairedTitle);
                 rows.extend((0..self.paired.len()).map(DeviceRow::Paired));
@@ -1402,14 +1365,14 @@ impl Devices {
         Some(crate::settings_view::plugin_row(&card.id, card.rows.get(r)?, None))
     }
 
-    /// The panel shows: other devices or jams are on, a plugin has rows here, casts or controls a device.
+    /// The panel shows: other devices are on, a plugin has rows here, casts or controls a device.
     pub fn shown(&self) -> bool {
         self.on || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music plays here.
-    pub fn noise_headphones(&self, output: &str, guest: bool) -> Option<&nori_plugins::ControlledDevice> {
-        let here = matches!(self.destination(guest), nori_core::destination::Destination::Here { .. });
+    pub fn noise_headphones(&self, output: &str) -> Option<&nori_plugins::ControlledDevice> {
+        let here = matches!(self.destination(), nori_core::destination::Destination::Here);
         self.output_device(output).filter(|d| here && !d.noise_modes.is_empty())
     }
 
@@ -1418,72 +1381,6 @@ impl Devices {
         nori_plugins::output_device(&self.controlled, (!output.is_empty()).then_some(output))
     }
 
-    /// The jam's guests, the host left out.
-    pub fn listeners(&self) -> Vec<&nori_core::remote::wire::JamMember> {
-        self.jam.as_ref().map_or_else(Vec::new, |j| j.listeners().collect())
-    }
-
-    /// The jam's host's name.
-    pub fn host(&self) -> &str {
-        self.jam.as_ref().map_or("", JamView::host)
-    }
-
-    /// The jam as the player bar and the queue say it: "Jam · 2 listening", a guest's with its host.
-    pub fn jam_strip(&self) -> Option<String> {
-        let j = self.jam.as_ref()?;
-        let n = self.listeners().len();
-        if self.controls.is_some_and(|c| c.paused_here) {
-            return Some(crate::text::jam_paused_here().to_string());
-        }
-        Some(if j.hosting { crate::text::jam_strip(n) } else { crate::text::jam_guest_strip(self.host(), n) })
-    }
-
-    /// The requests the queue lists ([`JamView::asks`]).
-    pub fn asks(&self) -> Vec<&Pending> {
-        self.jam.as_ref().map_or_else(Vec::new, |j| j.asks().collect())
-    }
-
-    /// The songs this guest asked for that wait for the host, by id.
-    pub fn asked(&self) -> HashSet<&str> {
-        let guest = self.jam.as_ref().is_some_and(|j| !j.hosting);
-        self.asks().into_iter().filter(|_| guest).map(|p| p.song.id.as_str()).collect()
-    }
-
-    /// How this guest listens along; Watching while hosting or in no jam.
-    pub fn listening(&self) -> Listening {
-        self.jam.as_ref().filter(|j| !j.hosting).map_or(Listening::Watching, |j| j.listening)
-    }
-}
-
-/// A row of the queue panel: the hosted jam's header and requests, then the songs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueRow {
-    /// How many listen; opens the invite, as the line of their names under it does.
-    Jam,
-    Listeners,
-    /// A guest's switch for listening along.
-    Listen,
-    /// A line of why a guest who asked to listen along does not.
-    AlongNote(usize),
-    /// A guest's heading over its requests.
-    Asking,
-    /// A request, by index into [`Devices::asks`].
-    Ask(usize),
-    /// A line of the note under a provider's song asked for: request, line.
-    Downloads(usize, usize),
-    End,
-    /// A song by list index.
-    Song(usize),
-}
-
-impl QueueRow {
-    /// The request a row is about.
-    pub fn ask(self) -> Option<usize> {
-        match self {
-            QueueRow::Ask(k) | QueueRow::Downloads(k, _) => Some(k),
-            _ => None,
-        }
-    }
 }
 
 /// A popup over the screen.
@@ -1500,13 +1397,8 @@ pub enum Overlay {
     Menu { title: String, item: Box<Item>, lines: Vec<crate::menu::MenuLine>, folded: Vec<crate::menu::MenuLine>, sel: Sel },
     /// A new playlist's name, for `songs`.
     NewPlaylist { text: String, songs: Vec<Song> },
-    /// The jam's invite: its link and QR code.
-    Invite { link: String },
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
-    JamSettings,
-    /// An invite link pasted to join someone's jam, and why joining failed.
-    Join { text: String, error: Option<String>, busy: bool },
     /// A plugin repo's address typed under the warning that it isn't nori's, while it is looked for
     /// (`busy`), and why it wasn't added.
     AddRepo { text: String, problem: Option<nori_plugins::RepoProblem>, busy: bool },
@@ -1872,9 +1764,6 @@ impl Default for Shown {
 /// A read answering this soon shows no placeholders (the core's `stage().quick_load_ms`).
 pub const QUICK_LOAD: Duration = Duration::from_millis(nori_core::stage::QUICK_LOAD_MS as u64);
 
-/// Columns before the note under a provider's song asked for, in the queue panel.
-pub const QUEUE_NOTE_INDENT: usize = 4;
-
 /// A mouse drag in progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Drag {
@@ -1951,7 +1840,7 @@ pub struct App {
     pub devices: Devices,
     /// What the plugins add to the screens.
     pub slots: Slots,
-    /// What the open profile offers (a jam guest's: the host's library, its picks asked of the host).
+    /// What the open profile offers.
     pub rules: ProfileRules,
     /// The songs left out of every mix.
     pub excluded: std::collections::HashSet<nori_core::ItemKey>,
@@ -2214,18 +2103,6 @@ impl App {
         if self.reaches(self.section) { self.section } else { self.sections().first().copied().unwrap_or(View::Favorites) }
     }
 
-    /// A jam guest's: its picks are asked of the host, and the player shows the jam, which it controls by
-    /// its role ([`App::offers`]).
-    pub fn guest(&self) -> bool {
-        self.rules.asks
-    }
-
-    /// Whether the player offers `control`: a jam guest's by its role (the core's jam controls), this
-    /// computer's own player all of them.
-    pub fn offers(&self, control: impl Fn(&Controls) -> Reach) -> bool {
-        !self.guest() || self.devices.controls.is_some_and(|c| control(&c.controls) != Reach::Nowhere)
-    }
-
     /// Opens a root view, closing any opened pages, and requests its data if needed.
     pub fn go(&mut self, view: View) {
         self.view = view;
@@ -2416,7 +2293,7 @@ impl App {
             // Select the playing song.
             Panel::Queue => {
                 let current = self.queue.as_ref().map_or(-1, |q| q.index);
-                if let Some(row) = self.queue_rows().iter().position(|r| *r == QueueRow::Song(current as usize)) {
+                if let Some(row) = self.queue_order().iter().position(|&i| i as i32 == current) {
                     self.queue_sel.at = row;
                 }
             }
@@ -2586,11 +2463,6 @@ impl App {
             }
             // The runner read the devices into `devices`, and the settings in effect.
             Msg::Remote | Msg::Overridden => {}
-            Msg::Jam(Ok(())) => {
-                self.panel = Panel::Queue;
-                self.invite();
-            }
-            Msg::Jam(Err(e)) => self.say(crate::text::jam_failed(&e, true), true),
             Msg::SmartOpened(Ok(record)) => match nori_core::smart_form::SmartForm::of(&record, self.rules.edits_rules) {
                 Ok(form) => self.smart_show(form),
                 Err(e) => self.say(crate::text::smart_failure(&nori_core::smart_form::SaveError::Rules(e)), true),
@@ -2631,13 +2503,6 @@ impl App {
                 (_, nori_plugins::RepoAdd::Added { .. }) => self.cmds.push(Cmd::Plugin(PluginCmd::Look)),
                 (_, nori_plugins::RepoAdd::Failed { problem }) => self.say(crate::text::repo_problem(problem), true),
             },
-            Msg::Joined(Err(e)) => match &mut self.overlay {
-                Some(Overlay::Join { error, busy, .. }) => {
-                    *error = Some(e.clone());
-                    *busy = false;
-                }
-                _ => self.say(e.clone(), true),
-            },
             Msg::CodeStep { event, .. } => match &mut self.overlay {
                 Some(Overlay::Account { flow, .. }) => {
                     flow.on(event);
@@ -2657,7 +2522,6 @@ impl App {
                 Err(e) => self.say(crate::text::scrobbler_approval_failed(&e), true),
             },
             Msg::IdentityChosen(Err(e)) => self.say(crate::text::identity_failed(&e), true),
-            // The runner opens these, and the profiles a jam is joined and left with.
             Msg::SignedIn(r) => match &mut self.overlay {
                 Some(Overlay::Account { flow, .. }) => {
                     flow.on(SignInEvent::Answered { result: r });
@@ -2708,7 +2572,7 @@ impl App {
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => {}
-            Msg::From(..) | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) => {}
+            Msg::From(..) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) => {}
         }
     }
 
@@ -2745,8 +2609,7 @@ impl App {
             Event::MixOut(m) => self.now.mix_out = m,
             Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
-            // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::LongPause | Event::Focus(_) => {}
         }
     }
 
@@ -3146,7 +3009,7 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
+        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
             t.push_str(&text);
         } else if let Some(Overlay::Smart(editor)) = &mut self.overlay {
             editor.paste(&text);
@@ -3160,9 +3023,6 @@ impl App {
                     t.push_str(&text);
                 }
             }
-        } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair.
-            self.overlay = Some(Overlay::Join { text, error: None, busy: false });
         } else if nori_core::remote::pairing_valid(text.clone()) {
             self.overlay = Some(Overlay::Pair { text, error: None, busy: false });
         } else {
@@ -3975,20 +3835,8 @@ impl App {
                     _ => {}
                 }
             }
-            Overlay::Invite { .. } if k.code == KeyCode::Char('s') => self.overlay = Some(Overlay::JamSettings),
-            Overlay::Invite { .. } | Overlay::Thanks { .. } => self.overlay = None,
-            Overlay::JamSettings => match k.code {
-                KeyCode::Char('l') => {
-                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
-                }
-                KeyCode::Char('r') => {
-                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
-                }
-                KeyCode::Esc | KeyCode::Char('h') => self.invite(),
-                KeyCode::Char('q') => self.overlay = None,
-                _ => {}
-            },
-            Overlay::Join { busy: true, .. } | Overlay::Pair { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
+            Overlay::Thanks { .. } => self.overlay = None,
+            Overlay::Pair { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if flow.busy() && k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if matches!(flow.shown, SignInShown::Code { .. }) => match k.code {
                 KeyCode::Enter if !flow.checks_code() => self.sign_in_with_code(),
@@ -4071,33 +3919,12 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => self.dirty = false,
             },
-            Overlay::Join { text, .. } if k.code == KeyCode::Enter && nori_core::remote::pairing_valid(text.clone()) => {
-                let text = text.trim().to_string();
-                self.cmds.push(Cmd::Pair(text.clone()));
-                self.overlay = Some(Overlay::Pair { text, error: None, busy: true });
-            }
             Overlay::AddRepo { text, problem, busy } => match k.code {
                 KeyCode::Enter if !text.trim().is_empty() => {
                     *busy = true;
                     *problem = None;
                     self.cmds.push(Cmd::Plugin(PluginCmd::AddRepo(text.trim().to_string())));
                 }
-                KeyCode::Esc => self.overlay = None,
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-                _ => {}
-            },
-            Overlay::Join { text, error, busy } => match k.code {
-                KeyCode::Enter if nori_core::remote::is_invite(text) => {
-                    *busy = true;
-                    *error = None;
-                    let link = text.trim().to_string();
-                    self.cmds.push(Cmd::JoinJam(link));
-                }
-                KeyCode::Enter => *error = Some(crate::text::not_an_invite().into()),
                 KeyCode::Esc => self.overlay = None,
                 KeyCode::Backspace => {
                     text.pop();
@@ -4204,16 +4031,7 @@ impl App {
                 self.cmds.push(Cmd::Quit);
             }
             Action::Help => self.overlay = Some(Overlay::Help { scroll: 0 }),
-            Action::Join => self.join(),
             Action::Search if self.on_settings() && self.settings.browsing() => self.overlay = Some(self.settings.search_field()),
-            // A jam guest's keys reach what its role does (Spotify's Jam): an admin's the host's playback, a
-            // guest's play and pause its own listening; shuffle, repeat and removals are the host's.
-            Action::TogglePlay if !self.offers(|c| c.play_pause) => self.dirty = false,
-            Action::Next | Action::Previous if !self.offers(|c| c.skip) => self.dirty = false,
-            Action::SeekBack | Action::SeekForward | Action::SeekBackLong | Action::SeekForwardLong if !self.offers(|c| c.seek) => self.dirty = false,
-            Action::Shuffle | Action::Repeat if self.guest() => self.dirty = false,
-            Action::MoveUp | Action::MoveDown if self.queue_in_focus() && !self.offers(|c| c.reorder) => self.dirty = false,
-            Action::Remove | Action::Undo if self.guest() && self.queue_in_focus() => self.dirty = false,
             Action::TogglePlay => {
                 self.pressed(Button::Toggle);
                 self.cmds.push(Cmd::Toggle);
@@ -4374,16 +4192,12 @@ impl App {
                     self.ask_remove(vec![id]);
                 }
             }
-            Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
+            Action::Remove if self.queue_in_focus() => match self.queue_order().get(self.queue_sel.at).copied() {
                 // The song playing stays: the rows a remove leaves are the core's (`stage::QueueRows::kept`).
-                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), false, q.index).kept.contains(&(i as u32))) => {
+                Some(i) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), false, q.index).kept.contains(&(i as u32))) => {
                     self.dirty = false
                 }
-                Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
-                Some(row) => match row.ask().and_then(|k| self.ask_request(k)) {
-                    Some(request) => self.cmds.push(Cmd::JamDecide(request, false)),
-                    None => self.dirty = false,
-                },
+                Some(i) => self.cmds.push(Cmd::Remove(i)),
                 None => self.dirty = false,
             },
             Action::Remove if self.home_line() == Some(HomeLine::Offer) => self.take_offer(false),
@@ -4392,12 +4206,9 @@ impl App {
                 _ => self.dirty = false,
             },
             Action::Remove => self.dirty = false,
-            Action::Jam => match self.on_settings().then(|| self.settings.icon_menu()).flatten() {
+            Action::Icon => match self.on_settings().then(|| self.settings.icon_menu()).flatten() {
                 Some(o) => self.overlay = Some(o),
-                None => {
-                    let item = if self.focus == Focus::Main { self.selected() } else { None };
-                    self.jam_with(item);
-                }
+                None => self.dirty = false,
             },
             Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()).or_else(|| self.settings.group_menu()) {
                 Some(o) => self.overlay = Some(o),
@@ -4608,7 +4419,7 @@ impl App {
         if self.focus == Focus::Panel {
             return match self.panel {
                 Panel::Queue => {
-                    let len = self.queue_rows().len();
+                    let len = self.queue_order().len();
                     Some((&mut self.queue_sel, len))
                 }
                 Panel::Devices => {
@@ -4828,21 +4639,7 @@ impl App {
         match self.focus {
             Focus::Panel if a == Action::Open => {
                 let i = match self.panel {
-                    Panel::Queue => match self.queue_rows().get(self.queue_sel.at).copied() {
-                        Some(QueueRow::Song(_)) if self.guest() => None,
-                        Some(QueueRow::Song(i)) => Some(i),
-                        Some(QueueRow::Jam | QueueRow::Listeners) => return self.invite(),
-                        Some(QueueRow::Listen | QueueRow::AlongNote(_)) => return self.cmds.push(Cmd::Listen(self.devices.listening() == Listening::Watching)),
-                        Some(QueueRow::End) if self.guest() => return self.cmds.push(Cmd::LeaveJam),
-                        Some(QueueRow::End) => return self.cmds.push(Cmd::JamEnd),
-                        Some(row) => {
-                            if let Some(request) = row.ask().and_then(|k| self.ask_request(k)) {
-                                self.cmds.push(Cmd::JamDecide(request, true));
-                            }
-                            return;
-                        }
-                        None => None,
-                    },
+                    Panel::Queue => self.queue_order().get(self.queue_sel.at).copied(),
                     Panel::Devices => return self.device_open(),
                     _ => None,
                 };
@@ -5477,7 +5274,7 @@ impl App {
 
     /// What the queue's head offers for the whole queue (the core's `queue_actions`).
     pub fn queue_offers(&self) -> Vec<nori_core::menus::QueueAction> {
-        nori_core::menus::queue_actions(self.queue.as_ref().map_or(0, |q| q.order.len() as u32), self.upcoming() as u32, self.rules.playlists, self.guest())
+        nori_core::menus::queue_actions(self.queue.as_ref().map_or(0, |q| q.order.len() as u32), self.upcoming() as u32, self.rules.playlists)
     }
 
     /// Clears the queue, its undo on u, where the queue offers it.
@@ -5507,59 +5304,7 @@ impl App {
         if !self.queue_in_focus() {
             return None;
         }
-        match self.queue_rows().get(self.queue_sel.at)? {
-            QueueRow::Song(i) => Some(*i),
-            _ => None,
-        }
-    }
-
-    /// The queue panel's rows: the hosted jam's header, requests and end, then the songs in play order.
-    pub fn queue_rows(&self) -> Vec<QueueRow> {
-        let mut rows = Vec::new();
-        if let Some(j) = &self.devices.jam {
-            rows.push(QueueRow::Jam);
-            if !self.devices.listeners().is_empty() {
-                rows.push(QueueRow::Listeners);
-            }
-            let asks = self.devices.asks();
-            if !j.hosting {
-                rows.push(QueueRow::Listen);
-                rows.extend((0..self.along_note().len()).map(QueueRow::AlongNote));
-                if !asks.is_empty() {
-                    rows.push(QueueRow::Asking);
-                }
-            }
-            for (k, p) in asks.iter().enumerate() {
-                rows.push(QueueRow::Ask(k));
-                // The host decides, and its server downloads the song.
-                if p.provider && j.hosting {
-                    rows.extend((0..self.downloads_note().len()).map(|n| QueueRow::Downloads(k, n)));
-                }
-            }
-            rows.push(QueueRow::End);
-        }
-        rows.extend(self.queue_order().into_iter().map(QueueRow::Song));
-        rows
-    }
-
-    /// The note under a provider's song asked for, in the lines the queue panel has room for.
-    pub fn downloads_note(&self) -> Vec<String> {
-        crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
-    }
-
-    /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.
-    pub fn along_note(&self) -> Vec<String> {
-        let note = crate::text::jam_along(self.devices.listening());
-        if note.is_empty() {
-            return Vec::new();
-        }
-        crate::ui::wrap(note, (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
-    }
-
-    /// The request id of the jam's request `k` ([`Devices::asks`]) while hosting: only the host decides.
-    fn ask_request(&self, k: usize) -> Option<u64> {
-        self.devices.jam.as_ref().filter(|j| j.hosting)?;
-        self.devices.asks().get(k).map(|p| p.request)
+        self.queue_order().get(self.queue_sel.at).copied()
     }
 
     fn queue_move(&mut self, down: bool) {
@@ -5577,9 +5322,9 @@ impl App {
         self.queue_sel.at = if down { self.queue_sel.at + 1 } else { self.queue_sel.at - 1 };
     }
 
-    // ---- other devices and the jam ----
+    // ---- other devices ----
 
-    /// Enter on a devices panel row: the music moves there, or the jam starts or shows its invite.
+    /// Enter on a devices panel row: the music moves there.
     fn device_open(&mut self) {
         let d = &self.devices;
         match d.rows().get(d.sel.at).copied() {
@@ -5613,9 +5358,6 @@ impl App {
                     self.cmds.push(Cmd::Pick(Some(id)));
                 }
             }
-            Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
-            Some(DeviceRow::Jam) => self.jam_start(),
-            Some(DeviceRow::Join) => self.join(),
             Some(DeviceRow::Pair) => self.overlay = Some(Overlay::Pair { text: String::new(), error: None, busy: false }),
             // Picked as a device above while it answers; `d` forgets it.
             Some(DeviceRow::Paired(i)) => match d.paired.get(i) {
@@ -5683,50 +5425,6 @@ impl App {
         matches!(&self.overlay, Some(Overlay::Account { flow, .. }) if flow.checks_code())
     }
 
-    /// Shows the hosted jam's invite.
-    fn invite(&mut self) {
-        if let Some(link) = self.devices.jam.as_ref().and_then(|j| j.link.clone()) {
-            self.overlay = Some(Overlay::Invite { link });
-        }
-    }
-
-    /// Asks for an invite link, to join someone's jam.
-    fn join(&mut self) {
-        self.overlay = Some(Overlay::Join { text: String::new(), error: None, busy: false });
-    }
-
-    /// Starts a jam; the one hosted shows its invite instead, and where jams cannot start, why. A guest
-    /// starts none.
-    fn jam_start(&mut self) {
-        if self.guest() {
-            self.dirty = false;
-        } else if self.devices.jam.is_some() {
-            self.invite();
-        } else if self.devices.jam_start == Some(JamStart::Offered) {
-            self.cmds.push(Cmd::JamStart);
-        } else {
-            self.say(if self.devices.jam_start == Some(JamStart::Unsupported) { crate::text::jam_unsupported() } else { crate::text::jams_off() }, false);
-        }
-    }
-
-    /// Starts a jam around a song, album, artist, playlist or mix, which plays (a jam alone with none).
-    pub(crate) fn jam_with(&mut self, item: Option<Item>) {
-        let play = match item {
-            Some(Item::Song(songs, i)) => Some(Cmd::Play { songs, start: i, shuffle: false, from: self.origin_here() }),
-            Some(Item::Album(a)) => Some(Cmd::PlayFetch(Fetch::Album(a.id, a.source), false)),
-            Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), false)),
-            Some(Item::Artist(a)) => Some(Cmd::PlayFetch(Fetch::Artist(a.id, a.source), false)),
-            Some(Item::Playlist(p)) => Some(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), false)),
-            Some(Item::Mix(m)) => Some(Cmd::PlayFetch(Fetch::Mix(m.id), false)),
-            Some(Item::Genre(g)) => Some(Cmd::PlayFetch(Fetch::Genre(g.name), false)),
-            None => None,
-        };
-        if self.devices.jam.is_none() && self.devices.jam_start == Some(JamStart::Offered) {
-            self.cmds.extend(play);
-        }
-        self.jam_start();
-    }
-
     // ---- lyrics ----
 
     fn lyrics_action(&mut self, a: Action) {
@@ -5776,7 +5474,7 @@ impl App {
     /// Opens a plugin page, asking what it shows for the first time.
     /// The headphones playing on to their next noise control mode.
     fn noise_next(&mut self) {
-        let Some(d) = self.devices.noise_headphones(&self.output, self.guest()) else {
+        let Some(d) = self.devices.noise_headphones(&self.output) else {
             self.dirty = false;
             return;
         };

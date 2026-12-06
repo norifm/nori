@@ -1463,7 +1463,7 @@ pub struct StoredPrefs {
     /// Beta releases (GitHub prereleases) are offered too, as well as the stable ones.
     #[setting("updateBeta", FLAG, default = false, show = K::Switch)]
     pub update_beta: bool,
-    /// Remote playback control and hosting jams, through the relay or the local network.
+    /// Remote playback control, through the relay or the local network.
     #[setting("remoteControl", FLAG, default = true, show = K::Switch)]
     pub remote_control: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
@@ -2180,6 +2180,25 @@ pub(crate) fn merged(raw: &HashMap<String, PrefValue>) -> bool {
 /// The ids of the profiles that merged others in as their sources (1.2.1).
 pub(crate) fn merged_ids(raw: &HashMap<String, PrefValue>) -> Vec<String> {
     merged_profiles(raw).into_iter().map(|(id, _)| id).collect()
+}
+
+/// What a jam guest's profile signed in with. Jams are gone: a profile a version that had them saved for
+/// one is dropped as the settings open.
+const JAM_GUEST_KEY: &str = "nori-jam-";
+
+/// The app value that kept the profile open before a jam was joined.
+pub(crate) const BEFORE_JAM: &str = "host.beforeJam";
+
+/// Drops the jam guests' profiles from `prefs`; the profile open before the jam (`before`) opens in place
+/// of one that was open, else the first saved. The dropped profiles' ids.
+pub(crate) fn jam_guests_dropped(prefs: &mut StoredPrefs, before: Option<&str>) -> Vec<String> {
+    let (guests, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(|s| s.api_key.starts_with(JAM_GUEST_KEY));
+    prefs.servers = kept;
+    if guests.iter().any(|g| g.id == prefs.active_server_id) {
+        let opens = before.filter(|id| prefs.servers.iter().any(|s| s.id == *id)).or_else(|| prefs.servers.first().map(|s| s.id.as_str()));
+        prefs.active_server_id = opens.unwrap_or_default().to_string();
+    }
+    guests.into_iter().map(|g| g.id).collect()
 }
 
 /// The id of the group made of profile `id` and the sources it merged in (1.2.1).

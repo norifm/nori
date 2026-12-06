@@ -715,7 +715,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.CompressionMeter -> CompressionMeter(row.enabled, divider)
                 is SettingRow.Seasons -> SeasonPicker(row) { v -> vm.set(row.name, v) }
                 is SettingRow.Server -> p.servers.firstOrNull { it.id == row.id }?.let { profile ->
-                    // A jam guest switches between the profiles; changing them is not its to do.
+                    // Without server options in the profile in use, the profiles are only switched between.
                     val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
                     var removing by remember(row.id) { mutableStateOf(false) }
                     var picking by remember(row.id) { mutableStateOf(false) }

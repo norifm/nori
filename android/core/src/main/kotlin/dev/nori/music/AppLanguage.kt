@@ -6,9 +6,9 @@ import android.content.res.Resources
 import dev.nori.music.ffi.settings.Language
 
 /**
- * The app's language for words said outside a screen: notifications, the car's tree and errors, widgets, a jam's
- * words. The setting ([language]) resolved against the phone's language by the core (`resolve_language`), made
- * anew only when either changes.
+ * The app's language for words said outside a screen: notifications, the car's tree and errors, widgets. The
+ * setting ([language]) resolved against the phone's language by the core (`resolve_language`), made anew only
+ * when either changes.
  */
 class AppLanguage(private val app: Context, private val language: () -> Language) {
     private class Made(val language: Language, val phone: String?, val context: Context)

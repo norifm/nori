@@ -1,5 +1,5 @@
 //! Where the music plays: here, through a plugin's cast, on another of the account's devices this one
-//! controls, or in a jam. Every client's player, devices list and media session read this one answer.
+//! controls. Every client's player, devices list and media session read this one answer.
 
 use std::sync::Arc;
 
@@ -9,14 +9,12 @@ use crate::remote::Remote;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Destination {
-    /// This device plays, hosting a jam or not.
-    Here { hosting: bool },
+    /// This device plays.
+    Here,
     /// A plugin's cast from here: `device` takes this device's audio (`sink`), or plays the songs itself.
     Cast { device: String, sink: bool },
     /// Another of the account's devices plays (or one casting for it); this one shows and controls it.
     Mirroring { device: String },
-    /// A jam guest: the host's music, listened along to here or only watched.
-    Guest,
 }
 
 impl Destination {
@@ -49,19 +47,17 @@ impl From<&nori_plugins::Cast> for Casting {
 
 /// Where the music plays, from the remote control (None: off) and this device's plugin cast.
 pub fn destination(remote: Option<Arc<Remote>>, cast: Option<Casting>) -> Destination {
-    let (guest, mirrored, hosting) = remote.map_or((false, None, false), |r| r.whereabouts());
-    destination_of(guest, mirrored, cast, hosting)
+    destination_of(remote.and_then(|r| r.whereabouts()), cast)
 }
 
-/// Where the music plays, from what a client last heard of each part: a jam guest's profile plays its
-/// jam; another device mirrored (by its name) outranks a cast, which outranks this device.
+/// Where the music plays, from what a client last heard of each part: another device mirrored (by its
+/// name) outranks a cast, which outranks this device.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn destination_of(guest: bool, mirrored: Option<String>, cast: Option<Casting>, hosting: bool) -> Destination {
-    match (guest, mirrored, cast) {
-        (true, ..) => Destination::Guest,
-        (false, Some(device), _) => Destination::Mirroring { device },
-        (false, None, Some(Casting { device, sink })) => Destination::Cast { device, sink },
-        (false, None, None) => Destination::Here { hosting },
+pub fn destination_of(mirrored: Option<String>, cast: Option<Casting>) -> Destination {
+    match (mirrored, cast) {
+        (Some(device), _) => Destination::Mirroring { device },
+        (None, Some(Casting { device, sink })) => Destination::Cast { device, sink },
+        (None, None) => Destination::Here,
     }
 }
 
@@ -69,21 +65,14 @@ pub fn destination_of(guest: bool, mirrored: Option<String>, cast: Option<Castin
 mod tests {
     use super::*;
 
-    /// MPRIS and Now Playing show this device's playback, a cast from here and a jam guest's jam; never
-    /// another device's, even one mirrored while a cast from here runs.
+    /// MPRIS and Now Playing show this device's playback and a cast from here; never another device's,
+    /// even one mirrored while a cast from here runs.
     #[test]
     fn the_system_is_shown_no_other_devices_playback() {
         let speaker = || Some(Casting { device: "Speaker".into(), sink: true });
         let desk = || Some("Desk".to_string());
-        for (guest, mirrored, cast, hosting, shown) in [
-            (false, None, None, false, true),
-            (false, None, None, true, true),
-            (false, None, speaker(), false, true),
-            (true, desk(), None, false, true),
-            (false, desk(), None, false, false),
-            (false, desk(), speaker(), true, false),
-        ] {
-            let d = destination_of(guest, mirrored, cast, hosting);
+        for (mirrored, cast, shown) in [(None, None, true), (None, speaker(), true), (desk(), None, false), (desk(), speaker(), false)] {
+            let d = destination_of(mirrored, cast);
             assert_eq!(d.shown_to_system(), shown, "{d:?}");
         }
     }

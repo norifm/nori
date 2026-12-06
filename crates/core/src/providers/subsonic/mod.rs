@@ -62,8 +62,8 @@ impl Provider for Subsonic {
         Ok(SavedServer { legacy_auth: legacy || p.legacy_auth, ..p })
     }
 
-    fn rules(&self, _: &SavedServer, guest: bool) -> ProfileRules {
-        profile_rules(guest)
+    fn rules(&self, _: &SavedServer) -> ProfileRules {
+        profile_rules()
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {

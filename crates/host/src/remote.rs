@@ -1,13 +1,13 @@
 //! Remote control on the terminal and desktop clients: the session's player as the core's
 //! [`RemotePlayer`], the active device while it is another one ([`Elsewhere`]), which the session's
 //! controls then act on, and mDNS through mdns-sd for nearby devices (`desktop` feature). A [`Remote`] is
-//! made only while remote control or jams are switched on.
+//! made only while remote control is switched on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Weak;
 
-use nori_core::remote::{JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
+use nori_core::remote::{Mirror, MirrorRow, Playing, Press, Remote, RemotePlayer, RemoteShown};
 use nori_core::remote::{Announcement, Discovery};
 use nori_core::playlist::PlaylistView;
 use nori_core::{ItemKey, Song};
@@ -37,13 +37,6 @@ impl Remotes {
     pub fn elsewhere(&self) -> Option<Elsewhere> {
         let remote = self.get()?;
         let mirror = remote.active()?;
-        Some(Elsewhere { mirror, remote })
-    }
-
-    /// The jam this device is a guest in, as [`crate::session::Handle::jam_playing`] shows it.
-    pub(crate) fn jam_playing(&self) -> Option<Elsewhere> {
-        let remote = self.get()?;
-        let mirror = remote.jam_playing()?;
         Some(Elsewhere { mirror, remote })
     }
 
@@ -80,18 +73,6 @@ impl Remotes {
     pub(crate) fn cast_volume(&self, volume: Option<u8>, engine: &Engine) {
         *self.cast_volume.lock() = volume;
         self.played(engine);
-    }
-}
-
-/// The session's engine playing along with the jam this guest listens along to.
-pub(crate) struct Along {
-    pub(crate) engine: Arc<Engine>,
-    pub(crate) session: Arc<nori_core::queue::Session>,
-}
-
-impl nori_core::remote::Follower for Along {
-    fn lead(&self, lead: Option<nori_core::remote::Lead>) {
-        nori_engine::core::follow(&self.engine, &self.session, lead);
     }
 }
 
@@ -133,14 +114,14 @@ impl RemotePlayer for HostPlayer {
             Op::CastTo { output } => return h.cast_from_afar(output),
             // The devices see it once the core has marked it.
             Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
-            // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } => {}
+            // The core keeps transfers, pages, time exchanges, and lyrics timing to itself.
+            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } => {}
         }
         h.remotes.played(&h.engine);
     }
 }
 
-/// Tells the client to read the devices or the jam again. Once another device plays, this one's engine
+/// Tells the client to read the devices again. Once another device plays, this one's engine
 /// stops and lets its output go.
 pub(crate) struct Shown {
     pub(crate) out: Out,
@@ -159,10 +140,6 @@ impl RemoteShown for Shown {
             self.engine.release_now();
         }
         (self.out)(Said::Remote);
-    }
-
-    fn jam_ended(&self, host: Option<String>) {
-        (self.out)(Said::JamEnded { host });
     }
 }
 
@@ -240,16 +217,6 @@ impl Elsewhere {
     /// Puts back what the last clear from here took out of the device's queue; false when there was none.
     pub(crate) fn put_back_cleared(&self) -> bool {
         self.remote.clone().put_back_cleared(self.mirror.id.clone())
-    }
-
-    /// This jam guest's control `op`, by its role ([`Remote::jam_press`]).
-    pub(crate) fn jam_press(&self, op: Op) -> Reach {
-        self.remote.clone().jam_press(op)
-    }
-
-    /// What this jam guest's controls reach, and what its play button shows; None outside a jam.
-    pub fn jam_controls(&self) -> Option<JamControls> {
-        self.remote.jam_controls()
     }
 
     /// `press`, naming rows by their place in [`Elsewhere::view`], as a command for the device.
@@ -742,7 +709,6 @@ pub(crate) mod tests {
     fn marks_changed(&self) {}
 
         fn changed(&self) {}
-        fn jam_ended(&self, _: Option<String>) {}
     }
 
     /// The desk mirrored playing the second of three songs (200 s each) 10 s in, at volume 40.

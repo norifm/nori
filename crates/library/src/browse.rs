@@ -100,9 +100,9 @@ pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
     }
 }
 
-/// The sections of a Home that a profile with `rules` shows: without the `account`'s things (a jam
-/// guest's, [`ProfileRules::account`]) the server's album shelves, not its favourites, playlists or
-/// indexed songs; "For you" only where the profile has mixes.
+/// The sections of a Home that a profile with `rules` shows: without the `account`'s things
+/// ([`ProfileRules::account`]) the server's album shelves, not its favourites, playlists or indexed
+/// songs; "For you" only where the profile has mixes.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_sections_shown(sections: Vec<HomeSection>, rules: &ProfileRules) -> Vec<HomeSection> {
     let shown = |s: &HomeSection| match shelf(s) {
@@ -506,14 +506,10 @@ pub fn song_sort_kept(name: String) -> ListPref {
 
 pub use nori_settings::settings_pages::SettingsPart;
 
-/// What the app offers over a profile. A jam guest's is the normal app over the host's library, read
-/// only: what it plays or queues is asked of the host, and nothing in it is the account's.
+/// What the app offers over a profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ProfileRules {
-    /// Playing or queueing songs asks the jam's host for them: a tap or Play asks for the song that
-    /// would start, Play next and Add to queue for each song.
-    pub asks: bool,
     /// Subsonic account work: ratings, sharing, library mixes and their settings, scrobbles, now
     /// playing and queue pushes. Local history does not require an account.
     pub account: bool,
@@ -531,12 +527,11 @@ pub struct ProfileRules {
     pub rescans: bool,
     /// The library's sections, in the order their pills run.
     pub sections: Vec<LibrarySection>,
-    /// The parts of the settings it opens: a guest's are this device's own, nothing that acts on the
-    /// host's account or server.
+    /// The parts of the settings it opens.
     pub settings: Vec<SettingsPart>,
-    /// Remote control and jams are offered (a guest is in one).
+    /// Remote control is offered.
     pub remote: bool,
-    /// AutoMix measures the songs ahead here (a guest plays its host's transitions).
+    /// AutoMix measures the songs ahead here.
     pub measures: bool,
     /// Songs, albums and artists carry seals: the account's favorites, or those kept on this device.
     pub stars: bool,
@@ -560,7 +555,7 @@ pub struct ProfileRules {
 /// An account's.
 impl Default for ProfileRules {
     fn default() -> Self {
-        profile_rules(false)
+        profile_rules()
     }
 }
 
@@ -569,14 +564,12 @@ const SETTINGS_PARTS: [SettingsPart; 11] = {
     [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Streaming, Downloads, Storage, About]
 };
 
-/// The rules of a jam `guest`'s profile, or of an account's.
+/// The rules of an account's profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_rules(guest: bool) -> ProfileRules {
+pub fn profile_rules() -> ProfileRules {
     use LibrarySection::*;
-    let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, History, Genres, Decades, Folders, Radio, Downloads] };
-    let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Downloads];
-    let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
-    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, smart_playlists: false, edits_rules: false }
+    let sections = vec![Albums, Favourites, Artists, Songs, Playlists, History, Genres, Decades, Folders, Radio, Downloads];
+    ProfileRules { account: true, playlists: true, downloads: true, radio: true, indexed: true, rescans: false, sections, settings: SETTINGS_PARTS.to_vec(), remote: true, measures: true, stars: true, stars_here: false, scrobbles: true, feed: false, mixes: true, shares: true, smart_playlists: false, edits_rules: false }
 }
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
@@ -585,10 +578,9 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
     let any = |f: fn(&ProfileRules) -> bool| members.iter().any(f);
-    let all = profile_rules(false);
+    let all = profile_rules();
     let own = [SettingsPart::Profiles, SettingsPart::Look, SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics, SettingsPart::Streaming, SettingsPart::Storage, SettingsPart::About];
     ProfileRules {
-        asks: false,
         account: any(|r| r.account),
         playlists: any(|r| r.playlists),
         downloads: any(|r| r.downloads),
@@ -925,34 +917,21 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_home_shows_the_hosts_album_shelves_only() {
+    fn a_home_without_an_account_shows_the_servers_album_shelves_only() {
         let key = ItemKey { source: Some("a".into()), id: "p".into() };
         let all: Vec<HomeSection> = [HomeKind::ForYou, HomeKind::Starred, HomeKind::Recent, HomeKind::TopSongs, HomeKind::Playlists, HomeKind::Playlist { key }, HomeKind::Genre { name: "Jazz".into() }, HomeKind::Decade { start: 1990 }]
             .into_iter()
             .map(HomeSection::new)
             .collect();
         let kinds = |rules| home_sections_shown(all.clone(), &rules).into_iter().map(|s| s.kind).collect::<Vec<_>>();
-        assert_eq!(kinds(profile_rules(false)), all.iter().map(|s| s.kind.clone()).collect::<Vec<_>>());
-        assert_eq!(kinds(profile_rules(true)), [HomeKind::Recent, HomeKind::Genre { name: "Jazz".into() }, HomeKind::Decade { start: 1990 }]);
-        assert_eq!(kinds(ProfileRules { mixes: false, ..profile_rules(false) })[0], HomeKind::Starred, "no mixes, no \"For you\"");
+        assert_eq!(kinds(profile_rules()), all.iter().map(|s| s.kind.clone()).collect::<Vec<_>>());
+        assert_eq!(kinds(ProfileRules { account: false, mixes: false, ..profile_rules() }), [HomeKind::Recent, HomeKind::Genre { name: "Jazz".into() }, HomeKind::Decade { start: 1990 }]);
+        assert_eq!(kinds(ProfileRules { mixes: false, ..profile_rules() })[0], HomeKind::Starred, "no mixes, no \"For you\"");
     }
 
-    /// A guest opens this device's settings, and the profiles to switch back with, but nothing of the
-    /// host's account or server.
     #[test]
-    fn a_guest_opens_only_this_devices_settings() {
-        use SettingsPart::*;
-        assert_eq!(profile_rules(false).settings, SETTINGS_PARTS);
-        assert_eq!(profile_rules(true).settings, [Profiles, Look, Playback, Sound, Lyrics, Streaming, Storage, About]);
-    }
-
-    /// An account measures ahead and offers remote control; a guest is in a jam but plays its host's
-    /// transitions. Neither's Home is a feed; an account's songs carry hearts, a guest's none.
-    #[test]
-    fn who_measures_and_who_is_remote() {
-        let rules = |r: ProfileRules| (r.remote, r.measures, r.account, r.indexed, r.sections.is_empty(), r.stars, r.feed);
-        assert_eq!(rules(profile_rules(false)), (true, true, true, true, false, true, false));
-        assert_eq!(rules(profile_rules(true)), (true, false, false, false, false, false, false));
+    fn an_account_opens_every_part_of_the_settings() {
+        assert_eq!(profile_rules().settings, SETTINGS_PARTS);
     }
 
     #[test]
@@ -1058,10 +1037,10 @@ mod tests {
     #[test]
     fn a_group_offers_what_its_members_do() {
         use LibrarySection::*;
-        let service = ProfileRules { playlists: false, downloads: false, indexed: false, feed: true, sections: vec![Albums, Artists, Playlists], settings: vec![SettingsPart::Look], ..profile_rules(false) };
-        let server = ProfileRules { feed: false, mixes: false, stars_here: true, sections: vec![Songs, Albums, Downloads], ..profile_rules(false) };
+        let service = ProfileRules { playlists: false, downloads: false, indexed: false, feed: true, sections: vec![Albums, Artists, Playlists], settings: vec![SettingsPart::Look], ..profile_rules() };
+        let server = ProfileRules { feed: false, mixes: false, stars_here: true, sections: vec![Songs, Albums, Downloads], ..profile_rules() };
         let g = group_rules(vec![service, server]);
-        assert!(g.playlists && g.downloads && g.indexed && g.feed && g.mixes && !g.stars_here && !g.asks);
+        assert!(g.playlists && g.downloads && g.indexed && g.feed && g.mixes && !g.stars_here);
         assert_eq!(g.sections, [Albums, Artists, Songs, Playlists, Downloads]);
         let alone = group_rules(Vec::new());
         assert!(!alone.account && !alone.playlists && alone.sections.is_empty() && alone.settings.contains(&SettingsPart::Profiles) && !alone.settings.contains(&SettingsPart::Library));
@@ -1094,11 +1073,11 @@ mod tests {
     #[test]
     fn library_sections_listed() {
         use LibrarySection::*;
-        assert_eq!(library_sections_shown(profile_rules(false).sections, None), [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
+        assert_eq!(library_sections_shown(profile_rules().sections, None), [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
         assert_eq!(library_sections_shown(vec![Downloads, Songs, History, Albums, Folders], None), [Albums, Songs], "only what is offered, and only the page's rows");
         let chosen = Some(vec![Radio, History, Songs, Genres, Albums]);
         assert_eq!(library_sections_shown(vec![Albums, Artists, Songs, Radio, History], chosen), [Radio, Songs, Albums], "in the profile's order: Artists is offered but left out, Genres kept but not offered");
-        assert_eq!(library_sections_shown(profile_rules(false).sections, Some(Vec::new())), [], "every section hidden");
+        assert_eq!(library_sections_shown(profile_rules().sections, Some(Vec::new())), [], "every section hidden");
     }
 
     #[test]

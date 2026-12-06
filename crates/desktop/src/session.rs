@@ -100,22 +100,16 @@ pub enum Msg {
     /// The AutoEQ list was fetched again, or could not be.
     AutoEqList(Result<(), String>),
     Reachable(Result<(), String>),
-    /// The other devices or the jam changed (remote control, jams).
+    /// The other devices changed (remote control).
     Remote,
     /// A plugin's cast started, changed or ended.
     Cast,
-    /// The jam asked for opened, or why not.
-    Jam(Result<(), nori_core::remote::JamError>),
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
     WelcomeInstalled { plugin: String, on: bool },
     /// A device paired (its name), or what to say of why not.
     Paired(Result<String, String>),
-    /// Someone's jam joined (what the guest profile signs in with), or why not.
-    Joined(Result<nori_core::remote::JamPass, String>),
-    /// The jam this guest is in ended (its host's name, if seen).
-    JamEnded(Option<String>),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// A heart changed, here or on another device.
@@ -317,12 +311,6 @@ impl Session {
         self.host.remote()
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
-        let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
-    }
-
     pub fn playlist_choices(&self, songs: Vec<nori_core::Song>) {
         let (client, send) = (self.client.clone(), self.sender());
         nori_host::spawn("nori-choices", move || {
@@ -392,7 +380,6 @@ fn worded(s: Said) -> Msg {
         Said::Search(v) => Msg::Search(v),
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| net_error(&e))),
         Said::Remote => Msg::Remote,
-        Said::JamEnded { host } => Msg::JamEnded(host),
         Said::Volume(v) => Msg::Volume(v),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,

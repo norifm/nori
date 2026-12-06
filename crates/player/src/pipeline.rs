@@ -109,11 +109,6 @@ pub trait App: Host {
     }
     /// The output forbids touching samples, so the planner disables transitions.
     fn transitions_off(&mut self, _off: bool) {}
-    /// Other devices play in step with this one (a hosted jam's guests listening along): its place is
-    /// said wherever the music written moves it a few ms.
-    fn listened_along(&self) -> bool {
-        false
-    }
     /// What to do about a failed song when the app tracks the failure run itself; `None` uses the
     /// player's [`ErrorRun`].
     fn on_error(&mut self, _kind: PlaybackError, _has_next: bool) -> Option<OnError> {
@@ -336,8 +331,6 @@ struct Read<R> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Paused,
-    /// Paused, the music made ready for a start at a set moment.
-    Priming,
     Playing,
 }
 
@@ -627,7 +620,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // Read on gaplessly into a song that no longer follows.
         let astray = self.read_astray(cur);
         self.app.clock(self.now_ms);
-        let plan = self.engine.plans.plan_for(&mut self.app, &id);
+        let plan = self.app.plan_for(&id);
         let made = match self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) {
             Some(made) => made,
             None if astray => None,
@@ -852,11 +845,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.jump_opened(i, from_ms, None, patience);
     }
 
-    /// Opens the outgoing loop at its source start and resumes its transition phase.
-    pub fn resume_mix(&mut self, i: usize, from_ms: i64, phase_us: i64) {
-        self.jump(i, from_ms);
-        self.engine.land_in_mix(phase_us);
-    }
     /// [`Player::jump`] reusing a reading opened ahead (id, reading, opened-at ms) if it is that song
     /// and can reach `from_ms` ([`taken_from`]); otherwise the song is reopened.
     pub fn jump_from(&mut self, i: usize, from_ms: i64, opened: (ItemKey, S::Reading, i64)) {
@@ -946,19 +934,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.stop_playing();
     }
 
-    /// Pauses, and makes the music ready while paused for a start at a set moment ([`Player::resume`]).
-    pub fn prime(&mut self) {
-        self.pause();
-        self.mode = Mode::Priming;
-    }
-
-    /// No music is made ready any more; playing goes on.
-    pub fn unprime(&mut self) {
-        if self.mode == Mode::Priming {
-            self.mode = Mode::Paused;
-        }
-    }
-
     fn stop_playing(&mut self) {
         if self.mode == Mode::Playing {
             self.mode = Mode::Paused;
@@ -967,11 +942,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     pub fn playing(&self) -> bool {
         self.mode == Mode::Playing
-    }
-
-    /// Music is made while paused, ready for a start at a set moment ([`Player::prime`]).
-    pub fn priming(&self) -> bool {
-        self.mode == Mode::Priming
     }
 
     /// Frees everything a long pause does not need and returns (queue index, ms) to [`Player::jump`]
@@ -1042,15 +1012,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             if let Some((heard, rate)) = ear.filter(|&(heard, _)| output > heard) {
                 self.app.log(&format!("the change is heard after {} ms", (output - heard) * 1000 / rate.max(1) as u64));
             }
-        }
-        self.burst.restart();
-        self.sink.fill();
-    }
-
-    /// The output made again from the first frame it can still replace, for a change in the track.
-    pub fn remake(&mut self) {
-        if let Some((input, output)) = self.sink.remake() {
-            self.app.spliced("track", Splice { input, output });
         }
         self.burst.restart();
         self.sink.fill();
@@ -1426,7 +1387,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let id = |i: usize| self.queue.read(|q| q.ids().get(i).map(ItemKey::to_string)).unwrap_or_else(|| "?".into());
         let mode = match self.mode {
             Mode::Paused => "paused",
-            Mode::Priming => "priming",
             Mode::Playing => "playing",
         };
         let mut w = format!("{mode} on {}", self.current.map_or("nothing".into(), |i| format!("{i} ({})", id(i))));

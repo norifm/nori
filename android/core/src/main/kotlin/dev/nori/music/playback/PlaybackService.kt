@@ -194,7 +194,7 @@ class PlaybackService : MediaLibraryService() {
     private var holder: Holder? = null
     /**
      * The profile in use as the queue last followed it ([letGo]): a change of it is a switch, after which the
-     * player holds nothing it held before (a jam's queue followed as a guest included, which no profile owns).
+     * player holds nothing it held before.
      */
     private var followed: String? = null
     /** Where the queue's saves and the reads of saved queues run, one after another: a profile's queue is read after its last save landed. */
@@ -257,12 +257,6 @@ class PlaybackService : MediaLibraryService() {
         // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process
         // goes meanwhile.
         player.onLongPause = { persistQueue(push = false) }
-        // Whether a paused guest's card keeps the foreground changes with no media3 state change of its own. The
-        // sound it heard was the host's: watching now, nothing played here keeps the service ([closable]).
-        player.onFollowingChanged = {
-            if (!player.following) sounded = false
-            triggerNotificationUpdate()
-        }
         player.addListener(listener)
         nori.widgets.onPlaced = ::announce
 
@@ -314,7 +308,7 @@ class PlaybackService : MediaLibraryService() {
             .apply { open?.let(::setSessionActivity) }.build()
         // The notification and the lock screen carry the app's own mark, not media3's stock play circle.
         // Its id stays media3's default (1001): the download notification lives on 2001 so the two never replace each other.
-        val drawn = JamNotification(this).apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) }
+        val drawn = androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) }
         setMediaNotificationProvider(object : androidx.media3.session.MediaNotification.Provider by drawn {
             // A cover that arrives after the notification was drawn: drawn again through onUpdateNotificationAsync,
             // as for any change. media3 would post it itself, and leave the foreground by its own rule.
@@ -340,9 +334,6 @@ class PlaybackService : MediaLibraryService() {
         // Controllable from the account's other devices while this runs and remote control is on (Remotes).
         nori.remotes.service = remotePlayer
         nori.remotes.engine = player
-        nori.remotes.onGuestQueue = ::guestQueue
-        // A jam guest's controls by its role: what the session, the notification and a car offer.
-        scope.launch { nori.remotes.jamControls.collect { dev.nori.music.logged("jam controls") { player.offer(it) } } }
         scope.launch { nori.settings.effective.map { it.remoteControl }.distinctUntilChanged().collect { dev.nori.music.logged("remote control") { nori.remotes.serve(true) } } }
         elsewhere = dev.nori.music.remote.RemoteDevicePlayer(this, nori)
         scope.launch { nori.remotes.mirror.collect { dev.nori.music.logged("remote mirror") { mirrored(it) } } }
@@ -370,12 +361,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * This phone's own music, paused or ended after it played here or while it listens along to a jam (the
-     * host's Play must find the player): its card carries Close, and it keeps the service in the foreground.
-     * A queue only prepared (a car's, restored) has not played.
+     * This phone's own music, paused or ended after it played here: its card carries Close, and it keeps the
+     * service in the foreground. A queue only prepared (a car's, restored) has not played.
      */
     private fun closable(): Boolean =
-        shown === controls && (sounded || player.following) && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
+        shown === controls && sounded && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
 
     /** The place is saved and the session stops: idle, it shows no card (setShowNotificationForIdlePlayer), and media3 takes the service out of the foreground. */
     private fun close() {
@@ -447,7 +437,7 @@ class PlaybackService : MediaLibraryService() {
      * This phone's music paused or ended ([closable]) keeps the service in the foreground with its card,
      * however long it waits: out of it, Android stops the service a minute later (app idle), and the session,
      * its card and the lock screen's controls go with it. The card's Close, or Hide where the system has
-     * it, stops the session. Only a service already in the foreground is kept there, or a jam guest's (it joins in sight): a first start from the
+     * it, stops the session. Only a service already in the foreground is kept there: a first start from the
      * background, which Android 12+ may refuse, is media3's to decide, as is another device's or a cast's
      * card (SystemUI hides those without telling the session). [startInForegroundRequired] is media3's own
      * word ([engaged]).
@@ -462,7 +452,7 @@ class PlaybackService : MediaLibraryService() {
         engaged = startInForegroundRequired
         nori.remotes.notified(engaged)
         showRoute()
-        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && (player.following || inForeground())))
+        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && inForeground()))
     }
 
     private fun inForeground() = Build.VERSION.SDK_INT < 29 || foregroundServiceType != android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
@@ -474,7 +464,6 @@ class PlaybackService : MediaLibraryService() {
         nori.remotes.service = null
         dev.nori.music.remote.RemoteRoute.show(this, null)
         nori.remotes.engine = null
-        nori.remotes.onGuestQueue = null
         nori.widgets.onPlaced = null
         sessionPlayer = null
         rustPlayer = null
@@ -779,9 +768,8 @@ class PlaybackService : MediaLibraryService() {
                     val key = nori.remotes.starAsked(op.id, op.source) ?: return@launch dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")
                     runCatching { nori.library.star(StarKind.SONG, key.id, op.on, key.source) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
                 }
-                // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-                is dev.nori.music.ffi.remote.Op.LibraryMarks, is dev.nori.music.ffi.remote.Op.Transfer, is dev.nori.music.ffi.remote.Op.Page, is dev.nori.music.ffi.remote.Op.Clock, is dev.nori.music.ffi.remote.Op.LyricsTiming, is dev.nori.music.ffi.remote.Op.Request,
-                is dev.nori.music.ffi.remote.Op.Decide, is dev.nori.music.ffi.remote.Op.Promote, is dev.nori.music.ffi.remote.Op.Kick -> {}
+                // The core keeps transfers, pages, time exchanges, and lyrics timing to itself.
+                is dev.nori.music.ffi.remote.Op.LibraryMarks, is dev.nori.music.ffi.remote.Op.Transfer, is dev.nori.music.ffi.remote.Op.Page, is dev.nori.music.ffi.remote.Op.Clock, is dev.nori.music.ffi.remote.Op.LyricsTiming -> {}
             }
             remoteState()
         }
@@ -822,33 +810,11 @@ class PlaybackService : MediaLibraryService() {
      * configured manners. How each control sounds (the fades, the dip around a switch) is nori-engine's.
      */
     private inner class Controls(p: Player) : androidx.media3.common.ForwardingPlayer(p) {
-        /**
-         * A jam guest's control goes by its role (the core's `jam_press`, Spotify's Jam): to the host's
-         * playback, which this phone follows, or to this phone's own listening ([here]: a guest's pause
-         * holds it, play joins the jam again where it is); else nowhere. Anyone else's acts [here].
-         */
-        private fun jam(op: dev.nori.music.ffi.remote.Op, here: () -> Unit) = if (nori.remotes.isGuest()) nori.remotes.jamPress(op, here) else here()
-
-        /** The host's list index for this player's item [at] (its items are the host's, in play order). */
-        private fun hostIndex(at: Int): UInt? = nori.remotes.jamPlaying.value?.rows?.getOrNull(at)?.index
-
-        /** A jump to item [at]: the host's, for a jam guest. */
-        private fun jump(at: Int, here: () -> Unit) {
-            if (!nori.remotes.isGuest()) return here()
-            val m = nori.remotes.jamPlaying.value ?: return
-            hostIndex(at)?.let { jam(dev.nori.music.ffi.remote.Op.Jump(it, m.rev), here) }
-        }
-
-        override fun play() = jam(dev.nori.music.ffi.remote.Op.Play) {
+        override fun play() {
             // Stopped (the notification swiped away, a controller's stop), restored or failed: prepared again here.
             if (wrappedPlayer.playbackState == Player.STATE_IDLE && wrappedPlayer.mediaItemCount > 0) wrappedPlayer.prepare()
             super.play()
         }
-        override fun pause() = jam(dev.nori.music.ffi.remote.Op.Pause) { super.pause() }
-        override fun seekTo(positionMs: Long) = jam(dev.nori.music.ffi.remote.Op.Seek(positionMs.coerceAtLeast(0))) { super.seekTo(positionMs) }
-        override fun seekTo(mediaItemIndex: Int, positionMs: Long) =
-            if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs) else jump(mediaItemIndex) { super.seekTo(mediaItemIndex, positionMs) }
-        override fun seekToDefaultPosition(mediaItemIndex: Int) = jump(mediaItemIndex) { super.seekToDefaultPosition(mediaItemIndex) }
 
         /**
          * A skip the user asked for while the music is paused starts it (nori_queue's
@@ -957,13 +923,6 @@ class PlaybackService : MediaLibraryService() {
         }
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) = moveMediaItems(currentIndex, currentIndex + 1, newIndex)
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {
-            // A jam guest's move is the host's queue's, which this phone's follows.
-            if (nori.remotes.isGuest()) {
-                val m = nori.remotes.jamPlaying.value ?: return
-                val (from, to) = hostIndex(fromIndex) to hostIndex(newIndex)
-                if (from != null && to != null && toIndex == fromIndex + 1) jam(dev.nori.music.ffi.remote.Op.Move(from, to, m.rev)) {}
-                return
-            }
             nori.session.playlistMove(fromIndex.toUInt(), toIndex.toUInt(), newIndex.toUInt())
             super.moveMediaItems(fromIndex, toIndex, newIndex)
         }
@@ -977,18 +936,16 @@ class PlaybackService : MediaLibraryService() {
             super.setRepeatMode(repeatMode)
         }
 
-        override fun seekToNext() = jam(dev.nori.music.ffi.remote.Op.Next) { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToNext() } }
-        override fun seekToNextMediaItem() = jam(dev.nori.music.ffi.remote.Op.Next) { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToNextMediaItem() } }
-        override fun seekToPreviousMediaItem() = jam(dev.nori.music.ffi.remote.Op.Previous) { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToPreviousMediaItem() } }
+        override fun seekToNext() { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToNext() } }
+        override fun seekToNextMediaItem() { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToNextMediaItem() } }
+        override fun seekToPreviousMediaItem() { observer?.skipped(currentMediaItemIndex); andPlay { super.seekToPreviousMediaItem() } }
         // Well into a song this goes back to 0:00 rather than to the song before (media3's own rule,
         // three seconds: nori_player::queue::previous_restarts),
         // which paused means: start this one again, from the top, playing.
-        override fun seekToPrevious() = jam(dev.nori.music.ffi.remote.Op.Previous) {
-            andPlay {
-                observer?.skipped(currentMediaItemIndex)
-                if (!nori.session.queuePreviousRestarts(currentPosition, hasPreviousMediaItem()) && hasPreviousMediaItem()) super.seekToPreviousMediaItem()
-                else super.seekToPrevious()
-            }
+        override fun seekToPrevious() = andPlay {
+            observer?.skipped(currentMediaItemIndex)
+            if (!nori.session.queuePreviousRestarts(currentPosition, hasPreviousMediaItem()) && hasPreviousMediaItem()) super.seekToPreviousMediaItem()
+            else super.seekToPrevious()
         }
     }
 
@@ -1012,7 +969,6 @@ class PlaybackService : MediaLibraryService() {
      * The lyrics' timing reads the same measurement, so it runs whether AutoMix is on or not; it never
      * fetches anything (see AutoMixPrefetch). Asked again with the same songs, it does nothing.
      */
-    /** The account's: a jam guest plays its host's transitions. */
     private fun analyseAhead() { if (nori.rules.measures) analyser.update() }
 
     private fun prefetchLyrics() {
@@ -1219,20 +1175,6 @@ class PlaybackService : MediaLibraryService() {
         val order = q.order
         if (order != null && made.isNotEmpty()) made[0] = made[0].shuffled(order.map { it.toInt() }.toIntArray())
         return startedFrom(made, q.origin)
-    }
-
-    /**
-     * A jam guest listening along: the host's songs its follower queued in the core become the player's
-     * (straight, not through [controls], whose controls the guest's role routes), each saying whose jam it
-     * is under the song. The engine plays along by itself (its following event says so), and the session,
-     * the notification and the lock screen show it as any music playing here.
-     */
-    private fun guestQueue() {
-        val q = nori.session.playlistNow()
-        if (q.songs.isEmpty()) return
-        val host = nori.remotes.jam.value?.members?.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }?.name
-        val jam = host?.let { nori.language.words.getString(R.string.jam_sub, it) }
-        player.showFollowingQueue(held(q.songs).map { it.inJam(jam) }, q.index.toInt())
     }
 
     /** Songs as the player's items, handed to the core in one call (see MediaItems.toMediaItems). */
@@ -1680,20 +1622,5 @@ class PlayOnBluetooth : android.content.BroadcastReceiver() {
             val want = if (on) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             if (pm.getComponentEnabledSetting(me) != want) pm.setComponentEnabledSetting(me, want, android.content.pm.PackageManager.DONT_KILL_APP)
         }
-    }
-}
-
-/** media3's notification, a jam's song saying whose jam it is beside the app's name ([inJam]). */
-@UnstableApi
-private class JamNotification(context: android.content.Context) : androidx.media3.session.DefaultMediaNotificationProvider(
-    context, { androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID },
-    androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID, androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID,
-) {
-    override fun addNotificationActions(
-        mediaSession: MediaSession, mediaButtons: ImmutableList<CommandButton>, builder: androidx.core.app.NotificationCompat.Builder,
-        actionFactory: androidx.media3.session.MediaNotification.ActionFactory,
-    ): IntArray {
-        builder.setSubText(mediaSession.player.currentMediaItem?.mediaMetadata?.subtitle)
-        return super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
     }
 }

@@ -83,7 +83,7 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// What the app offers over this profile, as configured: a jam guest's or the account's.
+    /// What the app offers over this profile, as configured.
     pub fn rules(&self) -> ProfileRules {
         self.rules.read().clone()
     }
@@ -283,7 +283,7 @@ impl Client {
     }
 
     /// A page of the songs list at `offset`: the offline index's, as [`Core::songs_page`] has it, or for a
-    /// profile that keeps none (a jam guest's) the server's, in its own order whatever the sort.
+    /// profile that keeps none the server's, in its own order whatever the sort.
     pub async fn songs_listed(&self, sort: String, reversed: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32) -> NetResult<SongsPage> {
         self.songs_listed_filtered(sort, reversed, starred_only, LibraryFilter { year_from, year_to, ..LibraryFilter::default() }, offset).await
     }

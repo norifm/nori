@@ -30,7 +30,7 @@ use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, Cor
 use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, State, Store};
 use nori_look::cover::CoverColours;
 
-use nori_core::remote::{Press, Reach};
+use nori_core::remote::Press;
 use crate::{db_path, derive, net, save, Fetch, Keeper, Level};
 use nori_remote::wire::Op;
 
@@ -43,11 +43,8 @@ pub enum Said {
     Note(Note),
     /// The reachability check made when a session opens.
     Reachable(Result<(), NetError>),
-    /// The other devices or the jam changed (remote control): read them again.
+    /// The other devices changed (remote control): read them again.
     Remote,
-    /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
-    /// Leave, and says so.
-    JamEnded { host: Option<String> },
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
@@ -304,11 +301,9 @@ pub struct Parts {
     keeper: Arc<Keeper>,
     /// The database file, for its size.
     pub db: PathBuf,
-    /// Remote control and jams, while switched on.
+    /// Remote control, while switched on.
     pub(crate) remotes: Arc<crate::remote::Remotes>,
     device: nori_core::remote::RemoteMe,
-    /// The profile is a jam guest's: songs picked are asked of the jam's host, and nothing else plays.
-    pub guest: bool,
     /// The saved profile open.
     profile_id: String,
     /// What opens its account or a member's again, as saved now ([`Handle::profile_saved`]).
@@ -339,26 +334,6 @@ struct Reopening {
     /// The profile's own requests (offline: none go out).
     transport: Arc<dyn Transport>,
     cover_net: Arc<CoverNet>,
-}
-
-/// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
-fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str, db: &str) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(|s| s.id != open && nori_remote::is_guest_key(&s.api_key));
-    if left.is_empty() {
-        return;
-    }
-    prefs.servers = kept;
-    settings.put(prefs);
-    for guest in left {
-        forget_guest_rows(db.to_owned(), &guest.id);
-    }
-}
-
-fn forget_guest_rows(db: String, profile: &str) {
-    if let Err(e) = nori_core::client::db_forget_server(db, nori_core::settings::server_db_id(profile)) {
-        nori_core::alog::info(&format!("forgetting a jam guest's rows: {e}"));
-    }
 }
 
 /// Why a session did not open: its profile's rows could not be opened (the database), its profile could
@@ -418,7 +393,6 @@ impl Session {
 
     fn open_with(o: Open, start: impl FnOnce(CoreLibrary, CoreApp, CoreQueue, Box<dyn AudioOutput>, Config, Events) -> Engine) -> Result<Session, OpenError> {
         let db = db_path(o.data);
-        forget_left_guests(&o.queue.settings, &o.profile.id, &db);
         let core = Core::new(db.clone(), nori_core::settings::server_db_id(&o.profile.id), o.queue.clone()).map_err(OpenError::Database)?;
         core.use_kinds(o.kinds.clone());
         let transport: Arc<dyn Transport> = if o.offline { Arc::new(Offline) } else { o.http.clone() };
@@ -451,10 +425,8 @@ impl Session {
         let analyses = Analyses::of(client.clone());
         let downloader = store.as_ref().map(|store| Downloader::new(client.clone(), audio.clone(), store.clone(), analyses.clone()));
         // `bridging`: a song the network cannot bring raises `Event::Bridge` (see `Handle::bridge`).
-        let guest = nori_remote::is_guest_key(&o.profile.api_key);
         let rules = core.rules();
         let app = CoreApp::new(core.session.clone(), analyses.clone()).per_device(core.clone()).bridging();
-        // A guest plays its host's transitions.
         let app = match &store {
             Some(store) if rules.measures => app.measuring(Measurer::new(analyses.clone(), store.clone())),
             _ => app,
@@ -477,8 +449,6 @@ impl Session {
         let remotes = Arc::new(crate::remote::Remotes::new(level.clone()));
         let (saved, playing) = (core.clone(), engine.clone());
         let keeper = Keeper::start(move || save(&saved, &playing), o.tasks.clone());
-        // A jam guest is no device of the account's: the jam lists it as a guest.
-        let device = if guest { nori_core::remote::RemoteMe { kind: nori_remote::wire::DeviceKind::Guest, ..o.device } } else { o.device };
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
         let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
@@ -499,8 +469,7 @@ impl Session {
             keeper,
             db: PathBuf::from(db),
             remotes,
-            device,
-            guest,
+            device: o.device,
             profile_id: o.profile.id.clone(),
             reopening,
             rules_shown: parking_lot::Mutex::new(rules),
@@ -540,8 +509,9 @@ impl Session {
         }
     }
 
-    /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
-    fn end(&self) {
+    /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile; as
+    /// another profile takes over (or the sign-in), without waiting on the network.
+    pub fn end(&self) {
         if let Some(m) = &self.media {
             m.mpris.serve(None);
         }
@@ -549,19 +519,6 @@ impl Session {
         self.remotes.set(None);
         self.keeper.stop();
         self.engine.stop();
-    }
-
-    /// Closes the session as `next` takes over (None: the sign-in), without waiting on the network. A
-    /// jam guest's profile is left for good then: the jam is told, and its rows are forgotten.
-    pub fn close_for(&self, next: Option<&SavedServer>) {
-        let left = self.guest && next.is_none_or(|p| p.id != self.profile_id);
-        if let Some(r) = self.remote().filter(|_| left) {
-            r.jam_leave();
-        }
-        self.end();
-        if left {
-            forget_guest_rows(self.db.to_string_lossy().into_owned(), &self.profile_id);
-        }
     }
 }
 
@@ -713,8 +670,7 @@ impl Handle {
     /// Restores the saved queue, paused at its position, shuffled, repeating and with the songs added by
     /// hand or by autofill marked as it was, its seals as its sources' favourites have them now
     /// ([`Client::queue_favourites`]); with none saved
-    /// the queue is empty (the one left by the profile open before, a jam's host's songs, is no queue of
-    /// this one's).
+    /// the queue is empty (the one left by the profile open before is no queue of this one's).
     fn restore(&self) {
         let session = &self.core.session;
         let Some(q) = self.core.load_queue().ok().filter(|q| !q.songs.is_empty()) else {
@@ -815,12 +771,6 @@ impl Handle {
         self.remotes.elsewhere()
     }
 
-    /// The jam this profile is a guest in, as the player shows it in place of this device's own playback:
-    /// the host's song, its queue around it and the playhead. A guest's controls reach no device.
-    pub fn jam_playing(&self) -> Option<crate::remote::Elsewhere> {
-        self.remotes.jam_playing()
-    }
-
     /// Plays or pauses; a queue restored but never started starts where it was.
     pub fn toggle(&self) {
         if self.there(Press::Toggle) {
@@ -881,17 +831,8 @@ impl Handle {
         }
     }
 
-    /// Sends `press` to the active device while it is another one; false while this one plays. A jam
-    /// guest's go by its role ([`nori_core::remote::Remote::jam_press`]): to the host, carried out here
-    /// (false), or nowhere; its volume is its own.
+    /// Sends `press` to the active device while it is another one; false while this one plays.
     fn there(&self, press: Press) -> bool {
-        if self.guest {
-            let jam = self.jam_playing();
-            return match jam.as_ref().and_then(|j| Some((j, j.op(press)?))) {
-                Some((j, op)) => j.jam_press(op) != Reach::Here,
-                None => !matches!(press, Press::Volume { .. }),
-            };
-        }
         if let Press::Volume { level } = press {
             if self.cast_took(level) {
                 return true;
@@ -904,7 +845,7 @@ impl Handle {
         true
     }
 
-    /// The remote control and jams, while switched on: other devices to control, the jam hosted.
+    /// The remote control, while switched on: other devices to control.
     pub fn remote(&self) -> Option<Arc<nori_core::remote::Remote>> {
         self.remotes.get()
     }
@@ -949,7 +890,7 @@ impl Handle {
     /// Makes or drops the remote as the settings say, and serves while remote control is on.
     fn follow_remote(&self) {
         let prefs = self.core.session.settings.effective().unwrap_or_default();
-        if self.offline || !self.rules().remote || !(prefs.remote_control || self.guest) {
+        if self.offline || !self.rules().remote || !prefs.remote_control {
             return self.remotes.set(None);
         }
         let remote = self.remotes.get().unwrap_or_else(|| {
@@ -961,25 +902,17 @@ impl Handle {
             if let Some(m) = &mdns {
                 m.serve(&r);
             }
-            // A guest listening along plays its jam's music here.
-            if self.guest {
-                r.follow_with(Some(Arc::new(crate::remote::Along { engine: self.engine.clone(), session: self.core.session.clone() })));
-            }
             self.remotes.set(Some(r.clone()));
             self.remotes.played(&self.engine);
             self.outputs_changed();
             if !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
                 r.clone().sight(nori_core::remote::Sight::Nothing);
-            } else if prefs.remote_control && !self.guest {
+            } else if prefs.remote_control {
                 r.clone().discover_active(true);
             }
             r
         });
-        // A guest is no device of the account's; it follows its jam.
-        remote.clone().serve(prefs.remote_control && !self.guest);
-        if self.guest {
-            remote.clone().watch(true);
-        }
+        remote.clone().serve(prefs.remote_control);
         self.remotes.played(&self.engine);
     }
 
@@ -1066,8 +999,7 @@ impl Handle {
     pub fn cycle_repeat(&self) {
         let now = match self.playback() {
             crate::player::Playback::Here => self.core.session.playlist(|p| p.repeat()),
-            crate::player::Playback::There(e) | crate::player::Playback::Jam(Some(e)) => e.mirror.repeat,
-            crate::player::Playback::Jam(None) => return,
+            crate::player::Playback::There(e) => e.mirror.repeat,
         };
         self.repeat(nori_core::rules::queue_next_repeat(now));
     }
@@ -1397,7 +1329,7 @@ impl Handle {
     /// then the profile's account or that member's source opened again. A song already playing goes on
     /// over the connection it opened; what is asked after goes as saved now. Whether it reached it.
     pub fn profile_saved(&self, id: &str) -> bool {
-        let Some(prefs) = self.core.session.settings.current().filter(|_| !self.guest) else { return false };
+        let Some(prefs) = self.core.session.settings.current() else { return false };
         let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: self.profile_id.clone() };
         let find = |id: &str| prefs.servers.iter().find(|s| s.id == id).cloned();
         let (Some(open), Some(saved)) = (find(&self.profile_id), find(id)) else { return false };
@@ -1435,8 +1367,7 @@ impl Handle {
         Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured))))
     }
 
-    /// What the app offers over the profile (a guest's: the host's library, read only), as the core
-    /// has it now.
+    /// What the app offers over the profile, as the core has it now.
     pub fn rules(&self) -> ProfileRules {
         self.core.rules()
     }
@@ -1867,12 +1798,6 @@ impl Handle {
         }
         let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
         let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
-        if self.guest {
-            if let Some(r) = self.remotes.get() {
-                r.jam_play(songs, start as u32, shuffle);
-            }
-            return;
-        }
         if let Some(e) = self.remotes.elsewhere() {
             return e.play(songs, start, shuffle);
         }
@@ -1911,12 +1836,6 @@ impl Handle {
 
     /// [`Handle::enqueue_here`] on the device playing: the active device while it is another one.
     fn add(&self, songs: Vec<Song>, next: bool) {
-        if self.guest {
-            if let Some(r) = self.remotes.get() {
-                r.jam_add(queueable(songs), next);
-            }
-            return;
-        }
         let Some(e) = self.remotes.elsewhere() else { return self.enqueue_here(songs, next) };
         let songs = queueable(songs);
         if !songs.is_empty() {
@@ -2317,8 +2236,7 @@ mod tests {
         s.close();
     }
 
-    /// A profile opens on its own saved queue or none, not on the one the profile open before left (a
-    /// jam's host's songs, once the guest left).
+    /// A profile opens on its own saved queue or none, not on the one the profile open before left.
     #[test]
     fn a_profile_opens_without_the_last_ones_queue() {
         let dir = nori_testdir::TempDir::new("host-queue");
@@ -2329,53 +2247,6 @@ mod tests {
         let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) })
         .unwrap();
         assert!(queue.playlist(|p| p.ids().is_empty()), "the host's songs are gone");
-        s.close();
-    }
-
-    /// A guest profile still saved from a run before goes with its rows once another profile opens.
-    #[test]
-    fn a_guest_profile_left_saved_goes_when_another_opens() {
-        let dir = nori_testdir::TempDir::new("host-guest-left-saved");
-        let settings = nori_core::settings_store::Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
-        let guest = SavedServer { id: "guest".into(), url: "http://friend".into(), api_key: nori_remote::guest_key("k"), ..Default::default() };
-        let own = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
-        prefs.servers = vec![own.clone(), guest.clone()];
-        prefs.active_server_id = "own".into();
-        settings.put(prefs);
-        let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
-        let open = |p: &SavedServer| Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), p.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
-        let saved = || settings.current().unwrap().servers.into_iter().map(|s| s.id).collect::<Vec<_>>();
-
-        let s = open(&guest);
-        s.core.search_remember("song".into()).unwrap();
-        s.close();
-        assert_eq!(saved(), ["own", "guest"], "the guest open stays");
-        let s = open(&own);
-        s.close();
-        assert_eq!(saved(), ["own"]);
-        let s = open(&guest);
-        assert!(s.core.search_history().unwrap().is_empty());
-        s.close();
-    }
-
-    /// A guest profile left takes its rows with it; one opened again keeps them.
-    #[test]
-    fn a_guest_profiles_rows_go_once_it_is_left() {
-        let dir = nori_testdir::TempDir::new("host-guest-rows");
-        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
-        let guest = SavedServer { id: "guest".into(), url: "http://friend".into(), api_key: nori_remote::guest_key("k"), ..Default::default() };
-        let own = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
-        let open = || Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), guest.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
-
-        let s = open();
-        s.core.search_remember("song".into()).unwrap();
-        s.close_for(Some(&guest));
-        let s = open();
-        assert_eq!(s.core.search_history().unwrap(), ["song"]);
-        s.close_for(Some(&own));
-        let s = open();
-        assert!(s.core.search_history().unwrap().is_empty());
         s.close();
     }
 
@@ -2471,7 +2342,7 @@ mod tests {
                 settings.put(prefs);
                 let profile = SavedServer { id: "own".into(), kind: kind.clone(), url: "http://127.0.0.1:9".into(), user: "ann".into(), ..Default::default() };
                 let s = Session::open(test_open(queue.clone(), dir.path(), profile.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))).unwrap();
-                assert_eq!(s.rules(), kinds.rules_of(profile, false));
+                assert_eq!(s.rules(), kinds.rules_of(profile));
                 assert_eq!(s.remote().is_some(), on && s.rules().remote);
                 s.close();
             }

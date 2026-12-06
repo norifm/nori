@@ -307,8 +307,8 @@ impl Handle {
         }
     }
 
-    /// The Home sections the profile shows, in the order kept: a jam guest's only the server's album
-    /// shelves (`browse::home_sections_shown`).
+    /// The Home sections the profile shows, in the order kept: a profile without an account's only the
+    /// server's album shelves (`browse::home_sections_shown`).
     pub fn home_sections(&self) -> Vec<HomeSection> {
         self.client.home_sections()
     }

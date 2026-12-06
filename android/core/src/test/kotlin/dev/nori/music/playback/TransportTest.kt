@@ -1,7 +1,6 @@
 package dev.nori.music.playback
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TransportTest {
@@ -17,13 +16,6 @@ class TransportTest {
             (Want.PLAYING to 0) to Want.PLAYING,
         )
         for ((given, now) in table) assertEquals("$given", now, given.first.held(given.second))
-    }
-
-    @Test fun followingCodesDecodeBothBits() {
-        assertNull(Followed.of(-1))
-        assertEquals(listOf(Followed.HOST_PAUSED, Followed.PLAYING, Followed.HELD_HOST_PAUSED, Followed.HELD_HOST_PLAYING), (0..3).map(Followed::of))
-        assertEquals(listOf(true, false), listOf(Followed.of(3)!!.playing, Followed.of(2)!!.playing))
-        assertEquals(listOf(true, false), listOf(Followed.of(2)!!.held, Followed.of(1)!!.held))
     }
 
     @Test fun aMoveSaysThePlaceToo() {

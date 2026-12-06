@@ -160,7 +160,7 @@ impl Core {
     }
 
     /// The URL of cover `id` at `size` px: its own when it is an address already (a plugin's song
-    /// played elsewhere, in a jam or on a device this one controls), filled with the size the
+    /// played on a device this one controls), filled with the size the
     /// provider's image server keeps ready for `size` ([`ready_size`]), else as the provider of the source
     /// it names ([`crate::Keyed::of_source`]) makes it. None for a source the profile does not have.
     pub fn cover_address(&self, id: String, size: u32) -> Option<String> {

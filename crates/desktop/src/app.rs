@@ -127,6 +127,17 @@ impl PageTrail {
     }
 }
 
+/// The pairing link as a QR code, a pixel a module (app.slint scales it up unsmoothed).
+fn qr(link: &str) -> Image {
+    let Some(code) = nori_core::remote::qr_code(link.to_string()) else { return Image::default() };
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(code.size, code.size);
+    for (px, dark) in buf.make_mut_slice().iter_mut().zip(&code.dark) {
+        let v = if *dark { 0 } else { 255 };
+        *px = Rgba8Pixel { r: v, g: v, b: v, a: 255 };
+    }
+    Image::from_rgba8(buf)
+}
+
 /// Shows the listening stats `page`; `server`: how the server account's plays stood when asked for.
 fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_history: Option<nori_core::browse::ServerHistory>) {
     let fmt = |n: u32| n.to_string();
@@ -751,9 +762,6 @@ pub struct App {
     /// Follows what the downloads are doing, each second while they do something.
     work: Timer,
     search: Timer,
-    /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
-    jam_link: String,
-    jam_hosting: bool,
     /// The songs the playlist picker is open for (one whose menu asked, or the queue's), and the playlists
     /// offered for them.
     picking: Vec<Song>,
@@ -774,10 +782,6 @@ pub struct App {
     sleep_choices: Vec<nori_core::menus::SleepChoice>,
     /// Whose playback the player shows and controls, as last read.
     playback: Playback,
-    /// A jam guest's controls by its role: what the player offers, and whether it paused here.
-    jam_controls: Option<nori_core::remote::JamControls>,
-    /// The songs this guest asked for that wait for the host.
-    asked: HashSet<String>,
     /// Those the signed-in account may act as, as last read, for the account sheet.
     identities: Vec<nori_core::providers::Identity>,
 }
@@ -1223,8 +1227,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             note_asks: Default::default(),
             work: Timer::default(),
             search: Timer::default(),
-            jam_link: String::new(),
-            jam_hosting: false,
             picking: Vec::new(),
             placing: None,
             grouping: None,
@@ -1234,8 +1236,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             smart: None,
             sleep_choices: Vec::new(),
             playback: Playback::Here,
-            jam_controls: None,
-            asked: HashSet::new(),
             identities: Vec::new(),
         })
     });
@@ -1360,7 +1360,6 @@ fn menu_actions(ui: &AppWindow, compositor: &Compositor) {
     on("songs", |m| m.invoke_go(View::Songs));
     on("search", |m| m.invoke_go(View::Search));
     on("settings", |m| m.invoke_go(View::Settings));
-    on("join-jam", |m| m.set_join_open(true));
     on("queue", |m| m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }));
     on("lyrics", |m| m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }));
     on("full", |m| {
@@ -1641,33 +1640,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     let go = ui.global::<crate::Go>();
     on!(go.on_artist, h, |a, id, source| a.go_to(PageAsk::Artist(id.into(), source_of(&source))));
     on!(go.on_album, h, |a, id, source| a.go_to(PageAsk::Album(id.into(), source_of(&source))));
-    on!(ui.on_jam_play, h, |a, kind, id, source, mixed| {
-        let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
-        a.on_session(|s| {
-            s.play_later(what, false);
-            s.jam_open();
-        });
-    });
-    use nori_core::remote::wire::Op;
-    let jam = ui.global::<crate::Jam>();
-    on!(jam.on_start, h, |a| a.on_session(|s| s.jam_open()));
-    on!(jam.on_end, h, |a| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_close();
-        }
-    });
-    on!(jam.on_copy_link, h, |a| a.jam_copy_link());
     on!(ui.on_copy_pairing, h, |a| a.copy(a.ui().get_pairing_link().into(), words::link_copied()));
-    on!(jam.on_leave, h, |a| a.leave_jam());
     on!(ui.on_forget_device, h, |a, id| {
         if let Some(remote) = a.session.as_ref().and_then(|s| s.remote()) {
             remote.forget(id.to_string());
         }
         a.devices_shown();
-        a.jam_shown();
+        a.pairing_shown();
     });
     on!(ui.on_pair, h, |a, link| a.pair(link.trim().to_string()));
-    on!(ui.on_join_jam, h, |a, link| a.join_jam(link.trim().to_string()));
     on!(ui.on_sign_in, h, |a, answer| a.sign_in(answer.to_string()));
     on!(ui.on_sign_in_window, h, |a| a.sign_in_window());
     on!(ui.on_sign_out, h, |a| a.sign_out());
@@ -1723,28 +1704,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_sign_in_code, h, |a| a.sign_in_code());
     on!(ui.on_open_code_page, h, |a| a.open_sign_in_link(a.ui().get_signin_link()));
     on!(ui.on_copy_code, h, |a| a.copy_code());
-    on!(jam.on_listen, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.listen(on);
-        }
-    });
-    on!(jam.on_set_remote_songs, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_remote_songs(on);
-        }
-    });
-    on!(jam.on_set_along, h, |a, on| {
-        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_along(on);
-        }
-    });
-    on!(jam.on_decide, h, |a, request, accept| {
-        if let Ok(request) = request.parse() {
-            a.jam_act(Op::Decide { request, accept });
-        }
-    });
-    on!(jam.on_promote, h, |a, member, admin| a.jam_act(Op::Promote { member: member.into(), admin }));
-    on!(jam.on_send_out, h, |a, member| a.jam_act(Op::Kick { member: member.into() }));
     on!(ui.on_login, h, |a| a.login(AfterAdding::Remind));
     on!(ui.on_proxy_saved, h, |a, address, user, password| a.on_form(|f, ui, _| f.proxy_saved(ui, address.into(), user.into(), password.into())));
     on!(ui.on_option_typed, h, |a, field, text| a.on_form(|f, ui, _| f.typed(ui, field, text.into())));
@@ -2036,7 +1995,7 @@ impl App {
     /// Opens `profile`; `added` says what follows when it was just added.
     fn open(&mut self, profile: SavedServer, added: Option<AfterAdding>) {
         if let Some(s) = self.session.take() {
-            s.close_for(Some(&profile));
+            s.end();
         }
         let ui = self.ui();
         self.profiles_shown();
@@ -2088,7 +2047,7 @@ impl App {
                 ui.set_picks_loaded(false);
                 self.playback = Playback::Here;
                 self.follow();
-                self.jam_shown();
+                self.pairing_shown();
                 self.go(View::Home);
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
@@ -2102,10 +2061,6 @@ impl App {
                         self.sign_in_window();
                     }
                     None => {}
-                }
-                if !self.account() {
-                    // A jam guest's: the host's library, and the jam in the queue panel.
-                    ui.set_inspector(Panel::Queue);
                 }
             }
             Err(said) => {
@@ -3206,7 +3161,6 @@ impl App {
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
         let row = |(i, s): (usize, &Song)| SongRow {
-            by: if self.asked.contains(&s.id) { words::asked().into() } else { SharedString::default() },
             mark: match marks.get(i) {
                 Some(DownloadGlyph::Done) => 2,
                 Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
@@ -3948,7 +3902,7 @@ impl App {
         let lyrics = player && self.lyrics.as_ref().is_some_and(|l| !l.is_empty());
         let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&nori_core::Keyed::key(&one)));
         let quality = words::quality(&one);
-        let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), s.rules().account, s.rules().shares, s.rules().playlists, s.rules().downloads, s.rules().radio, s.rules().asks, page);
+        let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), s.rules().account, s.rules().shares, s.rules().playlists, s.rules().downloads, s.rules().radio, page);
         let lines = items.into_iter().map(|m| {
             let (kind, id) = match &m.action {
                 A::Favourite { .. } => (0, String::new()),
@@ -4483,18 +4437,13 @@ impl App {
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait as u64), move || me.with(|a| a.seek_step()));
     }
 
-    /// Where the song shown is now: here, on the device playing or in the jam.
+    /// Where the song shown is now: here, or on the device playing.
     fn position_now(&self) -> i64 {
         match (&self.playback, &self.session) {
-            (Playback::There(e) | Playback::Jam(Some(e)), _) => e.position_ms(),
+            (Playback::There(e), _) => e.position_ms(),
             (Playback::Here, Some(s)) => s.engine.status_with(|st| st.position_now()),
             _ => 0,
         }
-    }
-
-    /// The open profile is a jam guest's.
-    fn guest(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.guest)
     }
 
     /// The place shown still moves: here while playing and heard or while a pause's fade is heard,
@@ -4506,14 +4455,8 @@ impl App {
         }
     }
 
-    /// Whether the player offers `control`: a jam guest's by its role (the core's jam controls), this
-    /// computer's own player all of them.
-    fn offers(&self, control: fn(&nori_core::remote::Controls) -> nori_core::remote::Reach) -> bool {
-        !self.guest() || self.jam_controls.is_some_and(|c| control(&c.controls) != nori_core::remote::Reach::Nowhere)
-    }
-
-    /// Whether the open profile has the account's things (hearts, playlists, settings): a jam guest's has
-    /// not (the core's `ProfileRules`).
+    /// Whether the open profile has the account's things (hearts, playlists, settings): a local or plugin
+    /// profile's has not (the core's `ProfileRules`).
     fn account(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.rules().account)
     }
@@ -4523,7 +4466,6 @@ impl App {
         self.session.as_ref().is_some_and(|x| x.rules().stars).then(|| self.starred(s))
     }
 
-    /// Joins the jam `link` invites to, as a guest profile of its own.
     /// Signs the account of the profile in use in with cookies pasted from a browser.
     fn sign_in(&mut self, answer: String) {
         let Some(account) = self.sheet_account() else { return };
@@ -4615,7 +4557,7 @@ impl App {
         let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
         if active.is_some() {
             if let Some(s) = self.session.take() {
-                s.close_for(None);
+                s.end();
             }
         }
         match self.root.remove_profile(id) {
@@ -5354,7 +5296,7 @@ impl App {
         // The open profile's rules as its session has them; another's as the core reads the saved profile.
         let itself = match &self.session {
             Some(s) if prefs.active_server_id == profile.id => s.rules().scrobbles,
-            _ => self.kinds().rules_of(profile.clone(), false).scrobbles,
+            _ => self.kinds().rules_of(profile.clone()).scrobbles,
         };
         let rows = crate::settings::profile_rows(self.kinds(), &profile, itself, &prefs, &self.facts, crate::look::Today::now());
         self.ui().set_profile_rows(rows);
@@ -5582,62 +5524,6 @@ impl App {
         });
     }
 
-    fn join_jam(&mut self, link: String) {
-        let ui = self.ui();
-        // A pairing code pasted to join pairs, on the pairing sheet.
-        if nori_core::remote::pairing_valid(link.clone()) {
-            ui.set_join_open(false);
-            ui.set_pair_link(link.as_str().into());
-            ui.set_pairing_open(true);
-            return self.pair(link);
-        }
-        if !nori_core::remote::is_invite(&link) {
-            return ui.set_join_error(words::not_an_invite().into());
-        }
-        ui.set_join_busy(true);
-        ui.set_join_error("".into());
-        let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.session.as_ref().and_then(|s| s.remote()), self.root.app.settings.clone());
-        nori_host::spawn("nori-jam-join", move || {
-            let joined = nori_host::jam_join(http, &settings, link, &nori_host::device_name(), remote);
-            tx.send(Msg::Joined(joined.map_err(|e| words::jam_join_failed(&e))))
-        });
-    }
-
-    /// The guest profile joined with: opened in place of the user's own, which is opened again on leaving.
-    fn joined(&mut self, pass: nori_core::remote::JamPass) {
-        let ui = self.ui();
-        ui.set_join_busy(false);
-        ui.set_join_open(false);
-        ui.set_join_link("".into());
-        let guest = nori_host::jam_joined(&self.root.app.settings, pass, words::jam_guest());
-        self.open(guest, None);
-    }
-
-    /// Leaves the jam this guest is in, at once; the relay is told on the way.
-    fn leave_jam(&mut self) {
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_leave();
-        }
-        self.left(words::jam_left());
-    }
-
-    /// The guest profile is dropped, and the user's own opened again; `said` says why.
-    fn left(&mut self, said: &str) {
-        let back = nori_host::jam_left(&self.root.app.settings);
-        self.playback = Playback::Here;
-        self.asked.clear();
-        match back {
-            Some(p) => self.open(p, None),
-            None => {
-                if let Some(s) = self.session.take() {
-                    s.close_for(None);
-                }
-                self.choose_provider();
-            }
-        }
-        self.say(said, false);
-    }
-
     fn take(&mut self, m: Msg) {
         match m {
             Msg::Engine(e) => {
@@ -5731,14 +5617,9 @@ impl App {
             Msg::Remote => {
                 self.playback_read();
                 self.devices_shown();
-                self.jam_shown();
-                // Another device or the jam may have changed the queue (a song accepted, added from afar).
+                self.pairing_shown();
+                // Another device may have changed the queue.
                 self.follow();
-            }
-            Msg::Jam(Ok(())) => {
-                // The jam shows in the queue panel.
-                self.ui().set_inspector(Panel::Queue);
-                self.jam_shown();
             }
             Msg::SetupCovers(covers) => {
                 if let Some(setup) = self.setup.as_mut() {
@@ -5749,13 +5630,6 @@ impl App {
             Msg::WelcomeInstalled { plugin, on } => {
                 self.plugins_read();
                 self.welcome_on(if on { WelcomeEvent::Installed { plugin } } else { WelcomeEvent::InstallRefused { plugin } });
-            }
-            Msg::Jam(Err(e)) => self.say(&words::jam_failed(&e, true), true),
-            Msg::Joined(Ok(pass)) => self.joined(pass),
-            Msg::Joined(Err(e)) => {
-                let ui = self.ui();
-                ui.set_join_busy(false);
-                ui.set_join_error(e.into());
             }
             Msg::Paired(paired) => {
                 let ui = self.ui();
@@ -5769,9 +5643,8 @@ impl App {
                     Err(e) => ui.set_pair_error(e.into()),
                 }
                 self.devices_shown();
-                self.jam_shown();
+                self.pairing_shown();
             }
-            Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
             Msg::Overridden => self.repaint(),
             Msg::Pictured => {
@@ -5965,7 +5838,7 @@ impl App {
             Msg::Restored(Ok(r)) => {
                 self.on_session(|s| s.backup_restored(&r.settings));
                 self.settings_shown();
-                self.jam_shown();
+                self.pairing_shown();
                 self.plugins_read();
                 self.welcome_restore(&words::restored(&r), r.warning.is_some(), false);
                 // On the welcome, the profiles it brought back open the app.
@@ -6181,11 +6054,6 @@ impl App {
             p.set_inspector(ui.get_inspector());
             p.set_covers_rev(ui.get_covers_rev());
             p.set_devices_on(ui.get_devices_on());
-            p.set_jam(ui.global::<crate::Jam>().get_strip());
-            p.set_guest(ui.global::<crate::Jam>().get_guest());
-            p.set_can_play(ui.global::<crate::Jam>().get_can_play());
-            p.set_can_skip(ui.global::<crate::Jam>().get_can_skip());
-            p.set_can_seek(ui.global::<crate::Jam>().get_can_seek());
             p.set_playing_on(ui.get_playing_on());
         }
         if let Some(t) = &self.top {
@@ -6342,8 +6210,7 @@ impl App {
         if let Some(s) = &self.session {
             s.output_picker(open);
         }
-        // A jam guest follows its jam all along.
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()).filter(|_| !self.guest()) {
+        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
             r.watch(open);
         }
         if open {
@@ -6356,15 +6223,14 @@ impl App {
         let ui = self.ui();
         let remote = self.session.as_ref().and_then(|s| s.remote());
         let cast = self.cast();
-        // A jam guest's music is the jam's; it moves to no other device.
         let host = &self.root.plugins().host;
         let targets = host.cast_targets();
-        ui.set_devices_on((remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
+        ui.set_devices_on(remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0);
         if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty()) {
             return;
         }
         let active = self.there().map(|e| e.mirror.id.as_str());
-        let here = matches!(nori_core::destination::destination(remote.clone(), cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here { .. });
+        let here = matches!(nori_core::destination::destination(remote.clone(), cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here);
         let mut rows = vec![words::device_row(None, here)];
         rows.extend(cast.as_ref().map(words::cast_row));
         rows.extend(targets.iter().map(words::target_row));
@@ -6384,11 +6250,11 @@ impl App {
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music is this
-    /// computer's own: not another device's, a cast's or a jam's.
+    /// computer's own: not another device's or a cast's.
     fn noise_headphones(&self) -> Option<&nori_plugins::ControlledDevice> {
         let remote = self.session.as_ref().and_then(|s| s.remote());
         let cast = self.cast();
-        let here = matches!(nori_core::destination::destination(remote, cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here { hosting: false });
+        let here = matches!(nori_core::destination::destination(remote, cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here);
         self.output_device().filter(|d| here && !d.noise_modes.is_empty())
     }
 
@@ -6493,7 +6359,7 @@ impl App {
     }
 
     /// Reads whose playback the player shows: this computer's, the device playing while it is another
-    /// one, or the jam. Moving to another device or back, the player starts over from what it then shows.
+    /// one. Moving to another device or back, the player starts over from what it then shows.
     fn playback_read(&mut self) {
         let Some(s) = &self.session else { return };
         let playback = s.playback();
@@ -6602,7 +6468,7 @@ impl App {
         if name.starts_with("column") {
             self.columns_changed();
         }
-        self.jam_shown();
+        self.pairing_shown();
     }
 
     /// The chosen columns changed: the table shown draws them again, its rows' cells with them.
@@ -6805,18 +6671,14 @@ impl App {
         self.setup_shown();
     }
 
-    /// The `Jam` global from the jam this computer hosts; nothing is asked of a remote while jams are off.
-    fn jam_shown(&mut self) {
+    /// The pairing sheet's code and link, and the paired devices; nothing is asked of a remote while
+    /// remote control is off.
+    fn pairing_shown(&mut self) {
         let ui = self.ui();
-        let g = ui.global::<crate::Jam>();
-        let guest = self.guest();
-        let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
-        let remote = self.session.as_ref().and_then(|s| s.remote()).filter(|_| jams);
-        let unsupported = remote.as_ref().is_some_and(|r| r.jam_start() == nori_core::remote::JamStart::Unsupported);
-        let view = remote.as_ref().and_then(|r| r.jam_view());
+        let remote = self.session.as_ref().and_then(|s| s.remote());
         let pairing = remote.as_ref().and_then(|r| r.pairing_link()).unwrap_or_default();
         if ui.get_pairing_link() != pairing.as_str() {
-            ui.set_pairing_qr(if pairing.is_empty() { Image::default() } else { crate::jam::qr(&pairing) });
+            ui.set_pairing_qr(if pairing.is_empty() { Image::default() } else { qr(&pairing) });
             ui.set_pairing_link(pairing.as_str().into());
         }
         if pairing.is_empty() {
@@ -6824,61 +6686,6 @@ impl App {
         }
         let paired: Vec<_> = remote.as_ref().filter(|_| !pairing.is_empty()).map(|r| r.paired().iter().map(words::paired_row).collect()).unwrap_or_default();
         show_in(ui.get_paired(), paired, |m| ui.set_paired(m));
-        g.set_on(remote.is_some() && !unsupported && !guest);
-        g.set_guest(guest);
-        g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });
-        g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
-        g.set_along(view.as_ref().is_some_and(|v| v.along));
-        g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
-        let listening = view.as_ref().filter(|_| guest).map_or(nori_core::remote::Listening::Watching, |v| v.listening);
-        g.set_here(listening != nori_core::remote::Listening::Watching);
-        g.set_along_note(words::jam_along(listening).into());
-        self.jam_controls = remote.as_ref().filter(|_| guest).and_then(|r| r.jam_controls());
-        g.set_can_play(self.offers(|c| c.play_pause));
-        g.set_can_skip(self.offers(|c| c.skip));
-        g.set_can_seek(self.offers(|c| c.seek));
-        let link = view.as_ref().and_then(|v| v.link.clone()).unwrap_or_default();
-        if link != self.jam_link {
-            g.set_qr(if link.is_empty() { Image::default() } else { crate::jam::qr(&link) });
-            g.set_link(link.as_str().into());
-            let home = nori_core::remote::parse_invite(&link).and_then(|(servers, _)| servers.into_iter().next()).filter(|s| nori_core::remote::is_home_only(s));
-            g.set_reach(home.map_or_else(String::new, |s| words::jam_home_only(&s)).into());
-            self.jam_link = link;
-        }
-        let shown = view.as_ref().map(crate::jam::shown);
-        g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
-        let asked = shown.as_ref().map(|s| s.asked.clone()).unwrap_or_default();
-        if asked != self.asked {
-            self.asked = asked;
-            self.mark_playing();
-        }
-        let strip = shown.as_ref().map_or_else(String::new, |s| s.strip.clone());
-        // Paused here while the jam plays on: play joins it again.
-        let strip = if self.jam_controls.is_some_and(|c| c.paused_here) { words::jam_paused_here().to_string() } else { strip };
-        g.set_strip(strip.into());
-        g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
-        let (people, asks) = shown.map_or_else(Default::default, |s| (s.people, s.asks));
-        g.set_people(ModelRc::new(VecModel::from(people)));
-        g.set_asks(ModelRc::new(VecModel::from(asks)));
-        let hosting = view.as_ref().is_some_and(|v| v.hosting);
-        if self.jam_hosting != hosting {
-            // The queue's "added by" chips come and go with the jam.
-            self.jam_hosting = hosting;
-            self.queue = None;
-            self.follow();
-        }
-        self.mirror();
-    }
-
-    /// A jam op of the host's own: accepting or refusing a request, a role, sending someone out.
-    fn jam_act(&self, op: nori_core::remote::wire::Op) {
-        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
-            r.jam_act(op);
-        }
-    }
-
-    fn jam_copy_link(&self) {
-        self.copy(self.jam_link.clone(), words::link_copied());
     }
 
     fn copy(&self, text: String, said: &str) {
@@ -7262,7 +7069,7 @@ impl App {
                 // The session open on a group that goes closes before its rows do.
                 if after == InUseAfter::Went {
                     if let Some(s) = self.session.take() {
-                        s.close_for(None);
+                        s.end();
                     }
                 }
                 self.root.groups_removed(&agreed);
@@ -7477,7 +7284,7 @@ impl App {
     }
 
     /// Syncs the window with what the player shows: this computer's playback and queue, the device's
-    /// playing elsewhere, or the jam's.
+    /// playing elsewhere.
     fn follow(&mut self) {
         self.motion_follow();
         let Some(s) = &self.session else { return };
@@ -7520,10 +7327,10 @@ impl App {
             let rows = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
                 let s = q.songs.get(i as usize)?;
                 let at = at as i32;
-                Some(SongRow { by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
+                Some(SongRow { played: at < now, ..row(s, i as usize, at == now) })
             }).collect();
             self.queue_shown(rows);
-            let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
+            let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists));
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
@@ -7953,7 +7760,6 @@ fn row(s: &Song, index: usize, playing: bool) -> SongRow {
         played: false,
         leaving: false,
         fresh: false,
-        by: SharedString::default(),
         mark: 0,
         sealed: false,
         remote: s.is_external,
@@ -8050,7 +7856,6 @@ fn same_song_row(a: &SongRow, b: &SongRow) -> bool {
         && a.played == b.played
         && a.leaving == b.leaving
         && a.fresh == b.fresh
-        && a.by == b.by
         && a.mark == b.mark
         && a.sealed == b.sealed
         && a.remote == b.remote
@@ -10164,7 +9969,7 @@ pub(crate) mod tests {
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
-        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Lyrics)).unwrap() as i32;
         ui.set_view(View::Settings);
         ui.set_settings(crate::settings::rows(&Default::default(), &nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
@@ -10192,8 +9997,8 @@ pub(crate) mod tests {
         assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
     }
 
-    /// A profile dragged above the one before it moves one place up, once let go; a jam guest's profiles
-    /// stay in place.
+    /// A profile dragged above the one before it moves one place up, once let go; where the profiles can't
+    /// be edited they stay in place.
     #[test]
     fn a_profile_is_dragged_to_its_place() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -10206,8 +10011,10 @@ pub(crate) mod tests {
         ui.set_view(View::Settings);
         let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.into(), user: "ann".into(), ..Default::default() };
         let prefs = nori_core::settings::StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "a".into(), ..Default::default() };
-        let rows = |guest: bool| {
-            let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(guest), ..Default::default() };
+        let rows = |editable: bool| {
+            let mut rules = nori_core::browse::profile_rules();
+            rules.settings.retain(|p| editable || *p != nori_core::settings_pages::SettingsPart::ServerOptions);
+            let facts = crate::settings::Facts { rules, ..Default::default() };
             let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers)).unwrap() as i32;
             crate::settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false })
         };
@@ -10237,12 +10044,12 @@ pub(crate) mod tests {
                 }
             }
         };
-        ui.set_settings(rows(false));
+        ui.set_settings(rows(true));
         pass(1000);
         drag();
         assert_eq!(moved.borrow().first().map(|m| (m.0, m.2)), Some((8, -1)), "{:?}", moved.borrow());
         moved.borrow_mut().clear();
-        ui.set_settings(rows(true));
+        ui.set_settings(rows(false));
         pass(1000);
         drag();
         assert!(moved.borrow().is_empty(), "{:?}", moved.borrow());
@@ -10262,7 +10069,7 @@ pub(crate) mod tests {
         ui.set_view(View::Settings);
         let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.into(), user: "ann".into(), ..Default::default() };
         let prefs = nori_core::settings::StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "a".into(), ..Default::default() };
-        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers)).unwrap() as i32;
         ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
         // Only c takes a.
@@ -10300,13 +10107,12 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["placed a 1"], "b doesn't take a: past its middle, a goes after it");
     }
 
-    /// A card opens on a click with jams on too, where a right press opens its menu.
+    /// A card opens on a click, where a right press opens its menu.
     #[test]
-    fn a_card_opens_on_a_click_with_jams_on() {
+    fn a_card_opens_on_a_click() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
-        ui.global::<crate::Jam>().set_on(true);
         ui.set_view(View::Albums);
         ui.set_albums(cards((0..4).map(|i| Card { id: i.to_string().into(), title: "Album".into(), ..Default::default() })));
         let opened = Rc::new(RefCell::new(Vec::new()));
@@ -10716,7 +10522,7 @@ pub(crate) mod tests {
         bar.set_room(1000.0);
         bar.show().unwrap();
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
-        let server = nori_core::browse::profile_rules(false);
+        let server = nori_core::browse::profile_rules();
         bar.set_tabs(library_tabs(&server));
         assert_eq!(tabs(&bar), 6, "Home, Albums, Artists, Songs, Playlists and Favorites; genres are browsed from Search");
         let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server };
@@ -11934,6 +11740,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_pairing_code_is_drawn_module_for_module() {
+        let link = format!("nori://pair#k={}&d=mac&a=10.0.0.2%3A41234&n=Mac", "ab".repeat(32));
+        let code = nori_core::remote::qr_code(link.clone()).unwrap();
+        let image = qr(&link);
+        assert_eq!((image.size().width, image.size().height), (code.size, code.size));
+        let dark: Vec<bool> = image.to_rgba8().unwrap().as_slice().iter().map(|p| p.r == 0).collect();
+        assert_eq!(dark, code.dark);
+    }
+
+    #[test]
     fn a_paired_device_is_picked_and_forgotten_only_with_its_cross() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -11945,7 +11761,7 @@ pub(crate) mod tests {
         let link = format!("nori://pair#k={}&d=mac&a=10.0.0.2%3A41234&n=Mac", "ab".repeat(32));
         ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
         ui.set_pairing_link(link.as_str().into());
-        ui.set_pairing_qr(crate::jam::qr(&link));
+        ui.set_pairing_qr(qr(&link));
         use nori_core::remote::{wire::DeviceKind, PairedReach};
         let paired = [("pixel", "Pixel", PairedReach::Answers, 0, DeviceKind::Phone), ("desk", "Desk", PairedReach::Away, 3, DeviceKind::Desktop)]
             .map(|(id, name, reach, seen_days, kind)| words::paired_row(&nori_core::remote::PairedDevice { id: id.into(), name: name.into(), kind, reach, active: false, seen_days }));
@@ -12378,7 +12194,6 @@ pub(crate) mod tests {
         ui.set_profile_renaming("p".into());
         ui.set_scrobbler_step(1);
         ui.set_delete_open(true);
-        ui.set_join_open(true);
         ui.set_pairing_open(true);
         ui.set_forget_open(true);
         ui.invoke_close_dialogs();
@@ -12839,7 +12654,7 @@ pub(crate) mod tests {
         ui.set_settings_tab(0);
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Profiles"), SharedString::from("Sound"), SharedString::from("Appearance")])));
         let shown = |folded: Vec<String>| {
-            let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), folded, ..Default::default() };
+            let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(), folded, ..Default::default() };
             ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &kinds, &plugged, 0, today));
             settled(&ui)
         };

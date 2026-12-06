@@ -1,12 +1,11 @@
-//! Authenticated LAN control and scoped jams. Devices pair using a random secret; Subsonic profiles
-//! can also use their existing account credential. Discovery carries only a keyed tag. A jam uses its
-//! own invite credential and derives a separate credential for every guest, without sharing an account.
+//! Authenticated LAN control. Devices pair using a random secret; Subsonic profiles can also use their
+//! existing account credential. Discovery carries only a keyed tag.
 
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use sha2::{Digest, Sha256};
 
-/// A 256-bit pairing or invite credential from the operating system.
+/// A 256-bit pairing credential from the operating system.
 #[cfg(feature = "std")]
 pub fn new_secret() -> std::io::Result<String> {
     let mut bytes = [0; 32];
@@ -17,16 +16,6 @@ pub fn new_secret() -> std::io::Result<String> {
 /// Query parameters encoded for the LAN protocol.
 pub fn target(endpoint: &str, params: &[(String, String)]) -> String {
     format!("/rest/{endpoint}?{}", params.iter().map(|(k,v)| format!("{}={}", crate::encode(k), crate::encode(v))).collect::<Vec<_>>().join("&"))
-}
-
-/// A member's credential is derived on both devices and never sent over the LAN.
-pub fn member_secret(invite: &str, nonce: &str) -> String {
-    hex(&hmac(invite.as_bytes(), format!("nori-jam-member:{nonce}").as_bytes()))
-}
-
-/// The secret in a temporary YouTube LAN jam profile.
-pub fn guest_secret(api_key: &str) -> Option<&str> {
-    api_key.strip_prefix("nori-jam-lan-")
 }
 
 /// What a device's pairing code (and QR code) carries: the invite its door pairs a new device with,
@@ -44,7 +33,7 @@ pub struct PairCode {
 
 const PAIR_LINK: &str = "nori://pair#";
 
-/// Device pairing is separate from a jam invitation. Each door is an `a`; an older nori reads the first.
+/// The link (and QR code) a device pairs with. Each door is an `a`; an older nori reads the first.
 pub fn pairing_link(code: &PairCode) -> String {
     let PairCode { invite, id, name, doors } = code;
     let doors: String = doors.iter().map(|d| format!("&a={}", crate::encode(&d.to_string()))).collect();
@@ -118,7 +107,7 @@ pub enum PairError {
     NotACode,
     /// This device's own code.
     Own,
-    /// This profile does not pair: a server account's devices find each other, and a jam's guest controls none.
+    /// This profile does not pair: a server account's devices find each other.
     Unavailable,
     /// Nothing answered where the code says the device is: it is on another network, or its remote control is off.
     Unreachable,
@@ -133,7 +122,7 @@ pub enum PairError {
 #[cfg(feature = "std")]
 mod door;
 #[cfg(feature = "std")]
-pub use door::{Access, Ask, Asker, Door, Handler, PairChange, Pairing, Pairs, Told, Unanswered};
+pub use door::{Access, Door, Handler, PairChange, Pairing, Pairs};
 
 /// The mDNS service type a door is announced as.
 pub const SERVICE: &str = "_nori._tcp";
@@ -239,7 +228,6 @@ mod tests {
             (link(&format!("k={invite}&a=10.0.0.2%3A1")), None),
             (link(&format!("k={}&d=d3sk&a=10.0.0.2%3A1", &invite[1..])), None),
             (link(&format!("k={}&d=d3sk&a=10.0.0.2%3A1", "zz".repeat(32))), None),
-            (format!("nori://jam?k={invite}&d=d3sk&a=10.0.0.2%3A1"), None),
             (String::new(), None),
         ];
         for (link, code) in cases {

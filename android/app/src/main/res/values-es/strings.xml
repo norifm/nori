@@ -407,8 +407,8 @@
     <string name="settings_hint_lyrics_cache">Borrar la letra caché. Las letras encontradas en línea son buscadas de nuevo</string>
     <string name="settings_hint_licences">Bibliotecas, tipografías y datos de código abierto, con sus licencias</string>
     <string name="settings_section_devices">Otros dispositivos</string>
-    <string name="settings_remote_control">Control remoto y Jams</string>
-    <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo, Jam, sesión de grupo, escuchar juntos</string>
+    <string name="settings_remote_control">Control remoto</string>
+    <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo</string>
     <string name="settings_headphone_sound">Sonido de los auriculares</string>
     <string name="settings_headphone_natural">Natural</string>
     <string name="settings_headphone_wide">Amplio</string>
@@ -431,8 +431,6 @@
     <string name="settings_motion_eink">Tinta electrónica</string>
     <string name="settings_playlist_notes">Notas de la lista</string>
     <string name="settings_hint_playlist_notes">Descripción de la lista. El texto bajo el nombre de una lista</string>
-    <string name="jam_remote_songs">Permitir canciones remotas</string>
-    <string name="jam_remote_songs_line">Los huéspedes pueden solicitar canciones de proveedores externos.</string>
     <string name="download_mobile_title">¿Descargar con datos móviles?</string>
     <string name="download_mobile_text">No estás en Wi-Fi. Las canciones se descargarán a través de datos móviles ahora.</string>
     <string name="download_mobile_yes">Descargar</string>
@@ -446,6 +444,9 @@
     <string name="pair_paste_hint">Copia el enlace de emparejamiento en tu otro dispositivo y pega aquí.</string>
     <string name="pair_paste_instead">Pruebe un enlace en su lugar</string>
     <string name="pair_show">Código de este teléfono</string>
+    <string name="copy_link">Copiar el enlace</string>
+    <string name="link_copied">Enlace copiado</string>
+    <string name="share_link">Compartir</string>
     <string name="pair_hint">Escanea el código con nori en el otro dispositivo o envíale el enlace. Los dispositivos vinculados pueden reproducir música y controlarse entre sí en esta red.</string>
     <string name="pair_link">Pruebe un enlace de unión</string>
     <string name="pair_confirm">¿Un par con %1$s?</string>

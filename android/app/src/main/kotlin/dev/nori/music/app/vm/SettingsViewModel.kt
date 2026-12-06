@@ -939,7 +939,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      * profile's rules as its core reports them, another's as the core reads them from the saved profile.
      */
     fun scrobblesItself(profile: SavedServer): Boolean =
-        if (profile.id == nori.settings.value.activeServerId) nori.rules.scrobbles else nori.plugins.rulesOf(profile, false).scrobbles
+        if (profile.id == nori.settings.value.activeServerId) nori.rules.scrobbles else nori.plugins.rulesOf(profile).scrobbles
 
     /** [profile] saved with its server told what plays, or not. */
     fun switchServerScrobble(profile: SavedServer, on: Boolean) =

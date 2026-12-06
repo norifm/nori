@@ -5,8 +5,6 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.BackupUi
 import dev.nori.music.downloads.DownloadSourceUnavailable
 import dev.nori.music.downloads.DownloadSubmission
-import dev.nori.music.ffi.JamException
-import dev.nori.music.ffi.JamJoin
 import dev.nori.music.ffi.automix.BeatFailure
 import dev.nori.music.ffi.backup.BackupException
 import dev.nori.music.ffi.backup.RestoreWarning
@@ -128,7 +126,6 @@ class Say(private val r: Resources) {
     /** Where what plays next comes from: its album. */
     fun queueFrom(album: String): String = r.getString(R.string.queue_from, album)
     val lyrics: String = r.getString(R.string.lyrics)
-    val jamPausedHere: String = r.getString(R.string.jam_paused_here)
     val favourite: String = r.getString(R.string.favourite)
     val addToFavourites: String = r.getString(R.string.add_to_favourites)
     val removeFromFavourites: String = r.getString(R.string.remove_from_favourites)
@@ -1556,23 +1553,6 @@ class Say(private val r: Resources) {
     fun playlistCreated(name: String): String = r.getString(R.string.said_playlist_created, name)
     val playingNext: String get() = r.getString(R.string.said_playing_next)
     val addedToQueue: String get() = r.getString(R.string.said_added_to_queue)
-    fun jamJoin(result: JamJoin): String? = when (result) {
-        is JamJoin.Joined -> null
-        JamJoin.Own -> r.getString(R.string.jam_own)
-        JamJoin.Ended -> r.getString(R.string.jam_invite_ended)
-    }
-
-    fun jamFailure(e: Throwable, joining: Boolean): String = when (e) {
-        is JamException.UnsupportedRelay -> r.getString(R.string.jam_relay_missing)
-        is JamException.InvalidInvite -> r.getString(R.string.jam_invalid_invite)
-        is JamException.InvalidReply -> r.getString(R.string.jam_invalid_reply)
-        is JamException.Local -> e.reason
-        is JamException.Request -> Failures.describe(e.error)
-        else -> r.getString(if (joining) R.string.jam_join_failed else R.string.jam_failed)
-    }
-
-    fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
-    val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)
     /** What repairing the app's damaged data did, said once. */
     fun repaired(repair: dev.nori.music.ffi.db.Repair): String {
@@ -1596,7 +1576,6 @@ class Say(private val r: Resources) {
         }
         return r.getString(R.string.repair_lost, done, lost)
     }
-    fun jamEnded(host: String?): String = host?.let { r.getString(R.string.jam_ended_by, it) } ?: r.getString(R.string.jam_ended)
     val backInMixes: String get() = r.getString(R.string.said_back_in_mixes)
     val excludedFromMixes: String get() = r.getString(R.string.said_excluded_from_mixes)
     val serverDownloading: String get() = r.getString(R.string.said_server_downloading)

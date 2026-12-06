@@ -280,7 +280,7 @@ impl Client {
     /// it is `playing` or not (`queue_offer`). Its song is the one the player `shown` (another device's
     /// while it controls one), else the queue's, or the one saved for the next start when the player has
     /// not taken that up yet. Never asked with the offer switched off, nor for a profile without an
-    /// account's things (a jam guest's, whose Home is the host's).
+    /// account's things.
     /// A group's is the first of its members' that is worth offering, its songs that member's; a member
     /// that can't be reached offers nothing.
     pub async fn queue_offer(&self, playing: bool, shown: Option<crate::ItemKey>) -> NetResult<Option<QueueOffer>> {

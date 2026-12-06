@@ -102,9 +102,8 @@ internal fun NoiseButton(d: ControlledDevice, size: Dp, idle: ColorProducer, lit
 @Composable
 internal fun NoiseTitleButton(player: PlayerViewModel) {
     val state by player.state.collectAsStateWithLifecycle()
-    val jam by player.jamStrip.collectAsStateWithLifecycle()
     val vm: PluginsViewModel = viewModel()
-    NoiseAppearing(if (jam == null && !state.jamGuest) noiseHeadphones(state.playingOn) else null) { d ->
+    NoiseAppearing(noiseHeadphones(state.playingOn)) { d ->
         TitleButton(noiseGlyph(d.noise), d.noise?.let(say::noise).orEmpty(), false) { vm.nextNoise(d) }
     }
 }

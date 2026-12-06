@@ -58,7 +58,7 @@ The tests need two things that are easy to miss:
 - `crates/player/tests/pipeline` runs the whole player on a simulated output.
 - `crates/engine/tests` runs the player on its own thread, on the virtual clock in `tests/common`.
 - `crates/core/tests/scenario.rs` runs whole flows against an in-memory server, and `tests/remote.rs`
-  runs remote control and jams over an in-memory relay.
+  runs remote control over an in-memory relay.
 - `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
   every JNI door against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.
@@ -77,7 +77,7 @@ These files in `crates/engine/tests` cover the engine's harder cases:
 | `one_fetch.rs` | One fetch per song |
 | `replan.rs` | Settings changed while a song plays |
 | `album.rs` | Albums stay gapless |
-| `along.rs` | Jam guests listening along |
+| `along.rs` | A follower finds the card's place through speed, mixes and silence skip |
 | `decoders.rs` | FLAC, ALAC and Opus decoding, with a digest to compare a change against |
 | `core.rs` | The core's queue |
 
@@ -248,8 +248,6 @@ tools/device-check.sh audio --only tuning,restart
   (`tools/feature-e2e.sh`) before you look for it.
 - A device that goes away for more than 30 s, such as an emulator that crashed, stops the run with a
   message. A restart of adbd (`adb root`) is shorter and does not stop it.
-- The jam checks need an octo-fiesta relay on `localhost:5274`. `tools/jam-server.sh` starts one from the
-  octo-fiesta checkout beside this one, or the one `NORI_OCTO_ROOT` names.
 - The `remote` and `youtube-music` sections run the terminal app as the other device, in tmux.
   `host_peer` (`tools/e2e-lib.sh`) starts it, always with `--silent-output`, so no sound card opens.
 
@@ -273,7 +271,7 @@ It seeds these fixtures:
 | --- | --- | --- |
 | Alpha Waves, Beta Band and Gamma Ray Trio / First Light and Second Wind | Generated at the first run: four tones of 43-112 s on each album, every third one FLAC | Alpha Waves' Second Wind plays, and Alpha Waves' First Light leads into Beta Band's Second Wind for the transitions |
 | Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics and plugin checks |
-| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums and a jam guest's request |
+| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums |
 | Nori Codecs / Lossless | One 20 s Apple Lossless song | M4A seeks |
 | Taylor Swift / Midnights (Deluxe) | One generated song on an album with a moving cover | Plugin checks |
 | Pale Ink / Paper Sleeve | One song under a near-white cover, a favorite of `admin`'s | The `status-bar` section, the Favorites filter |
@@ -373,7 +371,6 @@ with that reason.
 | `offline-launch` (opt-in) | Thirty cold starts with no network: none stops answering or crashes (`NORI_OFFLINE_LAUNCHES` sets how many) | What the main thread waits for at start, and the first frame against the threads opening the profile, are the platform's scheduling, not anything Rust runs |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
 | `remote-closed` | While the phone shows the terminal app playing (local server): another app playing on the phone (AOSP Music) leaves it playing, and nori holds no audio focus; closing the app (its task removed) ends the service, the media session and the phone's mDNS name while the peer plays on; closed while the phone itself plays, the music goes on | Audio focus, the task's removal and the service's end are the platform's; that a device no longer serving stops following is Rust's (`crates/core/tests/remote.rs`) |
-| `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
 | `scrobble` (opt-in, local) | A qualifying listen counts once, and an early skip does not | media3's track callbacks |
 | `download-albums` (opt-in, local) | Downloaded albums on the phone and in Android Auto's browser | media3's browser callbacks |
 | `youtube-music` (opt-in) | The YouTube Music plugin's profile, end to end | media3, OkHttp, the WebView |
@@ -390,8 +387,6 @@ Some sections need more than the emulator:
 - `group-headers` starts two `tools/header-proxy.py` in front of the local Navidrome, on free ports. One
   lets through only requests with the header `X-Nori-Verify: secret`; the other refuses any request with it.
   Their logs are `build/e2e/<serial>/group-headers-h.log` and `group-headers-p.log`.
-- `jam` needs the relay from `tools/jam-server.sh`. Its guests are `tools/jam-guest.py`, and its host is
-  `tools/jam-host.py`. `NORI_JAM_ADMINS=1` makes every guest an admin.
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the

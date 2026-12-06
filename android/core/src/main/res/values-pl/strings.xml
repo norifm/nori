@@ -61,7 +61,6 @@
     <string name="eta_seconds">Pozostało %1$d s</string>
     <string name="eta_clock">Pozostało: %1$s</string>
     <string name="radio_artist">Radio</string>
-    <string name="jam_sub">Wspólne słuchanie · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">Dodaj do ulubionych</string>
     <string name="session_remove_favourite">Usuń z ulubionych</string>
@@ -140,7 +139,6 @@
     <string name="updated_channel">Aktualizacje aplikacji</string>
     <string name="updated_title">Zaktualizowano do %1$s</string>
     <string name="updated_text">Dotknij, aby otworzyć</string>
-    <string name="jam_profile">Wspólne słuchanie</string>
     <string name="remote_this_phone">Ten telefon</string>
     <string name="permission_run_command">uruchamia polecenia wtyczek nori</string>
     <string name="permission_run_command_about">Pozwala uruchamiać polecenia wtyczek nori.</string>

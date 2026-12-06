@@ -53,7 +53,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
-import dev.nori.music.app.R
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -163,7 +162,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     // window the sleeve's bottom rode up the screen with the sheet (a frame late, too). The page's blur,
     // drawn inside the sheet, then sat a whole sheet's travel below the cover all the way up.
     val player = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
-    // A panel asked for from outside (the lyrics widget's tap, a jam strip's): that panel once the player is
+    // A panel asked for from outside (the lyrics widget's tap): that panel once the player is
     // up and its sleeve measured, as its button there would have it. Asked for while the app was still
     // opening, the change ran before either, and its fade stopped with the cover still whole and the
     // lyrics not shown.
@@ -707,7 +706,6 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         Row(Modifier.offset(x = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                             // The seal, as on an album, an artist and a playlist. A song being "starred" while
                             // everything else is "favourited" is a distinction the server makes and nobody else does.
-                            // A jam guest's seals would be the host's; a provider may have them signed in.
                             val tap = LocalSealTap.current
                             NoiseTitleButton(vm)
                             if (LocalRules.current.stars) TitleButton(
@@ -730,13 +728,11 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         say.playerLive, { live.color(CoverLook.ACCENT) },
                         Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 12.dp),
                         style = MaterialTheme.typography.labelLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-                    ) else SeekBar(vm, state.advancing, state.durationMs, seekable = state.offersSeek)
+                    ) else SeekBar(vm, state.advancing, state.durationMs)
                 }
 
                 // One row of bare glyphs: Lyrics, rewind, play, fast-forward, Up next. Shuffle and repeat live in
                 // the queue header. The panels' glyphs are quiet and lit only while their panel is open.
-                // A jam guest's transport is what its role offers (Spotify's Jam): an admin's is the host's, a
-                // guest listening here has play and pause of its own, one only watching has none.
                 Row(kept("transport").fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     PanelButton(Iconoir.QuoteMessage, say.lyrics, page == Panel.LYRICS, enabled = !radio, lower = 2.dp) { choose(Panel.LYRICS) }
                     // The buttons send the record across exactly as a swipe does, so the two ways of
@@ -744,7 +740,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     // this song is not a record change and gets no slide - there is nothing to slide
                     // to. The rule for which one it is has to match the player's (media3 rewinds
                     // within the first three seconds), so the sleeve and the sound agree.
-                    if (state.offersSkip) IconButton(
+                    IconButton(
                         {
                             // The player's own rule (`queue_previous_restarts`), so the sleeve and the sound agree.
                             val rewinds = vm.previousRestarts(vm.positionMs, state.previousIndex >= 0)
@@ -752,22 +748,14 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         },
                         Modifier.size(56.dp),
                     ) { LookIcon(Iconoir.RewindSolid, say.previous, Modifier.size(38.dp), ink) }
-                    if (state.offersPlayPause) IconButton(vm::toggle, Modifier.size(68.dp)) {
+                    IconButton(vm::toggle, Modifier.size(68.dp)) {
                         PlayPauseGlyph(state.playing, state.buffering, 60.dp, 26.dp, ink)
                     }
-                    if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
+                    IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
                     PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
                 }
-                // Paused here while the jam plays on: play joins it again where it is.
-                if (state.jam?.pausedHere == true) LookText(
-                    say.jamPausedHere, { live.color(CoverLook.ON_60) },
-                    Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-                )
-
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.1f))
-                // A watching guest has no volume, but still the jam's button.
-                val jamOn = vm.jamStrip.collectAsStateWithLifecycle().value != null
-                if (state.offersVolume || jamOn) Box(kept("output")) { OutputRow(vm) }
+                Box(kept("output")) { OutputRow(vm) }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.25f))
             })
             }
@@ -890,7 +878,7 @@ internal fun OutputButton(
     val description = remember(o, playingOn) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
-    // With remote control or jams on, or a plugin's rows to show, the button opens nori's own devices
+    // With remote control on, or a plugin's rows to show, the button opens nori's own devices
     // first (RemoteScreens); this phone's outputs are one row of it.
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
@@ -2504,20 +2492,14 @@ internal fun TitleButton(icon: ImageVector, label: String, selected: Boolean, st
     }
 }
 
-/**
- * Where the music plays, as one centered row: the speaker and the device's name, a tap away from changing it.
- * While a jam is on its button stands here instead; a jam guest's sound is its own, so it has no output to choose.
- */
+/** Where the music plays, as one centered row: the speaker and the device's name, a tap away from changing it. */
 @Composable
 private fun OutputRow(vm: PlayerViewModel) {
     val look = LocalLook.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val jam by vm.jamStrip.collectAsStateWithLifecycle()
     Column {
     Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
-        val jamOn = jam
-        if (jamOn != null) JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ACCENT) })
-        else if (!state.jamGuest) OutputButton(
+        OutputButton(
             state.playingOnKind, state.playingOn, 22.dp,
             idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) },
         )
@@ -2694,7 +2676,7 @@ private fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled: 
  * which, opened in the middle of a song change, was the middle of the last song.
  */
 @Composable
-private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean) {
+private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long) {
     val state by vm.state.collectAsStateWithLifecycle()
     val look = LocalLook.current
     // Read through the gesture rather than keyed: a track that learns its real length mid-scrub
@@ -2822,8 +2804,7 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
             Modifier.fillMaxWidth().height(34.dp)
                 .onSizeChanged { barWidth.floatValue = it.width.toFloat() }
                 .onGloballyPositioned { drawing.strip = it.placeInWindow(); drawing.stripSize = it.size }
-                .pointerInput(seekable, pace) {
-                    if (!seekable) return@pointerInput
+                .pointerInput(pace) {
                     // Written out rather than assembled from the drag and tap detectors, because both
                     // let the gesture go: the pointer is claimed on touch-down and every move is
                     // consumed, so the sheet's own vertical drag cannot take a scrub that runs a few
@@ -3037,27 +3018,10 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
     }
     var listWidth by remember { mutableFloatStateOf(0f) }
 
-    // The jam this phone hosts heads the queue; its guests' songs carry who asked for them.
-    val remote: dev.nori.music.app.vm.RemoteViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-    val jam by remote.jam.collectAsStateWithLifecycle()
-    val added by vm.jamAdded.collectAsStateWithLifecycle()
-    val plate = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.VEIL_13) }
-
   Box(Modifier.fillMaxSize()) {
     // Shuffle and repeat live here, pinned above the list - not in the transport, and never scrolled
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
-        val j = jam
-        val start by remote.jamStarting.collectAsStateWithLifecycle()
-        if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
-        else if (state.jamGuest) {
-            if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        } else if (start == dev.nori.music.ffi.JamStart.STARTING) Text(
-            words(dev.nori.music.app.R.string.jam_starting), Modifier.padding(vertical = 8.dp),
-            color = look.color(CoverLook.ON_VARIANT), style = MaterialTheme.typography.bodyMedium,
-        )
-        // A jam guest's queue is the host's to change: it only shows it.
-        val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.
         var keeping by remember { mutableStateOf<List<Song>?>(null) }
         NoriSheet(keeping, { keeping = null }) { songs -> PlaylistPicker(songs, actions) { keeping = null } }
@@ -3078,28 +3042,24 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                 // below puts it back. Into a playlist, as a mix's page keeps itself.
                 val after = if (now >= 0) order.size - now - 1 else 0
                 val playlists = LocalRules.current.playlists
-                val offers = remember(order.size, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists, !edits) }
+                val offers = remember(order.size, after, playlists) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists) }
                 if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() })
                 if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.size(44.dp)) {
                     LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(22.dp)) { look.color(CoverLook.ON_VARIANT) }
                 }
-                if (state.offersReorder) {
-                    val shuffleOn = state.shuffle
-                    val repeatOn = state.repeat != Repeat.OFF
-                    IconButton(vm::toggleShuffle, Modifier.size(44.dp)) {
-                        LookIcon(Iconoir.Shuffle, say.shuffle, Modifier.size(22.dp)) { look.color(if (shuffleOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
-                    }
-                    IconButton(vm::cycleRepeat, Modifier.size(44.dp)) {
-                        LookIcon(
-                            if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, say.repeat,
-                            Modifier.size(22.dp),
-                        ) { look.color(if (repeatOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
-                    }
+                val shuffleOn = state.shuffle
+                val repeatOn = state.repeat != Repeat.OFF
+                IconButton(vm::toggleShuffle, Modifier.size(44.dp)) {
+                    LookIcon(Iconoir.Shuffle, say.shuffle, Modifier.size(22.dp)) { look.color(if (shuffleOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
+                }
+                IconButton(vm::cycleRepeat, Modifier.size(44.dp)) {
+                    LookIcon(
+                        if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, say.repeat,
+                        Modifier.size(22.dp),
+                    ) { look.color(if (repeatOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
                 }
             }
         }
-    // A jam admin moves songs in the host's queue (the songs it plays next).
-    val reorderable = rows.reorderable && (edits || state.offersReorder)
     val queueNow by rememberUpdatedState(state.queue)
     drag.size = state.queue.size
     // A song is dropped only among those still to come: not above the song playing, nor into what has played.
@@ -3284,14 +3244,15 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                 ) {
                     // The song playing only gives a little and comes back: a swipe does not stop the music
                     // (the × does, on purpose). Leftwards only: rightwards from the edge is the back gesture's.
-                    val taken = if (i in kept || !edits) null else take
+                    val taken = if (i in kept) null else take
                     SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize(), swipeColours, reveal = true, inset = 12.dp)
                     val seen = remember { RowPlace() }
                     Row(
                         Modifier.fillMaxWidth()
                             .touchedInSight(seen, null)
                             .then(if (played) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
-                            .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered).clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } } else Modifier)
+                            .swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered)
+                            .clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -3309,22 +3270,20 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                // Added by hand: plays before the rest of the queue carries on. A jam guest's song says who.
-                                val by = added[s.id]
-                                if (by != null) AddedBy(by, ink, plate)
-                                else if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
+                                // Added by hand: plays before the rest of the queue carries on.
+                                if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
                                 LookText(s.artist, quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         // The rows a swipe leaves (the song playing) have no × either; its room stays, so the × line up.
-                        if (edits && i in kept) Spacer(Modifier.size(38.dp))
-                        else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp)) {
+                        if (i in kept) Spacer(Modifier.size(38.dp))
+                        else IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp)) {
                             LookIcon(Iconoir.Xmark, say.remove, Modifier.size(19.dp), quiet)
                         }
                         // The handle's room is kept on every row while the list can be reordered, so every ×
                         // stands in one column; only the rows still to come show a handle in it.
                         androidx.compose.animation.AnimatedVisibility(
-                            reorderable,
+                            rows.reorderable,
                             enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandHorizontally(),
                             exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkHorizontally(),
                         ) { Box(Modifier.size(44.dp)) { androidx.compose.animation.AnimatedVisibility(

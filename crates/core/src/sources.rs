@@ -73,10 +73,9 @@ impl Core {
         Ok(())
     }
 
-    /// Whether this is a group's core, which holds no music of its own: every item is a member's. A LAN
-    /// jam guest of a group's host is none: what it plays is its host's.
+    /// Whether this is a group's core, which holds no music of its own: every item is a member's.
     pub(crate) fn is_group(&self) -> bool {
-        self.kind() == crate::settings::ServerKind::Group && self.lan_jam.read().is_none()
+        self.kind() == crate::settings::ServerKind::Group
     }
 
     /// What the profile's own source holds.
@@ -1249,9 +1248,9 @@ pub(crate) mod tests {
         use crate::history::tests::{listen, song, DAY, NOW};
         let dir = nori_testdir::TempDir::new("sources-mixes");
         let db = dir.join("nori.db").display().to_string();
-        let home = plain(&db, "home", crate::browse::profile_rules(false));
-        let nd = plain(&db, "nd2", crate::browse::profile_rules(false));
-        let yt = plain(&db, "yt", crate::browse::ProfileRules { mixes: false, ..crate::browse::profile_rules(false) });
+        let home = plain(&db, "home", crate::browse::profile_rules());
+        let nd = plain(&db, "nd2", crate::browse::profile_rules());
+        let yt = plain(&db, "yt", crate::browse::ProfileRules { mixes: false, ..crate::browse::profile_rules() });
         for (c, id) in [(&home, "own"), (&nd, "theirs"), (&yt, "service")] {
             let s = song(id, id, &format!("{id} artist"), &format!("{id} album"), "Rock", 2000);
             crate::db::index(&mut c.core.db.lock(), &[], &[], std::slice::from_ref(&s)).unwrap();
@@ -1274,10 +1273,10 @@ pub(crate) mod tests {
     fn songs_download_from_their_source() {
         let dir = nori_testdir::TempDir::new("sources-downloads");
         let db = dir.join("nori.db").display().to_string();
-        let home = plain(&db, "home", crate::browse::profile_rules(false));
+        let home = plain(&db, "home", crate::browse::profile_rules());
         let yt = crate::providers::fake::source(db.clone(), "yt");
         yt.core.set_rules(crate::browse::ProfileRules { downloads: true, ..yt.core.rules() });
-        let sc = plain(&db, "sc", crate::browse::ProfileRules { downloads: false, ..crate::browse::profile_rules(false) });
+        let sc = plain(&db, "sc", crate::browse::ProfileRules { downloads: false, ..crate::browse::profile_rules() });
         home.core.source_added("yt".into(), yt.clone()).unwrap();
         home.core.source_added("sc".into(), sc).unwrap();
         let song = |id: &str, source: Option<&str>| crate::Song { id: id.into(), title: id.into(), source: source.map(String::from), ..Default::default() };
@@ -1559,10 +1558,10 @@ pub(crate) mod tests {
         use crate::history::tests::song;
         let dir = nori_testdir::TempDir::new("sources-indexed-group");
         let db = dir.join("nori.db").display().to_string();
-        let g = plain(&db, "g", crate::browse::profile_rules(false));
+        let g = plain(&db, "g", crate::browse::profile_rules());
         g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
         let member = |id: &str, indexed: bool, songs: &[crate::Song]| {
-            let c = plain(&db, id, crate::browse::ProfileRules { indexed, ..crate::browse::profile_rules(false) });
+            let c = plain(&db, id, crate::browse::ProfileRules { indexed, ..crate::browse::profile_rules() });
             crate::db::index(&mut c.core.db.lock(), &[], &[], songs).unwrap();
             g.core.source_added(id.into(), c).unwrap();
         };
@@ -1579,11 +1578,11 @@ pub(crate) mod tests {
         use crate::history::tests::song;
         let dir = nori_testdir::TempDir::new("sources-group-ties");
         let db = dir.join("nori.db").display().to_string();
-        let g = plain(&db, "g", crate::browse::profile_rules(false));
+        let g = plain(&db, "g", crate::browse::profile_rules());
         g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
         let page = crate::browse::SONG_PAGE as usize;
         for (id, n) in [("a", page + 30), ("b", page - 20)] {
-            let c = plain(&db, id, crate::browse::profile_rules(false));
+            let c = plain(&db, id, crate::browse::profile_rules());
             let songs: Vec<crate::Song> = (0..n).map(|k| crate::Song { duration: 100 + k as u32, ..song(&format!("{id}-{k}"), "Same", "Elm", "Wood", "", 2000) }).collect();
             crate::db::index(&mut c.core.db.lock(), &[], &[], &songs).unwrap();
             g.core.source_added(id.into(), c).unwrap();

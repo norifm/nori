@@ -66,7 +66,6 @@ pub(crate) static CLASS: Class = Class {
         native!(c"chainIn", c"(J)Z", chain_in),
         native!(c"onCpu", c"(J)Z", on_cpu),
         native!(c"pace", c"(J)F", pace),
-        native!(c"follow", c"(JJ)V", follow),
         native!(c"castTo", c"(JJJ)V", cast_to),
         native!(c"gainReductionDb", c"(J)F", gain_reduction_db),
         native!(c"compressionDb", c"(J)F", compression_db),
@@ -1360,7 +1359,6 @@ const EVENT_BRIDGE: i32 = 8;
 const EVENT_MIXING: i32 = 9;
 const EVENT_PLACED: i32 = 10;
 const EVENT_LANDED: i32 = 11;
-const EVENT_FOLLOWING: i32 = 12;
 const EVENT_WAITING: i32 = 13;
 const EVENT_LONG_PAUSE: i32 = 14;
 const EVENT_FOCUS: i32 = 15;
@@ -1381,7 +1379,6 @@ impl Events {
             Event::Looped { index, .. } => log(&format!("song {index} again (repeat one)")),
             Event::Bridge { plays } => log(&format!("the network would not bring the song: the offline bridge takes over, after play {plays}")),
             Event::Placed { index, ms } => log(&format!("song {index} goes on at {ms} ms on another path")),
-            Event::Following(f) => log(&format!("following: {f:?}")),
             Event::Waiting(on) => log(if *on { "the network would not bring the song: waits for it" } else { "no longer waits for the network" }),
             Event::LongPause => log("paused a long while: output released"),
             Event::Focus(hold) => log(&format!("audio focus: {hold:?}")),
@@ -1416,8 +1413,6 @@ impl Events {
             // Kotlin reads it from the status (`mix_out`).
             Event::MixOut(_) => (EVENT_MIX_OUT, -1, String::new()),
             Event::Waiting(on) => (EVENT_WAITING, on as i32, String::new()),
-            // -1: not following; else bit 0 the music plays there, bit 1 held here.
-            Event::Following(f) => (EVENT_FOLLOWING, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), String::new()),
             Event::LongPause => (EVENT_LONG_PAUSE, -1, String::new()),
             // 0 nothing holds it (or a duck, which the system does itself), 1 held by a call, 2 paused for good.
             Event::Focus(hold) => (EVENT_FOCUS, match hold { Hold::Free | Hold::Ducked => 0, Hold::Held => 1, Hold::Lost => 2 }, String::new()),
@@ -1809,17 +1804,6 @@ extern "system" fn pace(h: jlong) -> f32 {
     })
 }
 
-/// Plays along with the jam whose guest `remote` is (a `Remote.uniffiCloneHandle()`, taken over) while
-/// it listens along.
-extern "system" fn follow(h: jlong, remote: jlong) {
-    nori_core::door::door(|| {
-        // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
-        let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
-        let Some(p) = player(h) else { return };
-        remote.follow_with(Some(Arc::new(Along(Arc::downgrade(&p)))));
-    })
-}
-
 /// A plugin's cast takes the engine's audio while it runs (`plugins`, a `Plugins.uniffiCloneHandle()`,
 /// taken over): its sink while one runs, then a track of this phone's again; nothing here while its
 /// device plays the songs itself. A deep sink's covers come from the app's loader (`covers`, its
@@ -1850,17 +1834,6 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
             }
         }));
     })
-}
-
-/// A player playing along with a jam's host, while it is there.
-struct Along(std::sync::Weak<Player>);
-
-impl nori_core::remote::Follower for Along {
-    fn lead(&self, lead: Option<nori_core::remote::Lead>) {
-        if let Some(p) = self.0.upgrade() {
-            nori_engine::core::follow(&p.engine, &p.queue, lead);
-        }
-    }
 }
 
 /// `Status::on_cpu`.

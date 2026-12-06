@@ -61,14 +61,12 @@ pub enum Action {
     Filter,
     /// The menu of what is selected, or of the song playing in the full player.
     Menu,
-    /// Starts a jam around the selected item.
-    Jam,
+    /// A profile's or a group's icon.
+    Icon,
     /// History's listening stats.
     Stats,
     /// Forgets what History lists.
     ClearHistory,
-    /// Joins someone's jam with its invite link.
-    Join,
     // Card grids
     Left,
     Right,
@@ -177,9 +175,8 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "P / Q / L", Action::Panel(Panel::Playing), "The full player on the song alone, its queue or its lyrics (again: back)", [(Char('P'), S), (Char('P'), N)]),
     b!(Global, "", Action::Panel(Panel::Lyrics), "", [(Char('L'), S), (Char('L'), N)]),
     b!(Global, "", Action::Panel(Panel::Queue), "", [(Char('Q'), S), (Char('Q'), N)]),
-    b!(Global, "C", Action::Panel(Panel::Devices), "Devices: play on another one, or start a jam (remote control or jams on)", [(Char('C'), S), (Char('C'), N)]),
+    b!(Global, "C", Action::Panel(Panel::Devices), "Devices: play on another one (remote control on)", [(Char('C'), S), (Char('C'), N)]),
     b!(Global, "b", Action::Noise, "The headphones playing: on to their next noise control mode", [(Char('b'), N)]),
-    b!(Global, "o", Action::Join, "Join a jam: paste the invite link (pasting it anywhere does too)", [(Char('o'), N)]),
     b!(Global, "F / N", Action::Full, "The player over the whole window", [(Char('F'), S), (Char('F'), N), (Char('N'), S), (Char('N'), N)]),
     b!(Global, "esc / h / ⌫", Action::Back, "Back: out of the full player, out of a page", [(Esc, N), (Char('h'), N), (Backspace, N)]),
     b!(Global, "t", Action::Radio, "Instant mix from the playing song, where the server has it", [(Char('t'), N)]),
@@ -203,7 +200,6 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "", Action::ShuffleAll, "", [(Char('X'), S), (Char('X'), N)]),
     b!(List, "D", Action::Download, "Download", [(Char('D'), S), (Char('D'), N)]),
     b!(List, "f", Action::Star, "Favorite or not", [(Char('f'), N)]),
-    b!(List, "i", Action::Jam, "Start a jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),
     b!(List, "S", Action::Sort, "The albums' or the songs' next order", [(Char('S'), S), (Char('S'), N)]),
     b!(List, "*", Action::Favorites, "The albums or songs: only the favorites, or all; the stats: this device or all devices", [(Char('*'), S), (Char('*'), N)]),
     b!(List, "T", Action::Filter, "Filter albums or songs by genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
@@ -211,7 +207,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
     b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind or the stats' period, before or after", [(Char('['), N)]),
     b!(List, "", Action::GroupOn, "", [(Char(']'), N)]),
-    b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); forget a paired device; refuse a jam request (enter accepts)", [(Char('d'), N), (Delete, N)]),
+    b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); forget a paired device", [(Char('d'), N), (Delete, N)]),
     b!(Edit, "u", Action::Undo, "Put back what was just taken out of the queue", [(Char('u'), N)]),
     b!(Edit, "c", Action::Clear, "Clear the queue: the songs after the one playing go", [(Char('c'), N)]),
     b!(Edit, "w", Action::Keep, "Add the whole queue to a playlist, or make a new one of it", [(Char('w'), N)]),
@@ -237,7 +233,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Values, "K / J", Action::MoveUp, "Move a profile or a plugin up or down the order", [(Char('K'), S), (Char('K'), N)]),
     b!(Values, "", Action::MoveDown, "", [(Char('J'), S), (Char('J'), N)]),
     b!(Values, "d / delete", Action::Remove, "Remove a plugin, a repo, a profile or a group", [(Char('d'), N), (Delete, N)]),
-    b!(Values, "i", Action::Jam, "A profile's or a group's icon", [(Char('i'), N)]),
+    b!(Values, "i", Action::Icon, "A profile's or a group's icon", [(Char('i'), N)]),
     b!(Values, "a", Action::Enqueue, "The group a profile goes into", [(Char('a'), N)]),
     b!(Values, "m", Action::Menu, "A plugin's menu: move it, remove it; a profile's scrobbling accounts", [(Char('m'), N)]),
     b!(Values, "/", Action::Search, "In the plugin browser, search the plugins", [(Char('/'), N)]),

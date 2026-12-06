@@ -28,7 +28,6 @@ pub mod stage;
 pub mod update;
 pub mod support;
 pub mod remote;
-pub mod jam_pick;
 pub mod destination;
 pub mod providers;
 pub use providers::{SmartChange, SmartRecord};
@@ -180,13 +179,9 @@ pub struct Core {
     home: Mutex<Option<Vec<FeedShelf>>>,
     /// The queue this core saves and restores and its clients fill.
     pub session: Arc<nori_queue::Session>,
-    /// The Subsonic account the LAN's remote control proves with; None for a guest or a provider's
-    /// profile.
+    /// The Subsonic account the LAN's remote control proves with; None for a provider's profile.
     account: RwLock<Option<Account>>,
-    /// Endpoint and scoped credential of a temporary LAN jam guest: set exactly while the provider is the
-    /// jam host's ([`providers::hosted::HostedProvider`]).
-    lan_jam: RwLock<Option<(String, String)>>,
-    /// What the app offers over the profile (a jam guest's: the host's library, read only).
+    /// What the app offers over the profile.
     rules: RwLock<browse::ProfileRules>,
     /// Told the rules whenever they change ([`Core::watch_rules`]).
     rules_shown: RwLock<Option<Arc<dyn browse::RulesShown>>>,
@@ -359,8 +354,8 @@ impl Core {
             asking: Default::default(),
             home: Mutex::default(),
             session,
-            account: RwLock::new(None), lan_jam: RwLock::new(None),
-            rules: RwLock::new(browse::profile_rules(false)),
+            account: RwLock::new(None),
+            rules: RwLock::new(browse::profile_rules()),
             rules_shown: RwLock::new(None),
             provider: RwLock::default(),
             sources: RwLock::default(),

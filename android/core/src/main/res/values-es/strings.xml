@@ -47,7 +47,6 @@
     <string name="eta_seconds">%1$d s izquierda</string>
     <string name="eta_clock">%1$s izquierda</string>
     <string name="radio_artist">Radio</string>
-    <string name="jam_sub">Jam · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">Añadir a favoritos</string>
     <string name="session_remove_favourite">Quitar de favoritos</string>
@@ -124,7 +123,6 @@
     <string name="updated_channel">Actualizaciones de aplicaciones</string>
     <string name="updated_title">Actualizado a %1$s</string>
     <string name="updated_text">Pulse para abrir</string>
-    <string name="jam_profile">Jam</string>
     <string name="remote_this_phone">Este teléfono</string>
     <string name="permission_run_command">ejecutar comandos complemento nori</string>
     <string name="permission_run_command_about">Permite ejecutar los comandos de tus complementos de nori.</string>

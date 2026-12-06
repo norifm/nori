@@ -66,9 +66,8 @@ class TestBridge : BroadcastReceiver() {
             Thread({ answer(runCatching { Bench.covers(app, arg.toIntOrNull() ?: 40) }.getOrElse { "coverbench failed: $it" }) }, "coverbench").start()
             return
         }
-        // Remote control and jams, as the device checks drive them: "watch on|off", "devices", "jam" (opens
-        // one, answers its link), "view", "accept" (the first request), "join <link>". The core answers off
-        // the main thread, so this does too.
+        // Remote control, as the device checks drive it: "watch on|off", "devices", "pair <link>", "pick <device>".
+        // The core answers off the main thread, so this does too.
         if (cmd == "remote") {
             val nori = dev.nori.music.Nori.get(context)
             Thread({ answer(runCatching { remoteCheck(nori, arg, value, context) }.getOrElse { "remote failed: ${it.javaClass.simpleName}" }) }, "remotecheck").start()
@@ -149,7 +148,7 @@ class TestBridge : BroadcastReceiver() {
     }
 }
 
-/** One line about the remote control or the jam; see the "remote" command. */
+/** One line about the remote control; see the "remote" command. */
 private fun remoteCheck(nori: dev.nori.music.Nori, arg: String, value: String, context: Context): String {
     val r = { nori.remotes.peek() }
     return when (arg) {
@@ -164,20 +163,6 @@ private fun remoteCheck(nori: dev.nori.music.Nori, arg: String, value: String, c
         // "paired": each paired device as "<name> (answers|silent|away)", " active" while it plays or is followed.
         "paired" -> r()?.paired()?.joinToString("; ") { "${it.name} (${it.reach.name.lowercase()})${if (it.active) " active" else ""}" }?.ifEmpty { "none" } ?: "no remote"
         "forget" -> { nori.remotes.forget(value); "forgot" }
-        "jam" -> kotlinx.coroutines.runBlocking { nori.remotes.jamOpen() }?.let { java.io.File(context.cacheDir, "nori-jam").writeText(it); "saved" } ?: "nothing started"
-        "view" -> r()?.jamView()?.let { v ->
-            "hosting=${v.hosting} members=${v.members.joinToString(",") { "${it.name}:${it.role}" }} pending=${v.pending.joinToString(",") { it.song.title }} next=${v.queue?.entries?.joinToString(",") { it.title }} along=${v.along} listening=${v.listening}"
-        } ?: "no jam"
-        "accept" -> r()?.jamView()?.pending?.firstOrNull()?.let { p -> r()?.jamAct(dev.nori.music.ffi.remote.Op.Decide(p.request, true)); "accepted ${p.song.title}" } ?: "nothing waiting"
-        // "ask <query>": a guest asks for the first song found.
-        "ask" -> kotlinx.coroutines.runBlocking { nori.library.search(value).songs.firstOrNull() }?.let { s ->
-            r()?.jamAct(dev.nori.music.ffi.remote.Op.Request(s)); "asked for ${s.title}"
-        } ?: "nothing found"
-        "join" -> when (kotlinx.coroutines.runBlocking { nori.joinJam(value) }) {
-            is dev.nori.music.ffi.JamJoin.Joined -> "joined"
-            dev.nori.music.ffi.JamJoin.Own -> "own"
-            dev.nori.music.ffi.JamJoin.Ended -> "ended"
-        }
         // "found <host,host…>|<port>|<k=v;k=v>": a door as mDNS would find it at each of its addresses (the
         // emulator sees no multicast from the host); the TXT as `dns-sd -L` prints it.
         "found" -> {

@@ -594,11 +594,8 @@ impl pipeline::Track for AudioTrack {
         self.played
     }
 
-    fn freeze(&mut self, why: Remake) -> u64 {
-        match (why, self.format) {
-            (Remake::Same, Some(f)) if self.deep => self.played + (self.queued_bytes / f.frame_bytes()) as u64,
-            _ => self.played,
-        }
+    fn freeze(&mut self, _: Remake) -> u64 {
+        self.played
     }
 
     fn cut(&mut self, at: u64) -> f64 {

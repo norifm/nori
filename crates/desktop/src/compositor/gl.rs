@@ -1498,11 +1498,6 @@ mod tests {
                     bar.set_playing_on(on.into());
                     format!("playing on {on:?}")
                 }
-                11 => {
-                    let jam = if next(3) == 0 { "Jam with Ann" } else { "" };
-                    bar.set_jam(jam.into());
-                    format!("jam {jam:?}")
-                }
                 12 => {
                     let art = if next(2) == 0 { "" } else { "cover" };
                     bar.set_now_art(art.into());
@@ -1536,13 +1531,6 @@ mod tests {
                     bar.set_devices_on(next(2) == 0);
                     bar.set_covers_rev(bar.get_covers_rev() + 1);
                     "inspector, devices, covers".into()
-                }
-                19 => {
-                    bar.set_guest(next(4) == 0);
-                    bar.set_can_play(next(4) != 0);
-                    bar.set_can_skip(next(4) != 0);
-                    bar.set_can_seek(next(4) != 0);
-                    "jam rights".into()
                 }
                 _ => {
                     let x = next(900) as f32;

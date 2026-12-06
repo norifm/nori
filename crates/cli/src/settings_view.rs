@@ -118,8 +118,6 @@ pub enum Act {
     Downloads,
     /// The login, for another server.
     AddServer,
-    /// The invite link of someone's jam, to join it.
-    JoinJam,
     Chore(Chore),
     /// Asks for a plugin's file or folder to install.
     InstallPlugin,
@@ -183,7 +181,7 @@ pub enum Row {
     Repo { url: String, title: String, detail: String, removable: bool },
     /// A saved profile or a group's folder, `fold` its place in one: enter switches to it, ← → shut or open
     /// a folder; K J move it a row up or down, e renames it from `name`, i picks among its `icons` and d
-    /// removes it, where it may be changed (a jam guest's profiles stay as they are). `name`, `icons` and
+    /// removes it, where it may be changed. `name`, `icons` and
     /// `scrobbling` are set when it may.
     /// `sources`: a group's items showing the member each comes from, set where it may change.
     Server { id: String, label: String, detail: String, active: bool, fold: Fold, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling>, sources: Option<bool> },
@@ -234,7 +232,7 @@ pub fn icons_of(sv: &SavedServer, label: &str, provider: &str) -> Icons {
 
 /// Saved profile `id`'s Move to group: each group it can go into, a new group with each profile it can
 /// make one with (as dropping it on that profile does), then No group where it is in one; None where it
-/// goes nowhere (a group, a jam's guest).
+/// goes nowhere (a group).
 pub fn place_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
     use nori_core::providers::{profile_drop, ProfileDrop};
     let sv = p.servers.iter().find(|s| s.id == id)?;
@@ -284,7 +282,7 @@ pub struct Facts {
     pub devices: Vec<String>,
     /// Changes waiting for the server, and dropped unsent.
     pub unsent: (u32, u32),
-    /// What the open profile offers: a jam guest's settings are this device's own.
+    /// What the open profile offers.
     pub rules: nori_core::browse::ProfileRules,
     /// Those the profile in use's account may act as, its own first.
     pub identities: Vec<nori_core::providers::Identity>,
@@ -1159,7 +1157,6 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::Support => Opened::View(View::Support),
             Act::Downloads => Opened::View(View::Downloads),
             Act::AddServer => Opened::Login,
-            Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), error: None, busy: false }),
             Act::Chore(c) => Opened::Cmds(vec![Cmd::Action(c)]),
             Act::CheckUpdate => Opened::Cmds(vec![Cmd::CheckUpdate]),
             Act::InstallPlugin => Opened::Overlay(Overlay::Input { title: tr("A .noriplugin file or a plugin folder").into(), text: String::new(), secret: false, target: Target::Install }),
@@ -1452,7 +1449,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "tasteModel" => tr("Keep listening history"),
         "queueOffer" => tr("Continue from other devices"),
         "thirdPartyLookups" => tr("Look things up online"),
-        "remoteControl" => tr("Remote control and jams"),
+        "remoteControl" => tr("Remote control"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
         "songsAheadWifi" => tr("Prepare songs ahead"),
@@ -1666,7 +1663,6 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },
@@ -1754,7 +1750,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             // The open profile's rules as its session has them; another's as the core reads the saved profile.
             // A group keeps no scrobbling of its own: its members' plays go to theirs.
             let scrobbling = (movable && !sv.is_group()).then(|| {
-                let takes = if active { f.rules.scrobbles } else { kinds.rules_of(sv.clone(), false).scrobbles };
+                let takes = if active { f.rules.scrobbles } else { kinds.rules_of(sv.clone()).scrobbles };
                 Scrobbling { itself: takes.then(|| (words.name.clone(), !sv.scrobble_off)), accounts: sv.scrobblers.clone() }
             });
             let icons = movable.then(|| icons_of(sv, &label, &words.name));
@@ -2171,10 +2167,10 @@ mod tests {
         );
     }
 
-    /// A jam guest's settings are this computer's: the profiles to switch back with, sound, look and
-    /// caches, but nothing of the account's or the host's server.
+    /// Without a server's settings a profile shows this computer's: the profiles, sound, look and caches,
+    /// but nothing of the account's or the server's.
     #[test]
-    fn a_guest_sees_only_this_computers_settings() {
+    fn a_profile_without_server_settings_sees_only_this_computers() {
         let prefs = StoredPrefs { servers: vec![nori_core::settings::SavedServer { id: "a".into(), ..Default::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
         let state = settings_model::state(&prefs, settings_model::Output::default(), &nori_core::settings_store::Settings::default().model);
         let titles = |rules: nori_core::browse::ProfileRules| -> Vec<String> {
@@ -2182,15 +2178,17 @@ mod tests {
             let pages = GROUPS.iter().map(|g| page(g.id, &prefs, &state, &facts, &Own::default(), DAY));
             pages.flat_map(|p| p.sections.into_iter().flat_map(|s| std::iter::once(s.title.clone()).chain(s.rows.iter().map(|r| row_words(r).0)).collect::<Vec<_>>())).collect()
         };
-        let account = titles(nori_core::browse::profile_rules(false));
-        let guest = titles(nori_core::browse::profile_rules(true));
+        let account_rules = nori_core::browse::profile_rules();
+        let account = titles(account_rules.clone());
+        let own = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Downloads];
+        let bare = titles(nori_core::browse::ProfileRules { settings: account_rules.settings.iter().copied().filter(|p| !own.contains(p)).collect(), ..account_rules.clone() });
         for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {
-            assert!(account.iter().any(|t| t == kept) && guest.iter().any(|t| t == kept), "{kept}");
+            assert!(account.iter().any(|t| t == kept) && bare.iter().any(|t| t == kept), "{kept}");
         }
         for gone in ["Quality for downloads", "Downloads"] {
-            assert!(account.iter().any(|t| t == gone) && !guest.iter().any(|t| t == gone), "{gone}");
+            assert!(account.iter().any(|t| t == gone) && !bare.iter().any(|t| t == gone), "{gone}");
         }
-        assert!(guest.len() < account.len());
+        assert!(bare.len() < account.len());
     }
 
     fn every_row(prefs: &StoredPrefs) -> Vec<(&'static str, Row)> {

@@ -13,7 +13,7 @@
 #                               05 and 06 with timed lyrics (the lyrics checks and screenshots)
 #   Nori E2E Two / Far Side     three songs of 150-190 s off another album (crossfades are not gapless
 #                               album joins), "Far Song One" the one transcoded to Opus in the checks;
-#                               playlist edits and a jam guest's request
+#                               playlist edits
 #   Nori Codecs / Lossless      one Apple Lossless song of 20 s (decoded by the Rust codecs)
 #   Taylor Swift / Midnights (Deluxe)  one generated song, an album Apple has a moving cover for under
 #                               a near name

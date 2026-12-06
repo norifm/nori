@@ -38,7 +38,7 @@ and backups (crates/backup). Not yet: the web host, macOS Bluetooth run on a Mac
 - Plugins and their settings are for the whole app, like nori's settings, not per profile. A plugin can
   still check which profile and provider is open. Backups include them.
 - Plugins live on their device. What they decide for the session (queue, transitions) reaches remote
-  controllers and jam guests as the session's own state; their sound processing and pages stay on the
+  controllers as the session's own state; their sound processing and pages stay on the
   device. A controller doesn't see or change another device's plugins.
 - Backups carry plugins with their stores, secrets included, encrypted with a password the user sets
   when making the backup.
@@ -75,7 +75,7 @@ version and the one before. Every addition to it is a promise: it covers what a 
 and the extension points below, never nori's internals, so the engine can still be refactored.
 
 **A plugin can do whatever a client can do, plus the extension points.** The client powers are the
-`crates/host` session API (queue, playback, library, settings, jams), each area behind a permission.
+`crates/host` session API (queue, playback, library, settings), each area behind a permission.
 
 ## Where it lives
 
@@ -203,7 +203,7 @@ over its time budget. Nothing in the engine is patched, and every choice can be 
 | audio focus | | | what a focus loss, a transient loss and a duck do |
 | look | | | the palette of a season of the plugin's own: the five roles, checked for contrast by nori-look; the accent keeps its one meaning |
 | devices | | | Bluetooth control, per-device profiles, the AutoEQ pick |
-| remote, jams | | invite, accept, remove a guest | what a guest may do, accepting requests |
+| remote | | pair, forget a device | what a paired device may do |
 | scrobbling | scrobble point | | where scrobbles go |
 
 A decider runs where nori's own decision runs (a queue change, the queue running low, a replan, a song
@@ -440,9 +440,8 @@ SDK.
 | `mix.radio`, `.instantMix`, `.shuffleAll`, `.shuffleAlbums` | 50, 50, 200, 10 | |
 | `history.halfLifeDays`, `.minHeardS` | 30, 2 | |
 
-Speed and pitch are the session's as well as the sound's: a listening jam guest or a device following
-another plays the leader's (`led_speed` in `engine.rs`), so an override on the leader reaches them as
-session state, as speed did as a setting. A speed other than 1.0 or skipping silence turns offload off
+Speed and pitch are the session's as well as the sound's, so an override reaches them as session
+state, as speed did as a setting. A speed other than 1.0 or skipping silence turns offload off
 through `nori_player::policy`, as before.
 
 **Library, search, downloads, network, covers:**
@@ -515,7 +514,7 @@ edits them in place. Nothing allocates on the audio path; the `no_alloc` tests c
   through until then, and the change is spliced in like any other.
 
 - **Latency and tail.** A stage reports both. Latency is compensated in the position the player shows
-  and in transition timing; a jam guest runs its own plugins, so sync is unaffected.
+  and in transition timing.
 - **Policy.** An active stage counts as touching samples (`nori_player::policy`): offload and bit-perfect
   output turn off, as for nori's own processors.
 - **Bypass.** The audio stage instance has no imports at all. A stage that traps or exceeds its share of
@@ -599,8 +598,7 @@ changes (docs/developers/providers.md).
   for from a provider that downloads on stream, provider items never indexed.
 - **YouTube Music** moves out as the first provider plugin: `innertube-music` is already its own crate
   and pure Rust. The built-in `youtube` feature stays until the plugin is on par. An existing YouTube
-  profile then offers to install the plugin; a jam guest asked to play a `yt-` song without it is told
-  which plugin it needs.
+  profile then offers to install the plugin.
 
 ## Device control
 

@@ -19,8 +19,6 @@ pub enum DeviceKind {
     Phone,
     Desktop,
     Terminal,
-    /// A jam guest without an account.
-    Guest,
 }
 
 /// One member of a room as the relay lists it.
@@ -31,7 +29,7 @@ pub struct Member {
     pub name: String,
     #[serde(deserialize_with = "lenient")]
     pub kind: DeviceKind,
-    /// The state it last published; None for a controller or a jam guest.
+    /// The state it last published; None for a controller.
     #[serde(deserialize_with = "lenient")]
     pub state: Option<DeviceState>,
 }
@@ -43,13 +41,11 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D
     Ok(T::deserialize(v).unwrap_or_default())
 }
 
-/// A room: the caller's account (its devices) or a jam.
+/// A room: the caller's account and its devices.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Room {
     pub room: String,
-    /// Whether this is a jam rather than the account's own room.
-    pub jam: bool,
     pub members: Vec<Member>,
 }
 
@@ -74,10 +70,6 @@ pub struct Answer {
     pub rooms: Vec<Room>,
     #[serde(deserialize_with = "readable")]
     pub events: Vec<Event>,
-    /// The relay lets a jam's members stream the songs of its host's queue: they may listen along.
-    pub along: bool,
-    /// The relay tells its time ([`crate::clock`], `nori/time`): a jam's members can share its clock.
-    pub time: bool,
 }
 
 /// The events this version reads; one from a newer client (an op it does not know) is passed over
@@ -205,17 +197,9 @@ pub enum Op {
     Page { from: u32, count: u32 },
     /// A time exchange sent at `t1` on the sender's clock; answered with [`Body::Clock`].
     Clock { t1: i64 },
-    /// A jam member asks for a song.
-    Request { song: Song },
-    /// The host or an admin accepts or declines request `request`.
-    Decide { request: u64, accept: bool },
-    /// The host makes `member` an admin or a guest again.
-    Promote { member: String, admin: bool },
     /// The lyrics shown for song `song` a step sooner (`dir` > 0) or later (< 0), or back to the check's
     /// timing (0), on the device playing it and so on every device showing them.
     LyricsTiming { song: String, dir: i32 },
-    /// The host sends `member` out of the jam.
-    Kick { member: String },
 }
 
 /// Why a device did not do a command.
@@ -225,12 +209,10 @@ pub enum Op {
 pub enum Refusal {
     /// The queue changed since the controller read it.
     Stale,
-    /// The sender's role does not allow it.
+    /// The device does not take this command from a controller.
     NotAllowed,
-    /// No such request, member or list index.
+    /// No such list index.
     Unknown,
-    /// The sender already has as many requests waiting as a jam allows.
-    TooMany,
     /// The songs are another source's than the device plays from (a Subsonic server's to a YouTube
     /// Music profile): they would not play there.
     OtherSource,
@@ -259,8 +241,6 @@ pub struct Entry {
     pub starred: bool,
     /// A provider's song, not in the library yet.
     pub external: bool,
-    /// The jam member who asked for it.
-    pub by: Option<String>,
     /// The source of a profile of several it comes from; None for the profile's own, and from an older
     /// device.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -268,7 +248,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn of(index: u32, turn: u32, song: &Song, by: Option<String>) -> Entry {
+    pub fn of(index: u32, turn: u32, song: &Song) -> Entry {
         Entry {
             index,
             turn,
@@ -282,7 +262,6 @@ impl Entry {
             duration: song.duration,
             starred: song.starred,
             external: song.is_external,
-            by,
             source: song.source.clone(),
         }
     }
@@ -331,9 +310,6 @@ pub struct DeviceState {
     /// When the listener heard `position_ms`, on the device's clock ([`crate::clock::now_us`]); None from
     /// an older device, whose reader takes the position as of when the state arrived.
     pub at_us: Option<i64>,
-    /// The relay's clock less the device's, µs, as the device learned it: a jam's guest who knows the
-    /// relay's clock too reads `at_us` on its own without learning the host's.
-    pub server_us: Option<i64>,
     /// Song ms per real ms at `at_us`: the speed times a mix's tempo; None from an older device (1).
     pub rate: Option<f32>,
     /// The current list index.
@@ -348,8 +324,6 @@ pub struct DeviceState {
     pub volume: Option<u8>,
     pub shuffle: bool,
     pub repeat: u8,
-    /// The jam this device hosts.
-    pub jam: Option<JamState>,
     /// The device this one last handed its playback to, until it plays again or a queue is sent to it: its
     /// controllers follow it there.
     pub handed_to: Option<String>,
@@ -412,82 +386,7 @@ pub struct Obeyed {
     pub id: u64,
 }
 
-/// A jam member's role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-#[serde(rename_all = "camelCase")]
-pub enum Role {
-    /// The playing device; one per jam.
-    Host,
-    /// Its requests go straight in; it accepts and declines others'.
-    Admin,
-    /// Only requests songs.
-    Guest,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(rename_all = "camelCase")]
-pub struct JamMember {
-    pub id: String,
-    pub name: String,
-    pub role: Role,
-}
-
-/// A song asked for and not yet accepted or declined. A provider song stays an id here: nothing streams,
-/// prefetches or looks it up until it is accepted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(rename_all = "camelCase")]
-pub struct Pending {
-    pub request: u64,
-    pub from: String,
-    pub from_name: String,
-    pub song: Entry,
-    /// A provider song: accepting it makes the server download it.
-    pub provider: bool,
-}
-
-/// A hosted jam as its members see it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(default, rename_all = "camelCase")]
-pub struct JamState {
-    /// Members may request songs from external providers.
-    pub remote_songs: bool,
-    pub members: Vec<JamMember>,
-    pub pending: Vec<Pending>,
-    /// What guests play along by, while the host lets them.
-    #[serde(deserialize_with = "lenient")]
-    pub along: Option<Along>,
-    /// The lyrics service the host chose for the song playing, which its members ask too.
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
-    pub lyrics: Option<JamLyrics>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(rename_all = "camelCase")]
-pub struct JamLyrics {
-    pub song: String,
-    /// The service's stored name.
-    pub service: String,
-}
-
-/// What a jam's guests need beyond the host's place to play what it plays: its speed and pitch, and the
-/// transition out of the song playing (a mix's tempo is in it).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(rename_all = "camelCase")]
-pub struct Along {
-    pub speed: f32,
-    pub pitch: f32,
-    /// None: gapless, or not planned yet.
-    #[serde(default)]
-    pub mix: Option<Mix>,
-}
-
-/// The transition out of list index `from` into the song `into`, as the host planned it.
+/// The transition out of list index `from` into the song `into`, as the playing device planned it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
@@ -503,46 +402,6 @@ pub struct Mix {
     pub rate: Option<f32>,
 }
 
-/// What a LAN jam's guest reads through its host's provider (a door's `noriRemote.read`, as its body).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HostRead {
-    Search { query: String, songs: u32, albums: u32, artists: u32 },
-    Album { id: String },
-    Artist { id: String },
-    Playlist { id: String },
-    Song { id: String },
-}
-
-/// The host's answer to a [`HostRead`], as its provider gave it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HostPage {
-    Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
-    Album { album: Box<nori_model::Album>, songs: Vec<Song> },
-    Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
-    Playlist { playlist: nori_model::Playlist, songs: Vec<Song> },
-    Song { song: Option<Box<Song>> },
-}
-
-/// Where a song of a LAN jam streams from, as its host's provider resolved it (a door's
-/// `noriRemote.source`): the guest fetches it itself.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostSource {
-    pub url: String,
-    /// How it is asked for in parts; None when one request may ask for the rest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parts: Option<SourceParts>,
-}
-
-/// A stream asked for in parts: its length in bytes, and the most one request asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceParts {
-    pub len: u64,
-    pub most: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,13 +410,13 @@ mod tests {
     fn frames_read_back() {
         let song = Song { id: "ext-deezer-song-9".into(), title: "Wish".into(), is_external: true, ..Default::default() };
         let out = Outgoing {
-            room: Some("j1".into()),
+            room: Some("u".into()),
             to: Some("phone".into()),
             state: None,
-            body: Some(Body::Command { id: 3, op: Box::new(Op::Request { song: song.clone() }) }),
+            body: Some(Body::Command { id: 3, op: Box::new(Op::Add { songs: vec![song.clone()], next: true }) }),
         };
         let json = serde_json::to_string(&out).unwrap();
-        assert!(json.contains(r#""t":"command""#) && json.contains(r#""op":"request""#), "{json}");
+        assert!(json.contains(r#""t":"command""#) && json.contains(r#""op":"add""#), "{json}");
         assert_eq!(serde_json::from_str::<Outgoing>(&json).unwrap(), out);
 
         // A member published by a newer client still reads.
@@ -590,15 +449,15 @@ mod tests {
         let odd: DeviceState = serde_json::from_str(r#"{"seq":2,"lyrics":{"song":"s2","timing":"soon"}}"#).unwrap();
         assert_eq!((odd.seq, odd.lyrics), (2, None));
 
-        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)] };
+        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song)] };
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), page);
-        assert!(Entry::of(3, 40, &song, None).song().is_external, "the provider flag goes both ways");
+        assert!(Entry::of(3, 40, &song).song().is_external, "the provider flag goes both ways");
 
         // A song of another source says so both ways; an older device's says nothing, and reads as the
         // profile's own.
         let theirs = Song { id: "s1".into(), source: Some("acct2".into()), ..Default::default() };
-        assert_eq!(Entry::of(0, 0, &theirs, None).song().source.as_deref(), Some("acct2"));
+        assert_eq!(Entry::of(0, 0, &theirs).song().source.as_deref(), Some("acct2"));
         let star = Op::Star { id: "s1".into(), on: true, source: Some("acct2".into()) };
         assert_eq!(serde_json::from_str::<Op>(&serde_json::to_string(&star).unwrap()).unwrap(), star);
         let old: Op = serde_json::from_str(r#"{"op":"star","id":"s1","on":true}"#).unwrap();

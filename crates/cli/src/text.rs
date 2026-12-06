@@ -7,9 +7,9 @@ use nori_core::profiles::CurveNotice;
 use nori_core::providers::SignInResult;
 use nori_core::settings::{BandMark, EqBypass, ServerKind};
 use nori_core::transport::{FailureKind, NetError, SmartRefusal};
-use nori_core::remote::wire::{DeviceKind, Refusal, Role};
+use nori_core::remote::wire::{DeviceKind, Refusal};
 use nori_host::desktop::folder::{Client, FolderError};
-use nori_core::remote::{KindWords, Listening, RemoteDevice};
+use nori_core::remote::{KindWords, RemoteDevice};
 use nori_core::{AlbumDetail, Playlist, PlaylistDetail, PresetKind, Song};
 
 /// Fills named placeholders in a translated template.
@@ -1511,7 +1511,7 @@ pub fn search_fallback(reason: Option<&str>) -> String {
     }
 }
 
-// ---- other devices and jams ----
+// ---- other devices ----
 
 /// The keys the bottom line shows, as (key, what it does, a word of the catalog), by what has them.
 pub mod hints {
@@ -2366,7 +2366,7 @@ pub fn battery(b: &nori_plugins::Battery) -> String {
     [("L", b.left), ("R", b.right), (tr("Case"), b.case)].iter().filter_map(|(w, v)| v.map(|v| format!("{w} {v}%"))).collect::<Vec<_>>().join(" · ")
 }
 pub fn remote_off() -> &'static str {
-    tr("Remote control and jams are off: switch them on in Settings, under Other devices")
+    tr("Remote control is off: switch it on in Settings, under Other devices")
 }
 
 /// What a plugin's cast is, beside its device's name.
@@ -2391,14 +2391,13 @@ pub fn device_kind(kind: DeviceKind) -> &'static str {
         DeviceKind::Phone => tr("phone"),
         DeviceKind::Desktop => tr("computer"),
         DeviceKind::Terminal => tr("terminal"),
-        DeviceKind::Guest => tr("guest"),
     }
 }
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> KindWords {
     let word = |k| device_kind(k).to_string();
-    KindWords { phone: word(DeviceKind::Phone), desktop: word(DeviceKind::Desktop), terminal: word(DeviceKind::Terminal), guest: word(DeviceKind::Guest) }
+    KindWords { phone: word(DeviceKind::Phone), desktop: word(DeviceKind::Desktop), terminal: word(DeviceKind::Terminal) }
 }
 
 /// What a device of the account plays, or its answer to the last command when it said no.
@@ -2407,7 +2406,6 @@ pub fn device_line(d: &RemoteDevice) -> String {
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
         Some(Refusal::NotAllowed) => tr("That device said no."),
         Some(Refusal::Unknown) => tr("That is no longer there."),
-        Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
         Some(Refusal::DeviceFiles) => tr("Its songs are files on one device and play only there."),
         None => "",
@@ -2422,87 +2420,8 @@ pub fn device_line(d: &RemoteDevice) -> String {
     }
 }
 
-pub fn jam_start() -> &'static str {
-    tr("Start a jam")
-}
-pub fn jam_end() -> &'static str {
-    tr("End the jam")
-}
-pub fn jam_invite() -> &'static str {
-    tr("invite")
-}
-pub fn jam_decide() -> &'static str {
-    tr("⏎ add · d no")
-}
-/// Under a provider's song asked for: accepting it makes the server download it.
-pub fn jam_downloads() -> &'static str {
-    tr("Downloaded to your server if accepted")
-}
-pub fn jams_off() -> &'static str {
-    tr("Jams are off: switch them on in Settings, under Other devices")
-}
-pub fn jam_unsupported() -> &'static str {
-    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
-}
-pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
-    use nori_core::remote::JamError;
-    let action = if hosting { tr("start") } else { tr("join") };
-    let help = match e {
-        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
-        JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
-        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
-        JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
-        JamError::Request { error } => match error {
-            NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
-            NetError::Transport { kind: FailureKind::Tls, .. } => tr("The server's certificate was not accepted. Check the server address and certificate.").into(),
-            NetError::Transport { .. } if hosting => tr("Could not reach the server. Check your connection and server address.").into(),
-            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the jam is still open.").into(),
-            NetError::Http { status: 401 | 403 } if hosting => tr("The server denied access. Check your server sign-in.").into(),
-            NetError::Http { status: 401 | 403 } if !hosting => tr("The host refused the invite. Ask for a fresh link.").into(),
-            NetError::Http { status: 404 } if !hosting => tr("The host could not find the jam. Ask for a fresh link.").into(),
-            NetError::Http { status } => tr("The request failed (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
-            _ => tr("The request failed. Check the connection and try again.").into(),
-        },
-    };
-    message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
-}
-pub fn invite_title() -> &'static str {
-    tr(" Invite to the jam · any key closes ")
-}
-pub fn invite_how() -> &'static str {
-    tr("Scan with a phone's camera, or send the link:")
-}
-pub fn invite_room() -> &'static str {
-    tr("Make the window bigger to show the QR code.")
-}
-
-// A guest's.
-pub fn jam_guest() -> &'static str {
-    tr("Jam")
-}
-pub fn jam_join() -> &'static str {
-    tr("Join a jam")
-}
-pub fn join_title() -> &'static str {
-    tr(" Join a jam · enter joins, esc drops ")
-}
 pub fn add_repo_title() -> &'static str {
     tr(" Add repo · enter adds, esc drops ")
-}
-pub fn join_how() -> &'static str {
-    tr("Paste the invite link the host sent you:")
-}
-pub fn joining() -> &'static str {
-    tr("Joining…")
-}
-pub fn not_an_invite() -> &'static str {
-    tr("That is not a jam invite. Paste the whole link the host sent you.")
-}
-pub fn jam_leave() -> &'static str {
-    tr("Leave the jam")
-}
-pub fn jam_left() -> &'static str {
-    tr("You left the jam")
 }
 
 /// What to say about a device's AutoEQ curve, with the key that answers it.
@@ -2511,107 +2430,6 @@ pub fn curve_notice(n: &CurveNotice) -> String {
         CurveNotice::Offer { entry, .. } => tr("{value} connected. Use its AutoEQ curve? (E: apply)").replace("{value}", &entry.name.to_string()),
         CurveNotice::Applied { curve, .. } => tr("Using AutoEQ for {curve} (E: undo)").replace("{curve}", &curve.to_string()),
     }
-}
-
-pub fn jam_ended(host: Option<&str>) -> String {
-    host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
-}
-pub fn listen_here() -> &'static str {
-    tr("Listen here")
-}
-pub fn playing_here() -> &'static str {
-    tr("Playing here")
-}
-pub fn listen_keys() -> &'static str {
-    tr("⏎ listen")
-}
-pub fn stop_keys() -> &'static str {
-    tr("⏎ stop")
-}
-pub fn you_asked() -> &'static str {
-    tr("You asked for")
-}
-/// Beside a song a guest asked for, until the host takes it.
-pub fn asked() -> &'static str {
-    tr("Asked")
-}
-
-/// Under a jam guest's player while it paused its own listening: play joins the jam again.
-pub fn jam_paused_here() -> &'static str {
-    tr("Paused here · Jam still playing")
-}
-
-/// Why a jam was not joined.
-pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
-    match e {
-        nori_host::JoinError::Own => tr("That's your own jam").into(),
-        nori_host::JoinError::Ended => tr("This jam has ended. Ask the host for a new invite.").into(),
-        nori_host::JoinError::Failed(e) => jam_failed(e, false),
-    }
-}
-
-/// The jam a guest is in, as the player bar and the queue say it: "Jam · Desk · 2 listening".
-pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n)).to_string())])
-}
-
-/// Beside a song a guest asked for: " · waiting for Desk".
-pub fn jam_waiting(host: &str) -> String {
-    tr(" · waiting for {host}").replace("{host}", host)
-}
-
-/// Why a guest who asked to listen along does not.
-pub fn jam_along(l: Listening) -> &'static str {
-    match l {
-        Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
-        Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
-    }
-}
-
-/// Who listens in the jam: "2 listening".
-pub fn jam_listening(n: usize) -> String {
-    match n {
-        0 => tr("no one yet").into(),
-        n => tr("{n} listening").replace("{n}", &n.to_string()),
-    }
-}
-
-/// The jam as the player bar and the devices say it: "Jam · 2 listening".
-pub fn jam_strip(n: usize) -> String {
-    tr("Jam · {value}").replace("{value}", &jam_listening(n))
-}
-
-/// A listener by name, and role when it is more than a guest's.
-pub fn jam_member(name: &str, role: Role) -> String {
-    match role {
-        Role::Admin => tr("{name} (admin)").replace("{name}", name),
-        Role::Host | Role::Guest => name.into(),
-    }
-}
-
-/// Who asked for a song: " · asked by Gus".
-pub fn jam_asked(from: &str) -> String {
-    tr(" · asked by {from}").replace("{from}", from)
-}
-
-pub fn jam_settings() -> &'static str {
-    tr("Jam settings")
-}
-pub fn jam_settings_key() -> &'static str {
-    tr("s  Jam settings")
-}
-pub fn jam_settings_back() -> &'static str {
-    tr("Esc  Back to invite")
-}
-
-pub fn room_settings(along: bool, remote_songs: bool) -> [String; 2] {
-    let state = |on| if on { tr("on") } else { tr("off") };
-    [
-        tr("l  Let guests listen along: {value}").replace("{value}", state(along)),
-        tr("r  Allow remote songs: {value}").replace("{value}", state(remote_songs)),
-    ]
 }
 
 pub fn paired_title() -> &'static str {
@@ -2716,16 +2534,13 @@ mod tests {
     #[test]
     fn errors_point_to_the_failed_operation() {
         use nori_core::backup::{RestoreWarning, Restored};
-        use nori_core::remote::{JamError, PairError};
+        use nori_core::remote::PairError;
         use nori_host::desktop::BackupFailure;
         use nori_plugins::{PluginRestored, PluginReturn};
 
         let error = NetError::Http { status: 503 };
         assert!(playlist_load_failed(&error).contains("load playlists (HTTP 503)"));
         assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
-        assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
-        assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
-        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
         assert!(pair_failed(PairError::Incompatible, Some("Desk")).contains("Update nori on both devices"));
         assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
         assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));
@@ -2778,7 +2593,6 @@ mod tests {
         assert_eq!(net_error(&NetError::Api { code: 70, reason: "gone".into() }), "gone");
         assert!(net_error(&NetError::Parse { reason: "x".into() }).starts_with("That address answered"));
 
-        assert_eq!((jam_strip(0), jam_strip(2)), ("Jam · no one yet".into(), "Jam · 2 listening".into()));
         let state = |playing| nori_core::remote::wire::DeviceState {
             playing,
             index: Some(4),

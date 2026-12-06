@@ -1,4 +1,4 @@
-//! What reaches the web outside a session (a jam joined, plugins before one opens) goes over the active
+//! What reaches the web outside a session (plugins before a session opens) goes over the active
 //! profile's connections, with its server's headers (a group's member's to its server), or plain ones
 //! while no profile is saved.
 

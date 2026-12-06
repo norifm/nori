@@ -110,7 +110,7 @@ fun SongMenu(
             val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); hasWords(l, song.key) } == true
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
-            val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page) }
+            val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, page) }
             val labels = remember(items) { items.map { say.songAction(it.action) } }
             val at = { place: dev.nori.music.ffi.library.SongMenuPlace -> items.indices.filter { items[it].place == place } }
             @Composable fun titleGlyph(n: Int) = when (val a = items[n].action) {
@@ -155,8 +155,7 @@ fun SongMenu(
                 )
                 at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS).forEach { glyph(it) }
             }
-            // What is done with the song, then what opens more or switches a state (a jam guest's menu has
-            // neither): a menu shows everything.
+            // What is done with the song, then what opens more or switches a state: a menu shows everything.
             val lines = at(dev.nori.music.ffi.library.SongMenuPlace.LINE)
             for (group in listOf(lines.filter { !items[it].more }, lines.filter { items[it].more })) {
                 if (group.isNotEmpty()) SheetGroup { group.forEachIndexed { k, n -> line(n, divider = k < group.lastIndex) } }
@@ -214,7 +213,7 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
 
 /**
  * An album's, playlist's, artist's or mix's card menu: play it, play it next, add it to the queue, and rename or
- * delete a playlist of the account's own. A jam guest only asks.
+ * delete a playlist of the account's own.
  */
 @Composable
 fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) {
@@ -232,7 +231,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
             SheetHead(if (card is CardItem.OfMix) card.mix.covers.firstOrNull() else actions.cover(art, CoverSize.ROW), title, line, round = card is CardItem.OfArtist)
             SheetGroup {
-                if (!LocalRules.current.asks) Item(say.play, Iconoir.Play) { actions.play(card); onDismiss() }
+                Item(say.play, Iconoir.Play) { actions.play(card); onDismiss() }
                 Item(say.menuPlayNext, Iconoir.PlaylistPlay) { actions.queue(card, next = true); onDismiss() }
                 Item(say.addToQueue, Iconoir.Playlist, divider = false) { actions.queue(card, next = false); onDismiss() }
             }

@@ -65,7 +65,6 @@ GLYPHS = {
     "Refresh": ("refresh", "regular", False),
     "Copy": ("copy", "regular", False),
     "Key": ("key", "regular", False),
-    "UserPlus": ("user-plus", "regular", False),
     "LogOut": ("log-out", "regular", True),
     "ShareAndroid": ("share-android", "regular", False),
     "Download": ("download", "regular", False),

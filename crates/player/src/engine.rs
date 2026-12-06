@@ -266,7 +266,6 @@ enum Landing {
     None,
     /// Just flushed (seek, jump or remake): `None` before the first buffer, then that buffer's pts.
     Track(Option<i64>),
-    Mix(i64),
 }
 /// A queued piece of output.
 struct Chunk {
@@ -438,28 +437,6 @@ pub struct TransitionEngine {
     pool: Vec<Vec<u8>>,
 
     heard: Heard,
-    /// Where the plans come from.
-    pub plans: Plans,
-}
-
-/// Where a transition's plan comes from: the host's planner, or a leader's word (a jam guest listening
-/// along plays the transitions its host planned: (outgoing song, plan); a song it has no word for yet
-/// ends gapless until it has).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub enum Plans {
-    #[default]
-    Own,
-    Led(Option<(ItemKey, Box<Plan>)>),
-}
-
-impl Plans {
-    /// The plan out of `outgoing_id`.
-    pub fn plan_for<H: Host>(&self, host: &mut H, outgoing_id: &ItemKey) -> Option<Plan> {
-        match self {
-            Plans::Own => host.plan_for(outgoing_id),
-            Plans::Led(p) => p.as_ref().filter(|(id, _)| id == outgoing_id).map(|(_, p)| (**p).clone()),
-        }
-    }
 }
 
 impl Default for TransitionEngine {
@@ -501,7 +478,6 @@ impl TransitionEngine {
             queue: VecDeque::new(),
             pool: Vec::new(),
             heard: Heard { until_us: i64::MAX, audible_us: i64::MAX, next_rate: 1.0, ..Default::default() },
-            plans: Plans::Own,
         }
     }
 
@@ -854,11 +830,7 @@ impl TransitionEngine {
         if matches!(landing, Landing::Track(None)) {
             self.landing = Landing::Track(Some(pts_us));
         }
-        let landed_here = matches!(landing, Landing::Track(None) | Landing::Mix(_));
-        let mix_phase = match landing {
-            Landing::Mix(us) => Some(us),
-            _ => None,
-        };
+        let landed_here = matches!(landing, Landing::Track(None));
         let mut p = self.refresh_plan(host);
         if p.is_none() && self.playing_id != self.current_id {
             // A stale playing id (rapid skips): trust the decoder's id; costs one replan.
@@ -875,24 +847,14 @@ impl TransitionEngine {
         // Past the start but inside the transition (a seek): hold what is left. At or past its end: nothing to hold.
         let skip_transition = p.is_some_and(|(_, duration_us)| start_frame <= -duration_us * out.rate as i64 / 1_000_000);
         if start_frame >= frames || skip_transition {
-            if matches!(landing, Landing::Mix(_)) || matches!(self.landing, Landing::Track(Some(at)) if pts_us - at >= DRY_US) {
+            if matches!(self.landing, Landing::Track(Some(at)) if pts_us - at >= DRY_US) {
                 self.landing = Landing::None;
             }
             return Some(self.pass(down, buf, whole, pts_us, gain));
         }
         self.landing = Landing::None;
         let late = start_frame < 0;
-        // A leader's plan come after the music here passed its start: not mixed from somewhere in it; the
-        // leader's change of song is followed instead. Landed in it (started there), what is left mixes,
-        // as there.
-        if late && !landed_here && matches!(self.plans, Plans::Led(_)) {
-            host.log(&format!("transition: the leader's plan came {} ms after its start: not mixed", -start_frame * 1000 / out.rate as i64));
-            self.flight.ending = Ending::LetGo;
-            return Some(self.pass(down, buf, whole, pts_us, gain));
-        }
-        let late_us = mix_phase.unwrap_or_else(|| {
-            if late { -start_frame * 1_000_000 / out.rate as i64 } else { 0 }
-        });
+        let late_us = if late { -start_frame * 1_000_000 / out.rate as i64 } else { 0 };
         // Nothing of the overlap is left to hold: play the remainder unmixed instead of swallowing it.
         if self.plan().is_some_and(|p| p.hold_bytes(late_us, out) == 0) {
             return Some(self.pass(down, buf, whole, pts_us, gain));
@@ -913,7 +875,7 @@ impl TransitionEngine {
         if late {
             host.log(&format!("transition: late hold, {} ms in", late_us / 1000));
         }
-        let held_from = pts_us + (before / fb) as i64 * 1_000_000 / out.rate as i64 + mix_phase.unwrap_or(0);
+        let held_from = pts_us + (before / fb) as i64 * 1_000_000 / out.rate as i64;
         self.flight.held_from_us = Some(held_from);
         self.heard.audible_us = held_from - self.held_offset_us + self.flight.takeover_out_us;
         let runway = down.position_us(false).map(|at| held_from - at);
@@ -980,7 +942,7 @@ impl TransitionEngine {
             if matches!(self.analysis, Analysis::On { .. }) && self.current_id.as_ref() == Some(id) && host.wants_analysis(&id.song).is_none() {
                 self.analysis = Analysis::Off;
             }
-            self.flight.ending = self.plans.plan_for(host, &id.song).map_or(Ending::Gapless(now), Ending::Planned);
+            self.flight.ending = host.plan_for(&id.song).map_or(Ending::Gapless(now), Ending::Planned);
             if self.flight.plan_for.as_ref() != Some(id) {
                 self.flight.plan_for = Some(id.clone());
             }
@@ -1868,10 +1830,6 @@ impl TransitionEngine {
         self.clear(host);
         self.fresh = true;
         self.landing = Landing::Track(None);
-    }
-
-    pub(crate) fn land_in_mix(&mut self, phase_us: i64) {
-        self.landing = Landing::Mix(phase_us);
     }
 
     /// Stopped: also forgets the output format and frees buffers.

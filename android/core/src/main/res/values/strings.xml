@@ -58,8 +58,6 @@
 
     <!-- The player. -->
     <string name="radio_artist">Radio</string>
-    <!-- Under a jam's song in the notification: whose jam it is. -->
-    <string name="jam_sub">Jam · %1$s</string>
     <!-- A USB DAC that gives no name of its own. -->
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">Add to favorites</string>
@@ -145,8 +143,6 @@
     <string name="updated_channel">App updates</string>
     <string name="updated_title">Updated to %1$s</string>
     <string name="updated_text">Tap to open</string>
-    <!-- The name of the profile a jam guest is signed in with. -->
-    <string name="jam_profile">Jam</string>
     <string name="remote_this_phone">This phone</string>
     <!-- The permission another app asks for to run a nori plugin's commands. -->
     <string name="permission_run_command">run nori plugin commands</string>

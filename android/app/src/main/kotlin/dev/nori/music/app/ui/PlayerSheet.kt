@@ -72,7 +72,7 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** True while the flying cover overlay owns the cover, so the mini player hides its own copy. */
     val coverInFlight: Boolean get() = fliesCover && progress.value > 0f && progress.value < 1f && miniCover != Rect.Zero
 
-    /** The panel the player opens on (the lyrics widget's tap, a jam strip's); the player takes it and clears it. */
+    /** The panel the player opens on (the lyrics widget's tap); the player takes it and clears it. */
     var panelAsked by mutableStateOf<Panel?>(null)
 
     /** The edge of the window the mini player stands on, which the sheet comes in from and goes back to. */

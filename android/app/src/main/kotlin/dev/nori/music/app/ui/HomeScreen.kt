@@ -73,10 +73,9 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     val whole = load !is dev.nori.music.app.vm.Load.Loading && (load !is dev.nori.music.app.vm.Load.Ready || dressed)
     androidx.compose.runtime.SideEffect { first.claim(whole) }
     val nav = LocalNav.current
-    // "For you" is the profile's where it has one (`ProfileRules.mixes`): a jam guest's Home is the host's shelves.
+    // "For you" is the profile's where it has one (`ProfileRules.mixes`).
     val mixes = LocalRules.current.mixes
     val noLibrary = LocalRules.current.sections.isEmpty()
-    val closed by vm.closedToGuests.collectAsStateWithLifecycle()
     val offer by vm.offer.collectAsStateWithLifecycle()
     // The last offer shown, drawn while its card leaves after the offer itself is gone.
     val shownOffer = remember { arrayOfNulls<dev.nori.music.ffi.library.QueueOffer>(1) }
@@ -129,9 +128,6 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         }
                     }
                 }
-            }
-            if (closed && ui.rows.all { it.isEmpty }) item(key = "closed") {
-                Text(say.homeClosedToGuests, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // A profile with no library and nothing in its feed (a provider's, offline) is found through search.
             if (noLibrary && ui.feed.isEmpty()) item(key = "search") {

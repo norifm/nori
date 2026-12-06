@@ -144,7 +144,7 @@ const CORE: &[Entry] = &[
         MIT,
     ),
     entry(EVERY, &["futures-util"], "futures-util", "Asking the lyrics services together", "Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors", "MIT or Apache-2.0", MIT),
-    entry(EVERY, &["qrcode"], "qrcode", "The QR code of a jam's invite", "Copyright (c) 2016 kennytm", "MIT or Apache-2.0", MIT),
+    entry(EVERY, &["qrcode"], "qrcode", "The QR code of a pairing code", "Copyright (c) 2016 kennytm", "MIT or Apache-2.0", MIT),
     entry(
         &[A, D, T],
         &["rqrr"],

@@ -279,8 +279,8 @@ class PluginHost(
      * once the plugins are open, by nori's own kinds until then, so a plugin's profile offers what a server's
      * does for that moment rather than the screen waiting for the plugins to open.
      */
-    fun rulesOf(profile: dev.nori.music.ffi.settings.SavedServer, guest: Boolean): dev.nori.music.ffi.library.ProfileRules =
-        (if (lazyKinds.isInitialized()) kinds else builtin).rulesOf(profile, guest)
+    fun rulesOf(profile: dev.nori.music.ffi.settings.SavedServer): dev.nori.music.ffi.library.ProfileRules =
+        (if (lazyKinds.isInitialized()) kinds else builtin).rulesOf(profile)
 
     /** Plugin [id]'s word [key] with [args] in its `{0}`, `{1}`. */
     private fun said(id: String, key: String, args: List<String>): String =

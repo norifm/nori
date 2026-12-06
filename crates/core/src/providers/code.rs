@@ -165,8 +165,8 @@ mod tests {
         async fn check(&self, _: Arc<dyn Transport>, profile: SavedServer) -> NetResult<SavedServer> {
             Ok(profile)
         }
-        fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
-            crate::browse::profile_rules(false)
+        fn rules(&self, _: &SavedServer) -> ProfileRules {
+            crate::browse::profile_rules()
         }
         fn configure(&self, _: &Core, _: &SavedServer) -> nori_model::Result<()> {
             Ok(())

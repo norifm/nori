@@ -1179,10 +1179,6 @@ mod tests {
         let picks = run(&web, &cache, &s, (false, false), &asked(&[LyricsService::Lrclib, LyricsService::Unison]));
         assert_eq!(picks.iter().map(|p| p.origin.clone()).collect::<Vec<_>>(), [LyricsOrigin::Unison]);
         assert_eq!(web.asked().len(), n, "no network");
-        // A jam's host chose LRCLIB: its guest shows LRCLIB's, not its own choice.
-        let both = asked(&[LyricsService::Lrclib, LyricsService::Unison]);
-        let picks = run(&web, &cache, &s, (false, false), &both.only("LRCLIB"));
-        assert_eq!(picks.iter().map(|p| p.origin.clone()).collect::<Vec<_>>(), [LyricsOrigin::Lrclib]);
         // Its service switched off: the choice no longer stands, and the others are asked.
         let picks = run(&web, &cache, &s, (false, false), &asked(&[LyricsService::Lrclib]));
         assert_eq!(picks.last().unwrap().origin, LyricsOrigin::Lrclib);

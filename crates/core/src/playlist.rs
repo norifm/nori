@@ -109,11 +109,11 @@ pub(crate) mod tests {
             s.set(q.songs.iter().map(|s| s.id.clone()).map(ItemKey::own).collect(), Some(q.index), false, q.origin);
             assert!(s.from_page(&nori_library::pages::PageQueue::new(from)));
 
-            // No origin, a pre-origin save, or an unknown kind: songs still restore.
+            // No origin, a pre-origin save, or an unknown kind (a jam's, which no longer exists): songs still restore.
             s.set(vec![ItemKey::own("sv1")], Some(0), false, None);
             core.playlist_save(0).unwrap();
             assert_eq!(core.load_queue().unwrap().origin, None);
-            for origin in ["", r#","origin":{"kind":"Nebula","id":"x"}"#] {
+            for origin in ["", r#","origin":{"kind":"Nebula","id":"x"}"#, r#","origin":{"kind":"Jam","id":""}"#] {
                 let json = format!(r#"{{"songs":[{{"id":"sv1"}}],"index":0,"position":0{origin}}}"#);
                 nori_db::kv_put(&core.db.lock(), "queue", &json).unwrap();
                 let q = core.load_queue().unwrap();

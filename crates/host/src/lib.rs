@@ -31,10 +31,9 @@ use nori_time::Instant;
 
 use nori_core::client::Client;
 pub use nori_core::sources::PlaylistAt;
-use nori_core::remote::JamPass;
 use nori_core::settings::{ProfilePlace, SavedServer, ServerList};
 use nori_core::settings_store::Settings;
-use nori_core::transport::{block_on, NetError};
+use nori_core::transport::NetError;
 use nori_core::{Core, OriginKind, PageOrigin, Song};
 use nori_tasks::Tasks;
 use nori_covers::memory::Image;
@@ -86,50 +85,6 @@ fn host_name() -> String {
 #[cfg(windows)]
 fn host_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
-}
-
-/// Why a jam was not joined.
-#[derive(Debug)]
-pub enum JoinError {
-    /// The invite is to the jam this device hosts.
-    Own,
-    /// The jam has ended.
-    Ended,
-    Failed(nori_core::remote::JamError),
-}
-
-/// Joins the jam `link` invites to (blocking), named as the active profile's user, else `device`; never
-/// one `remote` (this device's) opened ([`nori_core::remote::jam_join`]).
-pub fn jam_join(transport: Arc<dyn nori_core::transport::Transport>, settings: &Arc<Settings>, link: String, device: &str, remote: Option<Arc<nori_core::remote::Remote>>) -> Result<JamPass, JoinError> {
-    use nori_core::remote::JamJoin;
-    let user = settings.prefs(|p| p.active_server().map(|s| s.user.clone()).filter(|u| !u.is_empty()));
-    match block_on(nori_core::remote::jam_join(transport, settings.clone(), remote, link, user.unwrap_or_else(|| device.into()))) {
-        Ok(JamJoin::Joined { pass }) => Ok(pass),
-        Ok(JamJoin::Own) => Err(JoinError::Own),
-        Ok(JamJoin::Ended) => Err(JoinError::Ended),
-        Err(e) => Err(JoinError::Failed(e)),
-    }
-}
-
-/// The guest profile `pass` signs in with, called `name`, made the active one in place of any guest
-/// profile before it. The account's profile active until now is opened again by [`jam_left`].
-pub fn jam_joined(settings: &Settings, pass: JamPass, name: &str) -> SavedServer {
-    nori_core::remote::jam_joining(settings);
-    let prefs = settings.current().unwrap_or_default();
-    let guest = nori_core::remote::jam_profile(pass, prefs.active_server().cloned(), nori_core::settings::new_server_id(), name.into());
-    settings.put(nori_core::providers::profile_activated(prefs, guest.clone()));
-    guest
-}
-
-/// Drops the jam's guest profile; the profile to open now: the one open before the jam, else the first
-/// one saved, else none (the login).
-pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
-    let mut prefs = settings.current().unwrap_or_default();
-    let list = nori_core::remote::jam_return(settings, nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: prefs.active_server_id.clone() });
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    let back = prefs.active_server().cloned();
-    settings.put(prefs);
-    back
 }
 
 /// A server named on the command line (`--url`, `--user`, `--password`).
@@ -567,7 +522,6 @@ mod tests {
 
     use super::*;
     use nori_core::ItemKey;
-    use nori_core::settings::ServerKind;
 
     /// Saves are put off until the last one asked for is due; none after the stop.
     #[test]
@@ -585,95 +539,6 @@ mod tests {
         keeper.later(0);
         sim.pass(Duration::from_secs(10));
         assert_eq!(saves.lock().len(), 1, "nothing saved once stopped");
-    }
-
-    /// A guest profile takes the active one's place while in a jam; leaving drops it and opens the
-    /// account's again, also after a second jam joined from the first.
-    #[test]
-    fn a_jam_guest_profile_comes_and_goes() {
-        let dir = nori_testdir::TempDir::new("host-jam");
-        let settings = Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
-        let own = |id: &str| SavedServer { id: id.into(), url: format!("http://{id}"), user: "ann".into(), password: "pw".into(), ..Default::default() };
-        prefs.servers = vec![own("home"), own("work")];
-        prefs.active_server_id = "work".into();
-        settings.put(prefs);
-        let pass = |n: u8| JamPass { url: "http://friend".into(), api_key: nori_remote::guest_key(&format!("key{n}")), kind: ServerKind::Subsonic };
-
-        let first = jam_joined(&settings, pass(1), "Jam");
-        settings.writer.flush();
-        let second = jam_joined(&settings, pass(2), "Jam");
-        settings.writer.flush();
-        let p = settings.current().unwrap();
-        let ids: Vec<&str> = p.servers.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["home", "work", second.id.as_str()], "one guest profile, the latest");
-        assert_ne!(first.id, second.id);
-        assert_eq!((p.active_server_id.as_str(), second.name.as_str()), (second.id.as_str(), "Jam"));
-
-        assert_eq!(jam_left(&settings).map(|s| s.id), Some("work".into()), "the profile open before the jams");
-        let p = settings.current().unwrap();
-        assert_eq!((p.servers.len(), p.active_server_id.as_str()), (2, "work"));
-    }
-
-    /// Picking an account's profile drops the guest profile open until then; the others keep their places.
-    #[test]
-    fn a_picked_profile_replaces_a_jam_guest() {
-        let dir = nori_testdir::TempDir::new("host-pick");
-        let settings = Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
-        let own = |id: &str| SavedServer { id: id.into(), url: format!("http://{id}"), user: "ann".into(), ..Default::default() };
-        prefs.servers = vec![own("home"), own("work")];
-        prefs.active_server_id = "work".into();
-        settings.put(prefs);
-        jam_joined(&settings, JamPass { url: "http://friend".into(), api_key: nori_remote::guest_key("k"), kind: ServerKind::Subsonic }, "Jam");
-
-        assert_eq!(profile_picked(&settings, "nope"), None);
-        assert_eq!(settings.current().unwrap().servers.len(), 3, "nothing changes for a profile not saved");
-        assert_eq!(profile_picked(&settings, "home"), Some(own("home")));
-        let p = settings.current().unwrap();
-        let ids: Vec<&str> = p.servers.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!((ids, p.active_server_id.as_str()), (vec!["home", "work"], "home"));
-        profile_picked(&settings, "work");
-        let ids: Vec<String> = settings.current().unwrap().servers.into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["home", "work"], "switching back moves nothing");
-    }
-
-    #[test]
-    fn plugin_jam_guest_is_signed_out_and_temporary() {
-        let dir = nori_testdir::TempDir::new("host-plugin-jam");
-        let settings = Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
-        let kind = ServerKind::Plugin { id: "dev.example.music".into() };
-        let own = SavedServer { id: "mine".into(), kind: kind.clone(), user: "private-account".into(), password: "private-cookie".into(), ..Default::default() };
-        prefs.servers.push(own.clone());
-        prefs.active_server_id = own.id.clone();
-        settings.put(prefs);
-        let guest = jam_joined(&settings, JamPass { url: "http://192.168.1.2:5678".into(), api_key: nori_remote::guest_key("lan-guestsecret"), kind: kind.clone() }, "Jam");
-        assert_eq!(guest.kind, kind);
-        assert!(guest.user.is_empty() && guest.password.is_empty());
-        assert_eq!(jam_left(&settings).unwrap(), own);
-    }
-
-    /// With the profile open before the jam gone, leaving opens the first one saved, else the login.
-    #[test]
-    fn leaving_a_jam_falls_back_to_the_profile_used_last() {
-        let dir = nori_testdir::TempDir::new("host-jam-back");
-        let settings = Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
-        let own = |id: &str| SavedServer { id: id.into(), url: format!("http://{id}"), user: "ann".into(), ..Default::default() };
-        prefs.servers = vec![own("work"), own("home")];
-        prefs.active_server_id = "gone".into();
-        settings.put(prefs);
-        let pass = JamPass { url: "http://friend".into(), api_key: nori_remote::guest_key("key"), kind: ServerKind::Subsonic };
-        jam_joined(&settings, pass.clone(), "Jam");
-        assert_eq!(jam_left(&settings).map(|s| s.id), Some("work".into()));
-
-        let mut prefs = settings.current().unwrap();
-        prefs.servers.clear();
-        settings.put(prefs);
-        jam_joined(&settings, pass, "Jam");
-        assert_eq!(jam_left(&settings).map(|s| s.id), None, "the login");
-        assert!(settings.current().unwrap().servers.is_empty());
     }
 
     /// Seeked's rule: a jump within the song, or a song coming in past its start, but not the music

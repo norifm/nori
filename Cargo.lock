@@ -4959,7 +4959,6 @@ dependencies = [
  "nori-look",
  "nori-player",
  "nori-plugins",
- "nori-remote",
  "nori-sink-protocol",
  "nori-testdir",
  "nori-time",

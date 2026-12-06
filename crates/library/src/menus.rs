@@ -70,15 +70,13 @@ pub enum SongDownload {
 
 /// The menu of `song`, most used first. `starred` and `excluded` (from mixes) as shown; `player`: opened from the player, which adds
 /// the sleep timer, and the lyrics' source and timing (greyed while it shows no `lyrics`). `stars`: songs carry seals ([`crate::browse::ProfileRules::stars`]). `account`: the
-/// profile has an account's mixes (not a jam guest's, nor a profile without a Subsonic account);
+/// profile has an account's mixes (not a profile without a Subsonic account);
 /// `shares`: its songs have links ([`crate::browse::ProfileRules::shares`]); `playlists`: its account's playlists take songs
 /// ([`crate::browse::ProfileRules::playlists`]). A provider's song has no mix or share actions: those need it
-/// on the server. `guest`: a jam guest's, where Play next and Add to queue ask the host for the song and
-/// only the pages a guest may open are offered. `page`: the page it is opened on, whose own album or artist it
-/// does not offer to go to.
+/// on the server. `page`: the page it is opened on, whose own album or artist it does not offer to go to.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 #[allow(clippy::too_many_arguments)]
-pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownload, player: bool, lyrics: bool, stars: bool, account: bool, shares: bool, playlists: bool, downloads: bool, radio: bool, guest: bool, page: Option<PageOrigin>) -> Vec<SongMenuItem> {
+pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownload, player: bool, lyrics: bool, stars: bool, account: bool, shares: bool, playlists: bool, downloads: bool, radio: bool, page: Option<PageOrigin>) -> Vec<SongMenuItem> {
     let mut out = Vec::with_capacity(16);
     let mut add = |action: SongAction, more: bool, enabled: bool| out.push(SongMenuItem { place: place_of(&action), action, more, enabled });
     if stars {
@@ -101,7 +99,7 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
     } else if let Some(id) = song.artist_id.as_ref().filter(|id| !here(&artist_page, id)) {
         add(SongAction::GoToArtist { id: id.clone(), name: song.artist.clone(), named: false }, false, true);
     }
-    if !guest && account && song.is_provider() {
+    if account && song.is_provider() {
         add(SongAction::AddToLibrary, false, true);
     }
     if downloads {
@@ -110,10 +108,6 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
             SongDownload::Pending => add(SongAction::StopDownload, false, true),
             SongDownload::None => add(SongAction::Download, false, true),
         }
-    }
-    if guest {
-        add(SongAction::Details, false, true);
-        return out;
     }
     if shares && !song.is_provider() {
         add(SongAction::Share, true, true);
@@ -473,13 +467,9 @@ pub enum QueueAction {
 
 /// What the queue's head offers, in order, for a queue of `songs` songs of which `upcoming` follow the one
 /// playing. `playlists`: the account's playlists take songs ([`crate::browse::ProfileRules::playlists`]).
-/// A jam `guest` sees the host's queue, which is not its to keep or change: nothing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn queue_actions(songs: u32, upcoming: u32, playlists: bool, guest: bool) -> Vec<QueueAction> {
+pub fn queue_actions(songs: u32, upcoming: u32, playlists: bool) -> Vec<QueueAction> {
     let mut out = Vec::with_capacity(2);
-    if guest {
-        return out;
-    }
     if upcoming > 0 {
         out.push(QueueAction::Clear);
     }
@@ -587,21 +577,20 @@ mod tests {
     #[test]
     fn the_queue_offers_what_it_can_take() {
         use QueueAction::*;
-        // songs, upcoming, playlists, guest
-        for (songs, upcoming, playlists, guest, want) in [
-            (5, 3, true, false, vec![Clear, AddToPlaylist]),
-            (5, 0, true, false, vec![AddToPlaylist]),
-            (5, 3, false, false, vec![Clear]),
-            (0, 0, true, false, vec![]),
-            (5, 3, true, true, vec![]),
+        // songs, upcoming, playlists
+        for (songs, upcoming, playlists, want) in [
+            (5, 3, true, vec![Clear, AddToPlaylist]),
+            (5, 0, true, vec![AddToPlaylist]),
+            (5, 3, false, vec![Clear]),
+            (0, 0, true, vec![]),
         ] {
-            assert_eq!(queue_actions(songs, upcoming, playlists, guest), want, "{songs} songs, {upcoming} upcoming, playlists {playlists}, guest {guest}");
+            assert_eq!(queue_actions(songs, upcoming, playlists), want, "{songs} songs, {upcoming} upcoming, playlists {playlists}");
         }
     }
 
     #[test]
     fn adding_to_a_playlist_follows_the_profiles_playlists() {
-        let has = |account: bool, playlists: bool| song_menu(Song::default(), false, false, SongDownload::None, false, false, true, account, account, playlists, false, false, false, None).iter().any(|i| i.action == SongAction::AddToPlaylist);
+        let has = |account: bool, playlists: bool| song_menu(Song::default(), false, false, SongDownload::None, false, false, true, account, account, playlists, false, false, None).iter().any(|i| i.action == SongAction::AddToPlaylist);
         assert_eq!([has(false, true), has(true, false), has(true, true)], [true, false, true]);
     }
 
@@ -619,7 +608,7 @@ mod tests {
         use DownloadAct::{All, Missing, Remove};
         use PageAction::*;
         let mix = |refreshable| PageKind::Mix { refreshable };
-        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none).
+        // Kind, songs, missing, downloads (off for a profile that keeps none).
         let cases = [
             (PageKind::Album, 8, 8, true, vec![Download { act: All }, AddToQueue]),
             (PageKind::Album, 8, 3, true, vec![Download { act: Missing }, AddToQueue]),
@@ -706,7 +695,7 @@ mod tests {
     #[test]
     fn downloads_without_an_account() {
         for (state, action) in [(SongDownload::None, SongAction::Download), (SongDownload::Pending, SongAction::StopDownload), (SongDownload::Done, SongAction::RemoveDownload)] {
-            let menu = actions(&song_menu(Song::default(), false, false, state, false, false, false, false, false, false, true, true, false, None));
+            let menu = actions(&song_menu(Song::default(), false, false, state, false, false, false, false, false, false, true, true, None));
             assert!(menu.contains(&(action, false)));
             assert!(!menu.contains(&(SongAction::AddToPlaylist, false)));
         }
@@ -714,7 +703,7 @@ mod tests {
 
     #[test]
     fn radio_without_an_account() {
-        let menu = actions(&song_menu(Song::default(), false, false, SongDownload::None, false, false, false, false, false, false, false, true, false, None));
+        let menu = actions(&song_menu(Song::default(), false, false, SongDownload::None, false, false, false, false, false, false, false, true, None));
         assert!(menu.contains(&(SongAction::Radio, true)));
         assert!(!menu.contains(&(SongAction::Share, true)));
     }
@@ -724,7 +713,7 @@ mod tests {
     fn share_where_songs_have_links() {
         let shares = |account: bool, shares: bool, id: &str| {
             let song = Song { id: id.into(), ..Default::default() };
-            actions(&song_menu(song, false, false, SongDownload::None, false, false, false, account, shares, false, false, false, false, None)).contains(&(SongAction::Share, true))
+            actions(&song_menu(song, false, false, SongDownload::None, false, false, false, account, shares, false, false, false, None)).contains(&(SongAction::Share, true))
         };
         assert!(shares(false, true, "s1"), "a provider naming its songs' address");
         assert!(!shares(true, false, "s1"));
@@ -734,24 +723,19 @@ mod tests {
     #[test]
     fn song_menus() {
         let s = Song { id: "1".into(), album_id: Some("al".into()), artist_id: Some("ar".into()), artist: "Björk".into(), ..Default::default() };
-        let m = song_menu(s.clone(), false, false, SongDownload::None, false, false, true, true, true, true, true, true, false, None);
-        assert_eq!(
-            actions(&song_menu(s.clone(), false, false, SongDownload::None, true, false, false, false, false, false, false, false, true, None)),
-            [(PlayNext, false), (AddToQueue, false), (GoToAlbum { id: "al".into() }, false), (GoToArtist { id: "ar".into(), name: "Björk".into(), named: false }, false), (Details, false)],
-            "a jam guest asks for songs and opens what it may read"
-        );
+        let m = song_menu(s.clone(), false, false, SongDownload::None, false, false, true, true, true, true, true, true, None);
         use SongAction::*;
         assert_eq!(
-            actions(&song_menu(s.clone(), false, false, SongDownload::None, true, true, false, false, false, false, false, false, false, None)),
+            actions(&song_menu(s.clone(), false, false, SongDownload::None, true, true, false, false, false, false, false, false, None)),
             [(PlayNext, false), (AddToQueue, false), (GoToAlbum { id: "al".into() }, false), (GoToArtist { id: "ar".into(), name: "Björk".into(), named: false }, false), (Lyrics, true), (SleepTimer, true), (Details, true)],
             "without an account only the queue, the pages and what plays here"
         );
-        let without = song_menu(s.clone(), false, false, SongDownload::None, true, false, true, true, true, true, true, true, false, None);
+        let without = song_menu(s.clone(), false, false, SongDownload::None, true, false, true, true, true, true, true, true, None);
         assert_eq!(without.iter().find(|i| i.action == Lyrics).map(|i| i.enabled), Some(false), "no lyrics: the line is there, greyed");
         assert!(m.iter().all(|i| i.enabled), "everything else is offered");
-        assert!(!actions(&song_menu(s.clone(), false, false, SongDownload::None, false, true, true, true, true, true, true, true, false, None)).iter().any(|(a, _)| *a == Lyrics), "only the player's menu has it");
+        assert!(!actions(&song_menu(s.clone(), false, false, SongDownload::None, false, true, true, true, true, true, true, true, None)).iter().any(|(a, _)| *a == Lyrics), "only the player's menu has it");
         assert_eq!(
-            actions(&song_menu(s, true, false, SongDownload::None, false, false, true, false, false, false, false, false, false, None))[..3],
+            actions(&song_menu(s, true, false, SongDownload::None, false, false, true, false, false, false, false, false, None))[..3],
             [(Favourite { on: false }, false), (PlayNext, false), (AddToQueue, false)],
             "seals without an account: still no playlists or downloads"
         );
@@ -771,7 +755,7 @@ mod tests {
             artists: vec![ArtistRef { id: "a".into(), name: "A".into() }, ArtistRef { id: String::new(), name: "Nobody".into() }, ArtistRef { id: "b".into(), name: "B".into() }],
             ..Default::default()
         };
-        let m = song_menu(s, true, false, SongDownload::Pending, true, false, true, true, true, true, true, true, false, None);
+        let m = song_menu(s, true, false, SongDownload::Pending, true, false, true, true, true, true, true, true, None);
         assert_eq!(
             actions(&m),
             [
@@ -781,7 +765,7 @@ mod tests {
                 (Radio, true), (Lyrics, true), (SleepTimer, true), (Details, true),
             ]
         );
-        let done = song_menu(Song::default(), false, false, SongDownload::Done, false, false, true, true, true, true, true, true, false, None);
+        let done = song_menu(Song::default(), false, false, SongDownload::Done, false, false, true, true, true, true, true, true, None);
         assert!(done.iter().any(|i| i.action == SongAction::RemoveDownload));
     }
 
@@ -790,7 +774,7 @@ mod tests {
         use SongMenuPlace::*;
         let s = Song { id: "1".into(), album_id: Some("al".into()), artist_id: Some("ar".into()), artist: "A".into(), ..Default::default() };
         let of = |want: SongMenuPlace| -> Vec<SongAction> {
-            song_menu(s.clone(), false, false, SongDownload::None, true, true, true, true, true, true, true, true, false, None).into_iter().filter(|i| i.place == want).map(|i| i.action).collect()
+            song_menu(s.clone(), false, false, SongDownload::None, true, true, true, true, true, true, true, true, None).into_iter().filter(|i| i.place == want).map(|i| i.action).collect()
         };
         use SongAction::*;
         assert_eq!(of(Title), [Favourite { on: true }, Details]);
@@ -802,7 +786,7 @@ mod tests {
     #[test]
     fn a_radio_needs_either_the_provider_or_the_index() {
         let has = |radio: bool, account: bool, id: &str| {
-            song_menu(Song { id: id.into(), ..Default::default() }, false, false, SongDownload::None, false, false, false, account, account, account, false, radio, false, None).iter().any(|i| i.action == SongAction::Radio)
+            song_menu(Song { id: id.into(), ..Default::default() }, false, false, SongDownload::None, false, false, false, account, account, account, false, radio, None).iter().any(|i| i.action == SongAction::Radio)
         };
         assert_eq!([has(true, false, "1"), has(false, true, "1"), has(false, true, "ext-deezer-song-9"), has(false, false, "1")], [true, true, false, false]);
     }
@@ -811,7 +795,7 @@ mod tests {
     fn excluding_is_a_toggle() {
         let s = Song { id: "1".into(), ..Default::default() };
         for (excluded, on) in [(false, true), (true, false)] {
-            let menu = song_menu(s.clone(), false, excluded, SongDownload::None, false, false, false, true, true, true, false, false, false, None);
+            let menu = song_menu(s.clone(), false, excluded, SongDownload::None, false, false, false, true, true, true, false, false, None);
             assert!(menu.iter().any(|i| i.action == SongAction::ExcludeFromMixes { on }), "{excluded}");
         }
     }
@@ -838,7 +822,7 @@ mod tests {
         let s = Song { id: "1".into(), album_id: Some("al".into()), artist_id: Some("ar".into()), artist: "A".into(), ..Default::default() };
         let pair = Song { artists: vec![r("ar", "A"), r("b", "B")], ..s.clone() };
         let goes = |song: &Song, page: Option<PageOrigin>| -> Vec<String> {
-            song_menu(song.clone(), false, false, SongDownload::None, false, false, false, false, false, false, false, false, false, page)
+            song_menu(song.clone(), false, false, SongDownload::None, false, false, false, false, false, false, false, false, page)
                 .into_iter()
                 .filter_map(|i| match i.action {
                     SongAction::GoToAlbum { id } => Some(format!("album {id}")),
@@ -899,7 +883,7 @@ mod tests {
         assert_eq!(row_swipe(SwipeAction::None, false, true, true), None);
         assert_eq!(row_swipe(SwipeAction::Favourite, true, true, true), Some(RowSwipeAct::Favourite { on: false }));
         assert_eq!(row_swipe(SwipeAction::Favourite, false, true, true), Some(RowSwipeAct::Favourite { on: true }));
-        // A jam guest's swipes ask for songs; hearts and downloads are the account's.
+        // Without hearts or downloads, a swipe asks for songs only.
         let guest: Vec<_> = [SwipeAction::Queue, SwipeAction::PlayNext, SwipeAction::Favourite, SwipeAction::Download].map(|s| row_swipe(s, false, false, false)).into();
         assert_eq!(guest, [Some(RowSwipeAct::Queue), Some(RowSwipeAct::PlayNext), None, None]);
         // Hearts without an account: no downloads.

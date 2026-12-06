@@ -33,8 +33,8 @@ doors, and the AudioTrack writer (`track.rs`).
 ### The session: nori-host
 
 `nori-host` (`crates/host`) is the session that every client but Android shares. One `Session` is one
-open profile, and it owns that profile's `Core` and `Engine`. It saves the queue, runs remote control
-and jams, syncs the offline index, and drives the system's media controls. Its `Handle` is what the client
+open profile, and it owns that profile's `Core` and `Engine`. It saves the queue, runs remote control,
+syncs the offline index, and drives the system's media controls. Its `Handle` is what the client
 calls. Its `Said` reports are what the client words. [Writing a client](writing-a-client.md) describes
 it in full.
 
@@ -55,7 +55,7 @@ blocks.
   (the music files on the device)
 - sound and look: `nori-devices` (outputs, AutoEQ), `nori-automix`, `nori-covers`, `nori-look` (colors
   from covers, themes)
-- the rest: `nori-remote` (remote control and jams), `nori-plugins` (the plugin host), `nori-backup`,
+- the rest: `nori-remote` (remote control), `nori-plugins` (the plugin host), `nori-backup`,
   `nori-perf`
 
 `nori-tasks` says where async work runs: one thread per executor.
@@ -187,8 +187,8 @@ the same engine. The examples below play a song from an album page.
 
 1. A double-click on a row in `crates/desktop-ui/ui/app.slint` reaches `App::song`
    (`crates/desktop/src/app.rs`). It calls `Handle::play` with the page's songs and its `PageOrigin`.
-2. The handle (`crates/host/src/session.rs`) routes the pick first. A jam guest sends it to the host.
-   While another device plays, it goes to that device.
+2. The handle (`crates/host/src/session.rs`) routes the pick first. While another device plays, it goes
+   to that device.
 3. Otherwise, the handle sets the core's queue (`queue::Session::register`, then `set`), which answers
    a `QueueChange`. It sends the engine `Command::QueueChanged` and `Command::PlayAt`, and schedules the
    queue save. Each command wakes the `nori-engine` thread.
@@ -278,7 +278,7 @@ These rules hold everywhere. Some of them are absences, which code cannot show y
 | Change | Where |
 |---|---|
 | How music plays or sounds | `crates/player`, `crates/engine` |
-| What a session does: queue saving, autofill, remote control and jam rules | `crates/core`, `crates/host` |
+| What a session does: queue saving, autofill, remote control rules | `crates/core`, `crates/host` |
 | A setting | `StoredPrefs` in `crates/settings/src/settings.rs`, then each client's settings page |
 | A page's layout or a menu | `nori-library`: `pages`, `rows`, `menus` |
 | A provider | `crates/core/src/providers/` ([Providers](providers.md)) |

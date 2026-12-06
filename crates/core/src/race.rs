@@ -235,11 +235,7 @@ impl Client {
         let followed = remote.as_ref().and_then(|r| r.lyrics_followed(&id.id));
         let sent = matches!(followed, Some(Some(_)));
         let screen = Screen::new(shown, self.core.clone(), id.clone(), followed.is_none());
-        // A jam's members ask the service its host chose, so everyone reads the same words.
-        let asked = match remote.as_ref().and_then(|r| r.jam_lyrics(&id.id)) {
-            Some(service) => self.lyrics_asked().only(&service),
-            None => self.lyrics_asked(),
-        };
+        let asked = self.lyrics_asked();
         // The device playing the song sent its lyrics: nothing is looked up here.
         let lookup = async { if sent { Ok(()) } else { self.lyrics_for_with(&id, &asked, &screen).await } };
         let Some(remote) = remote else { return lookup.await };
@@ -402,13 +398,9 @@ impl Core {
     pub fn lyrics_nudge(&self, song_id: ItemKey, mut pick: LyricsPick, dir: i32) -> LyricsPick {
         let remote = self.remote.lock().upgrade();
         // Another device's lyrics are timed where they play, and come back from there as nudged here.
-        match remote.zip(song_id.own_id()).and_then(|(r, id)| r.lyrics_nudge_sent(id, dir)) {
-            Some(true) => {
-                pick.lyrics.timing = nori_lyrics::timing::nudged(pick.lyrics.timing, dir);
-                return pick;
-            }
-            Some(false) => return pick,
-            None => {}
+        if remote.zip(song_id.own_id()).is_some_and(|(r, id)| r.lyrics_nudge_sent(id, dir)) {
+            pick.lyrics.timing = nori_lyrics::timing::nudged(pick.lyrics.timing, dir);
+            return pick;
         }
         pick.lyrics.timing = nori_lyrics::timing::nudged(pick.lyrics.timing, dir);
         let key = nori_lyrics::timing::key(&song_id.text(), &pick.origin, &pick.lyrics);

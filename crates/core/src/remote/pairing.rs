@@ -44,11 +44,8 @@ fn edit_kept<R>(settings: &Settings, edit: impl FnOnce(&mut Vec<Kept>) -> R) -> 
     Some(out)
 }
 
-/// The key every device of the account (or a LAN jam) signs with; None where devices pair one by one.
+/// The key every device of the account signs with; None where devices pair one by one.
 pub(super) fn shared_key(client: &Client) -> Option<String> {
-    if let Some((_, secret)) = client.core.lan_jam.read().as_ref() {
-        return Some(secret.clone());
-    }
     client.core.account.read().as_ref().map(|account| account.proof().to_string())
 }
 
@@ -126,8 +123,7 @@ fn new_invite(settings: &Settings) -> Option<String> {
     Some(invite)
 }
 
-/// What this device's door admits: an account's devices by its proof, a jam guest's host by its
-/// member key, else the devices paired with it.
+/// What this device's door admits: an account's devices by its proof, else the devices paired with it.
 pub(super) fn door_access(client: &Client) -> Option<lan::Access> {
     if let Some(secret) = shared_key(client) {
         return Some(lan::Access::Account(secret));
@@ -148,7 +144,7 @@ fn answered(got: Result<TransportResponse, TransportError>) -> Result<Member, Pa
     }
 }
 
-/// Whether `link` is a device pairing code, separate from a jam invite.
+/// Whether `link` is a device pairing code.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn pairing_valid(link: String) -> bool {
     lan::parse_pairing(&link).is_some()
@@ -163,7 +159,7 @@ pub fn pairing_name(link: String) -> Option<String> {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Remote {
     /// This device's pairing code, for another device to scan or paste: None where this profile does not
-    /// pair (an account's, a jam guest's) or its door is closed (remote control off).
+    /// pair (an account's) or its door is closed (remote control off).
     pub fn pairing_link(&self) -> Option<String> {
         if !self.pairs() {
             return None;
@@ -268,9 +264,9 @@ impl Remote {
 }
 
 impl Remote {
-    /// Whether this profile pairs device by device: one without a server account, not a jam guest's.
+    /// Whether this profile pairs device by device: one without a server account.
     fn pairs(&self) -> bool {
-        self.me.kind != DeviceKind::Guest && shared_key(&self.client).is_none() && self.client.core.lan_only()
+        shared_key(&self.client).is_none() && self.client.core.lan_only()
     }
 
     /// Keeps a device paired now, shows it, and looks for doors again: the paired device's door, seen

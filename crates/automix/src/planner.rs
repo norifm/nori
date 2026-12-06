@@ -34,8 +34,8 @@ struct State {
     generation: u64,
     /// The last "no transition" answer: song, generation, and why (`None`: the planner chose gapless).
     none: Option<(ItemKey, u64, Option<Skip>)>,
-    /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
-    /// learn the plan out of the song heard once the host's decoder has planned the next one.
+    /// The last few plans made, newest last, each told and as made (None: gapless): a handoff still
+    /// carries the plan out of the song heard once the decoder has planned the next one.
     made: Vec<(TransitionNote, Option<Plan>)>,
     /// The transition another device was in the middle of when it handed its queue here, out of that
     /// song (its id): played on as it was planned there rather than planned again.
@@ -75,8 +75,6 @@ pub struct Planner {
     read_settings: ReadSettings,
     /// The thread measurements are finished and stored on, never the audio thread. Started on first use.
     worker: OnceLock<Mutex<Sender<Finished>>>,
-    /// Told after each plan made.
-    planned: Mutex<Option<Planned>>,
     /// The profile's songs are measured (`ProfileRules::measures`), whether AutoMix is on or not.
     measures: AtomicBool,
     /// Told when an analysis is stored or forgotten, or the window moves: what [`Planner::may_measure`] reads.
@@ -85,12 +83,9 @@ pub struct Planner {
     mixing: Mutex<Option<Arc<dyn Mixing>>>,
 }
 
-/// What is told of each plan made (a jam host's guests play its transitions).
-pub type Planned = Box<dyn Fn() + Send + Sync>;
-
 impl Planner {
     pub fn new(db: Arc<nori_db::Profile>, read_settings: ReadSettings) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), changed: Default::default(), mixing: Mutex::new(None) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), measures: AtomicBool::new(true), changed: Default::default(), mixing: Mutex::new(None) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -214,9 +209,6 @@ impl Planner {
             p.none = plan.is_none().then(|| (outgoing_id.clone(), generation, None));
             p.keep(note, plan.clone());
         }
-        if let Some(told) = &*self.planned.lock() {
-            told();
-        }
         match &plan {
             None => alog::info(&format!("planFor: gapless ({})", t.reason)),
             Some(_) => alog::info(&format!(
@@ -269,11 +261,6 @@ impl Planner {
     /// The plan last made out of `outgoing_id`: None while none was, Some(None) when gapless.
     pub fn made(&self, outgoing_id: &ItemKey) -> Option<Option<Plan>> {
         self.state.lock().made.iter().rev().find(|(n, _)| n.outgoing_id == *outgoing_id).map(|(_, p)| p.clone())
-    }
-
-    /// Tells `told` after each plan made, from the thread that asked for it; None stops.
-    pub fn on_plan(&self, told: Option<Planned>) {
-        *self.planned.lock() = told;
     }
 
     /// The last plan out of `outgoing_id`.
@@ -513,24 +500,23 @@ mod tests {
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
         let planner = Planner::new(profile, Box::new(|| Some(TransitionPrefs { auto_mix: true, ..nori_player::sim::prefs_off() })));
-        let made = Arc::new(Mutex::new(0));
-        let count = made.clone();
-        planner.on_plan(Some(Box::new(move || *count.lock() += 1)));
+        let generation = || planner.state.lock().generation;
         let track = |id: &str, track| WindowSong { album_id: Some(k("x")), track, ..song(id, 200_000) };
         let window = || vec![track("a", 1), track("b", 2)];
         planner.transition_window(window(), false);
         assert!(planner.plan_for(&k("a")).is_none(), "same album in order: gapless");
+        let first = generation();
         planner.transition_window(window(), false);
         assert!(planner.plan_for(&k("a")).is_none());
-        assert_eq!(*made.lock(), 1, "planned once");
+        assert_eq!(generation(), first, "the same window keeps its answers");
         planner.transition_window(vec![track("a", 1), track("c", 2)], false);
         assert!(planner.plan_for(&k("a")).is_none());
-        assert_eq!(*made.lock(), 2, "another window is planned again");
+        assert!(generation() > first, "another window is planned again");
     }
 
     /// The engine's decoder asks for the plan out of the next song while the song heard still plays to its
-    /// own mix (seconds ahead with a deep buffer): the plan out of the song heard stays known, for a jam's
-    /// guests to play it.
+    /// own mix (seconds ahead with a deep buffer): the plan out of the song heard stays known, for a
+    /// handoff to carry it.
     #[test]
     fn the_plan_out_of_the_song_heard_outlives_the_next_ones() {
         let (planner, _, _db) = crossfading();

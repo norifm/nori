@@ -208,10 +208,6 @@ impl App for CoreApp {
         self.session.planner.transition_setup(off);
     }
 
-    fn listened_along(&self) -> bool {
-        self.session.listened_along()
-    }
-
     fn loudness(&mut self, id: &ItemKey) -> Option<f32> {
         self.session.loudness(id)
     }
@@ -1497,29 +1493,6 @@ impl BeatModel {
     }
 }
 
-/// Plays along with a jam's host (a [`nori_core::remote::Follower`]'s lead): the host's songs queued
-/// here ([`queued_for`]) and the engine on its place.
-pub fn follow(engine: &crate::Engine, session: &Session, lead: Option<nori_core::remote::Lead>) {
-    let Some(l) = lead else {
-        engine.follow(None);
-        engine.pause();
-        return;
-    };
-    let (index, changed) = queued_for(session, &l);
-    if changed {
-        engine.queue_changed();
-    }
-    let ago_us = l.ago_us();
-
-    let mix_place = l.mix_place.and_then(|(from, ms, rate)| {
-        index
-            .checked_add_signed(from as isize - l.index as isize)
-            .map(|from| (from, ms, rate))
-    });
-    engine.follow(Some(crate::Lead { index, ms: l.ms, ago_us, there_us: l.there_us, rate: l.rate, playing: l.playing, speed: l.speed, pitch: l.pitch, mix: l.mix ,
-        mix_place}));
-}
-
 /// The playback the account's other devices see, from the engine's status `s` run on to now (held while
 /// it waits for audio), at `volume` (0 to 100) where it can be set.
 pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Playing {
@@ -1535,36 +1508,6 @@ pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Play
         rate: s.pace,
         index: s.index.map(|i| i as u32),
         volume,
-    }
-}
-
-/// Where the host's song is in this session's queue, followed by the one after it there, and whether
-/// the queue was set to the host's songs for it. The queue is set anew only when those two are not in it
-/// in a row already, so the song playing here and the one read ahead stay as they are.
-pub fn queued_for(session: &Session, l: &nori_core::remote::Lead) -> (usize, bool) {
-    let ids: Vec<ItemKey> = l.songs.iter().map(nori_core::Keyed::key).collect();
-    let (at, next) = (&ids[l.index], ids.get(l.index + 1));
-    let found = session.playlist(|p| {
-        let here = p.ids();
-        // Nearest to the song playing here: the same song may be queued twice.
-        let cur = p.current().unwrap_or(0);
-        (0..here.len()).filter(|&k|  {
-                let outgoing = l.mix_place.is_none_or(|(from, _, _)| {
-                    k.checked_add_signed(from as isize - l.index as isize)
-                        .and_then(|i| here.get(i))
-                        == ids.get(from)
-                });
-                outgoing && here[k] == *at && here.get(k + 1) == next
-            }).min_by_key(|&k| k.abs_diff(cur))
-    });
-    match found {
-        Some(k) => (k, false),
-        None => {
-            session.register(l.songs.clone());
-            // The host's queue, the host's to fill: never refilled here.
-            session.set(ids, Some(l.index as u32), false, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Jam, "")));
-            (l.index, true)
-        }
     }
 }
 

@@ -27,9 +27,9 @@ fn an_instance_started_anew_keeps_the_profile_open() {
     core.configure_profile(profile.clone()).unwrap();
     let client = Client::new(core, nori_http::Http::new(), Default::default());
     block_on(client.read_now(Read::ArtistIndex)).unwrap();
-    assert!(kinds.rules_of(profile.clone(), false).mixes, "signed in once a read went through");
+    assert!(kinds.rules_of(profile.clone()).mixes, "signed in once a read went through");
 
     assert!(block_on(client.read_now(Read::SongById { id: "trap".into() })).is_err(), "the call fails");
     block_on(client.read_now(Read::ArtistIndex)).unwrap();
-    assert!(kinds.rules_of(profile, false).mixes, "the new instance has the profile's account");
+    assert!(kinds.rules_of(profile).mixes, "the new instance has the profile's account");
 }

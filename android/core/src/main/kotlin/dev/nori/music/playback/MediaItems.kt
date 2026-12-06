@@ -105,10 +105,6 @@ private const val KEPT = "kept"
 fun MediaItem.isKept(): Boolean = mediaMetadata.extras?.getBoolean(KEPT) == true
 fun MediaItem.kept(): MediaItem = withExtra { putBoolean(KEPT, true) }
 
-/** A jam's song, [jam] ("Jam · Filip") its subtitle: the notification says it under the song. */
-fun MediaItem.inJam(jam: String?): MediaItem =
-    if (jam == null) this else buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setSubtitle(jam).build()).build()
-
 /**
  * The order a list plays in (positions in it: a weighted shuffle, which the player's own shuffle would
  * undo, or a saved queue's), marked on its first item so the core shuffles the list into it (nori-queue

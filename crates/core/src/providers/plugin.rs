@@ -85,10 +85,10 @@ impl PluginProvider {
     }
 
     /// Its rules for `profile`, and where its account stands, asked anew and kept.
-    fn ask_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
+    fn ask_rules(&self, profile: &SavedServer) -> ProfileRules {
         let p = profile_of(profile);
         let (said, account) = block_on(self.serving(profile).call(move |s, x| {
-                let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, guest)?;
+                let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, false)?;
                 Ok((rules, x.nori_plugin_provider().call_account(s)?))
             }))
             .unwrap_or((None, None));
@@ -100,7 +100,7 @@ impl PluginProvider {
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
         // A song's link is the address the plugin names for it.
-        let rules = ProfileRules { shares: self.song_link.is_some() && !guest, ..rules(said, guest) };
+        let rules = ProfileRules { shares: self.song_link.is_some(), ..rules(said) };
         *self.rules.write() = Some((rules.clone(), ahead));
         rules
     }
@@ -128,7 +128,7 @@ fn profile_of(p: &SavedServer) -> w::Profile {
 
 /// nori's rules from what the plugin said. Where its account can't keep favorites, they are kept on
 /// this device, and Library has them.
-fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
+fn rules(said: Option<w::ProfileRules>) -> ProfileRules {
     use SettingsPart::*;
     let r = said.unwrap_or(w::ProfileRules { account: false, downloads: false, radio: false, feed: false, stars: false, scrobbles: false, sections: Vec::new(), measures: true, ahead: None });
     let sections = r.sections.iter().map(|s| match s {
@@ -143,37 +143,32 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         w::LibrarySection::Radio => LibrarySection::Radio,
         w::LibrarySection::Downloads => LibrarySection::Downloads,
     });
-    let stars_here = !r.stars && !guest;
-    let mut sections: Vec<LibrarySection> = if guest { Vec::new() } else { sections.collect() };
+    let stars_here = !r.stars;
+    let mut sections: Vec<LibrarySection> = sections.collect();
     if stars_here && !sections.contains(&LibrarySection::Favourites) {
         sections.push(LibrarySection::Favourites);
     }
-    let mut shown = ProfileRules {
-        asks: guest,
+    ProfileRules {
         account: false,
         // Signed in, with its playlists in Library: their changes go to its `write`.
-        playlists: r.account && r.sections.contains(&w::LibrarySection::Playlists) && !guest,
-        downloads: r.downloads && !guest,
-        radio: r.radio && !guest,
+        playlists: r.account && r.sections.contains(&w::LibrarySection::Playlists),
+        downloads: r.downloads,
+        radio: r.radio,
         indexed: false,
         rescans: false,
         sections,
         settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Downloads, Storage, About],
         remote: true,
-        measures: r.measures && !guest,
-        stars: !guest,
+        measures: r.measures,
+        stars: true,
         stars_here,
-        scrobbles: r.scrobbles && !guest,
+        scrobbles: r.scrobbles,
         feed: r.feed,
-        mixes: r.account && !guest,
+        mixes: r.account,
         shares: false,
         smart_playlists: false,
         edits_rules: false,
-    };
-    if guest {
-        shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
     }
-    shown
 }
 
 /// The plugin's request for `read`; None when a provider has nothing for it (the empty page).
@@ -327,11 +322,11 @@ impl Provider for PluginProvider {
         Ok(SavedServer { name: checked.name, url: checked.address, user: checked.user, password: checked.password, api_key: checked.api_key, ..profile })
     }
 
-    fn rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
+    fn rules(&self, profile: &SavedServer) -> ProfileRules {
         if let Some((r, _)) = self.rules.read().clone() {
             return r;
         }
-        self.ask_rules(profile, guest)
+        self.ask_rules(profile)
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
@@ -342,8 +337,7 @@ impl Provider for PluginProvider {
         // Opened at once: what else the plugin does (its other extension points) is for the profile open.
         serves.post(|_, _| Ok(()));
         *self.serves.write() = serves;
-        let guest = nori_remote::is_guest_key(&profile.api_key);
-        core.set_rules(self.ask_rules(profile, guest));
+        core.set_rules(self.ask_rules(profile));
         *core.account.write() = None;
         Ok(())
     }
@@ -432,7 +426,7 @@ impl Provider for PluginProvider {
     fn sign_out(&self, client: &Client) {
         block_on(self.calls(client).call(|s, x| x.nori_plugin_provider().call_sign_out(s)));
         let profile = self.open.read().clone();
-        client.core.set_rules(self.ask_rules(&profile, false));
+        client.core.set_rules(self.ask_rules(&profile));
     }
 
     fn account(&self, _client: &Client) -> AccountState {
@@ -460,7 +454,7 @@ impl Provider for PluginProvider {
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
         let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
         self.heard(client, said)?;
-        client.core.set_rules(self.ask_rules(&self.open.read().clone(), false));
+        client.core.set_rules(self.ask_rules(&self.open.read().clone()));
         Ok(())
     }
 }
@@ -502,7 +496,7 @@ impl PluginProvider {
             Ok(_) => *self.account.read() == AccountState::Ended,
         };
         if changed {
-            client.core.set_rules(self.ask_rules(&self.open.read().clone(), false));
+            client.core.set_rules(self.ask_rules(&self.open.read().clone()));
         }
         said.map_err(net_error)
     }
@@ -516,7 +510,7 @@ impl PluginProvider {
             Some(w::SignInResult::Refused) | None => SignInResult::Refused,
         };
         let profile = self.open.read().clone();
-        client.core.set_rules(self.ask_rules(&profile, false));
+        client.core.set_rules(self.ask_rules(&profile));
         result
     }
 }
@@ -620,24 +614,21 @@ mod tests {
     #[test]
     fn favorites_the_account_cant_keep_are_kept_here() {
         let said = |stars: bool| Some(w::ProfileRules { account: stars, downloads: true, radio: true, feed: true, stars, scrobbles: false, sections: vec![w::LibrarySection::History], measures: true, ahead: None });
-        let out = rules(said(false), false);
+        let out = rules(said(false));
         assert_eq!((out.stars, out.stars_here), (true, true));
         assert_eq!(out.sections, [LibrarySection::History, LibrarySection::Favourites]);
-        let signed_in = rules(said(true), false);
+        let signed_in = rules(said(true));
         assert_eq!((signed_in.stars, signed_in.stars_here, signed_in.sections), (true, false, vec![LibrarySection::History]));
-        let guest = rules(said(false), true);
-        assert_eq!((guest.stars, guest.stars_here, guest.sections.len()), (false, false, 0));
     }
 
     /// Signed in with its playlists in Library, they can be made and changed; not signed out, without
-    /// them, or as a guest.
+    /// them.
     #[test]
     fn an_accounts_playlists_can_be_changed() {
         let said = |account: bool, sections: Vec<w::LibrarySection>| Some(w::ProfileRules { account, downloads: true, radio: true, feed: true, stars: account, scrobbles: false, sections, measures: true, ahead: None });
         let lists = || vec![w::LibrarySection::Playlists];
-        assert!(rules(said(true, lists()), false).playlists);
-        assert!(!rules(said(false, lists()), false).playlists);
-        assert!(!rules(said(true, Vec::new()), false).playlists);
-        assert!(!rules(said(true, lists()), true).playlists);
+        assert!(rules(said(true, lists())).playlists);
+        assert!(!rules(said(false, lists())).playlists);
+        assert!(!rules(said(true, Vec::new())).playlists);
     }
 }
