@@ -712,9 +712,11 @@ impl Nori {
         self.live.card.lock().feed.as_ref().map_or(0, |f| f.format().channels)
     }
 
-    /// Whether music plays (the worklet running dry is then a fault).
+    /// Whether music plays and more is to come: the worklet running dry is then a fault. Held, it plays
+    /// what it has at once, as the last of the music, however little.
     pub fn playing(&self) -> bool {
-        self.with(|h| h.engine.status().state == State::Playing).unwrap_or(false)
+        let ending = self.live.card.lock().feed.as_ref().is_some_and(Feed::ending);
+        !ending && self.with(|h| h.engine.status().state == State::Playing).unwrap_or(false)
     }
 }
 

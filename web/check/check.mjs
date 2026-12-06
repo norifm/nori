@@ -1,6 +1,6 @@
 // The web client in headless Chrome against the local Navidrome (tools/dev-server.sh) through
 // web/serve.py: sign-in, browsing, the songs' orders, the genres and a long playlist's filter, the listening
-// stats, search, a profile's icon picked, a song streamed and played, next and previous, a song taken out
+// stats, search, a profile's icon picked, a song streamed and played, next and previous, a seek to just before the queue's end played out, a song taken out
 // of the queue, a right click's menu on each kind of item, Back one step out of Now Playing, synced lyrics,
 // a crossfade and an AutoMix transition heard as continuous samples, the seek bar running and holding, a
 // click on a lyric line, how soon a pause is heard, a page reopened where it left, a group member's playlist
@@ -683,6 +683,22 @@ if (!only || only.includes("skip")) {
   const c = await now();
   report.skip = { start: a.index, afterNext: b.index, afterPrevious: c.index };
   expect(a.index === 0 && b.index === 1 && c.index === 0, "next and previous move through the queue");
+}
+
+if (!only || only.includes("end")) {
+  // A seek to 60 ms before the queue's end: fewer frames are left than the worklet starts on after a flush,
+  // and it plays them and the player ends. Track 2 is FLAC, its length exact.
+  await ask("setting", "autoFill", "OFF");
+  const song = (await read({ kind: "album", id: album("Second Wind", "Alpha Waves") })).songs[1];
+  await ask("play", JSON.stringify([song]), 0, false, "", "");
+  await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 0 && JSON.parse(await window.ask("now"))?.state === "Playing", { timeout: 30000, polling: 100 });
+  const sought = await page.evaluate(() => window.nori.audioTime);
+  await ask("seek", song.duration * 1000 - 60);
+  const ended = await page.waitForFunction(async () => JSON.parse(await window.ask("now"))?.state === "Ended", { timeout: 10000, polling: 100 }).then(() => true, () => false);
+  const heard = (await facts()).heard;
+  report.end = { ended, state: (await now()).state, freshAt: heard?.freshAt, sought };
+  await ask("setting", "autoFill", "SONGS");
+  expect(ended && heard?.freshAt > sought, "a seek to just before the queue's end plays its last frames and ends");
 }
 
 if (!only || only.includes("stats")) {

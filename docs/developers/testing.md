@@ -509,7 +509,7 @@ Mac, and elsewhere the first of `google-chrome-stable`, `google-chrome`, `chromi
 on the PATH (`web/check/chrome.mjs`). They play the fixtures of [the local server](#the-local-server),
 found by name and artist (`web/check/fixtures.mjs`), and stop with a message naming one that is missing.
 
-The phases are `browse`, `lit`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `stats`, `queue`,
+The phases are `browse`, `lit`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `end`, `stats`, `queue`,
 `menus`, `topmark`, `storage`, `about`, `eq`, `albumfind`, `row`, `back`, `instant`, `automix`, `crossfade`,
 `codecs`, `seekbar`, `edit`, `stale`, `switch`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
 `stale` makes a group of two profiles of the local server, so a playlist and an album have one id in both
