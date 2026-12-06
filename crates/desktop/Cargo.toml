@@ -67,6 +67,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSBundle", "NSString"] }
 
 [build-dependencies]
+nori-windows-res = { path = "../windows-res" }
 naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
 
 [dev-dependencies]

@@ -98,6 +98,7 @@ via nori-core):
 | host | the session every client shares (terminal, desktop and iPod today; Android is moving onto it): engine, queue saving, remote and jams, config, index sync, media controls |
 | uniffi-jni-runtime, uniffi-bindgen | upstream uniffi JNI runtime with changes marked `NORI`; Kotlin binding generator |
 | testdir | `TempDir` for tests; every test that writes files uses it |
+| windows-res | the desktop's and the terminal's build scripts: the Windows executables' icon and version record |
 
 The other languages:
 

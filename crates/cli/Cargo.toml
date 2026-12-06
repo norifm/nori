@@ -51,6 +51,9 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
+[build-dependencies]
+nori-windows-res = { path = "../windows-res" }
+
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
 # The test plugin (a music source), for the login's kinds.

@@ -1,0 +1,10 @@
+[package]
+name = "nori-windows-res"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The desktop's and the terminal's build scripts: a Windows executable's icon and version record, linked in as a resource file"
+publish = false
+
+[lib]
+name = "nori_windows_res"
