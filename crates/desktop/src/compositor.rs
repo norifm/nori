@@ -49,9 +49,10 @@ const SIDE: f32 = 16.0;
 const TRAFFIC: f32 = 92.0;
 /// The caption buttons nori draws in the top right corner (`CaptionBar`), and the gap the top pill keeps from
 /// them.
-const CAPTION_W: f32 = 138.0;
-const CAPTION_H: f32 = 32.0;
-const CAPTION_GAP: f32 = 8.0;
+const CAPTION_W: f32 = 128.0;
+const CAPTION_H: f32 = TOP_Y + TOP_H;
+#[cfg(any(test, not(target_os = "macos")))]
+const CAPTION_GAP: f32 = 12.0;
 /// How far in from the window's edge a press resizes it while nori draws the title bar, and how far along an
 /// edge from a corner it takes the corner.
 const RESIZE_BORDER: f32 = 6.0;
@@ -974,11 +975,10 @@ impl ApplicationHandler<Wake> for Runner {
             Ok(attrs) => attrs,
             Err(e) => { nori_core::alog::info(&format!("no window visual: {e}")); el.exit(); return; }
         };
+        #[cfg(not(target_os = "macos"))]
+        let attrs = attrs.with_decorations(!self.shared.own_title_bar.get());
         #[cfg(target_os = "windows")]
-        let attrs = {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_decorations(!self.shared.own_title_bar.get()).with_undecorated_shadow(true)
-        };
+        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attrs, true);
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;

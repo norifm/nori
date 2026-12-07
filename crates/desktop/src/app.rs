@@ -670,7 +670,7 @@ pub struct App {
     /// The player pill and the top pill: windows of their own, laid over the blurred page.
     player: Option<PlayerBar>,
     top: Option<TopBar>,
-    /// The caption buttons' window, where nori draws the title bar (Windows).
+    /// The caption buttons' window, where nori draws the title bar (Windows, Linux).
     caption: Option<CaptionBar>,
     /// Cover id whose wash is the window backdrop.
     backdrop: Option<String>,
@@ -880,23 +880,23 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
     LibraryTabs { albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
 }
 
-/// The caption buttons' window on Windows, the only system whose title bar nori draws.
+/// The caption buttons' window on Windows and Linux; macOS keeps its traffic lights.
 fn caption(compositor: &Compositor) -> Option<CaptionBar> {
-    if !cfg!(target_os = "windows") {
+    if cfg!(target_os = "macos") {
         return None;
     }
     let bar = CaptionBar::new().map_err(|e| nori_core::alog::info(&format!("no caption buttons: {e}"))).ok()?;
     words::bind(bar.global::<crate::L10n>());
     let c = compositor.clone();
-    bar.on_minimize(move || c.minimize_window());
+    bar.on_minimize_window(move || c.minimize_window());
     let c = compositor.clone();
-    bar.on_zoom(move || c.zoom_window());
+    bar.on_zoom_window(move || c.zoom_window());
     bar.on_close_window(|| {
         let _ = slint::quit_event_loop();
     });
     let weak = bar.as_weak();
     compositor.on_maximized(move |maximized| {
-        if let Some(bar) = weak.upgrade() { bar.set_zoomed(maximized); }
+        if let Some(bar) = weak.upgrade() { bar.set_window_maximized(maximized); }
     });
     Some(bar)
 }
@@ -6167,6 +6167,9 @@ impl App {
         }
         if let Some(p) = &self.player {
             p.set_room(player.1);
+        }
+        if let Some(c) = &self.caption {
+            c.set_beside_pill(shown && self.top.is_some());
         }
     }
 
