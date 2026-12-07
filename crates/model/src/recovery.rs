@@ -22,15 +22,18 @@ pub enum Step {
     MediaControls,
     /// Giving the system's media controls the cover.
     MediaCover,
-    /// Drawing with wgpu on a GPU: its driver opened, the window's surface made.
+    /// Drawing with wgpu on the lowest-power GPU: its driver opened, the window's surface made, the first
+    /// frame drawn.
     Wgpu,
+    /// The same on the highest-performance GPU (a laptop's other one), once the first crashed.
+    OtherGpu,
     /// Drawing with OpenGL on a GPU, the same.
     OpenGl,
     /// Decoding a moving cover.
     MovingCover,
 }
 
-const STEPS: [Step; 6] = [Step::RestoreQueue, Step::MediaControls, Step::MediaCover, Step::Wgpu, Step::OpenGl, Step::MovingCover];
+const STEPS: [Step; 7] = [Step::RestoreQueue, Step::MediaControls, Step::MediaCover, Step::Wgpu, Step::OtherGpu, Step::OpenGl, Step::MovingCover];
 
 /// Crashes in one step, in one version, after which it is skipped until the next.
 const STRIKES: u32 = 2;
@@ -42,6 +45,7 @@ impl Step {
             Step::MediaControls => "media-controls",
             Step::MediaCover => "media-cover",
             Step::Wgpu => "wgpu",
+            Step::OtherGpu => "other-gpu",
             Step::OpenGl => "opengl",
             Step::MovingCover => "moving-cover",
         }
@@ -111,9 +115,12 @@ fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
     (crashes, skipped)
 }
 
-/// Reads what the last run left in `dir` and keeps this run's marks there. Steps are never skipped
-/// without it.
+/// Reads what the last run left in `dir` and keeps this run's marks there, once a process. Steps are
+/// never skipped without it.
 pub fn start(dir: &Path, version: &str) {
+    if MARKS.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return;
+    }
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join("recovery");
     let opened = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path);
@@ -146,6 +153,25 @@ pub fn step(step: Step) -> Option<Running> {
     drop(marks);
     alog::crash(CrashEvent::StepStarted(step));
     Some(Running(step))
+}
+
+/// [`start`] for the Android app: its marks under `dir`, for this build.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn recovery_start(dir: String) {
+    start(Path::new(&dir), env!("CARGO_PKG_VERSION"));
+}
+
+/// The saved queue being restored by the Android app, which closes it once the queue is the player's.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct RestoringQueue {
+    _running: Running,
+}
+
+/// [`step`] of [`Step::RestoreQueue`] for the Android app; None when the last run ended in it, and this
+/// one starts with an empty queue.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn restoring_queue() -> Option<std::sync::Arc<RestoringQueue>> {
+    step(Step::RestoreQueue).map(|_running| std::sync::Arc::new(RestoringQueue { _running }))
 }
 
 /// True when this run skips `step`.
@@ -205,7 +231,10 @@ mod tests {
     #[test]
     fn runs_skip_what_the_last_ended_in() {
         let dir = nori_testdir::TempDir::new("recovery");
-        let run = || start(dir.path(), "1");
+        let run = || {
+            *MARKS.lock().unwrap() = None;
+            start(dir.path(), "1")
+        };
         run();
         drop(step(Step::RestoreQueue).expect("nothing skipped yet"));
         let crashed = step(Step::MediaCover).expect("nothing skipped yet");
@@ -223,6 +252,7 @@ mod tests {
             run();
             assert!(skips(Step::MediaCover) && !skips(Step::RestoreQueue), "the cover after two crashes, the queue once");
         }
+        *MARKS.lock().unwrap() = None;
         start(dir.path(), "2");
         assert!(!skips(Step::MediaCover), "a new version tries again");
         *MARKS.lock().unwrap() = None;

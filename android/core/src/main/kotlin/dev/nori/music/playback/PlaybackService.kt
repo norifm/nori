@@ -1214,6 +1214,27 @@ class PlaybackService : MediaLibraryService() {
         if (key != nori.settings.value.activeServerId) return
         letGo()
         if (held(key, core)) return
+        // Marked while it runs: a queue the last run crashed restoring is set aside, and this one starts empty.
+        // Not cancellable: a mark made is always handed back, to be ended.
+        val restoring = withContext(saves + NonCancellable) {
+            dev.nori.music.ffi.model.recoveryStart(filesDir.path)
+            dev.nori.music.ffi.model.restoringQueue()
+        }
+        if (restoring == null) {
+            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.saveQueue(dev.nori.music.ffi.model.PlayQueue(emptyList(), 0u, 0uL)) } }
+            return
+        }
+        try {
+            restore(key, core)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            restoring.close()
+            throw e
+        }
+        restoring.close()
+    }
+
+    /** [takeUp]'s step 4: the profile's saved queue read and installed. */
+    private suspend fun restore(key: String, core: dev.nori.music.ffi.Core) {
         val q = withContext(saves) { core.loadQueue() }
         if (key != nori.settings.value.activeServerId) return
         // Installed while it was read: that queue is this profile's.

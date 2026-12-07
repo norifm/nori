@@ -3,6 +3,7 @@
 use super::*;
 use slint::platform::skia_renderer::SkiaWGPU30Renderer;
 use slint::wgpu_30::wgpu;
+use nori_core::recovery::{self, Step};
 
 /// Format of every layer and the surface; Skia renders it on Metal and Vulkan.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -33,26 +34,42 @@ pub(super) struct Gpu {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The step drawing on this GPU is ([`nori_core::recovery`]); none on the CPU, or where nothing else
+    /// is left.
+    step: Option<Step>,
 }
 
+/// The GPUs to try, with the step each is: the lowest-power one, then the highest-performance one.
+const GPUS: [(Step, wgpu::PowerPreference); 2] = [(Step::Wgpu, wgpu::PowerPreference::LowPower), (Step::OtherGpu, wgpu::PowerPreference::HighPerformance)];
+
 impl Gpu {
-    /// The GPU to draw with: the lowest-power one there is.
+    /// The GPU to draw with: [`Gpu::on_a_gpu`], else, with every GPU crashed on, the lowest-power one as
+    /// it is.
+    #[cfg(not(target_os = "windows"))]
     pub(super) fn new() -> Result<Gpu, String> {
-        Gpu::with(false)
+        Gpu::on_a_gpu().map_or_else(|| Gpu::with(wgpu::PowerPreference::LowPower, false, None), Ok)
+    }
+
+    /// The first GPU in [`GPUS`] the last runs did not crash on, and that opens; None without one.
+    pub(super) fn on_a_gpu() -> Option<Gpu> {
+        GPUS.into_iter().filter(|(step, _)| !recovery::skips(*step)).find_map(|(step, power)| {
+            let _running = recovery::step(step);
+            Gpu::with(power, false, Some(step)).inspect_err(|e| nori_core::alog::info(&format!("wgpu: {e}"))).ok()
+        })
     }
 
     /// Drawn on the CPU (WARP), with no GPU driver in the process.
     #[cfg(target_os = "windows")]
     pub(super) fn on_cpu() -> Result<Gpu, String> {
-        Gpu::with(true)
+        Gpu::with(wgpu::PowerPreference::LowPower, true, None)
     }
 
-    fn with(cpu: bool) -> Result<Gpu, String> {
+    fn with(power_preference: wgpu::PowerPreference, cpu: bool, step: Option<Step>) -> Result<Gpu, String> {
         let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         // Every draw uses a fixed vertex range; indirect-command pipelines are unused.
         instance_descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
         let instance = wgpu::Instance::new(instance_descriptor);
-        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: cpu, ..Default::default() };
+        let options = wgpu::RequestAdapterOptions { power_preference, force_fallback_adapter: cpu, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&options)).map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
         nori_core::alog::info(&format!("drawing with {} ({:?}, {:?}, driver {} {})", info.name, info.backend, info.device_type, info.driver, info.driver_info));
@@ -60,7 +77,8 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| format!("the GPU: {e}"))?;
         // wgpu's own handler panics: a command the GPU refuses costs a frame, not the app.
         device.on_uncaptured_error(std::sync::Arc::new(|e| nori_core::alog::info(&format!("the GPU refused a command: {e}"))));
-        Ok(Gpu { instance, adapter, device, queue })
+        let step = step.filter(|_| info.device_type != wgpu::DeviceType::Cpu);
+        Ok(Gpu { instance, adapter, device, queue, step })
     }
 
     /// Drawn on the CPU: no GPU it can use (WARP on Windows).
@@ -68,10 +86,9 @@ impl Gpu {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
-    /// The step drawing on this GPU is ([`nori_core::recovery`]); none on the CPU, or on macOS, where
-    /// Metal has nothing to fall back to.
-    pub(super) fn step(&self) -> Option<nori_core::recovery::Step> {
-        (cfg!(target_os = "windows") && !self.software()).then_some(nori_core::recovery::Step::Wgpu)
+    /// The step drawing on this GPU is, while its window is made and first drawn.
+    pub(super) fn step(&self) -> Option<Step> {
+        self.step
     }
 
     /// A layer that keeps its texture between frames, so a change repaints only what it touched.
@@ -611,9 +628,33 @@ mod tests {
     /// A command the GPU refuses (a picture with no pixels) is logged, not a panic that ends the app.
     #[test]
     fn a_refused_gpu_command_leaves_the_app_running() {
-        let gpu = Gpu::new().unwrap();
+        let gpu = Gpu::with(wgpu::PowerPreference::LowPower, false, None).unwrap();
         let _ = gpu.picture(&[], 0, 0);
         assert!(nori_core::alog::recent().iter().any(|(_, line)| line.starts_with("the GPU refused a command")));
+    }
+
+    /// The GPU drawn on passes over the ones the last runs crashed on: the other GPU after the first, none
+    /// after both. Each run in a process of its own: the marks are the whole process's.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_gpu_the_last_run_crashed_on_is_passed_over() {
+        const LEFT: &str = "NORI_CRASHED_GPU";
+        let Some(left) = std::env::var_os(LEFT) else {
+            for (left, drawn) in [("running wgpu", "Some(OtherGpu)"), ("crashed wgpu:2\nrunning other-gpu", "None")] {
+                let dir = nori_testdir::TempDir::new("desktop-crashed-gpu");
+                std::fs::write(dir.path().join("recovery"), format!("version 1\n{left}\n")).unwrap();
+                let run = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "compositor::wgpu_draw::tests::a_gpu_the_last_run_crashed_on_is_passed_over", "--nocapture"])
+                    .env(LEFT, dir.path())
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&run.stdout);
+                assert!(run.status.success() && out.contains(&format!("drawn on {drawn}")), "{left:?}: {out}");
+            }
+            return;
+        };
+        recovery::start(std::path::Path::new(&left), "1");
+        println!("drawn on {:?}", Gpu::on_a_gpu().map(|g| g.step().expect("a GPU, not the CPU")));
     }
 
     /// A sub-pixel step of the seek bar draws the player once, not again on the next animation tick.
@@ -640,7 +681,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
         let (layer, clock) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Duration::ZERO)));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layer: layer.clone(), clock: clock.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -692,7 +733,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -767,7 +808,7 @@ mod tests {
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() })).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -978,7 +1019,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Gpu { instance, adapter, device, queue };
+        let gpu = Gpu { instance, adapter, device, queue, step: None };
         let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone()).unwrap();
         let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
             window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },

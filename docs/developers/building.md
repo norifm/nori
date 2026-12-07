@@ -217,11 +217,13 @@ Services keeps handing it its events. Three crashes within two minutes end the w
 `NORI_WATCHED=0` to run an app unwatched; a `test-control` build always is. A panic in a window event,
 in a handler the system calls (media keys) or a command the GPU refuses is logged, and the app goes on.
 Steps that can take the process down mark the data folder's `recovery` file while they run
-(`nori_model::recovery`): opening the saved queue, the system's media controls and their cover,
-drawing on a GPU with wgpu and with OpenGL (until the first frame), a moving cover's decoder. The run
-after a crash inside one skips it: the saved queue once (it is set aside), the others once and, after
-a second crash in the same version, until the version changes. Without wgpu on a GPU, Windows draws
-with OpenGL, then on the CPU (WARP); Linux without OpenGL on a GPU draws with Mesa's software OpenGL.
+(`nori_model::recovery`): opening the saved queue (on Android too), the system's media controls and
+their cover, drawing on a GPU with wgpu and with OpenGL (until the first frame), a moving cover's
+decoder. The run after a crash inside one skips it: the saved queue once (it is set aside), the others
+once and, after a second crash in the same version, until the version changes. wgpu draws on the
+lowest-power GPU, then on the other one (a laptop's discrete GPU). Past both, Windows draws with
+OpenGL, then on the CPU (WARP), and macOS on the first GPU again, as it has nothing else; Linux without
+OpenGL on a GPU draws with Mesa's software OpenGL.
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
 

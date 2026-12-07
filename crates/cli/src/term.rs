@@ -269,6 +269,50 @@ pub fn hook_panics() {
 mod tests {
     use super::*;
 
+    /// A terminal a crashed run left raw gets its settings from before that run back. In a process of
+    /// its own, its input a pseudo-terminal.
+    #[test]
+    #[cfg(unix)]
+    fn a_raw_terminal_is_put_back() {
+        const CHILD: &str = "NORI_TEST_RAW_TERMINAL";
+        let read = || {
+            // SAFETY: reads descriptor 0's settings into a value it owns.
+            unsafe {
+                let mut t: libc::termios = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(0, &mut t), 0, "input is a terminal");
+                t
+            }
+        };
+        if std::env::var_os(CHILD).is_some() {
+            let before = Before::now();
+            let mut raw = read();
+            // SAFETY: sets descriptor 0 raw, as the crashed run would have.
+            unsafe {
+                libc::cfmakeraw(&mut raw);
+                libc::tcsetattr(0, libc::TCSANOW, &raw);
+            }
+            assert_eq!(read().c_lflag & libc::ICANON, 0, "raw");
+            before.put_back();
+            let back = read();
+            assert!(back.c_lflag & libc::ICANON != 0 && back.c_lflag & libc::ECHO != 0, "line editing and echo back");
+            return;
+        }
+        let (mut leader, mut follower) = (0, 0);
+        // SAFETY: a new pseudo-terminal pair, each descriptor owned once here.
+        let (_leader, follower) = unsafe {
+            assert_eq!(libc::openpty(&mut leader, &mut follower, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
+            use std::os::fd::{FromRawFd, OwnedFd};
+            (OwnedFd::from_raw_fd(leader), OwnedFd::from_raw_fd(follower))
+        };
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "term::tests::a_raw_terminal_is_put_back", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::from(follower))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+    }
+
     #[test]
     fn detailed_log_requires_debugging() {
         const LOG: &str = "NORI_TEST_STDERR_LOG";

@@ -20,18 +20,13 @@ pub(super) enum Draw {
 }
 
 impl Gpu {
-    /// wgpu on a GPU; OpenGL when that leaves wgpu with only the CPU and OpenGL has one; else wgpu as it is.
-    /// A backend the last run crashed in (or that crashed twice in this version) is passed over: the other
-    /// one on the GPU, then the CPU (WARP).
+    /// wgpu on a GPU (the lowest-power one, else the other); OpenGL when that leaves wgpu with only the CPU
+    /// and OpenGL has one; else wgpu as it is. A GPU or backend the last run crashed in (or that crashed
+    /// twice in this version) is passed over, down to the CPU (WARP).
     pub(super) fn new() -> Result<Gpu, String> {
-        let wgpu = (!recovery::skips(Step::Wgpu)).then(|| {
-            let _running = recovery::step(Step::Wgpu);
-            wgpu_draw::Gpu::new()
-        });
-        if let Some(Ok(g)) = &wgpu {
-            if !g.software() {
-                return wgpu.expect("matched").map(|g| Gpu::Wgpu(Rc::new(g)));
-            }
+        let wgpu = wgpu_draw::Gpu::on_a_gpu();
+        if wgpu.as_ref().is_some_and(|g| !g.software()) {
+            return Ok(Gpu::Wgpu(Rc::new(wgpu.expect("on a GPU"))));
         }
         if !recovery::skips(Step::OpenGl) {
             let _running = recovery::step(Step::OpenGl);
@@ -41,8 +36,8 @@ impl Gpu {
             }
         }
         match wgpu {
-            Some(Ok(g)) => Ok(Gpu::Wgpu(Rc::new(g))),
-            _ => wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g))),
+            Some(g) => Ok(Gpu::Wgpu(Rc::new(g))),
+            None => wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g))),
         }
     }
 

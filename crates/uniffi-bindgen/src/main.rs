@@ -5,7 +5,7 @@ fn main() {
     if let (Some("bindings"), Some(out)) = (args.get(1).map(String::as_str), args.get(3)) {
         let path = std::path::Path::new(out).join("uniffi").join("Uniffi.kt");
         if let Ok(kt) = std::fs::read_to_string(&path) {
-            std::fs::write(&path, cancellable(&nullable_futures(&kt))).unwrap();
+            std::fs::write(&path, cancellable(&nullable_futures(&any_handle(&kt)))).unwrap();
         }
         pin_calls_in(std::path::Path::new(out));
     }
@@ -42,6 +42,14 @@ fn nullable_futures(kt: &str) -> String {
         }
     }
     out
+}
+
+/// Upstream bug workaround: an optional object comes back as one only when its handle is `> 0`, but a
+/// handle is the object's address, and on arm64 Android the heap's tag byte (0xb4) makes it negative: every
+/// `T?` object a call returned was null, and its Rust object never freed. Any handle but 0 is one. Remove
+/// once the pinned revision fixes it.
+fn any_handle(kt: &str) -> String {
+    kt.replace("    if (handle > 0) {\n", "    if (handle != 0L) {\n")
 }
 
 /// NORI: upstream's await does not hear the coroutine's cancellation, so a flow that let go of a call
@@ -238,6 +246,12 @@ mod tests {
         assert!(fixed.contains("AtomicLong(1)\n    private inline fun <R> uniffiCall("));
         assert!(fixed.contains("    val uniffiReturn = uniffiCall { uniffi.Scaffolding.m(\n        uniffiArgLowered0,\n        uniffiArgLowered1,\n    ) }\n    return uniffiReturn\n"));
         assert!(fixed.contains("fun f() {\n    val uniffiReturn = uniffi.Scaffolding.f(\n    )\n}\n"));
+    }
+
+    #[test]
+    fn an_object_at_a_tagged_address_is_one() {
+        let kt = "fun liftType1(handle: kotlin.Long): A? {\n    if (handle > 0) {\n        return liftType2(handle)\n    } else {\n        return null\n    }\n}\n";
+        assert!(super::any_handle(kt).contains("    if (handle != 0L) {\n        return liftType2(handle)"));
     }
 
     #[test]
