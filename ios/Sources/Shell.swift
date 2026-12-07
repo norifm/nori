@@ -575,7 +575,7 @@ final class DownloadsPage: PageController {
         let hasWork = a.raw["work"] is [String: Any]
         if let w = a.raw["work"] as? [String: Any] { card.show(w) }
         kinds = nextKinds
-        let labels = [Say.searchAll] + nextKinds.map { Say.searchKind($0) }
+        let labels = [Say.searchAll] + nextKinds.map { Say.shelf($0) }
         let chosen = active.flatMap { k in nextKinds.firstIndex(of: k).map { $0 + 1 } } ?? 0
         chips.set(labels, chosen: chosen)
         chips.picked = { [weak self] i in
