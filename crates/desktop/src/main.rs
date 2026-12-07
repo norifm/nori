@@ -50,14 +50,13 @@ fn main() -> Result<(), String> {
 /// watcher sees the panic exit code (101).
 fn finish(body: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
-    {
+    let body = || {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
         if ran.is_err() {
             nori_host::desktop::watch::restart_now();
         }
-        return ran.unwrap_or_else(|_| Err("nori stopped at a panic".into()));
-    }
-    #[cfg(not(all(not(feature = "test-control"), target_os = "macos")))]
+        ran.unwrap_or_else(|_| Err("nori stopped at a panic".into()))
+    };
     body()
 }
 
