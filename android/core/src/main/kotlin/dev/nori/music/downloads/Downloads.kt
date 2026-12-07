@@ -446,8 +446,32 @@ class Downloads(
         // goes. (A song streamed before it was downloaded lives in both.)
         for (i in ids.indices) if (done[i]) sources.dropStreamCopies(ids[i])
         runCatching { c.downloadSettle(ids, done) }.onFailure { Log.w(TAG, "could not write ${ids.size} settled downloads", it) }
+        val got = ids.filterIndexed { i, _ -> done[i] }
+        probeFinished(got)
         publish()
-        readBack(ids.filterIndexed { i, _ -> done[i] })
+        readBack(got)
+    }
+
+    /** Probes newly saved or unprobed downloads [got] for their actual file quality. Off the main thread. */
+    private fun probeFinished(got: List<ItemKey>) {
+        if (got.isEmpty()) return
+        runCatching { dev.nori.music.playback.MeasureJni.probeDownloads(analyses(), itemKeyTexts(got).toTypedArray()) }
+            .onFailure { Log.w(TAG, "could not probe ${got.size} downloads", it) }
+    }
+
+    /** Probes saved download [id] for its actual file quality and stores it on its row. Off the main thread. */
+    fun probe(id: ItemKey) {
+        runCatching { dev.nori.music.playback.MeasureJni.probeDownload(analyses(), id.source, id.id) }
+            .onFailure { Log.w(TAG, "could not probe download $id", it) }
+    }
+
+    /** Downloaded tracks of album [id] of [source], probing any legacy unprobed files first. Off the main thread. */
+    fun downloadedAlbum(id: String, source: String?): dev.nori.music.ffi.library.AlbumDetail? {
+        val detail = core.downloadedAlbum(id, source) ?: return null
+        val unprobed = detail.songs.map { it.key }.filter { core.downloadNeedsProbe(it) }
+        if (unprobed.isEmpty()) return detail
+        probeFinished(unprobed)
+        return core.downloadedAlbum(id, source)
     }
 
     /**
@@ -581,7 +605,7 @@ class Downloads(
         }.getOrDefault(emptyList())
         val r = runCatching { core.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
         for (id in r.finished) sources.dropStreamCopies(id)
-        if (r.finished.isNotEmpty()) { publish(); readBack(r.finished) }
+        if (r.finished.isNotEmpty()) { probeFinished(r.finished); publish(); readBack(r.finished) }
         for (f in r.failed) progress.getOrPut(f.id) { MutableStateFlow(f.progress) }
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }

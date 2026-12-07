@@ -204,6 +204,8 @@ struct Placed {
     level: f32,
     /// Placement count, so repeat-one placing it again is distinguishable.
     seq: u64,
+    /// Actual file facts of the stream placed on the offloaded track.
+    file_quality: Option<nori_player::types::FileQuality>,
 }
 
 /// What comes after the last song written.
@@ -937,6 +939,11 @@ impl Offload {
         })
     }
 
+    /// Actual file facts of the placed song at `index`.
+    pub(crate) fn file_quality(&self, index: usize) -> Option<&nori_player::types::FileQuality> {
+        self.t.placed.iter().find(|p| p.index == index)?.file_quality.as_ref()
+    }
+
     /// Written music not yet played, µs.
     pub(crate) fn in_track_us(&self) -> i64 {
         (self.t.written_frames.saturating_sub(self.t.heard_at) as i128 * 1_000_000 / self.rate() as i128) as i64
@@ -1181,7 +1188,8 @@ impl Offload {
         let from_ms = song.from_frame * 1000 / coded.rate.max(1) as i64;
         self.level = level;
         self.seq += 1;
-        self.t.placed.push_back(Placed { index: i, id, start: 0, from_ms, level, seq: self.seq });
+        let file_quality = r.file_quality();
+        self.t.placed.push_back(Placed { index: i, id, start: 0, from_ms, level, seq: self.seq, file_quality });
         let ogg = (coded.coding == Coding::Opus).then(|| Ogg::new(song.setup.as_deref()));
         self.t.writer = Writer::Writing(Writing { r, frames: 0, ogg });
         self.volume();
@@ -1311,7 +1319,8 @@ impl Offload {
             let start = self.t.written_frames;
             self.seq += 1;
             let from_ms = song.from_frame * 1000 / song.coded.rate.max(1) as i64;
-            self.t.placed.push_back(Placed { index: n, id, start, from_ms, level, seq: self.seq });
+            let file_quality = r.file_quality();
+            self.t.placed.push_back(Placed { index: n, id, start, from_ms, level, seq: self.seq, file_quality });
             let ogg = (song.coded.coding == Coding::Opus).then(|| Ogg::new(song.setup.as_deref()));
             self.t.writer = Writer::Writing(Writing { r, frames: 0, ogg });
         }

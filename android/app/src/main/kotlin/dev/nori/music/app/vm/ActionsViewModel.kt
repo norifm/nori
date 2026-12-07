@@ -115,6 +115,23 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching { nori.plugins.songInfo(song) }.getOrDefault(emptyList())
 
+    /** [song] with the actual file quality of what is playing or downloaded, probing an unprobed download off the UI thread. */
+    suspend fun songShown(song: Song): Song = withContext(Dispatchers.IO) {
+        runCatching {
+            val playing = dev.nori.music.playback.PlaybackService.rustPlayer?.fileQuality(song.key)
+            if (playing != null) {
+                if (nori.core.downloadNeedsProbe(song.key)) {
+                    runCatching { nori.core.downloadRecordQuality(song.key, playing) }
+                }
+                return@runCatching nori.core.songShown(song, playing)
+            }
+            if (nori.core.downloadNeedsProbe(song.key)) {
+                nori.downloads.probe(song.key)
+            }
+            nori.core.songShown(song, null)
+        }.getOrDefault(song)
+    }
+
     // Plugins updated from their repos as the app came to the front, said quietly.
     // Only words what it is handed: nothing here throws.
     init { viewModelScope.launch { nori.plugins.updated.collect { done -> done.forEach { (name, u) -> _messages.trySend(say.pluginUpdated(name, u.to)) } } } }

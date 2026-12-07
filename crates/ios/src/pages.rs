@@ -1139,7 +1139,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         }
         PAGE_DOWNLOADED_ALBUM => {
             let it = ItemRef::taken(&arg);
-            match core.downloaded_album(it.id.clone(), it.source.clone()) {
+            let got = with_session(|s| s.downloaded_album(it.id.clone(), it.source.clone())).unwrap_or_else(|| core.downloaded_album(it.id.clone(), it.source.clone()));
+            match got {
                 Ok(Some(v)) => {
                     let list = keep_list(token, v.songs.clone(), Some(v.queue.origin()));
                     let mut value = with_list(album_page(&v), list);

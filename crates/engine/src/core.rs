@@ -249,6 +249,17 @@ pub fn key_format(key: &str) -> Option<String> {
     (!q.is_empty()).then(|| q.to_string())
 }
 
+/// The target bitrate (kbps) a stream cache key names (`<id>:128opus` -> 128); None for original
+/// quality or a download key.
+pub fn key_bit_rate(key: &str) -> Option<u32> {
+    if nori_core::stream::download_name_of(key).is_some() {
+        return None;
+    }
+    let q = key.rsplit_once(':')?.1;
+    let digits: String = q.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok().filter(|&n| n > 0)
+}
+
 impl Library for CoreLibrary {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         let song = self.client.session().song(id);
@@ -292,6 +303,14 @@ impl Library for CoreLibrary {
 
     fn is_provider(&self, id: &ItemKey) -> bool {
         self.client.is_provider(id)
+    }
+
+    fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
+        if self.client.core().transfers().held().state(id) == transfers::HeldState::Done {
+            return None;
+        }
+        let target = self.client.resolve(id.clone(), false, self.client.metered())?;
+        key_bit_rate(&target.key)
     }
 
     fn forget(&mut self, id: &ItemKey) {
@@ -656,6 +675,7 @@ impl Downloader {
             // The writer's lock is held until the row says the song finished: a writer waiting for it then
             // finds the row done.
             let result = self.fetch(&id).and_then(|_writing| {
+                self.probe_saved(core, &id);
                 core.download_settle(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
             });
             let now = nori_core::db::now_ms();
@@ -671,6 +691,18 @@ impl Downloader {
             drop(w);
             self.store.drop_copies(&id);
             self.analyses.saved(vec![id]);
+        }
+    }
+
+    /// Probes the saved download file for `id` and records its actual file quality on its `downloads` row.
+    fn probe_saved(&self, core: &Core, id: &ItemKey) {
+        let Some(path) = self.store.downloaded(&core.download_name(id)) else { return };
+        let Ok(file) = std::fs::File::open(&path) else { return };
+        let duration_s = core.download_duration(id);
+        if let Some(fq) = crate::demux::probe_file(Box::new(file), None, duration_s) {
+            if let Err(e) = core.download_record_quality(id.clone(), fq) {
+                nori_core::alog::info(&format!("download {id}: could not record quality: {e}"));
+            }
         }
     }
 

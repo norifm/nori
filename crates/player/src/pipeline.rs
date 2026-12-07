@@ -48,6 +48,10 @@ pub trait Reading {
     fn bits(&self) -> u32 {
         0
     }
+    /// Actual file facts of the stream being read, once open.
+    fn file_quality(&self) -> Option<crate::types::FileQuality> {
+        None
+    }
     /// Decodes and drops everything before `ms`, before the first buffer is handed out. False if it
     /// cannot (the song is then reopened there).
     fn skip_to_ms(&mut self, _ms: i64) -> bool {
@@ -460,6 +464,8 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     preparing: Option<Arc<dyn Preparing>>,
     /// What the stages read of each stream's song, by its serial, while there are stages.
     facts: Vec<(u64, Arc<SongFacts>)>,
+    /// Actual file facts of each opened stream, by its serial.
+    file_qualities: Vec<(u64, crate::types::FileQuality)>,
 }
 
 impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
@@ -500,6 +506,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             song_stages: Vec::new(),
             preparing: None,
             facts: Vec::new(),
+            file_qualities: Vec::new(),
         };
         p.engine.follow_rate = true;
         p.seqs = p.queue.read(|q| q.seqs().to_vec());
@@ -697,11 +704,15 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.fail(i, kind, why);
             return false;
         }
-        let (format, duration_us) = (r.format(), r.duration_us());
+        let (format, duration_us, file_quality) = (r.format(), r.duration_us(), r.file_quality());
         self.sink.track.source_bits(r.bits());
         let gain = self.song_gain(i);
         let serial = self.serial_for(i);
         self.facts.clear();
+        self.file_qualities.clear();
+        if let Some(fq) = file_quality {
+            self.file_qualities.push((serial, fq));
+        }
         let song = self.tell(i, serial, gain, from_ms);
         let reader = self.reader(i, offset_us, r, &song, from_ms);
         self.head = Head::Reading(Read { reader, after: After::Unopened, remaking: None });
@@ -1298,6 +1309,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.current.map(|i| self.id_at(i))
     }
 
+    /// Actual file facts of the latest opened stream for song `i`.
+    pub fn file_quality(&self, i: usize) -> Option<&crate::types::FileQuality> {
+        let serial = self.periods.iter().rev().find(|p| p.index == i)?.serial;
+        self.file_qualities.iter().rev().find(|(s, _)| *s == serial).map(|(_, fq)| fq)
+    }
+
     /// Position in the current song, ms.
     pub fn position_ms(&self) -> i64 {
         let Some(pos) = self.position_us else { return 0 };
@@ -1647,7 +1664,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 return false;
             }
             let After::Opened { r: next, .. } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("matched above") };
-            let (format, duration_us) = (next.format(), next.duration_us());
+            let (format, duration_us, file_quality) = (next.format(), next.duration_us(), next.file_quality());
             self.sink.track.source_bits(next.bits());
             let gain = self.song_gain(n);
             let serial = self.new_serial();
@@ -1660,6 +1677,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.engine.set_song(song);
             self.head.read_mut().expect("reading").reader = reader;
             self.periods.push(Period { index: n, offset_us: end, duration_us, gain, serial });
+            if let Some(fq) = file_quality {
+                let periods = &self.periods;
+                self.file_qualities.retain(|(s, _)| *s != serial && periods.iter().any(|p| p.serial == *s));
+                self.file_qualities.push((serial, fq));
+            }
         }
     }
 }

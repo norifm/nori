@@ -35,16 +35,17 @@ CREATE INDEX IF NOT EXISTS items_artist_key ON items(server, artist_key) WHERE k
 CREATE INDEX IF NOT EXISTS items_album_key ON items(server, album_key) WHERE kind=2;
 ";
 
-/// Downloaded songs: their columns as in `items`, when each was queued, whether it finished, and how its
+/// Downloaded songs: their columns as in `items`, when each was queued, whether it finished, how its
 /// file is named in the platform's store (`named`: 0 by the song's id, 1 by its id and `server`; NULL in a
-/// row from before 1.3, until its file is found).
+/// row from before 1.3, until its file is found), and whether its file's actual quality has been probed
+/// (`probed`: 1 once the file-level columns reflect the saved bytes).
 pub(crate) const DOWNLOADS: &str = "
 CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT,
-  named INTEGER, PRIMARY KEY(server, id)) WITHOUT ROWID;
+  named INTEGER, probed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
 /// The statement that adds a download to the rows of its song's source, its file named by its id and

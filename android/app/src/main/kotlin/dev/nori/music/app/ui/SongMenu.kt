@@ -84,15 +84,19 @@ fun SongMenu(
     // the menu when it is done.
     val open = song != null
     var stage by remember(open) { mutableStateOf(MenuStage.MENU) }
+    val downloads by actions.downloads.collectAsState()
+    var shown by remember { mutableStateOf<Song?>(null) }
+    LaunchedEffect(song, downloads.doneCount) {
+        if (song != null) shown = actions.songShown(song)
+    }
     NoriSheet(player?.takeIf { open && stage == MenuStage.SLEEP }, onDismiss) { p -> SleepChoices(p, onDismiss) }
     NoriSheet(player?.takeIf { open && stage == MenuStage.LYRICS }?.let { p -> song?.let { p to it.key } }, onDismiss) { (p, key) -> LyricsSheet(p, key) }
-    NoriSheet(song?.takeIf { stage == MenuStage.DETAILS }, onDismiss) { s -> TrackInfo(s, actions) }
+    NoriSheet(song?.takeIf { stage == MenuStage.DETAILS }, onDismiss) { s -> TrackInfo(shown?.takeIf { it.key == s.key } ?: s, actions) }
     NoriSheet(song?.takeIf { stage == MenuStage.PLAYLIST }, onDismiss) { s -> PlaylistPicker(listOf(s), actions, onDismiss) }
 
     // A sheet with a half-open stage swallows the first back gesture to collapse itself, which reads
     // as the menu refusing to close. There is only ever one stage here, so back always dismisses.
     NoriSheet(song?.takeIf { stage == MenuStage.MENU }, onDismiss) { song ->
-        val downloads by actions.downloads.collectAsState()
         // No stretch past the ends and no lift, here or in the other sheets: a menu that fits moved under every swipe.
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
             // What the menu offers, in what order and where, is the core's (`menus::song_menu`); the words are
@@ -148,9 +152,10 @@ fun SongMenu(
             }
             HeadLine()
             // The album page's way of saying it, in its own case: "FLAC 16/44.1", "MP3 320 kbps".
+            val qualitySong = shown?.takeIf { it.key == song.key } ?: song
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = SHEET_INSET, end = SHEET_GLYPH_END), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
-                    remember(song) { say.quality(song) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    remember(qualitySong) { say.quality(qualitySong) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS).forEach { glyph(it) }

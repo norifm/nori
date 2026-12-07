@@ -14,7 +14,7 @@ pub struct Listen {
 }
 
 // Player types, redeclared below for uniffi.
-pub use nori_player::types::{AutoMixSettings, EqBand, EqKind, FadeCurve, MixStyle, NamedPreset, PresetKind, TrackAnalysis};
+pub use nori_player::types::{AutoMixSettings, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis};
 
 /// `starred` is a timestamp on the wire and a bool once stored.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -196,6 +196,60 @@ pub struct Song {
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub line: String,
+}
+
+impl Song {
+    /// This song with the file facts of the copy kept on disk or playing (`file`). When `file` is the
+    /// untouched file the server described (same format and audio shape, and either the same size or a
+    /// stream with no size or transcode rate), the server's strings and bitrate stand and missing fields
+    /// are filled in; otherwise `file` replaces all file-level facts.
+    pub fn with_file(mut self, file: FileQuality) -> Song {
+        let same_format = !self.suffix.is_empty() && self.suffix.eq_ignore_ascii_case(&file.suffix);
+        let same_audio = same_format
+            && (self.sampling_rate == 0 || file.sampling_rate == 0 || self.sampling_rate == file.sampling_rate)
+            && (self.bit_depth == 0 || file.bit_depth == 0 || self.bit_depth == file.bit_depth);
+        let untouched = same_audio
+            && ((self.size > 0 && file.size == self.size) || (file.size == 0 && file.bit_rate == 0));
+        if untouched {
+            if self.content_type.is_empty() {
+                self.content_type = file.content_type;
+            }
+            if self.bit_rate == 0 {
+                self.bit_rate = file.bit_rate;
+            }
+            if self.sampling_rate == 0 {
+                self.sampling_rate = file.sampling_rate;
+            }
+            if self.bit_depth == 0 {
+                self.bit_depth = file.bit_depth;
+            }
+            if self.channel_count == 0 {
+                self.channel_count = file.channel_count;
+            }
+        } else {
+            self.suffix = file.suffix;
+            self.content_type = file.content_type;
+            self.bit_rate = file.bit_rate;
+            self.size = file.size;
+            self.sampling_rate = file.sampling_rate;
+            self.bit_depth = file.bit_depth;
+            self.channel_count = file.channel_count;
+        }
+        self
+    }
+
+    /// The song's file-level facts.
+    pub fn file_quality(&self) -> FileQuality {
+        FileQuality {
+            suffix: self.suffix.clone(),
+            content_type: self.content_type.clone(),
+            bit_rate: self.bit_rate,
+            size: self.size,
+            sampling_rate: self.sampling_rate,
+            bit_depth: self.bit_depth,
+            channel_count: self.channel_count,
+        }
+    }
 }
 
 /// Lossless file formats, by suffix.
@@ -1149,6 +1203,18 @@ pub enum DacBlock {
 pub use nori_player::queue::PlaybackError;
 
 #[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct FileQuality {
+    pub suffix: String,
+    pub content_type: String,
+    pub bit_rate: u32,
+    pub size: u64,
+    pub sampling_rate: u32,
+    pub bit_depth: u32,
+    pub channel_count: u32,
+}
+
+#[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
 pub enum PlaybackError {
     Output,
@@ -1216,5 +1282,80 @@ mod tests {
             let kept: Album = serde_json::from_str(&stored).unwrap();
             assert_eq!(kept, album, "{wire} stored and read back");
         }
+    }
+
+    #[test]
+    fn with_file_replaces_transcoded_copy_and_keeps_untouched_original() {
+        let flac = Song {
+            id: "s1".into(),
+            suffix: "flac".into(),
+            content_type: "audio/flac".into(),
+            bit_rate: 950,
+            size: 25_000_000,
+            sampling_rate: 44_100,
+            bit_depth: 16,
+            channel_count: 2,
+            ..Default::default()
+        };
+        let opus = FileQuality {
+            suffix: "opus".into(),
+            content_type: "audio/opus".into(),
+            bit_rate: 128,
+            size: 3_200_000,
+            sampling_rate: 48_000,
+            bit_depth: 0,
+            channel_count: 2,
+        };
+        let transcoded = flac.clone().with_file(opus.clone());
+        assert_eq!(transcoded.file_quality(), opus, "transcoded download replaces all file facts including bit depth");
+
+        let same = FileQuality {
+            suffix: "flac".into(),
+            content_type: "audio/flac".into(),
+            bit_rate: 1000,
+            size: 25_000_000,
+            sampling_rate: 44_100,
+            bit_depth: 16,
+            channel_count: 2,
+        };
+        assert_eq!(flac.clone().with_file(same).bit_rate, 950, "untouched original keeps server bitrate");
+
+        let unsized_original = FileQuality {
+            suffix: "flac".into(),
+            content_type: "audio/flac".into(),
+            bit_rate: 0,
+            size: 0,
+            sampling_rate: 44_100,
+            bit_depth: 16,
+            channel_count: 2,
+        };
+        let kept = flac.clone().with_file(unsized_original);
+        assert_eq!((kept.bit_rate, kept.size), (950, 25_000_000), "unsized untranscoded stream preserves server bitrate and size");
+
+        let unsized_transcode = FileQuality { size: 0, ..opus };
+        let streamed = flac.clone().with_file(unsized_transcode);
+        assert_eq!((streamed.suffix.as_str(), streamed.bit_rate, streamed.size, streamed.bit_depth), ("opus", 128, 0, 0), "unsized transcode drops original size and bit depth");
+
+        let mp3_320 = Song {
+            id: "s2".into(),
+            suffix: "mp3".into(),
+            content_type: "audio/mpeg".into(),
+            bit_rate: 320,
+            size: 8_000_000,
+            sampling_rate: 44_100,
+            bit_depth: 0,
+            channel_count: 2,
+            ..Default::default()
+        };
+        let mp3_128 = FileQuality {
+            suffix: "mp3".into(),
+            content_type: "audio/mpeg".into(),
+            bit_rate: 128,
+            size: 3_200_000,
+            sampling_rate: 44_100,
+            bit_depth: 0,
+            channel_count: 2,
+        };
+        assert_eq!(mp3_320.with_file(mp3_128.clone()).file_quality(), mp3_128, "same-codec lower-bitrate transcode replaces facts");
     }
 }

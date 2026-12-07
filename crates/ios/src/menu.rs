@@ -131,7 +131,7 @@ pub extern "C" fn nori_ios_keep_now(token: u64) -> u64 {
         with_session(|s| {
             let song = match s.elsewhere() {
                 Some(e) => e.song()?.clone(),
-                None => s.core.session.song(&s.engine.status().id?)?,
+                None => s.song_shown(s.core.session.song(&s.engine.status().id?)?),
             };
             Some(keep_list(token, vec![song], None))
         })
@@ -150,6 +150,7 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
         };
         let page = if player != 0 { None } else { list_origin(list) };
         with_session(|s| {
+            let song = s.song_shown(song);
             let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&song.key()));
             owned(&menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), player != 0, &s.rules(), page))
         })

@@ -93,6 +93,74 @@ impl Analyses {
         let _ = self.read_back.shelf.set(shelf);
     }
 
+    /// Probes finished download `id`'s saved file through the installed shelf and persists its actual
+    /// [`nori_player::types::FileQuality`] onto its `downloads` row.
+    pub fn probe_download(&self, id: &ItemKey) -> Option<nori_player::types::FileQuality> {
+        let client = self.client()?;
+        let core = client.core();
+        let whole = self.read_back.shelf.get()?.whole(id)?;
+        let pieces = crate::pieces::Pieces::open(&whole.files).ok()?;
+        let duration_s = core.download_duration(id);
+        let fq = crate::demux::probe_file(Box::new(pieces), None, duration_s)?;
+        if let Err(e) = core.download_record_quality(id.clone(), fq.clone()) {
+            nori_core::alog::info(&format!("download {id}: could not record quality: {e}"));
+        }
+        Some(fq)
+    }
+
+    /// Probes every finished download in `ids` whose actual file quality has not been recorded yet.
+    pub fn probe_downloads(&self, ids: &[ItemKey]) {
+        let Some(client) = self.client() else { return };
+        let core = client.core();
+        for id in ids {
+            if core.download_needs_probe(id.clone()) {
+                self.probe_download(id);
+            }
+        }
+    }
+
+    /// `song` with the actual file quality of what is playing (`playing`) or saved as its download,
+    /// probing an unprobed finished download on disk on demand.
+    pub fn song_shown(&self, song: nori_core::Song, playing: Option<nori_player::types::FileQuality>) -> nori_core::Song {
+        let Some(client) = self.client() else {
+            return match playing {
+                Some(fq) => song.with_file(fq),
+                None => song,
+            };
+        };
+        let core = client.core();
+        let key = nori_core::Keyed::key(&song);
+        if let Some(fq) = playing {
+            if core.download_needs_probe(key.clone()) {
+                let _ = core.download_record_quality(key, fq.clone());
+            }
+            return song.with_file(fq);
+        }
+        if core.download_needs_probe(key.clone()) {
+            self.probe_download(&key);
+        }
+        core.song_shown(song, None)
+    }
+
+    /// Like [`Analyses::song_shown`], without disk probing when `playing` is None (safe on quick status reads).
+    pub fn song_now(&self, song: nori_core::Song, playing: Option<nori_player::types::FileQuality>) -> nori_core::Song {
+        let Some(client) = self.client() else {
+            return match playing {
+                Some(fq) => song.with_file(fq),
+                None => song,
+            };
+        };
+        let core = client.core();
+        let key = nori_core::Keyed::key(&song);
+        if let Some(fq) = playing {
+            if core.download_needs_probe(key.clone()) {
+                let _ = core.download_record_quality(key, fq.clone());
+            }
+            return song.with_file(fq);
+        }
+        core.song_shown(song, None)
+    }
+
     /// `ids` just finished downloading: looks up their lyrics, marks what else each needs and queues those
     /// needing a read-back.
     pub fn saved(self: &Arc<Self>, ids: Vec<ItemKey>) {

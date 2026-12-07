@@ -35,6 +35,10 @@ internal object MeasureJni {
     @JvmStatic external fun processSaved(analyses: Long, ids: Array<String>)
     /** Downloads asked for again ("Analyse downloaded songs"): how many are to be read back. Off the main thread. */
     @JvmStatic external fun processAnalyse(analyses: Long, ids: Array<String>): Int
+    /** Probes newly finished or legacy unprobed downloads for their actual file quality. Off the main thread. */
+    @JvmStatic external fun probeDownloads(analyses: Long, ids: Array<String>)
+    /** Probes saved download ([source], [id]) for its actual file quality and stores it on its row. Off the main thread. */
+    @JvmStatic external fun probeDownload(analyses: Long, source: String?, id: String)
 }
 
 /**

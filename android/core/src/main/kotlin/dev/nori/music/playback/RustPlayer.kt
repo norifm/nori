@@ -126,6 +126,8 @@ internal object RustPlayerJni {
     @JvmStatic external fun radio(h: Long, id: String, url: String)
     /** What the engine holds, for the perf report: `[song loaders, their KB, those read from the disk, the beat model's KB]` into [out]. */
     @JvmStatic external fun memory(h: Long, out: LongArray)
+    /** Actual file facts of the audible song when it matches ([source], [id]) and has opened: writes `[bitRate, size, samplingRate, bitDepth, channelCount]` into [nums] and returns `[suffix, contentType]`, or null. */
+    @JvmStatic external fun fileQuality(h: Long, source: String?, id: String, nums: LongArray): Array<String>?
 }
 
 /**
@@ -416,6 +418,21 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** What the engine holds, for the perf report (`perf_rust_memory`): see [RustPlayerJni.memory]. */
     fun memory(): List<Long> = LongArray(4).also { RustPlayerJni.memory(h, it) }.toList()
+
+    /** Actual file facts of the audible song when it is [key] and has opened; null otherwise. */
+    fun fileQuality(key: dev.nori.music.ffi.model.ItemKey): dev.nori.music.ffi.model.FileQuality? {
+        val nums = LongArray(5)
+        val texts = RustPlayerJni.fileQuality(h, key.source, key.id, nums) ?: return null
+        return dev.nori.music.ffi.model.FileQuality(
+            suffix = texts[0],
+            contentType = texts[1],
+            bitRate = nums[0].toUInt(),
+            size = nums[1].toULong(),
+            samplingRate = nums[2].toUInt(),
+            bitDepth = nums[3].toUInt(),
+            channelCount = nums[4].toUInt(),
+        )
+    }
 
     /** The engine for a door that reads it itself (PlayheadJni.position); 0 once released. */
     internal val handle: Long get() = h

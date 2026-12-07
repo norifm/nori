@@ -31,6 +31,8 @@ pub(crate) static CLASS: Class = Class {
         native!(c"processStart", c"(Ldev/nori/music/playback/MeasureBridge;J)V", process_start),
         native!(c"processSaved", c"(J[Ljava/lang/String;)V", process_saved),
         native!(c"processAnalyse", c"(J[Ljava/lang/String;)I", process_analyse),
+        native!(c"probeDownloads", c"(J[Ljava/lang/String;)V", probe_downloads),
+        native!(c"probeDownload", c"(JLjava/lang/String;Ljava/lang/String;)V", probe_download),
     ],
 };
 
@@ -295,5 +297,25 @@ extern "system" fn process_analyse(mut env: JNIEnv, _: JClass, analyses: jlong, 
     nori_core::door::door_or(0, || {
         let ids = ids(&mut env, &array);
         measuring(analyses).map_or(0, |m| m.analyses.analyse(ids) as jint)
+    })
+}
+
+/// Probes newly finished or legacy unprobed downloads in `array` for their actual file quality.
+extern "system" fn probe_downloads(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) {
+    nori_core::door::door(|| {
+        let ids = ids(&mut env, &array);
+        if let Some(m) = measuring(analyses) {
+            m.analyses.probe_downloads(&ids);
+        }
+    })
+}
+
+/// Probes saved download `(source, id)` for its actual file quality and stores it on its row.
+extern "system" fn probe_download(env: JNIEnv, _: JClass, analyses: jlong, source: JString, id: JString) {
+    nori_core::door::door(|| {
+        let Some(m) = measuring(analyses) else { return };
+        let Some(id) = crate::string(&env, &id) else { return };
+        let source = (!source.is_null()).then(|| crate::string(&env, &source)).flatten();
+        m.analyses.probe_download(&ItemKey { source, id });
     })
 }

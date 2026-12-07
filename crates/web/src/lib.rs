@@ -1411,6 +1411,8 @@ impl Nori {
         use nori_core::menus::{song_menu, SongAction, SongDownload};
         use nori_core::{OriginKind, PageOrigin};
         let song: nori_core::Song = serde_json::from_str(&song).map_err(error)?;
+        #[cfg(feature = "engine")]
+        let song = self.with(|h| h.song_shown(song.clone())).unwrap_or(song);
         let rules = self.rules();
         let on = match page.as_str() {
             "album" => Some(PageOrigin::new(OriginKind::Album, id)),

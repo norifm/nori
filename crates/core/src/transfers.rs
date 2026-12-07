@@ -182,6 +182,54 @@ impl Core {
         nori_player::automix::beats::AVAILABLE && self.session.settings.in_effect(|p| p.auto_mix.on())
     }
 
+    /// Whether `id` is a finished download whose saved file has not been probed for its actual quality yet.
+    pub fn download_needs_probe(&self, id: ItemKey) -> bool {
+        self.downloads.held().needs_probe(&id)
+    }
+
+    /// Records the actual file facts `file` probed from `id`'s saved download onto its `downloads` row,
+    /// keeping the server's strings and bitrate when the file is untouched (`Song::with_file`).
+    pub fn download_record_quality(&self, id: ItemKey, file: crate::FileQuality) -> crate::Result<()> {
+        use rusqlite::OptionalExtension;
+        {
+            let c = self.db.lock();
+            let read_sql = format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!()), crate::db::items::SONG);
+            let existing = c.prepare_cached(&read_sql)?.query_row(crate::db::key_params(&id), |r| crate::db::items::song(r, 0)).optional()?;
+            let Some(song) = existing else { return Ok(()) };
+            let updated = song.with_file(file);
+            let mut st = c.prepare_cached(concat!(
+                "UPDATE downloads SET suffix=?3, content_type=?4, bit_rate=?5, size=?6, sampling_rate=?7, bit_depth=?8, channel_count=?9, probed=1 WHERE ",
+                crate::db::of_key!(),
+            ))?;
+            let (source, song_id) = crate::db::key_params(&id);
+            st.execute(rusqlite::params![
+                source,
+                song_id,
+                updated.suffix,
+                updated.content_type,
+                updated.bit_rate,
+                updated.size as i64,
+                updated.sampling_rate,
+                updated.bit_depth,
+                updated.channel_count,
+            ])?;
+        }
+        self.downloads.held().probed(&id);
+        Ok(())
+    }
+
+    /// `song` with the file facts of what is playing (`playing`), else its probed download, else `song`
+    /// unchanged.
+    pub fn song_shown(&self, song: crate::Song, playing: Option<crate::FileQuality>) -> crate::Song {
+        if let Some(file) = playing {
+            return song.with_file(file);
+        }
+        match self.download_file(&song.key()) {
+            Some(file) => song.with_file(file),
+            None => song,
+        }
+    }
+
     /// Records settled downloads in order: finished, or removed (`finished` false). One transaction.
     pub fn download_settle(&self, ids: Vec<ItemKey>, finished: Vec<bool>) -> crate::Result<()> {
         // Read first: the in-memory table is asked per list row and must not wait for the statements.
@@ -225,6 +273,46 @@ impl Core {
 }
 
 impl Core {
+    /// The tagged duration (seconds) of download `id` (pending or finished), 0 if unknown.
+    pub fn download_duration(&self, id: &ItemKey) -> u32 {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        c.prepare_cached(concat!("SELECT duration FROM downloads WHERE ", crate::db::of_key!()))
+            .ok()
+            .and_then(|mut st| st.query_row(crate::db::key_params(id), |r| r.get::<_, Option<u32>>(0)).optional().ok().flatten().flatten())
+            .unwrap_or(0)
+    }
+
+    /// The probed file facts of finished download `id`, if it is downloaded and has been probed.
+    pub fn download_file(&self, id: &ItemKey) -> Option<crate::FileQuality> {
+        use rusqlite::OptionalExtension;
+        if !self.downloads.held().is_probed(id) {
+            return None;
+        }
+        let c = self.db.lock();
+        let mut st = c
+            .prepare_cached(concat!(
+                "SELECT suffix, content_type, bit_rate, size, sampling_rate, bit_depth, channel_count FROM downloads WHERE ",
+                crate::db::of_key!(),
+                " AND done=1 AND probed=1",
+            ))
+            .ok()?;
+        st.query_row(crate::db::key_params(id), |r| {
+            Ok(crate::FileQuality {
+                suffix: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                content_type: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                bit_rate: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                size: r.get::<_, Option<i64>>(3)?.unwrap_or(0).max(0) as u64,
+                sampling_rate: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                bit_depth: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
+                channel_count: r.get::<_, Option<u32>>(6)?.unwrap_or(0),
+            })
+        })
+        .optional()
+        .ok()
+        .flatten()
+    }
+
     /// [`Core::download_playlist`] kept in the rows of `member` (its id and core; None: this profile's
     /// own), its songs queued here.
     pub(crate) fn keep_playlist(&self, member: Option<(&str, &Core)>, id: String, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
@@ -763,5 +851,54 @@ mod tests {
         assert_eq!((core.download_counts().pending, core.downloads(false).unwrap().len(), state("a")), (0, 0, HeldState::Done), "finished songs stay");
         let reloaded = Downloads::load(&core.db, "t").unwrap();
         assert_eq!(reloaded.held().counts().done, 1, "the table agrees");
+    }
+
+    #[test]
+    fn download_record_quality_updates_download_and_song_shown() {
+        let core = core();
+        let original = Song {
+            id: "s1".into(),
+            album_id: Some("a1".into()),
+            suffix: "flac".into(),
+            content_type: "audio/flac".into(),
+            bit_rate: 950,
+            size: 25_000_000,
+            sampling_rate: 44_100,
+            bit_depth: 16,
+            channel_count: 2,
+            ..Default::default()
+        };
+        core.download_queue(vec![original.clone()]).unwrap();
+        core.download_settle(vec![ItemKey::own("s1")], vec![true]).unwrap();
+        assert!(core.download_needs_probe(ItemKey::own("s1")), "settled download without probe needs one");
+        assert_eq!(core.song_shown(original.clone(), None).suffix, "flac", "unprobed download falls back to song");
+
+        let opus = crate::FileQuality {
+            suffix: "opus".into(),
+            content_type: "audio/opus".into(),
+            bit_rate: 128,
+            size: 3_200_000,
+            sampling_rate: 48_000,
+            bit_depth: 0,
+            channel_count: 2,
+        };
+        core.download_record_quality(ItemKey::own("s1"), opus.clone()).unwrap();
+        assert!(!core.download_needs_probe(ItemKey::own("s1")));
+        assert_eq!(core.song_shown(original.clone(), None).file_quality(), opus, "song_shown overlays probed download quality");
+        assert_eq!(core.downloads(true).unwrap()[0].file_quality(), opus, "downloads table stores probed quality");
+        assert_eq!(core.downloaded_album("a1".into(), None).unwrap().unwrap().songs[0].file_quality(), opus, "downloaded album reads probed quality");
+
+        // Playing file quality takes precedence over stored download or server metadata.
+        let mp3 = crate::FileQuality { suffix: "mp3".into(), content_type: "audio/mpeg".into(), bit_rate: 192, size: 4_800_000, sampling_rate: 44_100, bit_depth: 0, channel_count: 2 };
+        assert_eq!(core.song_shown(original.clone(), Some(mp3.clone())).file_quality(), mp3);
+
+        // Persisted across reloads.
+        let reloaded = Downloads::load(&core.db, "t").unwrap();
+        assert!(!reloaded.held().needs_probe(&ItemKey::own("s1")));
+        assert!(reloaded.held().is_probed(&ItemKey::own("s1")));
+
+        // Removing the download reverts song_shown back to the original server metadata.
+        core.download_settle(vec![ItemKey::own("s1")], vec![false]).unwrap();
+        assert_eq!(core.song_shown(original.clone(), None).file_quality(), original.file_quality());
     }
 }

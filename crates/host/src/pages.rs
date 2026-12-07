@@ -238,7 +238,7 @@ impl Handle {
                 &mut |got| block_on(self.client.clone().read_each_playlist(id.clone(), at.clone(), got)),
                 &|p| if let Page::PlaylistPage { v } = p { Some(PageGot::Playlist(Box::new(v))) } else { None },
             ),
-            PageAsk::DownloadedAlbum(id, source) => each(match self.core.downloaded_album(id, source) {
+            PageAsk::DownloadedAlbum(id, source) => each(match self.downloaded_album(id, source) {
                 Ok(Some(a)) => Ok(PageGot::Album(Box::new(a))),
                 Ok(None) => Err(PageFailed::NotDownloaded),
                 Err(e) => Err(PageFailed::Stored(e)),

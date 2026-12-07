@@ -258,6 +258,8 @@ pub struct Status {
     pub buffering: bool,
     /// Holding a song the network would not bring, to try it again ([`Event::Waiting`]).
     pub waiting: bool,
+    /// Actual file facts of the audible song (`id`), once open.
+    pub file_quality: Option<nori_player::types::FileQuality>,
 }
 
 impl Default for Status {
@@ -287,6 +289,7 @@ impl Default for Status {
             awake: true,
             buffering: false,
             waiting: false,
+            file_quality: None,
         }
     }
 }
@@ -601,6 +604,7 @@ impl Engine {
             // The mix out shown is the song's before: another song shows none until its own is planned.
             if s.index != Some(index) {
                 s.mix_out = None;
+                s.file_quality = None;
             }
             s.index = Some(index);
             s.position_ms = ms.max(0);
@@ -796,6 +800,11 @@ impl Engine {
         f(&self.status.lock())
     }
 
+    /// Actual file facts of the audible song, when it is `id` and has opened.
+    pub fn file_quality_of(&self, id: &ItemKey) -> Option<nori_player::types::FileQuality> {
+        self.status_with(|s| (s.id.as_ref() == Some(id)).then(|| s.file_quality.clone()).flatten())
+    }
+
     /// Stops the thread and lets the output go.
     pub fn stop(&self) {
         self.send(Command::Stop);
@@ -935,6 +944,8 @@ struct OffloadRecord {
 struct Told {
     /// The song, by index and id (a new queue can put another song at the same index).
     heard: Option<(usize, ItemKey)>,
+    /// The audible song whose [`Status::file_quality`] has already been published (avoids cloning per burst).
+    quality_for: Option<(usize, ItemKey)>,
     /// [`Worker::taken`] when the queue last changed.
     edited: u64,
     loops: u32,
@@ -3165,10 +3176,22 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (chain, meter, compression) = (self.p.sink.chain_in(), self.p.sink.meter_db(), self.p.sink.compression_db());
         let heard = self.state() == State::Playing && !stalled && !switching;
         let mut mix_out = mix_out;
+        let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
+        let file_quality = if need_quality { self.p.file_quality(i).cloned() } else { None };
+        if file_quality.is_some() {
+            self.told.quality_for = self.told.heard.clone();
+        } else if other {
+            self.told.quality_for = None;
+        }
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), self.p.placed_at(), |s| {
             // Only song `i`'s, under song `i`: a jump pressed and not taken yet shows the song it asks for.
             mix_out = mix_out.filter(|_| s.index == Some(i));
             s.mix_out = mix_out;
+            if let Some(fq) = file_quality {
+                if s.index == Some(i) {
+                    s.file_quality = Some(fq);
+                }
+            }
             s.speed = speed;
             s.pace = if held { 1.0 } else { speed * tempo as f32 };
             s.mixing = mixing;
@@ -3231,7 +3254,19 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.app.playing();
         }
         let switching = self.dip.is_some();
+        let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
+        let file_quality = if need_quality { self.off.as_ref().and_then(|o| o.file_quality(i)).cloned() } else { None };
+        if file_quality.is_some() {
+            self.told.quality_for = self.told.heard.clone();
+        } else if other {
+            self.told.quality_for = None;
+        }
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Instant::now(), |s| {
+            if let Some(fq) = file_quality {
+                if s.index == Some(i) {
+                    s.file_quality = Some(fq);
+                }
+            }
             s.speed = 1.0;
             s.pace = 1.0;
             s.mixing = false;
@@ -3267,6 +3302,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if s.index != Some(i) || s.id.as_ref() != id {
                 s.index = Some(i);
                 s.id = id.cloned();
+                s.file_quality = None;
             }
             s.position_ms = ms;
             s.at = at;

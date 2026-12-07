@@ -26,7 +26,7 @@ use nori_engine::ahead::{Ahead, Entry, Keeping};
 use nori_engine::arriving::Listening;
 use nori_core::client::CurrentClient;
 use nori_core::queue::is_radio;
-use nori_engine::core::{ahead_songs, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
+use nori_engine::core::{ahead_songs, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
 use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, State, Support};
 use nori_player::focus::{Focus, Hold};
 use nori_player::transitions::WindowSong;
@@ -83,6 +83,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"pcmWhy", c"(J)Ljava/lang/String;", pcm_why),
         native!(c"radio", c"(JLjava/lang/String;Ljava/lang/String;)V", radio),
         native!(c"memory", c"(J[J)V", memory),
+        native!(c"fileQuality", c"(JLjava/lang/String;Ljava/lang/String;[J)[Ljava/lang/String;", file_quality),
     ],
 };
 
@@ -1333,6 +1334,15 @@ impl Library for AndroidLibrary {
         let said = cache_words(&self.bridge, &target.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
         log(&format!("{id} is fetched anew: its stream cache entry goes ({said})"));
     }
+
+    fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
+        if is_radio(&id.id) {
+            return None;
+        }
+        let client = self.current.get()?;
+        let target = client.resolve_now(id)?;
+        key_bit_rate(&target.key)
+    }
 }
 
 // ---- player ----
@@ -2060,6 +2070,42 @@ extern "system" fn memory(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
         let Some(p) = player(h) else { return };
         let songs = p.engine.held();
         let _ = env.set_long_array_region(&out, 0, &[songs.songs as jlong, (songs.bytes / 1024) as jlong, songs.on_disk as jlong, (p.analyses.model_bytes() / 1024) as jlong]);
+    })
+}
+
+/// Actual file facts of the audible song when it is `(source, id)` and has opened: writes
+/// `[bit_rate, size, sampling_rate, bit_depth, channel_count]` into `nums` and returns
+/// `[suffix, content_type]`; null otherwise.
+extern "system" fn file_quality(mut env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, nums: JLongArray) -> jni::sys::jobjectArray {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
+        let Some(p) = player(h) else { return std::ptr::null_mut() };
+        let Some(id) = crate::string(&env, &id) else { return std::ptr::null_mut() };
+        let source = (!source.is_null()).then(|| crate::string(&env, &source)).flatten();
+        let key = ItemKey { source, id };
+        let Some(fq) = p.engine.file_quality_of(&key) else { return std::ptr::null_mut() };
+        if env.set_long_array_region(&nums, 0, &[fq.bit_rate as jlong, fq.size as jlong, fq.sampling_rate as jlong, fq.bit_depth as jlong, fq.channel_count as jlong]).is_err() {
+            cleared(&mut env);
+            return std::ptr::null_mut();
+        }
+        let Ok(string_class) = env.find_class("java/lang/String") else {
+            cleared(&mut env);
+            return std::ptr::null_mut();
+        };
+        let Ok(out) = env.new_object_array(2, string_class, JObject::null()) else {
+            cleared(&mut env);
+            return std::ptr::null_mut();
+        };
+        for (i, text) in [&fq.suffix, &fq.content_type].into_iter().enumerate() {
+            let Ok(s) = env.new_string(text) else {
+                cleared(&mut env);
+                return std::ptr::null_mut();
+            };
+            if env.set_object_array_element(&out, i as i32, s).is_err() {
+                cleared(&mut env);
+                return std::ptr::null_mut();
+            }
+        }
+        out.into_raw()
     })
 }
 

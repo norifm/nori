@@ -1428,6 +1428,8 @@ struct Row {
     done: bool,
     /// None: a row from before 1.3 whose name is not settled yet; its file is looked for as [`Named::Song`].
     named: Option<Named>,
+    /// Whether the saved file's actual quality has been probed and stored on the row.
+    probed: bool,
 }
 
 /// In-memory mirror of the downloads table (id -> finished, and how its file is named), so rows and
@@ -1481,8 +1483,13 @@ impl Held {
     /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it. A row
     /// whose values are not its columns' kinds (a damaged file SQLite still reads) is left out.
     fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
-        let mut st = c.prepare("SELECT id, done, named FROM downloads WHERE server=coalesce(?1, sid())")?;
-        let rows = st.query_map([source], |r| Ok((ItemKey { source: source.map(str::to_string), id: r.get(0)? }, Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?) })))?;
+        let mut st = c.prepare("SELECT id, done, named, probed FROM downloads WHERE server=coalesce(?1, sid())")?;
+        let rows = st.query_map([source], |r| {
+            Ok((
+                ItemKey { source: source.map(str::to_string), id: r.get(0)? },
+                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed: r.get::<_, Option<bool>>(3)?.unwrap_or(false) },
+            ))
+        })?;
         for (id, row) in nori_db::decoded(rows, "downloads")? {
             if self.ids.insert(id, row).is_none() {
                 self.done += row.done as u32;
@@ -1503,7 +1510,7 @@ impl Held {
 
     pub fn queued(&mut self, id: &ItemKey) {
         if !self.ids.contains_key(id) {
-            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner) });
+            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false });
             self.version += 1;
         }
     }
@@ -1520,6 +1527,23 @@ impl Held {
         if let Some(r) = self.ids.remove(id) {
             self.done -= r.done as u32;
             self.version += 1;
+        }
+    }
+
+    /// Whether `id` is a finished download whose file quality has not been probed yet.
+    pub fn needs_probe(&self, id: &ItemKey) -> bool {
+        self.ids.get(id).is_some_and(|r| r.done && !r.probed)
+    }
+
+    /// Whether `id` is a finished download whose actual file quality has been probed.
+    pub fn is_probed(&self, id: &ItemKey) -> bool {
+        self.ids.get(id).is_some_and(|r| r.done && r.probed)
+    }
+
+    /// Marks `id`'s download row as having its actual file quality recorded.
+    pub fn probed(&mut self, id: &ItemKey) {
+        if let Some(r) = self.ids.get_mut(id) {
+            r.probed = true;
         }
     }
 

@@ -216,7 +216,7 @@ impl Handle {
     fn now_here(&self) -> Now {
         let (repeat, shuffle, len) = self.core.session.playlist(|p| (p.repeat(), p.lit(), p.len() as u32));
         let held = self.remote().is_some_and(|r| r.play_held());
-        let (now, id) = self.engine.status_with(|st| {
+        let (now, id, file_quality) = self.engine.status_with(|st| {
             let now = Now {
                 state: if held { State::Playing } else { st.state },
                 playing: held || st.state == State::Playing,
@@ -236,9 +236,10 @@ impl Handle {
                 device: None,
                 jam: false,
             };
-            (now, st.id.clone())
+            (now, st.id.clone(), st.file_quality.clone())
         });
-        Now { song: id.and_then(|id| self.core.session.song(&id)), ..now }
+        let song = id.and_then(|id| self.core.session.song(&id)).map(|s| self.analyses.song_now(s, file_quality));
+        Now { song, ..now }
     }
 
     /// The queue the player shows. `before`, the one read last, shares its songs when they have not

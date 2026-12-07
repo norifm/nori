@@ -1037,3 +1037,112 @@ fn a_local_song_plays_from_its_file() {
     assert!((0.9..1.2).contains(&secs) && (hz - 440.0).abs() < 10.0, "{secs} s at {hz} Hz");
     assert!(net.0.lock().is_empty(), "nothing asked of the network: {:?}", net.0.lock());
 }
+
+/// A downloaded song transcoded by the server records the saved file's actual format, bitrate,
+/// sample rate, bit depth and size; an older unprobed download is probed on demand, and the engine
+/// reports the actual playing file quality too.
+#[test]
+fn transcoded_download_probes_actual_quality_and_playing_reports_it() {
+    use nori_engine::testing::{Stepper, Virtual};
+    const MP3: &[u8] = include_bytes!("../../player/testdata/tone440.mp3");
+
+    struct FixedBytes(&'static [u8], bool);
+    impl ByteSource for FixedBytes {
+        fn open(&self, _url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+            let len = self.1.then_some(self.0.len() as u64);
+            let slice = &self.0[(from as usize).min(self.0.len())..];
+            Ok(Body { start: from, len, reader: Box::new(std::io::Cursor::new(slice.to_vec())) })
+        }
+    }
+
+    let dir = nori_testdir::TempDir::new("download-quality");
+    let (core, client) = common::own_core(&dir, |_| {});
+    let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+    let analyses = Analyses::new({
+        let client = client.clone();
+        move || Some(client.clone())
+    });
+
+    let flac_song = |id: &str| Song {
+        id: id.into(),
+        title: id.into(),
+        album_id: Some("al-1".into()),
+        duration: 1,
+        suffix: "flac".into(),
+        content_type: "audio/flac".into(),
+        bit_rate: 2900,
+        size: 30_000_000,
+        sampling_rate: 96_000,
+        bit_depth: 24,
+        channel_count: 2,
+        ..Default::default()
+    };
+
+    // 1. Fresh download transcoded by the server to MP3: probed as it settles.
+    download_quality(&core, 128, "mp3");
+    let d = Downloader::new(client.clone(), Arc::new(FixedBytes(MP3, true)), store.clone(), analyses.clone());
+    let original = flac_song("dl-1");
+    core.download_queue(vec![original.clone()]).unwrap();
+    d.start(1);
+    d.wait();
+
+    assert!(!core.download_needs_probe(ItemKey::own("dl-1")), "finished download is already probed");
+    let saved = core.downloads(true).unwrap().into_iter().find(|s| s.id == "dl-1").unwrap();
+    assert_eq!(saved.suffix, "mp3");
+    assert_eq!(saved.content_type, "audio/mpeg");
+    assert_eq!(saved.bit_depth, 0, "lossy transcode drops lossless bit depth");
+    assert_eq!(saved.size, MP3.len() as u64);
+    assert!(saved.sampling_rate > 0 && saved.bit_rate > 0, "probed rate and bitrate: {saved:?}");
+    let shown = analyses.song_shown(original.clone(), None);
+    assert_eq!(shown.file_quality(), saved.file_quality(), "menu/details overlay actual downloaded quality onto server record");
+    let album = core.downloaded_album("al-1".into(), None).unwrap().unwrap();
+    assert_eq!(album.songs[0].file_quality(), saved.file_quality());
+
+    // 2. Legacy download settled before probing existed (probed=0): probed on demand when shown.
+    let legacy = flac_song("dl-old");
+    core.download_queue(vec![legacy.clone()]).unwrap();
+    std::fs::write(store.download_path(&core.download_name(&ItemKey::own("dl-old"))), MP3).unwrap();
+    core.download_settle(vec![ItemKey::own("dl-old")], vec![true]).unwrap();
+    assert!(core.download_needs_probe(ItemKey::own("dl-old")));
+    let legacy_shown = analyses.song_shown(legacy.clone(), None);
+    assert_eq!(legacy_shown.suffix, "mp3");
+    assert_eq!(legacy_shown.size, MP3.len() as u64);
+    assert_eq!(legacy_shown.bit_depth, 0);
+    assert!(!core.download_needs_probe(ItemKey::own("dl-old")), "persisted after on-demand probe");
+
+    // 3. Playing a song reports the actual opened file's FileQuality on Engine::file_quality_of.
+    let session = client.session().clone();
+    let streamed = flac_song("st-1");
+    session.register(vec![original.clone(), streamed.clone()]);
+    session.set(vec![ItemKey::own("dl-1"), ItemKey::own("st-1")], Some(0), false, None);
+    let mut prefs = core.session.settings.current().unwrap();
+    prefs.wifi = nori_core::settings::SavedQuality { bit_rate: 128, format: "mp3".into() };
+    core.session.settings.put(prefs);
+
+    let library = CoreLibrary { client: client.clone(), bytes: Arc::new(FixedBytes(MP3, false)), store: Some(store), analyses: analyses.clone() };
+    let card = common::card::Card::new();
+    let clock = Virtual::default();
+    let engine = nori_engine::Engine::start_on(
+        library,
+        nori_engine::core::CoreApp::new(session.clone(), analyses.clone()),
+        nori_engine::core::CoreQueue(session),
+        Box::new(card.clone()),
+        None,
+        Default::default(),
+        clock.clone(),
+        |_| {},
+    );
+    let time = Stepper::new(clock, card.pull.clone());
+    engine.play_at(0, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("dl-1")).is_some()), "{:?}", engine.status());
+    let dl_fq = engine.file_quality_of(&ItemKey::own("dl-1")).unwrap();
+    assert_eq!((dl_fq.suffix.as_str(), dl_fq.size, dl_fq.bit_depth), ("mp3", MP3.len() as u64, 0));
+
+    // Transcoded stream reports the actual MP3 bytes once loaded (not the server's FLAC metadata).
+    engine.play_at(1, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("st-1")).is_some()), "{:?}", engine.status());
+    let st_fq = engine.file_quality_of(&ItemKey::own("st-1")).unwrap();
+    assert_eq!((st_fq.suffix.as_str(), st_fq.size, st_fq.bit_depth), ("mp3", MP3.len() as u64, 0));
+    assert_eq!(st_fq.bit_rate, saved.bit_rate);
+    engine.stop();
+}

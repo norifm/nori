@@ -189,6 +189,7 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
     add_download_names(&c)?;
+    add_download_probed(&c)?;
     c.execute_batch(SCHEMA)?;
     if !has_table(&c, "local_sealed")? {
         let tx = c.transaction()?;
@@ -236,6 +237,16 @@ fn add_download_names(c: &Connection) -> rusqlite::Result<()> {
     let have: Vec<String> = c.prepare("PRAGMA table_info(downloads)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
     if !have.iter().any(|h| h == "named") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN named INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// Adds the `probed` column to a `downloads` table created before saved files were probed for their
+/// actual quality: existing rows stay 0 until probed on demand or on playback.
+fn add_download_probed(c: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = c.prepare("PRAGMA table_info(downloads)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
+    if !have.iter().any(|h| h == "probed") {
+        c.execute_batch("ALTER TABLE downloads ADD COLUMN probed INTEGER NOT NULL DEFAULT 0;")?;
     }
     Ok(())
 }

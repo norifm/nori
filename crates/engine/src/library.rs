@@ -85,6 +85,11 @@ pub trait Library: Send + 'static {
     fn is_provider(&self, _id: &ItemKey) -> bool {
         false
     }
+
+    /// Target bitrate (kbps) when streaming `id` as a transcode whose byte length may be unknown.
+    fn target_kbps(&self, _id: &ItemKey) -> Option<u32> {
+        None
+    }
 }
 
 /// Songs whose bytes are kept: the current and the next. The previous one is on disk by then, and
@@ -214,9 +219,10 @@ impl<L: Library> Sources<L> {
             Err((PlaybackError::MissingFile, _)) => Ok(None), // Evicted after it was located.
             Err(e) => Err(e),
         };
+        let target_kbps = self.library.target_kbps(id);
         let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool| match packets {
-            Some(_) => Demuxed::load_packets(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated),
-            None => Demuxed::load(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform),
+            Some(_) => Demuxed::load_packets_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, target_kbps),
+            None => Demuxed::load_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform, target_kbps),
         };
         // Opened to play: the whole cap, whatever its budget was.
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
@@ -229,7 +235,7 @@ impl<L: Library> Sources<L> {
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_within(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id));
                 let loader = self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, loader);
-                return Ok(Demuxed::load_from(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform));
+                return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps));
             }
         }
         match &at.source {

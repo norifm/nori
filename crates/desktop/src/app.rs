@@ -3894,6 +3894,7 @@ impl App {
     fn menu_lines(&self, one: Song, player: bool, page: Option<nori_core::PageOrigin>) -> Vec<SongGo> {
         use nori_core::menus::{song_menu, SongAction as A, SongDownload, SongMenuPlace};
         let Some(s) = self.session.as_ref() else { return Vec::new() };
+        let one = s.song_shown(one);
         let starred = self.heart(&one);
         let download = if s.rules().downloads { s.download_state(&nori_core::Keyed::key(&one)) } else { SongDownload::None };
         let lyrics = player && self.lyrics.as_ref().is_some_and(|l| !l.is_empty());
@@ -4088,6 +4089,10 @@ impl App {
             }
             13 => self.share(one.source, one.id),
             14 => {
+                let one = match &self.session {
+                    Some(s) => s.song_shown(one),
+                    None => one,
+                };
                 let ui = self.ui();
                 let rows = words::details(&one).into_iter().map(|(label, value)| Detail { label: label.into(), value: value.into(), link: SharedString::default() });
                 ui.set_details(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));

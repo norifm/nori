@@ -337,6 +337,7 @@ pub struct Parts {
     /// The stream cache and downloads, where the platform keeps music files.
     pub store: Option<Arc<Store>>,
     downloader: Option<Arc<Downloader>>,
+    pub(crate) analyses: Arc<Analyses>,
     pub covers: Option<Arc<Loader>>,
     /// Held while the downloads' covers are made the ones kept, one pass at a time: a pass that read the
     /// downloads before another's change would let go of its covers.
@@ -528,7 +529,7 @@ impl Session {
             Some(store) if rules.measures => app.measuring(Measurer::new(analyses.clone(), store.clone())),
             _ => app,
         };
-        let library = CoreLibrary { client: client.clone(), bytes: audio, store: store.clone(), analyses };
+        let library = CoreLibrary { client: client.clone(), bytes: audio, store: store.clone(), analyses: analyses.clone() };
         let config = Config { memory_mb: o.memory_mb, settings: settings(&prefs, core.session.settings.layer()), platform: o.decoders, ..Config::default() };
         // Each event is the session's first (among its tasks, off the engine's thread), then the client's.
         let heard: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
@@ -559,6 +560,7 @@ impl Session {
             engine,
             store,
             downloader,
+            analyses,
             covers,
             covers_kept: Arc::default(),
             bytes,
@@ -1277,6 +1279,25 @@ impl Handle {
     /// Where song `id`'s download stands.
     pub fn download_state(&self, id: &ItemKey) -> nori_core::menus::SongDownload {
         self.download_states(std::slice::from_ref(id))[0]
+    }
+
+    /// `song` with the actual file facts of what is playing or kept as its download, probing an
+    /// unprobed saved download on demand.
+    pub fn song_shown(&self, song: Song) -> Song {
+        let playing = self.engine.file_quality_of(&nori_core::Keyed::key(&song));
+        self.analyses.song_shown(song, playing)
+    }
+
+    /// The downloaded tracks of album `id` of `source`, probing any legacy unprobed files first so
+    /// the album's caption and rows show their actual downloaded quality.
+    pub fn downloaded_album(&self, id: String, source: Option<String>) -> Result<Option<nori_core::AlbumDetail>, nori_core::CoreError> {
+        let Some(detail) = self.core.downloaded_album(id.clone(), source.clone())? else { return Ok(None) };
+        let unprobed: Vec<ItemKey> = detail.songs.iter().map(nori_core::Keyed::key).filter(|k| self.core.download_needs_probe(k.clone())).collect();
+        if unprobed.is_empty() {
+            return Ok(Some(detail));
+        }
+        self.analyses.probe_downloads(&unprobed);
+        self.core.downloaded_album(id, source)
     }
 
     /// Where each song's download stands, the downloads and the queue read once for them all.

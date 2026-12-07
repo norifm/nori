@@ -3,6 +3,18 @@
 
 use crate::prelude::*;
 
+/// Audio file facts read from the file or stream actually kept or played.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileQuality {
+    pub suffix: String,
+    pub content_type: String,
+    pub bit_rate: u32,
+    pub size: u64,
+    pub sampling_rate: u32,
+    pub bit_depth: u32,
+    pub channel_count: u32,
+}
+
 /// Ordinals are the wire format read by `dsp.rs`: only append.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EqKind {
