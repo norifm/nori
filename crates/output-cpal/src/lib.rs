@@ -198,6 +198,20 @@ fn choose(ranges: &[SupportedStreamConfigRange], rate: u32, channels: usize) -> 
         .min_by_key(|c| rank(c.sample_format()))
 }
 
+/// Windows' shared mode takes a stream at any rate and converts it to the device's (cpal lists every
+/// rate), but on some systems played it at the device's rate instead: a 44.1 kHz song on a 192 kHz device
+/// ran four times too fast (#222). There nori plays at the device's own format and resamples itself.
+const SYSTEM_CONVERTS: bool = cfg!(target_os = "windows");
+
+/// The device's config for `want`: `want`'s rate and channels where the device takes them and the system
+/// would not convert them, else the device's own (`own`).
+fn config(ranges: &[SupportedStreamConfigRange], want: OutputFormat, system_converts: bool, own: impl FnOnce() -> Result<SupportedStreamConfig, String>) -> Result<SupportedStreamConfig, String> {
+    match choose(ranges, want.rate, want.channels).filter(|_| !system_converts) {
+        Some(c) => Ok(c),
+        None => own_config(ranges, own()?),
+    }
+}
+
 /// The device's own rate and channels (`own`), in a format nori writes: the engine resamples into it.
 fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig) -> Result<SupportedStreamConfig, String> {
     let format = own.sample_format();
@@ -309,8 +323,7 @@ impl AudioOutput for CpalOutput {
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
         let device = self.pick()?;
         let ranges: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
-        let chosen = choose(&ranges, want.rate, want.channels)
-            .map_or_else(|| device.default_output_config().map_err(|e| e.to_string()).and_then(|own| own_config(&ranges, own)), Ok)?;
+        let chosen = config(&ranges, want, SYSTEM_CONVERTS, || device.default_output_config().map_err(|e| e.to_string()))?;
         let format = chosen.sample_format();
         let periods = match *chosen.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } if max >= min => Some((min, max)),
@@ -423,6 +436,19 @@ mod tests {
         let own = SupportedStreamConfig::new(2, 48_000, Unknown, SampleFormat::I32);
         assert_eq!(own_config(&ranges, own), Ok(SupportedStreamConfig::new(2, 48_000, Unknown, SampleFormat::I16)));
         assert!(own_config(&ranges[..1], own).is_err(), "only I32");
+    }
+
+    /// Where the system converts every rate (Windows), a song plays at the device's own rate, resampled by
+    /// nori; elsewhere at its own where the device takes it.
+    #[test]
+    fn where_the_system_converts_the_device_plays_at_its_own_rate() {
+        use cpal::SupportedBufferSize::Unknown;
+        let ranges: Vec<_> = [44_100, 48_000, 192_000].map(|rate| SupportedStreamConfigRange::new(2, rate, rate, Unknown, SampleFormat::F32)).into();
+        let own = || Ok(SupportedStreamConfig::new(2, 192_000, Unknown, SampleFormat::F32));
+        let song = OutputFormat { rate: 44_100, channels: 2, bits: 0 };
+        let rate = |converts| config(&ranges, song, converts, own).map(|c| c.sample_rate());
+        assert_eq!(rate(true), Ok(192_000));
+        assert_eq!(rate(false), Ok(44_100));
     }
 
     #[test]
