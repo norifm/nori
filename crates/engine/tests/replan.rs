@@ -380,8 +380,8 @@ fn a_fallback_mix_plays_unshown() {
     assert!(rig.mix_outs.lock().unwrap().is_empty(), "nothing said");
 }
 
-/// Skipped to a song of another length, the status never shows the mix out of the song before under it:
-/// none from the press until the new song's own is planned, then that.
+/// A pending skip clears the old mix out. During the fade the status can describe the old song again.
+/// Once the status shows the new song, any mix out belongs to that song.
 #[test]
 fn a_skip_shows_only_the_new_songs_mix_out() {
     let songs = [("j1", SECS), ("j2", SECS + 15), ("j3", SECS)];
@@ -389,8 +389,18 @@ fn a_skip_shows_only_the_new_songs_mix_out() {
     let rig = Rig::of("replan-skip", &songs, false).measured(&ids);
     rig.engine.play_at(0, 0);
     assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of j1 shows: {:?}", rig.engine.status());
+    let old_span = rig.engine.status().mix_out;
     rig.engine.skip_to(1, 0);
-    assert_eq!(rig.engine.status().mix_out, None, "the press takes it away");
+    let pressed = rig.engine.status();
+    if pressed.switching {
+        assert_eq!((pressed.index, pressed.mix_out), (Some(0), old_span), "the fade still shows j1");
+    } else {
+        assert_eq!((pressed.index, pressed.mix_out), (Some(1), None), "the pending press clears the old mix");
+    }
+    rig.time.clock.settle();
+    let fading = rig.engine.status();
+    assert!(fading.switching, "the worker starts the fade before the clock moves");
+    assert_eq!((fading.index, fading.mix_out), (Some(0), old_span), "j1's span stays with j1");
     let mut spans = Vec::new();
     assert!(rig.until(SECS as u64, |r| {
         r.engine.look();
