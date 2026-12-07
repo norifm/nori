@@ -48,6 +48,8 @@ impl Gpu {
         nori_core::alog::info(&format!("drawing with {} ({:?}, {:?}, driver {} {})", info.name, info.backend, info.device_type, info.driver, info.driver_info));
         let descriptor = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| format!("the GPU: {e}"))?;
+        // wgpu's own handler panics: a command the GPU refuses costs a frame, not the app.
+        device.on_uncaptured_error(std::sync::Arc::new(|e| nori_core::alog::info(&format!("the GPU refused a command: {e}"))));
         Ok(Gpu { instance, adapter, device, queue })
     }
 
@@ -577,6 +579,14 @@ mod tests {
                 Text { x: 0px; y: 48px; height: 16px; text: "Cover"; color: white; }
             }
         }
+    }
+
+    /// A command the GPU refuses (a picture with no pixels) is logged, not a panic that ends the app.
+    #[test]
+    fn a_refused_gpu_command_leaves_the_app_running() {
+        let gpu = Gpu::new().unwrap();
+        let _ = gpu.picture(&[], 0, 0);
+        assert!(nori_core::alog::recent().iter().any(|(_, line)| line.starts_with("the GPU refused a command")));
     }
 
     /// A sub-pixel step of the seek bar draws the player once, not again on the next animation tick.

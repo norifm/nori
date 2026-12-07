@@ -330,7 +330,7 @@ impl slint::platform::Platform for Platform {
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
         let mut runner = Runner { shared: self.shared.clone(), draw: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, modifiers: Default::default() };
-        event_loop.run_app(&mut runner).map_err(|e| PlatformError::from(e.to_string()))
+        event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
@@ -804,6 +804,38 @@ const MIN_SIZE: (f64, f64) = (860.0, 560.0);
 fn first_size(screen: Option<(f64, f64)>) -> (f64, f64) {
     let (width, height) = screen.map_or((f64::MAX, f64::MAX), |(w, h)| (w * 0.92, h * 0.85));
     (width.min(1280.0).max(MIN_SIZE.0), height.min(820.0).max(MIN_SIZE.1))
+}
+
+/// The runner with every event's work kept from ending the app: a panic, already in the crash log by
+/// the panic hook, loses that event and the window goes on.
+struct Contained<'a>(&'a mut Runner);
+
+fn contained(work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        nori_core::alog::info("the window went on after a panic");
+    }
+}
+
+impl ApplicationHandler<Wake> for Contained<'_> {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        contained(|| self.0.resumed(el));
+    }
+
+    fn exiting(&mut self, el: &ActiveEventLoop) {
+        contained(|| self.0.exiting(el));
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: Wake) {
+        contained(|| self.0.user_event(el, event));
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: winit::event::WindowEvent) {
+        contained(|| self.0.window_event(el, id, event));
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        contained(|| self.0.about_to_wait(el));
+    }
 }
 
 impl ApplicationHandler<Wake> for Runner {

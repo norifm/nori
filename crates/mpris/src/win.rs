@@ -119,6 +119,7 @@ pub(crate) fn glyph_bgra(glyph: Glyph) -> Vec<u8> {
 
 #[cfg(target_os = "windows")]
 mod native {
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Arc;
@@ -171,19 +172,17 @@ mod native {
                 let smtc = setup_smtc(raw, current.clone());
                 let icons = Icons::new();
                 let taskbar: Option<ITaskbarList3> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok().and_then(|t: ITaskbarList3| t.HrInit().ok().map(|()| t));
-                let mut state = Box::new(State {
-                    current,
+                let mut state = State {
                     smtc,
                     taskbar,
-                    taskbar_msg,
                     icons,
                     buttons_added: false,
                     last_playing: None,
                     last_art: None,
-                });
-                state.ensure_thumbbar(raw);
-                state.refresh(raw);
-                let ptr = Box::into_raw(state);
+                };
+                state.refresh(raw, &current);
+                let window = Window { current, taskbar_msg, state: RefCell::new(state), again: Cell::new(false), rebuild: Cell::new(false) };
+                let ptr = Box::into_raw(Box::new(window));
                 if !SetWindowSubclass(raw, Some(wnd_proc), SUBCLASS_ID, ptr as usize).as_bool() {
                     drop(Box::from_raw(ptr));
                     self.hwnd.store(0, Ordering::SeqCst);
@@ -235,11 +234,34 @@ mod native {
         }
     }
 
-    struct State {
+    /// What the window's subclass keeps. COM calls made in [`State::refresh`] may dispatch the window's
+    /// messages before they return, so the procedure is entered again while the state is in use: then
+    /// it asks for the work again (`again`, `rebuild`) and the call in progress does it.
+    struct Window {
         current: Arc<Current>,
+        taskbar_msg: u32,
+        state: RefCell<State>,
+        again: Cell<bool>,
+        /// The taskbar made its button again: the thumbnail buttons are added again.
+        rebuild: Cell<bool>,
+    }
+
+    impl Window {
+        fn refresh(&self, hwnd: HWND) {
+            self.again.set(true);
+            let Ok(mut state) = self.state.try_borrow_mut() else { return };
+            while self.again.replace(false) {
+                if self.rebuild.replace(false) {
+                    state.buttons_added = false;
+                }
+                state.refresh(hwnd, &self.current);
+            }
+        }
+    }
+
+    struct State {
         smtc: Option<SystemMediaTransportControls>,
         taskbar: Option<ITaskbarList3>,
-        taskbar_msg: u32,
         icons: Icons,
         buttons_added: bool,
         last_playing: Option<bool>,
@@ -248,9 +270,8 @@ mod native {
     }
 
     impl State {
-        fn ensure_thumbbar(&mut self, hwnd: HWND) {
+        fn ensure_thumbbar(&mut self, hwnd: HWND, playing: bool) {
             let Some(tb) = &self.taskbar else { return };
-            let playing = self.current.now().playing;
             let buttons = self.buttons(playing);
             // SAFETY: `tb` is initialized on this STA thread and `hwnd` is the top-level app window.
             let ok = unsafe { tb.ThumbBarAddButtons(hwnd, &buttons) }.is_ok();
@@ -281,13 +302,13 @@ mod native {
             ]
         }
 
-        fn refresh(&mut self, hwnd: HWND) {
-            let now = self.current.now();
+        fn refresh(&mut self, hwnd: HWND, current: &Current) {
+            let now = current.now();
             if let Some(smtc) = self.smtc.clone() {
                 self.update_smtc(&smtc, &now);
             }
             if !self.buttons_added {
-                self.ensure_thumbbar(hwnd);
+                self.ensure_thumbbar(hwnd, now.playing);
             } else if self.last_playing != Some(now.playing) {
                 if let Some(tb) = &self.taskbar {
                     let buttons = self.buttons(now.playing);
@@ -448,38 +469,43 @@ mod native {
             .unwrap_or_else(|_| unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) })
     }
 
-    /// [`wnd_proc`]'s work. `ref_data` is the window's `State`, set with the subclass and freed here at
-    /// `WM_NCDESTROY`.
+    /// [`wnd_proc`]'s work. `ref_data` is the window's [`Window`], set with the subclass and freed here at
+    /// `WM_NCDESTROY`; only shared references to it are made, as the procedure may be entered again.
     unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, ref_data: usize) -> LRESULT {
-        let state = ref_data as *mut State;
-        if !state.is_null() {
-            let st = unsafe { &mut *state };
+        let window = ref_data as *mut Window;
+        // SAFETY: the box set with the subclass, alive until it is freed below.
+        if let Some(w) = unsafe { window.as_ref() } {
             if msg == WM_NORI_REFRESH {
-                st.refresh(hwnd);
+                w.refresh(hwnd);
                 return LRESULT(0);
             }
-            if st.taskbar_msg != 0 && msg == st.taskbar_msg {
-                st.buttons_added = false;
-                st.ensure_thumbbar(hwnd);
+            if w.taskbar_msg != 0 && msg == w.taskbar_msg {
+                w.rebuild.set(true);
+                w.refresh(hwnd);
             }
             if msg == WM_COMMAND && ((wparam.0 >> 16) as u32) == THBN_CLICKED {
                 if let Some(action) = thumb_action((wparam.0 & 0xFFFF) as u32) {
-                    dispatch(&st.current, action);
+                    dispatch(&w.current, action);
                     return LRESULT(0);
                 }
             }
             if msg == WM_APPCOMMAND {
                 let cmd = (((lparam.0 as usize) >> 16) & 0x0FFF) as u32;
                 if let Some(action) = appcommand_action(cmd) {
-                    dispatch(&st.current, action);
+                    dispatch(&w.current, action);
                     return LRESULT(1);
                 }
             }
             if msg == WM_NCDESTROY {
+                // SAFETY: the arguments Windows passed this subclass procedure.
                 let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                // SAFETY: the subclass set in `attach`; the box is freed only when no call in progress
+                // holds the state (one that does is under this one, and the window ends with the app).
                 unsafe {
                     let _ = RemoveWindowSubclass(hwnd, Some(wnd_proc), SUBCLASS_ID);
-                    drop(Box::from_raw(state));
+                    if w.state.try_borrow_mut().is_ok() {
+                        drop(Box::from_raw(window));
+                    }
                 }
                 return res;
             }
