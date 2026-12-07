@@ -719,9 +719,8 @@ struct State {
     settle_waiter: Option<Thread>,
     /// Readers blocked in a read. A count: one giving up must not leave another unwoken.
     blocked: u32,
-    /// Of them, openings' threads ([`Loader::opener`]) the clock was told are not working, by what they
-    /// await.
-    openings_blocked: [u32; 3],
+    /// Of them, openings' threads ([`Loader::opener`]) the clock was told are not working.
+    openings: Openings,
     /// Connections opened: one per burst.
     bursts: u32,
     window: Option<Window>,
@@ -1181,6 +1180,39 @@ enum Awaits {
     Bytes,
 }
 
+/// Openings' threads blocked, by what they await, which the clock was told are not working. Each is
+/// counted back once: by the change that lets those blocked go on, or by itself when it wakes without one.
+#[derive(Default)]
+struct Openings {
+    blocked: [u32; 3],
+    /// Changes that let those blocked on each go on, so far.
+    changes: [u64; 3],
+}
+
+impl Openings {
+    /// One blocks on `a`; what it hands [`Openings::woke`].
+    fn block(&mut self, a: Awaits) -> u64 {
+        self.blocked[a as usize] += 1;
+        self.changes[a as usize]
+    }
+
+    /// A change lets those blocked on `a` go on: how many to count back.
+    fn go_on(&mut self, a: Awaits) -> u32 {
+        self.changes[a as usize] += 1;
+        std::mem::take(&mut self.blocked[a as usize])
+    }
+
+    /// One that blocked on `a` when `seen` changes had come woke: whether it counts itself back, no
+    /// change having counted it.
+    fn woke(&mut self, a: Awaits, seen: u64) -> bool {
+        let uncounted = self.changes[a as usize] == seen;
+        if uncounted {
+            self.blocked[a as usize] -= 1;
+        }
+        uncounted
+    }
+}
+
 /// One song's bytes, shared by its loader thread and readers.
 struct Loaded {
     state: Mutex<State>,
@@ -1600,7 +1632,7 @@ impl Loaded {
     fn notify(&self, s: &mut State) {
         for a in [Awaits::Whole, Awaits::Sized, Awaits::Bytes] {
             if s.goes_on(a) {
-                for _ in 0..std::mem::take(&mut s.openings_blocked[a as usize]) {
+                for _ in 0..s.openings.go_on(a) {
                     self.fetching.loading(true);
                 }
             }
@@ -1617,8 +1649,8 @@ impl Loaded {
     /// what it `awaits`, is not counted by the clock meanwhile.
     fn wait_reader(&self, s: &mut parking_lot::MutexGuard<State>, limit: Option<Duration>, awaits: Option<Awaits>) -> bool {
         s.blocked += 1;
-        if let Some(a) = awaits {
-            s.openings_blocked[a as usize] += 1;
+        let opening = awaits.map(|a| (a, s.openings.block(a)));
+        if opening.is_some() {
             self.fetching.loading(false);
         }
         let timed_out = match limit {
@@ -1629,8 +1661,7 @@ impl Loaded {
             }
         };
         // Woken without being counted (the limit, or a change it does not await): counted again here.
-        if let Some(a) = awaits.filter(|&a| s.openings_blocked[a as usize] > 0) {
-            s.openings_blocked[a as usize] -= 1;
+        if opening.is_some_and(|(a, seen)| s.openings.woke(a, seen)) {
             self.fetching.loading(true);
         }
         s.blocked -= 1;
@@ -2422,6 +2453,21 @@ mod tests {
 
     /// 100 bytes/ms for a 10 s, 1 MB song: a 1-4 s window is 100-400 kB.
     const LOAD: [i64; 5] = [1_000, 4_000, 0, 0, 1 << 30];
+
+    /// An opening a change counted back is not counted again when it wakes after another blocked again:
+    /// the clock would count that one working while it waits for bytes, and wait for it forever.
+    #[test]
+    fn an_opening_is_counted_back_once() {
+        let mut o = Openings::default();
+        let first = o.block(Awaits::Bytes);
+        let second = o.block(Awaits::Bytes);
+        assert_eq!(o.go_on(Awaits::Bytes), 2, "both go on");
+        assert!(!o.woke(Awaits::Bytes, second));
+        let again = o.block(Awaits::Bytes);
+        assert!(!o.woke(Awaits::Bytes, first), "the first was counted by the change, not by taking the second's place");
+        assert!(o.woke(Awaits::Bytes, again), "the second, woken with no change, counts itself");
+        assert_eq!(o.blocked, [0; 3]);
+    }
 
     #[test]
     fn fetches_to_high_waits_for_low() {
