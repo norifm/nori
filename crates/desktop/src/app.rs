@@ -7593,10 +7593,8 @@ impl App {
         }
         if kind == crate::settings::HOME_ROW {
             let shown = nori_core::settings::home_sections_in(&p, &p.active_server_id);
-            let Some(at) = id.parse::<usize>().ok().filter(|at| *at < shown.len()) else { return };
-            let over = (at as i32 + by).clamp(0, shown.len() as i32 - 1) as usize;
-            if over != at {
-                self.home_edit(nori_core::settings::HomeEdit::Place { kind: shown[at].kind.clone(), over: shown[over].kind.clone() });
+            if let Some(edit) = crate::settings::home_placed(&shown, id, by) {
+                self.home_edit(edit);
             }
             return;
         }

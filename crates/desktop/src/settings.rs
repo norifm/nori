@@ -899,6 +899,17 @@ impl HomeRowAt {
     }
 }
 
+/// The edit that drops the shown Home section named `name` (a row's name) `by` rows down (up is negative), held
+/// to the list's ends; none where it stays or `name` is not a shown section's.
+pub fn home_placed(shown: &[nori_core::settings::HomeSection], name: &str, by: i32) -> Option<nori_core::settings::HomeEdit> {
+    let HomeRowAt::Shown(at) = HomeRowAt::of(name)? else { return None };
+    if at >= shown.len() {
+        return None;
+    }
+    let over = (at as i32 + by).clamp(0, shown.len() as i32 - 1) as usize;
+    (over != at).then(|| nori_core::settings::HomeEdit::Place { kind: shown[at].kind.clone(), over: shown[over].kind.clone() })
+}
+
 /// A row of a profile's Edit page under its form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfilePart {
@@ -2401,6 +2412,31 @@ pub fn level_of(name: &str) -> Option<EqLevel> {
 mod tests {
     use super::*;
     use slint::Model;
+
+    /// A Home row dragged in Settings is named by its place, which the drop reads back.
+    #[test]
+    fn a_dragged_home_row_places_its_section() {
+        use nori_core::settings::{HomeEdit, HomeKind, HomeLayout, HomeSection, HomeSize};
+        let section = |kind| HomeSection { kind, layout: HomeLayout::Shelf, size: HomeSize::Ten };
+        let shown = [section(HomeKind::Newest), section(HomeKind::Recent), section(HomeKind::TopSongs)];
+        let place = |kind: &HomeKind, over: &HomeKind| Some(HomeEdit::Place { kind: kind.clone(), over: over.clone() });
+        let (a, b, c) = (&shown[0].kind, &shown[1].kind, &shown[2].kind);
+        let cases = [
+            (HomeRowAt::Shown(2).name(), -1, place(c, b)),
+            (HomeRowAt::Shown(0).name(), 2, place(a, c)),
+            (HomeRowAt::Shown(1).name(), 1, place(b, c)),
+            (HomeRowAt::Shown(0).name(), -3, None),
+            (HomeRowAt::Shown(2).name(), 5, None),
+            (HomeRowAt::Shown(2).name(), -9, place(c, a)),
+            (HomeRowAt::Shown(1).name(), 0, None),
+            (HomeRowAt::Shown(3).name(), -1, None),
+            (HomeRowAt::Hidden(1).name(), -1, None),
+            ("garbage".to_string(), 1, None),
+        ];
+        for (name, by, edit) in cases {
+            assert_eq!(home_placed(&shown, &name, by), edit, "{name} by {by}");
+        }
+    }
 
     /// A key that is optional has its button; one needed is asked for when switching on; one kept changes.
     #[test]
