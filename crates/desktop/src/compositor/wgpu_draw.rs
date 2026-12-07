@@ -312,6 +312,10 @@ impl Draw {
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             draws.push((&g.over, g.group(&u, &view, &view)));
         }
+        if let Some(view) = find(Role::Caption) {
+            let u = uniforms(caption_rect(win).scaled(scale), [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            draws.push((&g.over, g.group(&u, &view, &view)));
+        }
         pass(&mut enc, &target, &draws, true);
         drop((draws, layers));
         let index = gpu.queue.submit([enc.finish()]);

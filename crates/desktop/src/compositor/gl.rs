@@ -767,6 +767,10 @@ impl Draw {
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }
+        if let Some(texture) = find(Role::Caption) {
+            let u = uniforms(caption_rect(win).scaled(scale), [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            self.pass(target, &self.copy, &u, [texture, texture], false, true);
+        }
         Ok(())
     }
 
