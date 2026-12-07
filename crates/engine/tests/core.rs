@@ -474,8 +474,9 @@ impl ByteSource for Plain {
     }
 }
 
-/// Turning metered mid-queue: songs already fetched keep their address, the next streams at the metered
-/// quality; fetching ahead follows the network's setting (none on metered by default).
+/// Turning metered mid-queue: a song opened again (a seek in the one playing, the next) and the songs
+/// after stream at the metered quality; fetching ahead follows the network's setting (none on metered by
+/// default).
 fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, analyses: &Arc<Analyses>) {
     use nori_player::pipeline::{Patience, Songs};
     let songs: Vec<Song> = (1..=6).map(|i| Song { id: format!("p-{i}"), title: format!("P{i}"), duration: 3, suffix: "mp3".into(), ..Default::default() }).collect();
@@ -504,7 +505,14 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     let asked = net.0.lock().len();
     let _seek = sources.open(&ItemKey::own("p-1"), 1_000, Patience::Full).unwrap();
     let _next = sources.open(&ItemKey::own("p-2"), 0, Patience::Full).unwrap();
-    assert!(net.0.lock()[asked..].iter().all(|u| !u.contains("format=opus")), "the song playing and the one on its way keep theirs: {:?}", &net.0.lock()[asked..]);
+    // As a seek after the stream quality changed (engine.rs `a_seek_after_the_stream_moved_reads_the_new_one`).
+    let reopened = |urls: &[String]| ["p-1", "p-2"].map(|id| urls.iter().find(|u| u.contains(&format!("&id={id}&"))).cloned());
+    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
+    let mut asked_for = net.0.lock();
+    while reopened(&asked_for[asked..]).iter().any(Option::is_none) && !net.1.wait_until(&mut asked_for, deadline).timed_out() {}
+    let urls = reopened(&asked_for[asked..]);
+    drop(asked_for);
+    assert!(urls.iter().all(|u| u.as_ref().is_some_and(|u| u.ends_with("&maxBitRate=192&format=opus"))), "the song playing and the one on its way, opened again, stream at the metered quality: {urls:?}");
     client.session().moved_to(1);
     sources.upcoming(&ItemKey::own("p-3"));
     store.wait_ahead();
