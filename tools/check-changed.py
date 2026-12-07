@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Run the changed crates' tests and Clippy through the shared build queue."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+
+from affected import ALWAYS, affected, workspace
+
+DESKTOP_CRATES = {"nori-host", "nori-cli", "nori-desktop", "nori-desktop-ui", "nori-sign-in-window", "nori-output-cpal"}
+
+
+def git_paths(*args):
+    return [os.fsdecode(p) for p in subprocess.check_output(["git", *args, "-z"]).split(b"\0") if p]
+
+
+def add_file(digest, path):
+    digest.update(os.fsencode(path) + b"\0")
+    path = Path(path)
+    try:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            digest.update(os.fsencode(os.readlink(path)) + b"\0")
+        if path.is_file():
+            digest.update(mode.to_bytes(4, "little"))
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    except FileNotFoundError:
+        pass
+
+
+def versions():
+    for command in (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
+                    ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"]):
+        if shutil.which(command[0]):
+            yield subprocess.check_output(command, stderr=subprocess.DEVNULL)
+
+
+def fingerprints(packages, build):
+    # Every manifest can affect feature unification, including in an unrelated crate.
+    shared = hashlib.sha256()
+    tree = hashlib.sha256()
+    crate_files = {name: hashlib.sha256() for name in packages.values()}
+    for path in sorted(set(git_paths("ls-files", "--cached", "--others", "--exclude-standard"))):
+        crate = next((name for directory, name in packages.items() if path.startswith(directory)), None)
+        digest = crate_files[crate] if crate and Path(path).name != "Cargo.toml" else shared
+        add_file(digest, path)
+    for name, digest in sorted(crate_files.items()):
+        tree.update(name.encode() + b"\0" + digest.digest())
+
+    cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo"))
+    for cargo_dir in dict.fromkeys([*(p / ".cargo" for p in Path.cwd().parents), cargo_home]):
+        for name in ("config", "config.toml"):
+            add_file(shared, cargo_dir / name)
+    shared.update(json.dumps([build, sorted(os.environ.items())]).encode())
+    for variable in ("NORI_BEAT_THIS", "NORI_BEAT_THIS_CKPT"):
+        if os.getenv(variable):
+            add_file(shared, os.environ[variable])
+    for version in versions():
+        shared.update(version + b"\0")
+
+    return shared, tree, crate_files
+
+
+def test_keys(shared, tree, crate_files, dependencies, selected):
+    keys = {}
+    for name in sorted(selected):
+        digest = shared.copy()
+        if name == ALWAYS:
+            digest.update(tree.digest())
+        else:
+            unseen, seen = {name}, set()
+            while unseen:
+                dep = unseen.pop()
+                seen.add(dep)
+                unseen.update(dependencies[dep] - seen)
+            for dep in sorted(seen):
+                digest.update(dep.encode() + b"\0" + crate_files[dep].digest())
+        keys[name] = digest.hexdigest()
+    return keys
+
+
+def main():
+    packages, users = workspace()
+    dependencies = {name: set() for name in users}
+    for dep, dependents in users.items():
+        for name in dependents:
+            dependencies[name].add(dep)
+    base = subprocess.check_output(["git", "merge-base", "origin/master", "HEAD"], text=True).strip()
+    changes = git_paths("diff", "--name-only", "--no-renames", base)
+    changes += git_paths("ls-files", "--others", "--exclude-standard")
+    selected = affected(changes, packages, users)
+    # Keep the desktop's dependencies on the workspace feature set.
+    build = ["--workspace"]
+    if selected is not None and not selected & DESKTOP_CRATES:
+        build = [flag for name in sorted(selected) for flag in ("-p", name)]
+    selected = set(packages.values()) if selected is None else selected
+    cache = Path("build/changed-tests.json")
+
+    def keys():
+        return test_keys(*fingerprints(packages, build), dependencies, selected)
+
+    stamps, saved = {}, {}
+    if os.getenv("NORI_RETEST") != "1":
+        try:
+            stamps = keys()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Test cache unavailable: {error}", file=sys.stderr, flush=True)
+        try:
+            previous = json.loads(cache.read_text())
+            if isinstance(previous, dict):
+                saved = previous
+        except (OSError, ValueError):
+            pass
+    pending = selected - {name for name, key in stamps.items() if saved.get(name) == key}
+    if pending != selected:
+        print(f"Reused passing tests for {len(selected - pending)} crates", flush=True)
+    if pending:
+        command = ["cargo", "nextest", "run", "--build-jobs", "4", "--test-threads", "4", "--no-tests=pass", *build]
+        if pending != set(packages.values()):
+            command.extend(["-E", " | ".join(f"package({name})" for name in sorted(pending))])
+        result = subprocess.run(command)
+        if result.returncode:
+            return result.returncode
+    result = subprocess.run(["cargo", "clippy", "-j4", *build, "--all-targets", "--", "-D", "warnings"])
+    if result.returncode == 0 and pending and stamps:
+        try:
+            current = keys()
+            saved.update({name: stamps[name] for name in pending if stamps[name] == current[name]})
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(json.dumps(saved) + "\n")
+            tmp.replace(cache)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Test cache unavailable: {error}", file=sys.stderr, flush=True)
+    return result.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

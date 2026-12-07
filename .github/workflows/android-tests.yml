@@ -32,8 +32,14 @@ jobs:
           cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
       - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
-      - run: tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - name: Start the debug build and unit tests
+        run: |
+          mkfifo "$RUNNER_TEMP/nori-android-build.status"
+          (
+            result=0
+            tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 || result=$?
+            printf '%s\n' "$result" > "$RUNNER_TEMP/nori-android-build.status"
+          ) > "$RUNNER_TEMP/nori-android-build.log" 2>&1 &
       - run: sudo chmod a+rw /dev/kvm
       # The songs are the seed script's and this ffmpeg build's.
       - id: ffmpeg
@@ -55,11 +61,14 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
+            # The build runs while the emulator starts. Read its exit status before installing.
+            read -r result < "$RUNNER_TEMP/nori-android-build.status" && cat "$RUNNER_TEMP/nori-android-build.log" && exit "$result"
             # Apps draw through Vulkan, as tools/emulator.sh sets: the emulator's GL path dies under the app's drawing.
             adb shell setprop debug.hwui.renderer skiavk
             adb install android/app/build/outputs/apk/debug/app-debug.apk
             tools/android-startup.sh
             tools/feature-e2e.sh --only search
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -69,5 +78,7 @@ jobs:
         if: failure()
         with:
           name: android-test-failures
-          path: build/e2e/
+          path: |
+            build/e2e/
+            ${{ runner.temp }}/nori-android-build.log
           if-no-files-found: ignore

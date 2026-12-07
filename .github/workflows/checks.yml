@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       rust: ${{ steps.touched.outputs.rust }}
+      tests: ${{ steps.touched.outputs.tests }}
       desktop: ${{ steps.touched.outputs.desktop }}
       web: ${{ steps.touched.outputs.web }}
       android: ${{ steps.touched.outputs.android }}
@@ -55,14 +56,21 @@ jobs:
           moved=$(jq '[.files[] | select(.status == "removed" or .status == "renamed")] | length' <<< "$compare")
           touches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
           # The crates a change reaches; nothing when it is every crate.
-          crates=$(tools/affected.py <<< "$files") || all
-          reaches() { [ -z "$crates" ] || grep -qE "(^| )-p $1( |\$)" <<< "$crates"; }
+          tests=$(tools/affected.py --tests <<< "$files") || all
+          reaches() { [ -z "$tests" ] || grep -Fq "package($1)" <<< "$tests"; }
+          # Android and iPod build production code. Cargo still checks integration tests.
+          build_files=$(sed -E '\@^crates/[^/]+/(tests|examples|benches)/@d' <<< "$files")
+          build_tests=$(tools/affected.py --tests <<< "$build_files") || all
+          builds() {
+            [ -n "$build_files" ] && { [ -z "$build_tests" ] || grep -Fq "package($1)" <<< "$build_tests"; }
+          }
           {
             if [ "$(touches "$shared|$read_by_rust")" = true ] || [ "$moved" -gt 0 ]; then
               echo rust=true
             else
               echo rust=false
             fi
+            echo "tests=$tests"
             # Desktop UI (385k-line Slint) and nori-desktop run on their own runner in parallel with rust.
             if reaches nori-desktop; then
               echo desktop=true
@@ -70,19 +78,19 @@ jobs:
               echo desktop=false
             fi
             # web/fonts.mjs cuts the shell's fonts from Android's.
-            if [ "$(touches '^(web/|tools/(wasm-clang\.sh|with-resource\.py)|android/app/src/main/res/font/)')" = true ] || reaches nori-web; then
+            if [ "$(touches '^(web/|tools/(wasm-clang\.sh|(with-resource|incremental)\.py)|android/app/src/main/res/font/)')" = true ] || reaches nori-web; then
               echo web=true
             else
               echo web=false
             fi
             # Gradle runs uniffi-bindgen for the Kotlin bindings; no crate nori-android builds depends on it.
-            if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy|with-resource)\.py|tools/UiDump\.java)')" = true ] || reaches nori-android; then
+            if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy|with-resource|incremental)\.py|tools/UiDump\.java)')" = true ] || builds nori-android; then
               echo android=true
             else
               echo android=false
             fi
             # The app takes Android's fonts and license texts.
-            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/|tools/with-resource\.py|android/app/src/main/res/font/|android/app/src/main/assets/licences/)')" = true ] || reaches nori-ios; then
+            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/|tools/(with-resource|incremental)\.py|android/app/src/main/res/font/|android/app/src/main/assets/licences/)')" = true ] || builds nori-ios; then
               echo ipod=true
             else
               echo ipod=false
@@ -140,18 +148,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - id: affected
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[] | .filename, .previous_filename // empty') || files=
-          echo "tests=$(tools/affected.py --tests <<< "$files")" >> "$GITHUB_OUTPUT"
       # Every crate except nori-desktop/nori-desktop-ui (which build and test in parallel in `desktop`), so
       # dependency features match the cache master saved; only affected crates' tests run. Test directories
       # live in /dev/shm so file syncs and renames do not hit runner disk.
       - env:
-          TESTS: ${{ steps.affected.outputs.tests }}
+          TESTS: ${{ needs.changes.outputs.tests }}
           TMPDIR: /dev/shm
         run: cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
       - run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc

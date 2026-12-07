@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 
+from incremental import clean_worktree
+
 
 def main():
     if len(sys.argv) < 3:
@@ -71,6 +73,11 @@ def main():
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
     code = child.wait()
+    if "build" in resources and "build" not in inherited:
+        try:
+            clean_worktree(Path(__file__).resolve().parent.parent)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"incremental cleanup: {error}", file=sys.stderr)
     for lock in locks:
         lock.close()
     return code if code >= 0 else 128 - code

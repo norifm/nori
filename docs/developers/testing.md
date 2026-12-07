@@ -23,6 +23,10 @@ Run the tiers that match your change:
 | Full device suites | Every device check | `tools/audio-e2e.sh`, `tools/feature-e2e.sh` | Once per batch of changes |
 | Web browser checks | The worker, the AudioWorklet, the pages | `node web/check/check.mjs` | Web client changes |
 
+`tools/check.sh changed` reuses passing tests when their crate, its workspace dependencies, and the
+shared build inputs match the last check. Clippy still runs. To run the selected tests again, use
+`NORI_RETEST=1 tools/check.sh changed`.
+
 ### What CI runs
 
 On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
@@ -33,6 +37,9 @@ that `AGENTS.md` names. A renamed file counts at its old path and its new one.
 Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
 check replaces one visible result set with another. It exercises Compose's list rendering while
 the results change.
+
+Rust test files can change without rebuilding the Android or iPod app. CI still runs the affected
+Rust tests.
 
 The Full release workflow runs the search check against the selected commit. It also opens the
 signed x86_64 APK on API 26, 32, and 36 emulators before it assembles a release.
@@ -575,6 +582,8 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
 | `python3 tools/test-release.py` | A release handoff works without a compiler or key, and fails on changed artifacts |
+| `python3 tools/test-check-changed.py` | Changed-crate test results expire when their inputs change |
+| `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |
 | `actionlint .github/workflows/*.yml` | The workflow files |
 | `python3 tools/host-release/check.py <output>` | On macOS, the signatures of Mac packages built on Linux, and that they run |

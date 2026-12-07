@@ -17,11 +17,16 @@ uniffi = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183af
 uniffi-bindgen-kotlin-jni = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 
-# No debuginfo or incremental cache by default: panic messages still print file:line via #[track_caller],
-# and target/ stays several times smaller. Set
-# CARGO_PROFILE_DEV_DEBUG=line-tables-only (or =true) when a backtrace or debugger needs DWARF.
+# Enable debug info with CARGO_PROFILE_DEV_DEBUG=line-tables-only or =true.
 [profile.dev]
 debug = false
+incremental = true
+
+[profile.dev.package."*"]
+incremental = false
+
+# The generated Slint UI alone takes over 1 GiB of incremental space.
+[profile.dev.package.nori-desktop-ui]
 incremental = false
 
 # Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs

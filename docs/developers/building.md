@@ -65,7 +65,7 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache, targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | Workspace incremental builds, debug info off, and targeted `-O2`/`-O3` |
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
@@ -354,6 +354,7 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 
 | Command | Runs |
 | --- | --- |
+| `tools/check.sh changed` | Tests and Clippy for the crates that changed and their dependents |
 | `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
@@ -381,9 +382,15 @@ The worktrees share these caches:
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
 
-The main checkout's `target/` only grows. `cargo clean` or `cargo sweep --time 14` (from
-`cargo install cargo-sweep`) gives the space back. The largest part is often `target/debug/incremental`,
-which you can delete.
+`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
+See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
+
+After a queued build, the build wrapper prunes incremental data inside the worktree. It removes older
+sessions, drops entries from builds over 14 days old, and evicts the oldest entries above 8 GiB. Busy
+profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
+The generated Slint UI uses a full compile to keep its incremental data off disk.
+
+`cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
 To time a development command on macOS, run it through `tools/measure-dev.py`. It writes the wall time
 and the CPU and memory of the command, the compiler, the JVM and the emulator to
@@ -652,3 +659,6 @@ The `rust` job builds and tests every workspace crate except `nori-desktop` and 
 which build and test in parallel in the `desktop` job whenever a change reaches `nori-desktop`. Both
 keep their workspace build set fixed so dependency features match the cache master saved, while `rust`
 runs only the affected crates' tests (`tools/affected.py --tests`).
+
+The Android job builds the debug APK and runs unit tests while the emulator starts. The device checks
+begin after the build passes.
