@@ -105,7 +105,9 @@ You need the Android prerequisites and an Android Virtual Device (AVD). `tools/t
    `admin` with the password `admin`.
 
 A debug build compiles the Rust core for the host's emulator ABI (`arm64-v8a` on arm64 hosts, `x86_64`
-elsewhere), with the `android-dev` Cargo profile. To build through the shared queue instead, run
+elsewhere), with the `android-dev` Cargo profile, and the APK lists only that ABI: a phone of another
+architecture refuses it at install. For a phone, build with `-PrustTargets=arm64-v8a`, or deploy from
+Android Studio, which sends the device's ABI. To build through the shared queue instead, run
 `tools/check.sh android`. To check only that the Kotlin compiles, run
 `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`.
 
@@ -128,13 +130,13 @@ These properties change what the Android build makes:
 
 | Property | Default | Effect |
 | --- | --- | --- |
-| `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
+| `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for and the APK holds, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
 | `-PrustFeatures=` | `neural-beats` | The core's Cargo features, empty to leave out the beat model |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
-A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
+The ABIs come from one list, decided in the root `build.gradle.kts`: `-PrustTargets`, else the first ABI Android Studio sends when it deploys to a device, else `arm64-v8a` for a release, perf, nightly or F-Droid build, else the host's emulator ABI. The core and the APK both use it, so every ABI in an APK holds the core. A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
 
 Gradle caches the native library and the generated bindings. The native inputs are `nativeCrates` and the binding inputs are `bindingCrates` in `android/core/build.gradle.kts` (checked by nori-testdir's `android_native_crates_cover_all_android_dependencies` test): add a crate there when `nori-android` depends on it or exports its FFI interface.
 

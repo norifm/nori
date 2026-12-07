@@ -28,7 +28,8 @@ android {
             versionName = v
             versionCode = major * 1000000 + minor * 10000 + patch * 100 + beta
         }
-        ndk { abiFilters += (project.findProperty("rustTargets") as String? ?: "arm64-v8a,x86_64").split(",") }
+        // The ABIs the core is built for (root build.gradle.kts): no other ABI installs without it.
+        ndk { abiFilters += (rootProject.extra["rustTargets"] as List<*>).map { it.toString() } }
         // What About can say about this build beyond a version number: the commit it was cut from (shipping
         // builds only; debug keeps "" so moving HEAD does not invalidate :app:compileDebugKotlin or Gradle's
         // configuration cache), and the versions of what it is built on - the Rust crates read from Cargo.lock,

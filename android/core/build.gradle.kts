@@ -20,12 +20,9 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-// Which ABIs the Rust core is built for. Asked explicitly with -PrustTargets; otherwise a debug build is for the
-// host's emulator architecture and a perf or release build for phones (arm64-v8a): building both every time doubled
-// each build for a chip nobody was going to run it on.
-val shipping = gradle.startParameter.taskNames.any { t -> listOf("release", "perf", "nightly", "fdroid", "bundle").any { t.contains(it, ignoreCase = true) } }
-val emulatorAbi = if (System.getProperty("os.arch") in listOf("aarch64", "arm64")) "arm64-v8a" else "x86_64"
-val rustTargets = (project.findProperty("rustTargets") as String? ?: if (shipping) "arm64-v8a" else emulatorAbi).split(",")
+// The ABIs and whether this is a shipping build are decided once, in the root build.gradle.kts.
+val rustTargets = (rootProject.extra["rustTargets"] as List<*>).map { it.toString() }
+val shipping = rootProject.extra["shipping"] as Boolean
 val rustProfile = project.findProperty("rustProfile") as String? ?: if (shipping) "dist" else "android-dev"
 // Cargo features of the core. `neural-beats` builds in tract for AutoMix's beat model
 // and the model's graph, without weights: with AutoMix on the core fetches the weights from the model's
