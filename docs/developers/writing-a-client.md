@@ -386,6 +386,12 @@ wholly in its client. What it shows still comes from the core.
   `librarySection:<name>` and `librarySectionPlace`, a control with `playerControl:<name>` and
   `playerControlMove`. The terminal draws `gridSize` as how many entries a shelf lists and `density` as
   the blank line between shelves.
+- **Album and playlist views.** Desktop only: `settings_pages` offers `albumView` and `playlistView`
+  (`CollectionView`: cards, a list or a table) to `SettingsClient::Desktop` alone. A table's columns are
+  `albumColumns` and `playlistColumns`, and its heads sort through `nori_library::columns`
+  (`served_album_heads` and `served_album_clicked` for a server-ordered page, `albums_sorted` and
+  `playlists_sorted` for a list the client holds). A playlist list keeps its own order until a head sorts
+  it (`playlistOrder`).
 - **Backup.** The client picks the file and asks for the password. `backup_make` gives the sealed bytes,
   and `backup_restore` answers a `SettingChange` to apply, as a setting does. Backups need the `plugins`
   feature of `nori-core`.
