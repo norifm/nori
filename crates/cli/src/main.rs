@@ -97,6 +97,11 @@ fn run() {
         script::main(rest);
         return;
     }
+    // Started again after a crash by a watcher of the same binary, which puts the terminal back first.
+    let before = term::Before::now();
+    if let Some(code) = nori_host::desktop::watch::watched(&mut || before.put_back()) {
+        std::process::exit(code);
+    }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let mut data = None;
     let mut o = Options { data: PathBuf::new(), output: None, images: None, mouse: None, login: None, provider: None, install_plugin: None, offline: false, mpris: true, paint: None };

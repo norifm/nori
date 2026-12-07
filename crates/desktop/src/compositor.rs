@@ -346,7 +346,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, modifiers: Default::default(), #[cfg(not(target_os = "macos"))] edge: None };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, modifiers: Default::default(), #[cfg(not(target_os = "macos"))] edge: None };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -433,8 +433,13 @@ impl Compositor {
         self.0.with_clipboard(|c| c.set_text(text))
     }
 
-    /// Uploads a decoded cover once: the GPU keeps it, with no copy in memory.
+    /// Uploads a decoded cover once: the GPU keeps it, with no copy in memory. Pixels that are not
+    /// `width` × `height` RGBA, or nothing, give no picture.
     pub fn picture(&self, pixels: &[u8], width: u32, height: u32) -> slint::Image {
+        if width == 0 || height == 0 || (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) != Some(pixels.len()) {
+            nori_core::alog::info(&format!("compositor: a {width}×{height} picture of {} bytes is not drawn", pixels.len()));
+            return slint::Image::default();
+        }
         self.0.gpu.picture(pixels, width, height)
     }
 
@@ -756,6 +761,9 @@ fn fit_layer(layer: &Layer, size: LogicalSize, scale: f32) {
 struct Runner {
     shared: Rc<Shared>,
     draw: Option<Draw>,
+    /// The GPU's step ([`nori_core::recovery`]) from making the window's surface until its first frame
+    /// is drawn: a driver that crashes there is passed over on the next run.
+    first_frame: Option<nori_core::recovery::Running>,
     pointer: LogicalPosition,
     /// Layer under the pointer, and the layer a button was pressed in (captures until release).
     over: Option<Role>,
@@ -993,6 +1001,7 @@ impl ApplicationHandler<Wake> for Runner {
                 return;
             }
         };
+        self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
         match Draw::new(&self.shared.gpu, window.clone(), &self.shared.proxy) {
             Ok(d) => self.draw = Some(d),
             Err(e) => {
@@ -1181,7 +1190,10 @@ impl ApplicationHandler<Wake> for Runner {
                 layout_layers(&self.shared);
                 let win = self.logical_window();
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
-                    if let Err(e) = d.frame(&self.shared, win) { nori_core::alog::info(&format!("the window was not drawn: {e}")); }
+                    match d.frame(&self.shared, win) {
+                        Ok(()) => self.first_frame = None,
+                        Err(e) => nori_core::alog::info(&format!("the window was not drawn: {e}")),
+                    }
                 }
             }
             _ => {}

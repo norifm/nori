@@ -1,9 +1,12 @@
-//! The desktop app run under a watcher: a process of the same binary that starts it, waits, and starts it
-//! again when it crashes. The run after a crash skips the step it ended in ([`nori_core::recovery`]).
-//! The watcher only waits on its child: no thread, no timer.
+//! A client that starts again after a crash. The run after a crash skips the step it ended in
+//! ([`nori_core::recovery`]).
 //!
-//! Not on macOS: Launch Services hands the app's events (the files and links it opens) to the process
-//! it started, which would be the watcher.
+//! [`watched`]: the app run under a watcher, a process of the same binary that starts it, waits, and starts
+//! it again when it crashes. The watcher only waits on its child: no thread, no timer.
+//!
+//! [`restart_on_crash`]: on macOS the desktop app starts itself again in its own process instead (exec
+//! from the crash's signal), as Launch Services hands an app's events (the files and links it opens) to
+//! the process it started, which would be a watcher.
 
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
@@ -16,16 +19,9 @@ const WATCHED: &str = "NORI_WATCHED";
 const CRASHES: usize = 3;
 const WITHIN: Duration = Duration::from_secs(120);
 
-/// In the watcher, runs the app until it ends other than by a crash and returns the code to end with;
-/// in the app, None.
-pub fn watched() -> Option<i32> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    watch()
-}
-
-fn watch() -> Option<i32> {
+/// In the watcher, runs the app until it ends other than by a crash and returns the code to end with,
+/// calling `after_crash` after each crash (the terminal's settings put back); in the app, None.
+pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
     if std::env::var_os(WATCHED).is_some() {
         return None;
     }
@@ -49,11 +45,111 @@ fn watch() -> Option<i32> {
         if !crashed(&status) {
             return Some(status.code().unwrap_or(1));
         }
+        after_crash();
         let now = Instant::now();
         crashes.retain(|at| now.duration_since(*at) < WITHIN);
         crashes.push(now);
         if crashes.len() >= CRASHES {
             return Some(status.code().unwrap_or(1));
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use again::{restart_now, restart_on_crash};
+
+/// Starting this process again in place: `execve` of the same binary, arguments and environment, but for
+/// the count of restarts and when they began.
+#[cfg(unix)]
+mod again {
+    use std::ffi::{c_char, c_int, CString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::{CRASHES, WATCHED, WITHIN};
+
+    /// When the first run of this row of restarts started, seconds since 1970.
+    const SINCE: &str = "NORI_WATCHED_SINCE";
+
+    /// The `execve` arguments, made before any crash: a signal handler may not allocate.
+    struct Exec {
+        exe: CString,
+        _strings: Vec<CString>,
+        argv: Vec<*const c_char>,
+        envp: Vec<*const c_char>,
+    }
+
+    // SAFETY: the pointers point into `_strings` and `exe`, which are never changed or freed.
+    unsafe impl Send for Exec {}
+    unsafe impl Sync for Exec {}
+
+    static EXEC: OnceLock<Exec> = OnceLock::new();
+
+    /// Starts this process again when it crashes (a fault, an abort, a stack overflow): up to [`CRASHES`]
+    /// times within [`WITHIN`]. Call once, early, on the main thread.
+    pub fn restart_on_crash() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let read = |key| std::env::var(key).ok().and_then(|v| v.parse::<u64>().ok());
+        let (restarts, since) = match (read(WATCHED), read(SINCE)) {
+            (Some(n), Some(since)) if now.saturating_sub(since) < WITHIN.as_secs() => (n, since),
+            _ => (0, now),
+        };
+        if restarts + 1 >= CRASHES as u64 {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(exe) = CString::new(exe.as_os_str().as_bytes()) else { return };
+        let args: Vec<CString> = std::env::args_os().filter_map(|a| CString::new(a.as_bytes()).ok()).collect();
+        let mut env: Vec<CString> = std::env::vars_os()
+            .filter(|(k, _)| k != WATCHED && k != SINCE)
+            .filter_map(|(k, v)| CString::new([k.as_bytes(), b"=", v.as_bytes()].concat()).ok())
+            .collect();
+        env.extend([format!("{WATCHED}={}", restarts + 1), format!("{SINCE}={since}")].map(|e| CString::new(e).expect("no NUL")));
+        let pointers = |strings: &[CString]| strings.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
+        let (argv, envp) = (pointers(&args), pointers(&env));
+        let strings = args.into_iter().chain(env).collect();
+        if EXEC.set(Exec { exe, _strings: strings, argv, envp }).is_err() {
+            return;
+        }
+        for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT, libc::SIGTRAP, libc::SIGSYS] {
+            // SAFETY: a handler that only makes async-signal-safe calls, on the thread's signal stack (Rust
+            // gives each thread one), so a stack overflow can run it.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = crashed as extern "C" fn(c_int) as usize;
+                action.sa_flags = libc::SA_ONSTACK;
+                libc::sigemptyset(&mut action.sa_mask);
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// Starts this process again now, after a crash that is not a signal (a panic out of `main`); returns
+    /// only where [`restart_on_crash`] did not arm it.
+    pub fn restart_now() {
+        exec();
+    }
+
+    fn exec() {
+        let Some(e) = EXEC.get() else { return };
+        // SAFETY: async-signal-safe calls on arguments made before; the signals blocked while handling this
+        // one would stay blocked in the new image.
+        unsafe {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            libc::execve(e.exe.as_ptr(), e.argv.as_ptr(), e.envp.as_ptr());
+        }
+    }
+
+    extern "C" fn crashed(signal: c_int) {
+        exec();
+        // Not started again: the signal's own end.
+        // SAFETY: async-signal-safe calls.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
         }
     }
 }
@@ -108,7 +204,12 @@ mod tests {
                 }
                 std::process::exit(7);
             }
-            std::process::exit(watch().expect("the watcher"));
+            let restored = log.to_string_lossy().into_owned() + ".restored";
+            let mut after_crash = || {
+                let times = std::fs::read_to_string(&restored).unwrap_or_default();
+                std::fs::write(&restored, times + "x").unwrap();
+            };
+            std::process::exit(watched(&mut after_crash).expect("the watcher"));
         }
         for (crash_first, want_runs, want_code) in [(0, "0\n", Some(7)), (2, "0\n1\n2\n", Some(7)), (5, "0\n1\n2\n", None)] {
             let dir = nori_testdir::TempDir::new("host-watch");
@@ -121,10 +222,52 @@ mod tests {
                 .status()
                 .unwrap();
             assert_eq!(std::fs::read_to_string(&log).unwrap(), want_runs, "crashing the first {crash_first}");
+            let crashes = want_runs.lines().count() - usize::from(want_code.is_some());
+            assert_eq!(std::fs::read_to_string(dir.join("runs.restored")).unwrap_or_default().len(), crashes, "put back after each crash");
             match want_code {
                 Some(code) => assert_eq!(status.code(), Some(code)),
                 None => assert_ne!(status.code(), Some(7), "given up on: it crashed each time"),
             }
+        }
+    }
+
+    /// A process that aborts, or overflows its stack, starts again in place, told how many times; it gives
+    /// up when it crashes again and again.
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_process_starts_again_in_place() {
+        const CRASHES_LEFT: &str = "NORI_AGAIN_CRASHES";
+        const LOG: &str = "NORI_AGAIN_LOG";
+        if let Some(log) = std::env::var_os(LOG) {
+            restart_on_crash();
+            let run = restarts();
+            let mut runs = std::fs::read_to_string(&log).unwrap_or_default();
+            runs.push_str(&format!("{run}\n"));
+            std::fs::write(&log, runs).unwrap();
+            let crashes: u32 = std::env::var(CRASHES_LEFT).unwrap().parse().unwrap();
+            fn deeper(n: u64) -> u64 {
+                let page = std::hint::black_box([n; 512]);
+                if page[1] == u64::MAX { 0 } else { page[0] + deeper(n + 1) }
+            }
+            match run {
+                _ if run >= crashes => std::process::exit(7),
+                0 => std::process::abort(),
+                _ => std::process::exit(deeper(0) as i32),
+            }
+        }
+        for (crashes, want_runs, ends_well) in [(2, "0\n1\n2\n", true), (5, "0\n1\n2\n", false)] {
+            let dir = nori_testdir::TempDir::new("host-again");
+            let log = dir.join("runs");
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "desktop::watch::tests::a_crashed_process_starts_again_in_place", "--nocapture"])
+                .env(LOG, &log)
+                .env(CRASHES_LEFT, crashes.to_string())
+                .env_remove(WATCHED)
+                .output()
+                .unwrap()
+                .status;
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), want_runs, "crashing {crashes} times");
+            assert_eq!(status.code() == Some(7), ends_well, "{status:?}");
         }
     }
 }

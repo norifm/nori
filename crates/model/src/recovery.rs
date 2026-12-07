@@ -1,7 +1,8 @@
 //! Steps that can take the process down with them (a system library, a GPU driver, data saved by an
 //! earlier run), marked on disk while they run. A run that ends inside one leaves its mark, and the next
-//! run skips that step: once for one that reads saved data (the data is replaced), until the app's
-//! version changes for one that calls into the system (a new build may fix it).
+//! run skips that step. A step that reads saved data is skipped that once (the data is replaced); one
+//! that calls into the system is tried again on the run after, and skipped until the app's version
+//! changes once it has crashed twice (a new build may fix it).
 //!
 //! The state is global for the same reason as the log's: steps start on any thread, inside code that
 //! carries no handle (a window procedure, a decoder's thread).
@@ -21,13 +22,18 @@ pub enum Step {
     MediaControls,
     /// Giving the system's media controls the cover.
     MediaCover,
-    /// Choosing and opening the GPU.
-    Renderer,
+    /// Drawing with wgpu on a GPU: its driver opened, the window's surface made.
+    Wgpu,
+    /// Drawing with OpenGL on a GPU, the same.
+    OpenGl,
     /// Decoding a moving cover.
     MovingCover,
 }
 
-const STEPS: [Step; 5] = [Step::RestoreQueue, Step::MediaControls, Step::MediaCover, Step::Renderer, Step::MovingCover];
+const STEPS: [Step; 6] = [Step::RestoreQueue, Step::MediaControls, Step::MediaCover, Step::Wgpu, Step::OpenGl, Step::MovingCover];
+
+/// Crashes in one step, in one version, after which it is skipped until the next.
+const STRIKES: u32 = 2;
 
 impl Step {
     fn name(self) -> &'static str {
@@ -35,7 +41,8 @@ impl Step {
             Step::RestoreQueue => "restore-queue",
             Step::MediaControls => "media-controls",
             Step::MediaCover => "media-cover",
-            Step::Renderer => "renderer",
+            Step::Wgpu => "wgpu",
+            Step::OpenGl => "opengl",
             Step::MovingCover => "moving-cover",
         }
     }
@@ -53,6 +60,8 @@ impl Step {
 struct Marks {
     file: File,
     version: String,
+    /// The crashes in each step in this version, of steps not skipped once.
+    crashes: Vec<(Step, u32)>,
     /// Steps running now, the latest last.
     running: Vec<Step>,
     /// Steps this run skips.
@@ -60,14 +69,10 @@ struct Marks {
 }
 
 impl Marks {
-    /// The steps to skip on later runs of this version: those skipped now that are not skipped once.
-    fn kept(&self) -> impl Iterator<Item = Step> + '_ {
-        self.skipped.iter().copied().filter(|s| !s.once())
-    }
-
     fn write(&mut self) {
-        let names = |steps: &mut dyn Iterator<Item = Step>| steps.map(Step::name).collect::<Vec<_>>().join(" ");
-        let text = format!("version {}\nskip {}\nrunning {}\n", self.version, names(&mut self.kept()), names(&mut self.running.iter().copied()));
+        let crashes = self.crashes.iter().map(|(s, n)| format!("{}:{n}", s.name())).collect::<Vec<_>>().join(" ");
+        let running = self.running.iter().map(|s| s.name()).collect::<Vec<_>>().join(" ");
+        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\n", self.version);
         let written = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(text.as_bytes())).and_then(|()| self.file.set_len(text.len() as u64));
         if let Err(e) = written {
             alog::info(&format!("recovery: the marks were not written: {e}"));
@@ -77,27 +82,33 @@ impl Marks {
 
 static MARKS: Mutex<Option<Marks>> = Mutex::new(None);
 
-/// What an earlier run of `version` left: the steps it skipped for good, and the step it ended in.
-fn read(text: &str, version: &str) -> Vec<Step> {
-    let mut lines = text.lines().filter_map(|l| l.split_once(' ').or(Some((l, ""))));
-    let Some(("version", was)) = lines.next() else { return Vec::new() };
-    let mut skipped = Vec::new();
-    for (key, steps) in lines {
-        let mut steps = steps.split(' ').filter_map(Step::named);
+/// What an earlier run left, read by a run of `version`: the crashes in each step in this version, that
+/// run's own counted (the step it ended in: the one entered last), and the steps this run skips.
+fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
+    let mut lines = text.lines().map(|l| l.split_once(' ').unwrap_or((l, "")));
+    let Some(("version", was)) = lines.next() else { return (Vec::new(), Vec::new()) };
+    let (mut crashes, mut ended_in) = (Vec::new(), None);
+    for (key, rest) in lines {
         match key {
-            "skip" if was == version => skipped.extend(steps),
-            // The step entered last is the one the run ended in.
-            "running" => skipped.extend(steps.next_back()),
+            "crashed" if was == version => {
+                let counted = rest.split(' ').filter_map(|c| c.split_once(':')).filter_map(|(s, n)| Some((Step::named(s)?, n.parse::<u32>().ok()?)));
+                crashes.extend(counted.filter(|(s, _)| !s.once()));
+            }
+            "running" => ended_in = rest.split(' ').filter_map(Step::named).next_back(),
             _ => {}
         }
     }
-    let mut once = Vec::new();
-    for s in skipped {
-        if !once.contains(&s) {
-            once.push(s);
+    if let Some(step) = ended_in.filter(|s| !s.once()) {
+        match crashes.iter_mut().find(|(s, _)| *s == step) {
+            Some((_, n)) => *n += 1,
+            None => crashes.push((step, 1)),
         }
     }
-    once
+    let mut skipped: Vec<Step> = crashes.iter().filter(|(_, n)| *n >= STRIKES).map(|(s, _)| *s).collect();
+    if let Some(step) = ended_in.filter(|s| !skipped.contains(s)) {
+        skipped.push(step);
+    }
+    (crashes, skipped)
 }
 
 /// Reads what the last run left in `dir` and keeps this run's marks there. Steps are never skipped
@@ -112,12 +123,12 @@ pub fn start(dir: &Path, version: &str) {
     };
     let mut text = String::new();
     let _ = file.read_to_string(&mut text);
-    let skipped = read(&text, version);
+    let (crashes, skipped) = read(&text, version);
     for &step in &skipped {
         alog::info(&format!("recovery: {step:?} is skipped, the last run ended in it"));
         alog::crash(CrashEvent::StepSkipped(step));
     }
-    let mut marks = Marks { file, version: version.into(), running: Vec::new(), skipped };
+    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), skipped };
     marks.write();
     *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(marks);
 }
@@ -166,21 +177,26 @@ impl Drop for Running {
 mod tests {
     use super::*;
 
-    /// A run that ended inside a step skips it next time: a system step until the version changes, the
-    /// saved queue once; the step entered last is the one blamed.
+    /// A run that ended inside a step skips it next time (the step entered last is blamed); a system
+    /// step is tried again after that, and skipped until the version changes once it crashed twice; the
+    /// saved queue is skipped only the once.
     #[test]
     fn a_step_a_run_ended_in_is_skipped() {
-        let cases: [(&str, &str, &[Step]); 7] = [
-            ("", "1", &[]),
-            ("version 1\nskip \nrunning \n", "1", &[]),
-            ("version 1\nskip \nrunning media-controls media-cover\n", "1", &[Step::MediaCover]),
-            ("version 1\nskip media-cover renderer\nrunning \n", "1", &[Step::MediaCover, Step::Renderer]),
-            ("version 1\nskip media-cover\nrunning \n", "2", &[]),
-            ("version 1\nskip media-cover\nrunning restore-queue\n", "2", &[Step::RestoreQueue]),
-            ("version 1\nskip what\nrunning gone\n", "1", &[]),
+        use Step::*;
+        type Case<'a> = (&'a str, &'a str, &'a [(Step, u32)], &'a [Step]);
+        let cases: [Case; 9] = [
+            ("", "1", &[], &[]),
+            ("version 1\ncrashed \nrunning \n", "1", &[], &[]),
+            ("version 1\ncrashed \nrunning media-controls media-cover\n", "1", &[(MediaCover, 1)], &[MediaCover]),
+            ("version 1\ncrashed media-cover:1\nrunning \n", "1", &[(MediaCover, 1)], &[]),
+            ("version 1\ncrashed media-cover:1\nrunning media-cover\n", "1", &[(MediaCover, 2)], &[MediaCover]),
+            ("version 1\ncrashed media-cover:2 wgpu:1\nrunning \n", "1", &[(MediaCover, 2), (Wgpu, 1)], &[MediaCover]),
+            ("version 1\ncrashed media-cover:2\nrunning \n", "2", &[], &[]),
+            ("version 1\ncrashed media-cover:2\nrunning restore-queue\n", "2", &[], &[RestoreQueue]),
+            ("version 1\ncrashed what:3 opengl:x\nrunning gone\n", "1", &[], &[]),
         ];
-        for (left, version, want) in cases {
-            assert_eq!(read(left, version), want, "{left:?} read by {version}");
+        for (left, version, crashes, skipped) in cases {
+            assert_eq!(read(left, version), (crashes.to_vec(), skipped.to_vec()), "{left:?} read by {version}");
         }
     }
 
@@ -196,14 +212,17 @@ mod tests {
         std::mem::forget(crashed);
 
         run();
-        assert!(skips(Step::MediaCover) && !skips(Step::RestoreQueue));
+        assert!(skips(Step::MediaCover) && !skips(Step::RestoreQueue), "the step the last run ended in");
         assert!(step(Step::MediaCover).is_none());
         std::mem::forget(step(Step::RestoreQueue).expect("not skipped"));
 
         run();
-        assert!(skips(Step::MediaCover) && skips(Step::RestoreQueue), "the cover until an update, the queue once");
-        run();
-        assert!(skips(Step::MediaCover) && !skips(Step::RestoreQueue));
+        assert!(!skips(Step::MediaCover) && skips(Step::RestoreQueue), "the cover tried again, the queue skipped");
+        std::mem::forget(step(Step::MediaCover).expect("tried again"));
+        for _ in 0..2 {
+            run();
+            assert!(skips(Step::MediaCover) && !skips(Step::RestoreQueue), "the cover after two crashes, the queue once");
+        }
         start(dir.path(), "2");
         assert!(!skips(Step::MediaCover), "a new version tries again");
         *MARKS.lock().unwrap() = None;

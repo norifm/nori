@@ -200,7 +200,7 @@ impl nori_mpris::Controls for Keys {
     }
     fn now(&self) -> nori_mpris::Now {
         let s = self.engine.status();
-        let song = s.index.and_then(|i| self.songs.lock().unwrap().get(i).cloned()).unwrap_or_default();
+        let song = s.index.and_then(|i| self.songs.lock().unwrap_or_else(|e| e.into_inner()).get(i).cloned()).unwrap_or_default();
         nori_mpris::Now {
             playing: s.state == State::Playing,
             loaded: s.state == State::Paused,
@@ -242,7 +242,7 @@ impl Cli {
     fn queue(&mut self, songs: Vec<Song>, start_ms: i64) {
         self.core.session.register(songs.clone());
         self.core.session.set(songs.iter().map(nori_core::Keyed::key).collect(), Some(0), false, None);
-        *self.songs.lock().unwrap() = songs;
+        *self.songs.lock().unwrap_or_else(|e| e.into_inner()) = songs;
         self.engine.queue_changed();
         self.engine.play_at(0, start_ms);
     }
@@ -376,7 +376,7 @@ pub fn main(argv: Vec<String>) {
     }
 
     let songs = cli.songs.clone();
-    let title_at = move |i: usize| title(&songs.lock().unwrap(), i);
+    let title_at = move |i: usize| title(&songs.lock().unwrap_or_else(|e| e.into_inner()), i);
     if a.wav.is_some() {
         // Render: follow the engine to the end of the queue.
         loop {
@@ -384,7 +384,7 @@ pub fn main(argv: Vec<String>) {
                 Ok(Event::Song { index, .. }) => println!("now: {}", title_at(index)),
                 Ok(Event::Error { id, kind, .. }) => println!("error: {} {}", id.map(|k| k.to_string()).unwrap_or_default(), crate::text::playback_error(kind)),
                 Ok(Event::State(State::Ended)) => break,
-                Ok(Event::State(State::Idle)) if cli.songs.lock().unwrap().is_empty() => break,
+                Ok(Event::State(State::Idle)) if cli.songs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() => break,
                 Ok(_) => {}
                 Err(_) => {
                     println!("timed out");
@@ -520,10 +520,10 @@ pub fn main(argv: Vec<String>) {
                 Err(e) => println!("search failed: {e}"),
             },
             "download" => {
-                let songs = cli.songs.lock().unwrap().clone();
+                let songs = cli.songs.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 cli.download(&songs);
             }
-            "queue" => print_songs(&cli.songs.lock().unwrap()),
+            "queue" => print_songs(&cli.songs.lock().unwrap_or_else(|e| e.into_inner())),
             "q" | "quit" | "exit" => break,
             "" => {}
             _ => println!("{HELP}"),

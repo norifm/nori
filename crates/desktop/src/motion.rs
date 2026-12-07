@@ -347,6 +347,9 @@ fn decoder() -> Result<Decoder, openh264::Error> {
     Decoder::with_api_config(OpenH264API::from_source(), DecoderConfig::new().flush_after_decode(Flush::NoFlush))
 }
 
+/// The widest and tallest frame a moving cover plays: a cover drawn at most a window's width.
+const LARGEST: usize = 4096;
+
 /// Decodes `video` over and over until `stop`, writing each frame into `shown` when it is due and then
 /// calling `show`. A frame the UI hasn't taken in time (`busy`) is left out.
 fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>, show: &(dyn Fn() + Send + Sync)) -> Result<(), Failed> {
@@ -369,8 +372,11 @@ fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>
                 continue;
             }
             let (width, height) = frame.dimensions();
+            if !(1..=LARGEST).contains(&width) || !(1..=LARGEST).contains(&height) {
+                return Err(Failed::Unplayable(format!("a {width}×{height} frame")));
+            }
             {
-                let mut image = shown.lock().expect("not poisoned");
+                let mut image = shown.lock().unwrap_or_else(|e| e.into_inner());
                 if (image.width, image.height) != (width as u32, height as u32) {
                     *image = Image { width: width as u32, height: height as u32, pixels: vec![0; width * height * 4].into_boxed_slice() };
                 }
@@ -409,12 +415,12 @@ pub fn play(net: Arc<dyn ByteSource>, url: String, kept: Kept, show: impl Fn() +
     let shown = Arc::new(Mutex::new(Image { width: 0, height: 0, pixels: Box::default() }));
     let (halt, wait, frame) = (stop.clone(), busy.clone(), shown.clone());
     nori_host::spawn("nori-motion", move || {
-        let have = kept.lock().expect("not poisoned").clone();
+        let have = kept.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let video = match have.map_or_else(|| load(&*net, &url).map(Arc::new), Ok) {
             Ok(v) => v,
             Err(e) => return failed(e),
         };
-        *kept.lock().expect("not poisoned") = Some(video.clone());
+        *kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(video.clone());
         // The decoder is C reading a server's bytes: a crash in it leaves the next run with still covers.
         let Some(_running) = nori_core::recovery::step(nori_core::recovery::Step::MovingCover) else {
             return failed(Failed::Unplayable("the last run ended decoding one".into()));

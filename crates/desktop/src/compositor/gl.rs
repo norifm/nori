@@ -95,6 +95,12 @@ impl Gpu {
         Ok(LayerGpu { renderer: SkiaRenderer::retained_opengl(&self.shared), texture: RefCell::new(None) })
     }
 
+    /// The step drawing with OpenGL is ([`nori_core::recovery`]).
+    #[cfg(target_os = "linux")]
+    pub(super) fn step(&self) -> Option<nori_core::recovery::Step> {
+        Some(nori_core::recovery::Step::OpenGl)
+    }
+
     pub(super) fn picture(&self, pixels: &[u8], width: u32, height: u32) -> slint::Image {
         let info = skia_safe::ImageInfo::new(
             (width as i32, height as i32),

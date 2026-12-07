@@ -87,6 +87,64 @@ fn redirect_stderr(file: File) -> Option<File> {
     }
 }
 
+/// The terminal's settings as they were before the client started, put back after a crash left it raw,
+/// on the alternate screen, with the mouse captured.
+pub struct Before {
+    #[cfg(unix)]
+    termios: Option<libc::termios>,
+    #[cfg(windows)]
+    modes: [Option<u32>; 2],
+}
+
+#[cfg(windows)]
+const STANDARD: [u32; 2] = [windows_sys::Win32::System::Console::STD_INPUT_HANDLE, windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE];
+
+impl Before {
+    pub fn now() -> Before {
+        #[cfg(unix)]
+        // SAFETY: reads the settings of descriptor 0 into a value it owns.
+        let before = unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            Before { termios: (libc::tcgetattr(0, &mut t) == 0).then_some(t) }
+        };
+        #[cfg(windows)]
+        // SAFETY: reads the modes of this process's standard handles.
+        let before = Before {
+            modes: STANDARD.map(|which| unsafe {
+                use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle};
+                let mut mode = 0;
+                (GetConsoleMode(GetStdHandle(which), &mut mode) != 0).then_some(mode)
+            }),
+        };
+        before
+    }
+
+    pub fn put_back(&self) {
+        use std::io::IsTerminal;
+        if io::stdout().is_terminal() {
+            // The mouse modes, focus reports and bracketed paste off, the main screen and the cursor back.
+            let mut out = io::stdout();
+            let _ = out.write_all(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1049l\x1b[?25h");
+            let _ = out.flush();
+        }
+        #[cfg(unix)]
+        if let Some(t) = &self.termios {
+            // SAFETY: settings read from the same descriptor.
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
+        }
+        #[cfg(windows)]
+        for (which, mode) in STANDARD.into_iter().zip(self.modes) {
+            if let Some(mode) = mode {
+                // SAFETY: a mode read from the same standard handle.
+                unsafe {
+                    use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode};
+                    SetConsoleMode(GetStdHandle(which), mode);
+                }
+            }
+        }
+    }
+}
+
 /// Writes to the original stderr.
 pub(crate) fn to_terminal(text: &str) {
     let _ = match STDERR.get() {

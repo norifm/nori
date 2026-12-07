@@ -21,21 +21,36 @@ pub(super) enum Draw {
 
 impl Gpu {
     /// wgpu on a GPU; OpenGL when that leaves wgpu with only the CPU and OpenGL has one; else wgpu as it is.
-    /// After a run that ended opening the GPU, wgpu on the CPU.
+    /// A backend the last run crashed in (or that crashed twice in this version) is passed over: the other
+    /// one on the GPU, then the CPU (WARP).
     pub(super) fn new() -> Result<Gpu, String> {
-        let Some(_running) = recovery::step(Step::Renderer) else {
-            return wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g)));
-        };
-        let wgpu = wgpu_draw::Gpu::new();
-        if wgpu.as_ref().is_ok_and(|g| !g.software()) {
-            return wgpu.map(|g| Gpu::Wgpu(Rc::new(g)));
-        }
-        match opengl_on_a_gpu() {
-            Ok(()) => gl::Gpu::new().map(|g| Gpu::Gl(Rc::new(g))),
-            Err(e) => {
-                nori_core::alog::info(&format!("no OpenGL on a GPU either: {e}"));
-                wgpu.map(|g| Gpu::Wgpu(Rc::new(g)))
+        let wgpu = (!recovery::skips(Step::Wgpu)).then(|| {
+            let _running = recovery::step(Step::Wgpu);
+            wgpu_draw::Gpu::new()
+        });
+        if let Some(Ok(g)) = &wgpu {
+            if !g.software() {
+                return wgpu.expect("matched").map(|g| Gpu::Wgpu(Rc::new(g)));
             }
+        }
+        if !recovery::skips(Step::OpenGl) {
+            let _running = recovery::step(Step::OpenGl);
+            match opengl_on_a_gpu() {
+                Ok(()) => return gl::Gpu::new().map(|g| Gpu::Gl(Rc::new(g))),
+                Err(e) => nori_core::alog::info(&format!("no OpenGL on a GPU either: {e}")),
+            }
+        }
+        match wgpu {
+            Some(Ok(g)) => Ok(Gpu::Wgpu(Rc::new(g))),
+            _ => wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g))),
+        }
+    }
+
+    /// The step drawing on this GPU is, while its window is made and first drawn.
+    pub(super) fn step(&self) -> Option<Step> {
+        match self {
+            Gpu::Wgpu(g) => g.step(),
+            Gpu::Gl(_) => Some(Step::OpenGl),
         }
     }
 
@@ -79,8 +94,6 @@ impl LayerGpu {
 
 impl Draw {
     pub(super) fn new(gpu: &Gpu, window: Arc<WinitWindow>, proxy: &EventLoopProxy<Wake>) -> Result<Draw, String> {
-        // The driver makes the window's surface: a crash here is the GPU's too.
-        let _running = recovery::step(Step::Renderer);
         match gpu {
             Gpu::Wgpu(g) => wgpu_draw::Draw::new(g, window, proxy).map(Draw::Wgpu),
             Gpu::Gl(g) => gl::Draw::new(g, window, proxy).map(Draw::Gl),

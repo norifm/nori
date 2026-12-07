@@ -91,7 +91,7 @@ impl Profile {
     fn release(&self) {}
 
     fn new_connection(&self, _device: OwnedObjectPath, fd: zbus::zvariant::OwnedFd, _props: Props) {
-        if let Some(to) = self.0.lock().expect("not poisoned").take() {
+        if let Some(to) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = to.send(fd.into());
         }
     }
@@ -173,7 +173,7 @@ impl Bluez {
 
     /// The bus, connected at first need.
     fn conn(&self) -> Result<Connection, BtFailure> {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = &s.bus {
             return Ok(b.conn.clone());
         }
@@ -192,7 +192,7 @@ impl Bluez {
     }
 
     fn characteristic(&self, link: u64, service: &str, characteristic: &str) -> Result<String, BtFailure> {
-        match self.state.lock().expect("not poisoned").links.get(&link) {
+        match self.state.lock().unwrap_or_else(|e| e.into_inner()).links.get(&link) {
             Some(Link::Gatt { characteristics, .. }) => characteristics.get(&(service.to_lowercase(), characteristic.to_lowercase())).cloned().ok_or(BtFailure::NotFound),
             _ => Err(BtFailure::NotFound),
         }
@@ -208,16 +208,16 @@ async fn changed(conn: &Connection, state: &Mutex<State>, plugins: &Plugins, msg
             let Ok(all) = call::<Props>(conn, &at, "org.freedesktop.DBus.Properties", "GetAll", &(DEVICE,)).await else { return };
             let Some(d) = device(&all) else { return };
             if flag(&all, "Connected") {
-                state.lock().expect("not poisoned").devices.insert(d.id.clone(), at);
+                state.lock().unwrap_or_else(|e| e.into_inner()).devices.insert(d.id.clone(), at);
                 plugins.bluetooth_connected(d);
-            } else if state.lock().expect("not poisoned").devices.remove(&d.id).is_some() {
+            } else if state.lock().unwrap_or_else(|e| e.into_inner()).devices.remove(&d.id).is_some() {
                 plugins.bluetooth_disconnected(d.id);
             }
         }
         CHARACTERISTIC => {
             let Some(value) = props.get("Value") else { return };
             let heard = {
-                let s = state.lock().expect("not poisoned");
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.links.iter().find_map(|(id, l)| match l {
                     Link::Gatt { characteristics, notifying, .. } if notifying.contains(&at) => characteristics.iter().find(|(_, p)| **p == at).map(|((_, c), _)| (*id, c.clone())),
                     _ => None,
@@ -234,7 +234,7 @@ async fn changed(conn: &Connection, state: &Mutex<State>, plugins: &Plugins, msg
 impl Bluetooth for Bluez {
     fn watch(&self, on: bool) {
         if !on {
-            let mut s = self.state.lock().expect("not poisoned");
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.devices.clear();
             if s.links.is_empty() {
                 s.bus = None;
@@ -255,7 +255,7 @@ impl Bluetooth for Bluez {
             },
             "nori-bluez-watch",
         );
-        if let Some(b) = self.state.lock().expect("not poisoned").bus.as_mut() {
+        if let Some(b) = self.state.lock().unwrap_or_else(|e| e.into_inner()).bus.as_mut() {
             b.watch = Some(task);
         }
     }
@@ -263,7 +263,7 @@ impl Bluetooth for Bluez {
     fn connected(&self) -> Vec<BtDevice> {
         let Ok(conn) = self.conn() else { return Vec::new() };
         let Ok(all) = block_on(objects(&conn)) else { return Vec::new() };
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         all.into_iter()
             .filter_map(|(path, i)| {
                 let p = i.get(DEVICE).filter(|p| flag(p, "Connected"))?;
@@ -311,12 +311,12 @@ impl Bluetooth for Bluez {
                 }
             })
             .map_err(|e| BtFailure::Failed { detail: e.to_string() })?;
-        self.state.lock().expect("not poisoned").links.insert(link, Link::Rfcomm { socket, profile });
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).links.insert(link, Link::Rfcomm { socket, profile });
         Ok(())
     }
 
     fn rfcomm_write(&self, link: u64, bytes: Vec<u8>) -> Result<(), BtFailure> {
-        let socket = match self.state.lock().expect("not poisoned").links.get(&link) {
+        let socket = match self.state.lock().unwrap_or_else(|e| e.into_inner()).links.get(&link) {
             Some(Link::Rfcomm { socket, .. }) => socket.try_clone().map_err(|e| BtFailure::Failed { detail: e.to_string() })?,
             _ => return Err(BtFailure::NotFound),
         };
@@ -367,19 +367,19 @@ impl Bluetooth for Bluez {
         let mut uuids: Vec<String> = services.into_values().collect();
         uuids.sort();
         uuids.dedup();
-        self.state.lock().expect("not poisoned").links.insert(link, Link::Gatt { services: uuids, characteristics, mtu, notifying: Vec::new() });
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).links.insert(link, Link::Gatt { services: uuids, characteristics, mtu, notifying: Vec::new() });
         Ok(())
     }
 
     fn gatt_mtu(&self, link: u64) -> u16 {
-        match self.state.lock().expect("not poisoned").links.get(&link) {
+        match self.state.lock().unwrap_or_else(|e| e.into_inner()).links.get(&link) {
             Some(Link::Gatt { mtu, .. }) => *mtu,
             _ => 23,
         }
     }
 
     fn gatt_services(&self, link: u64) -> Vec<String> {
-        match self.state.lock().expect("not poisoned").links.get(&link) {
+        match self.state.lock().unwrap_or_else(|e| e.into_inner()).links.get(&link) {
             Some(Link::Gatt { services, .. }) => services.clone(),
             _ => Vec::new(),
         }
@@ -402,7 +402,7 @@ impl Bluetooth for Bluez {
         let at = self.characteristic(link, &service, &characteristic)?;
         let conn = self.conn()?;
         block_on(call::<()>(&conn, &at, CHARACTERISTIC, if on { "StartNotify" } else { "StopNotify" }, &())).map_err(failed)?;
-        if let Some(Link::Gatt { notifying, .. }) = self.state.lock().expect("not poisoned").links.get_mut(&link) {
+        if let Some(Link::Gatt { notifying, .. }) = self.state.lock().unwrap_or_else(|e| e.into_inner()).links.get_mut(&link) {
             notifying.retain(|p| *p != at);
             if on {
                 notifying.push(at);
@@ -412,7 +412,7 @@ impl Bluetooth for Bluez {
     }
 
     fn close(&self, link: u64) {
-        let Some(l) = self.state.lock().expect("not poisoned").links.remove(&link) else { return };
+        let Some(l) = self.state.lock().unwrap_or_else(|e| e.into_inner()).links.remove(&link) else { return };
         let Ok(conn) = self.conn() else { return };
         match l {
             Link::Rfcomm { socket, profile } => {
@@ -427,7 +427,7 @@ impl Bluetooth for Bluez {
                 }
             }
         }
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.links.is_empty() && s.bus.as_ref().is_some_and(|b| b.watch.is_none()) {
             s.bus = None;
         }

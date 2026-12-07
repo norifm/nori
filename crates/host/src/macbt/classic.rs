@@ -63,7 +63,7 @@ impl Running {
     }
 
     fn post(&self, job: Job) {
-        self.mailbox.jobs.lock().expect("not poisoned").push_back(job);
+        self.mailbox.jobs.lock().unwrap_or_else(|e| e.into_inner()).push_back(job);
         self.door.source.signal();
         self.door.run_loop.wake_up();
     }
@@ -79,7 +79,7 @@ unsafe extern "C-unwind" fn perform(info: *mut c_void) {
     // SAFETY: `info` is the `Here` that `run` keeps alive while the source is in its run loop.
     let here = unsafe { &*(info as *const Here) };
     loop {
-        let job = here.mailbox.jobs.lock().expect("not poisoned").pop_front();
+        let job = here.mailbox.jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
         let Some(job) = job else { break };
         // This run loop drains no autorelease pool of its own.
         objc2::rc::autoreleasepool(|_| job(&mut here.on.borrow_mut()));
@@ -214,7 +214,7 @@ impl OnThread {
     /// Whether `d` is connected: IOBluetooth tells of a device before `isConnected` says so, just
     /// after it is first asked.
     fn is_connected(&self, d: &IOBluetoothDevice) -> bool {
-        let told = self.watcher.as_ref().zip(address_of(d)).is_some_and(|((w, _), a)| w.ivars().gone.lock().expect("not poisoned").contains_key(&a));
+        let told = self.watcher.as_ref().zip(address_of(d)).is_some_and(|((w, _), a)| w.ivars().gone.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&a));
         // SAFETY: a property read.
         told || unsafe { d.isConnected() }
     }
@@ -228,7 +228,7 @@ impl OnThread {
             if let Some((watcher, note)) = self.watcher.take() {
                 // SAFETY: notifications IOBluetooth gave, ended once.
                 unsafe { note.unregister() };
-                for (_, n) in watcher.ivars().gone.lock().expect("not poisoned").drain() {
+                for (_, n) in watcher.ivars().gone.lock().unwrap_or_else(|e| e.into_inner()).drain() {
                     // SAFETY: as above.
                     unsafe { n.unregister() };
                 }
@@ -339,7 +339,7 @@ define_class!(
         #[unsafe(method(disconnected:device:))]
         fn disconnected(&self, _note: Option<&IOBluetoothUserNotification>, d: Option<&IOBluetoothDevice>) {
             let Some(address) = d.and_then(address_of) else { return };
-            if let Some(n) = self.ivars().gone.lock().expect("not poisoned").remove(&address) {
+            if let Some(n) = self.ivars().gone.lock().unwrap_or_else(|e| e.into_inner()).remove(&address) {
                 // SAFETY: the notification this device was followed with, ended once.
                 unsafe { n.unregister() };
             }
@@ -362,7 +362,7 @@ impl Watcher {
     /// Hears `d` disconnect, once.
     fn follow(&self, d: &IOBluetoothDevice) {
         let Some(address) = address_of(d) else { return };
-        let mut gone = self.ivars().gone.lock().expect("not poisoned");
+        let mut gone = self.ivars().gone.lock().unwrap_or_else(|e| e.into_inner());
         if gone.contains_key(&address) {
             return;
         }
@@ -478,7 +478,7 @@ impl Classic {
     /// Runs `job` on the thread, made if it is not there, and waits for it.
     fn call<R: Send + 'static>(&self, job: impl FnOnce(&mut OnThread) -> R + Send + 'static) -> Result<R, BtFailure> {
         let came = {
-            let mut s = self.state.lock().expect("not poisoned");
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.running.is_none() {
                 s.running = Some(Running::start(self.plugins.clone())?);
             }
@@ -493,7 +493,7 @@ impl Classic {
 
     /// Ends the thread once nothing is watched or open.
     fn settle(&self) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !s.watching && s.links.is_empty() {
             if let Some(r) = s.running.take() {
                 r.post(Box::new(|t| t.stop = true));
@@ -502,7 +502,7 @@ impl Classic {
     }
 
     pub(super) fn watch(&self, on: bool) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.watching = on;
         if !on && s.running.is_none() {
             return;
@@ -522,7 +522,7 @@ impl Classic {
 
     pub(super) fn rfcomm(&self, link: u64, device: String, service: String) -> Result<(), BtFailure> {
         let uuid = btids::bytes(&service).ok_or(BtFailure::NotFound)?;
-        self.state.lock().expect("not poisoned").links.insert(link);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).links.insert(link);
         let opened = self.open(link, device, uuid);
         if opened.is_err() {
             self.close(link);
@@ -546,7 +546,7 @@ impl Classic {
     }
 
     pub(super) fn write(&self, link: u64, bytes: Vec<u8>) -> Result<(), BtFailure> {
-        if !self.state.lock().expect("not poisoned").links.contains(&link) {
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).links.contains(&link) {
             return Err(BtFailure::NotFound);
         }
         self.call(move |t| t.write(link, &bytes))?
@@ -554,7 +554,7 @@ impl Classic {
 
     /// Closes `link` if it is an RFCOMM channel; whether it was.
     pub(super) fn close(&self, link: u64) -> bool {
-        if !self.state.lock().expect("not poisoned").links.remove(&link) {
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).links.remove(&link) {
             return false;
         }
         let _ = self.call(move |t| t.close(link));

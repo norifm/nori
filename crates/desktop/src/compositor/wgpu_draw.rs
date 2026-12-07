@@ -68,6 +68,12 @@ impl Gpu {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
+    /// The step drawing on this GPU is ([`nori_core::recovery`]); none on the CPU, or on macOS, where
+    /// Metal has nothing to fall back to.
+    pub(super) fn step(&self) -> Option<nori_core::recovery::Step> {
+        (cfg!(target_os = "windows") && !self.software()).then_some(nori_core::recovery::Step::Wgpu)
+    }
+
     /// A layer that keeps its texture between frames, so a change repaints only what it touched.
     pub(super) fn layer(&self) -> Result<LayerGpu, PlatformError> {
         let renderer = SkiaWGPU30Renderer::retained(self.instance.clone(), self.adapter.clone(), self.device.clone(), self.queue.clone())?;
@@ -77,6 +83,11 @@ impl Gpu {
 
     /// Uploads decoded pixels once; Slint keeps the texture instead of CPU raster copies.
     pub(super) fn picture(&self, pixels: &[u8], width: u32, height: u32) -> slint::Image {
+        let most = self.device.limits().max_texture_dimension_2d;
+        if width > most || height > most {
+            nori_core::alog::info(&format!("wgpu: a {width}×{height} picture is past this GPU's {most}"));
+            return slint::Image::default();
+        }
         let texture = self.image_texture(width, height);
         self.queue.write_texture(
             texture.as_image_copy(), pixels,
@@ -103,7 +114,7 @@ impl Gpu {
         if images.len() != 4 { return None; }
         let textures: Vec<_> = images.iter().map(slint::Image::to_wgpu_30_texture).collect::<Option<_>>()?;
         let size = textures[0].size();
-        if size.width != size.height || textures.iter().any(|t| t.size() != size) { return None; }
+        if size.width != size.height || textures.iter().any(|t| t.size() != size) || size.width * 2 > self.device.limits().max_texture_dimension_2d { return None; }
         let target = self.image_texture(size.width * 2, size.height * 2);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pick covers") });
         for (i, texture) in textures.iter().enumerate() {

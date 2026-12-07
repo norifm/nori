@@ -379,17 +379,17 @@ struct Browsing {
 impl Watched {
     /// Sends the plugins' notices to `to`, from whatever thread a plugin runs on.
     pub fn hear(&self, to: impl Fn(Notice) + Send + Sync + 'static) {
-        *self.heard.lock().expect("not poisoned") = Some(Box::new(to));
+        *self.heard.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(to));
     }
 
     /// Tells `to` whenever what a plugin's page shows (its rows' lines, its assets) or the controlled
     /// devices changed, from whatever thread: the client reads them again.
     pub fn on_changed(&self, to: impl Fn() + Send + Sync + 'static) {
-        *self.changed.lock().expect("not poisoned") = Some(Box::new(to));
+        *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(to));
     }
 
     fn tell_changed(&self) {
-        if let Some(to) = self.changed.lock().expect("not poisoned").as_ref() {
+        if let Some(to) = self.changed.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             to();
         }
     }
@@ -398,7 +398,7 @@ impl Watched {
     /// value the line it said last. What it returns are the rows that show but take no input now, by
     /// plugin and row.
     pub fn as_said(&self, cards: &mut [nori_plugins::PluginCard]) -> std::collections::HashSet<(String, String)> {
-        let said = self.said.lock().expect("not poisoned");
+        let said = self.said.lock().unwrap_or_else(|e| e.into_inner());
         let mut off = std::collections::HashSet::new();
         for c in cards {
             let key = |row: &str| (c.id.clone(), row.to_string());
@@ -417,17 +417,17 @@ impl Watched {
 
     /// Tells `to` of each change of the cast running (None: it ended), for the output picker.
     pub fn hear_casts(&self, to: impl Fn(Option<nori_plugins::Cast>) + Send + Sync + 'static) {
-        *self.casts.lock().expect("not poisoned") = Some(Box::new(to));
+        *self.casts.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(to));
     }
 
     /// Opens plugins' sign-in pages with `open` (the plugin, the profile whose account it signs in, the
     /// page; see [`crate::session::Handle::sign_in_account`]), from whatever thread a plugin runs on.
     pub fn sign_in_with(&self, open: impl Fn(String, String, String) + Send + Sync + 'static) {
-        *self.signs_in.lock().expect("not poisoned") = Some(Box::new(open));
+        *self.signs_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(open));
     }
 
     fn session(&self) -> Option<crate::session::Handle> {
-        self.session.lock().expect("not poisoned").as_ref().and_then(std::sync::Weak::upgrade).map(crate::session::Handle::of)
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade).map(crate::session::Handle::of)
     }
 
     /// Plugin `id`'s word `key` with `args` in its `{0}`, `{1}`…; the key itself where it has no such word.
@@ -445,17 +445,17 @@ impl nori_plugins::Client for Watched {
     }
     fn status(&self, id: String, row: String, words: String, args: Vec<String>) {
         let line = self.said(&id, words, &args);
-        self.said.lock().expect("not poisoned").status.insert((id, row), line);
+        self.said.lock().unwrap_or_else(|e| e.into_inner()).status.insert((id, row), line);
         self.tell_changed();
     }
     fn shown(&self, id: String, row: String, shown: bool, enabled: bool) {
-        self.said.lock().expect("not poisoned").shown.insert((id, row), (shown, enabled));
+        self.said.lock().unwrap_or_else(|e| e.into_inner()).shown.insert((id, row), (shown, enabled));
         self.tell_changed();
     }
     fn notice(&self, id: String, problem: bool, words: String, args: Vec<String>) {
         let words = self.said(&id, words, &args);
         nori_core::alog::info(&format!("plugin {id} says{}: {words}", if problem { " (a problem)" } else { "" }));
-        if let Some(to) = self.heard.lock().expect("not poisoned").as_ref() {
+        if let Some(to) = self.heard.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             to(Notice { plugin: id, problem, words });
         }
     }
@@ -467,7 +467,7 @@ impl nori_plugins::Client for Watched {
     }
 
     fn browse(&self, kind: String, on: bool) {
-        let mut b = self.browsing.lock().expect("not poisoned");
+        let mut b = self.browsing.lock().unwrap_or_else(|e| e.into_inner());
         let ty = format!("{kind}.local.");
         if !on {
             if let Some(browsing) = b.as_mut() {
@@ -512,7 +512,7 @@ impl nori_plugins::Client for Watched {
         if let Some(s) = self.session() {
             s.cast_changed(cast.as_ref());
         }
-        if let Some(to) = self.casts.lock().expect("not poisoned").as_ref() {
+        if let Some(to) = self.casts.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             to(cast);
         }
     }
@@ -529,7 +529,7 @@ impl nori_plugins::Client for Watched {
         }
     }
     fn sign_in(&self, id: String, profile: String, url: String) -> bool {
-        let opens = self.signs_in.lock().expect("not poisoned");
+        let opens = self.signs_in.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(open) = opens.as_ref() {
             open(id, profile, url);
         }
@@ -540,7 +540,7 @@ impl nori_plugins::Client for Watched {
     fn commands(&self, commands: Vec<nori_plugins::Command>) {
         #[cfg(target_os = "linux")]
         {
-            let mut held = self.commands.lock().expect("not poisoned");
+            let mut held = self.commands.lock().unwrap_or_else(|e| e.into_inner());
             *held = None;
             let plugins = self.plugins.get().cloned();
             if !commands.is_empty() {
@@ -637,7 +637,7 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         out: o.out,
         kinds: plugged.kinds.clone(),
     })?;
-    *plugged.watched.session.lock().expect("not poisoned") = Some(session.weak());
+    *plugged.watched.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.weak());
     // A plugin's cast takes the music, and the sound card gets it back, at its volume, when it ends.
     let engine = Arc::downgrade(&session.engine);
     let (core, covers) = (session.core.clone(), session.covers.clone());

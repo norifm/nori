@@ -436,7 +436,7 @@ mod bus {
 
         impl Asked {
             fn ask(&self, what: String) {
-                self.asked.lock().unwrap().push(what);
+                self.asked.lock().unwrap_or_else(|e| e.into_inner()).push(what);
             }
         }
 
@@ -460,7 +460,7 @@ mod bus {
                 self.ask(format!("seek {ms}"));
             }
             fn now(&self) -> Now {
-                self.now.lock().unwrap().clone()
+                self.now.lock().unwrap_or_else(|e| e.into_inner()).clone()
             }
         }
 
@@ -499,12 +499,12 @@ mod bus {
             let guid = Guid::generate();
             let ran = Arc::new(Mutex::new(Vec::new()));
             let into = ran.clone();
-            let run: Run = Box::new(move |plugin, command| into.lock().unwrap().push(format!("{plugin} {command}")));
+            let run: Run = Box::new(move |plugin, command| into.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{plugin} {command}")));
             let served = std::thread::spawn(move || Commands::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), run, false));
             let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
             let _commands = served.join().unwrap().unwrap();
             block_on(client.call_method(None::<BusName>, COMMANDS, Some("fm.nori.Commands"), "Run", &("fm.nori.test", "ping"))).unwrap();
-            assert_eq!(*ran.lock().unwrap(), ["fm.nori.test ping"]);
+            assert_eq!(*ran.lock().unwrap_or_else(|e| e.into_inner()), ["fm.nori.test ping"]);
         }
 
         #[test]
@@ -520,7 +520,7 @@ mod bus {
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_1"), 10_000_000i64)).unwrap();
             call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
             call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
-            let asked = asked.asked.lock().unwrap().clone();
+            let asked = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
             assert_eq!(asked, ["play", "pause", "toggle", "pause", "next", "previous", "seek 35000", "seek 0", "seek 90000"]);
         }
 
@@ -533,11 +533,11 @@ mod bus {
                 OwnedObjectPath::try_from(m.remove("mpris:trackid").unwrap()).unwrap()
             };
             let old = track();
-            asked.now.lock().unwrap().queue = 6;
+            asked.now.lock().unwrap_or_else(|e| e.into_inner()).queue = 6;
             let new = track();
             call(&client, PLAYER, "SetPosition", &(old, 10_000_000i64)).unwrap();
             call(&client, PLAYER, "SetPosition", &(new, 90_000_000i64)).unwrap();
-            assert_eq!(*asked.asked.lock().unwrap(), ["seek 90000"]);
+            assert_eq!(*asked.asked.lock().unwrap_or_else(|e| e.into_inner()), ["seek 90000"]);
         }
 
         #[test]
@@ -554,7 +554,7 @@ mod bus {
             assert_eq!(Vec::<String>::try_from(m["xesam:artist"].clone()).unwrap(), ["A"]);
             assert_eq!(String::try_from(m["xesam:album"].clone()).unwrap(), "B");
             for (playing, loaded, index, status) in [(true, true, Some(2), "Playing"), (false, true, Some(2), "Paused"), (false, false, None, "Stopped")] {
-                *asked.now.lock().unwrap() = Now { playing, loaded, index, ..song() };
+                *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now { playing, loaded, index, ..song() };
                 assert_eq!(String::try_from(get(&client, PLAYER, "PlaybackStatus")).unwrap(), status);
             }
             let m = metadata_of(get(&client, PLAYER, "Metadata"));
@@ -612,13 +612,13 @@ mod bus {
             assert_eq!(std::fs::read(path_of(&url)).unwrap(), b"jpeg");
 
             let mut stream = MessageStream::from(&client);
-            *asked.now.lock().unwrap() = Now { index: Some(3), art_file: Some(second), ..song() };
+            *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now { index: Some(3), art_file: Some(second), ..song() };
             served.changed();
             let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = next_signal(&mut stream).body().deserialize().unwrap();
             let url = String::try_from(metadata_of(changed["Metadata"].clone())["mpris:artUrl"].clone()).unwrap();
             assert_eq!(std::fs::read(path_of(&url)).unwrap(), b"png");
 
-            *asked.now.lock().unwrap() = Now { index: Some(4), ..song() };
+            *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now { index: Some(4), ..song() };
             assert!(!metadata_of(get(&client, PLAYER, "Metadata")).contains_key("mpris:artUrl"), "a song whose cover is not read yet");
         }
 
@@ -628,7 +628,7 @@ mod bus {
             let (served, client) = served(asked.clone());
             let mut stream = MessageStream::from(&client);
             served.seeked();
-            asked.now.lock().unwrap().position_ms = 0;
+            asked.now.lock().unwrap_or_else(|e| e.into_inner()).position_ms = 0;
             served.changed();
             served.seeked();
             let mut seen = Vec::new();
@@ -711,7 +711,7 @@ mod mac {
             let on = |command: &MPRemoteCommand, act: Act| {
                 let current = current.clone();
                 let block = RcBlock::new(move |e: NonNull<MPRemoteCommandEvent>| {
-                    act(&current, e);
+                    super::from_system("a command", || act(&current, e));
                     MPRemoteCommandHandlerStatus::Success
                 });
                 command.setEnabled(true);
@@ -838,6 +838,15 @@ pub struct Mpris {
     served: bus::Served,
     #[cfg(target_os = "windows")]
     win: win::Handle,
+}
+
+/// Runs a handler the system calls (a media key, a button on its controls); a panic in it is logged here,
+/// as one unwinding into the system's code would end the process.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn from_system(what: &str, handle: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(handle)).is_err() {
+        nori_model::alog::info(&format!("media controls: {what} panicked"));
+    }
 }
 
 /// The media controls starting, unless the last run ended while they did.

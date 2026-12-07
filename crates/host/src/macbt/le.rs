@@ -104,7 +104,7 @@ struct Shared {
 
 impl Shared {
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
-        self.book.lock().expect("not poisoned")
+        self.book.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn push(&self, peripheral: String, step: Step, result: Result<Vec<u8>, String>) {
@@ -345,7 +345,7 @@ impl Le {
     /// The manager, made at first need, once Bluetooth is on.
     fn central(&self) -> Result<Arc<Central>, BtFailure> {
         let made = {
-            let mut s = self.state.lock().expect("not poisoned");
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match &s.central {
                 Some(c) => c.clone(),
                 None => {
@@ -380,7 +380,7 @@ impl Le {
 
     /// Lets the manager go once nothing is watched or open.
     fn settle(&self) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !s.watching && self.shared.book().links.is_empty() {
             s.central = None;
         }
@@ -394,7 +394,7 @@ impl Le {
     }
 
     pub(super) fn watch(&self, on: bool) {
-        self.state.lock().expect("not poisoned").watching = on;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).watching = on;
         if !on {
             self.settle();
         }
@@ -528,7 +528,7 @@ impl Le {
 
     /// The characteristic `k` of `link`, with its peripheral and manager.
     fn characteristic(&self, link: u64, k: &Key) -> Result<Target, BtFailure> {
-        let c = self.state.lock().expect("not poisoned").central.clone().ok_or(BtFailure::NotFound)?;
+        let c = self.state.lock().unwrap_or_else(|e| e.into_inner()).central.clone().ok_or(BtFailure::NotFound)?;
         let b = self.shared.book();
         let g = b.links.get(&link).ok_or(BtFailure::NotFound)?;
         let ch = g.characteristics.get(k).ok_or(BtFailure::NotFound)?.clone();
@@ -585,7 +585,7 @@ impl Le {
             let shared_peripheral = b.links.values().any(|o| o.id == g.id);
             (g, shared_peripheral)
         };
-        let central = self.state.lock().expect("not poisoned").central.clone();
+        let central = self.state.lock().unwrap_or_else(|e| e.into_inner()).central.clone();
         if let Some(c) = central {
             c.on(|m| {
                 let notifying: Vec<&OnQueue<CBCharacteristic>> = g.notifying.iter().filter_map(|k| g.characteristics.get(k)).collect();

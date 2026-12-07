@@ -396,25 +396,29 @@ mod native {
         let _ = smtc.SetIsPreviousEnabled(true);
         let btn_cur = current.clone();
         let _ = smtc.ButtonPressed(&TypedEventHandler::<SystemMediaTransportControls, SystemMediaTransportControlsButtonPressedEventArgs>::new(move |_, args| {
-            if let Some(args) = args.as_ref() {
-                if let Ok(button) = args.Button() {
-                    match button {
-                        SystemMediaTransportControlsButton::Play => btn_cur.play(),
-                        SystemMediaTransportControlsButton::Pause | SystemMediaTransportControlsButton::Stop => btn_cur.pause(),
-                        SystemMediaTransportControlsButton::Next => btn_cur.next(),
-                        SystemMediaTransportControlsButton::Previous => btn_cur.previous(),
-                        _ => {}
+            crate::from_system("a button", || {
+                if let Some(args) = args.as_ref() {
+                    if let Ok(button) = args.Button() {
+                        match button {
+                            SystemMediaTransportControlsButton::Play => btn_cur.play(),
+                            SystemMediaTransportControlsButton::Pause | SystemMediaTransportControlsButton::Stop => btn_cur.pause(),
+                            SystemMediaTransportControlsButton::Next => btn_cur.next(),
+                            SystemMediaTransportControlsButton::Previous => btn_cur.previous(),
+                            _ => {}
+                        }
                     }
                 }
-            }
+            });
             Ok(())
         }));
         let _ = smtc.PlaybackPositionChangeRequested(&TypedEventHandler::<SystemMediaTransportControls, PlaybackPositionChangeRequestedEventArgs>::new(move |_, args| {
-            if let Some(args) = args.as_ref() {
-                if let Ok(pos) = args.RequestedPlaybackPosition() {
-                    current.seek((pos.Duration / 10_000).max(0));
+            crate::from_system("a seek", || {
+                if let Some(args) = args.as_ref() {
+                    if let Ok(pos) = args.RequestedPlaybackPosition() {
+                        current.seek((pos.Duration / 10_000).max(0));
+                    }
                 }
-            }
+            });
             Ok(())
         }));
         Some(smtc)

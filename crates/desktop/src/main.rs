@@ -35,11 +35,24 @@ const APP_ID: &str = "com.norifm.nori";
 fn main() -> Result<(), String> {
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).
     nori_sign_in_window::serve_if_asked();
-    // Started again after a crash by a watcher of the same binary; a test build is ended by its process id.
-    #[cfg(not(feature = "test-control"))]
-    if let Some(code) = nori_host::desktop::watch::watched() {
+    // Started again after a crash: by a watcher of the same binary, on macOS in its own process. A test
+    // build is ended by its process id, so it runs unwatched.
+    #[cfg(all(not(feature = "test-control"), not(target_os = "macos")))]
+    if let Some(code) = nori_host::desktop::watch::watched(&mut || {}) {
         std::process::exit(code);
     }
+    #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
+    nori_host::desktop::watch::restart_on_crash();
+    let ran = std::panic::catch_unwind(run);
+    // A panic out of the app before its window took events (those are contained there) is a crash too.
+    #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
+    if ran.is_err() {
+        nori_host::desktop::watch::restart_now();
+    }
+    ran.unwrap_or_else(|_| Err("nori stopped at a panic".into()))
+}
+
+fn run() -> Result<(), String> {
     // Return large freed cover/analysis buffers to Linux.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -88,6 +101,12 @@ fn main() -> Result<(), String> {
     };
     nori_host::keep_log(&data);
     alog::crash(CrashEvent::DesktopStarted);
+    // After a run that crashed in the GPU's OpenGL driver, Mesa draws on the CPU. Set before the driver
+    // loads; SAFETY: the only other thread, the launch listener, waits in accept and reads no environment.
+    #[cfg(target_os = "linux")]
+    if nori_core::recovery::skips(nori_core::recovery::Step::OpenGl) {
+        unsafe { std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1") };
+    }
     if let Some(e) = unlocked {
         nori_core::alog::info(&format!("desktop: {} locks no files, so a second app may open on it: {e}", data.display()));
     }

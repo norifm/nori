@@ -5857,7 +5857,7 @@ impl App {
             Msg::LoopFrame { song } => {
                 let Some(playing) = self.moving.as_ref().and_then(|m| m.playing.as_ref()) else { return };
                 if Some(&song) == self.heard.as_ref() {
-                    let image = playing.shown.lock().expect("not poisoned");
+                    let image = playing.shown.lock().unwrap_or_else(|e| e.into_inner());
                     let ui = self.ui();
                     ui.set_sleeve(self.compositor.picture(&image.pixels, image.width, image.height));
                     ui.set_sleeved(true);
@@ -8414,7 +8414,7 @@ pub(crate) mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let target = request_target(&mut stream);
-                seen_srv.lock().unwrap().push(target.clone());
+                seen_srv.lock().unwrap_or_else(|e| e.into_inner()).push(target.clone());
                 let body = if target.contains("/rest/getMusicFolders") {
                     r#"{"subsonic-response":{"status":"ok","version":"1.16.1","musicFolders":{"musicFolder":[{"id":1,"name":"Music"},{"id":2,"name":"Other"}]}}}"#
                 } else if target.contains("/rest/getArtists") {
@@ -8531,7 +8531,7 @@ pub(crate) mod tests {
 
         // Server reads now include musicFolderId=2.
         nori_core::transport::block_on(session.client.read_now(nori_core::cache_policy::Read::ArtistIndex)).unwrap();
-        assert!(seen.lock().unwrap().iter().any(|u| u.contains("/rest/getArtists") && u.contains("musicFolderId=2")));
+        assert!(seen.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| u.contains("/rest/getArtists") && u.contains("musicFolderId=2")));
 
         // Persists across restart.
         settings.writer.flush();
