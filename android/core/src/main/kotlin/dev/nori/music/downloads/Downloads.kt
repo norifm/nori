@@ -137,7 +137,7 @@ class Downloads(
 ) {
     private val core get() = coreOf()
     /** Follows the core's processing marks ([watchMarks]). */
-    private val watcher = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watcher = CoroutineScope(SupervisorJob() + Dispatchers.IO + dev.nori.music.caught)
     private val sources by lazySources
     /** The index's bookkeeping. Downloads never run here: see [TrackedDownloaders]. */
     private val io = Executors.newFixedThreadPool(2)

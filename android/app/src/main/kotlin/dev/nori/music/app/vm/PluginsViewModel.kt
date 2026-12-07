@@ -2,8 +2,6 @@ package dev.nori.music.app.vm
 
 import android.app.Application
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.Nori
 import dev.nori.music.app.R
 import dev.nori.music.ffi.plugins.Offer
@@ -41,8 +39,7 @@ data class OffersUi(val loading: Boolean = false, val offers: List<Offer> = empt
  * Settings › Plugins, its browser and repos: the installed plugins (the core's cards, in the plugins' own
  * words), what the repos offer, and each plugin's rows. Every call into the plugin host runs off the main thread.
  */
-class PluginsViewModel(app: Application) : AndroidViewModel(app) {
-    private val nori = Nori.get(app)
+class PluginsViewModel(app: Application) : NoriViewModel(app) {
     private val host = nori.plugins
     private val res get() = dev.nori.music.app.ui.say.resources
 

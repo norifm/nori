@@ -173,7 +173,7 @@ class PlaybackService : MediaLibraryService() {
     /** How long each chore waits (crates/queue/src/rules.rs playback_timings), read once. */
     private val timings by lazy { dev.nori.music.ffi.queue.playbackTimings() }
     private var offlineBridge: OfflineBridge? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + dev.nori.music.caught)
     private val main = Handler(Looper.getMainLooper())
     private val served = LruCache<String, MediaItem>(500)
     /** The car's tree as media3 items. */

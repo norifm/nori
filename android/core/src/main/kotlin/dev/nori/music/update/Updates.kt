@@ -88,7 +88,7 @@ class Updates(private val context: Context, private val http: () -> Http, privat
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + dev.nori.music.caught)
     private var job: Job? = null
 
     @Volatile private var version: String = ""

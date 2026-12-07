@@ -1,7 +1,6 @@
 package dev.nori.music.app.vm
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.RelaySupport

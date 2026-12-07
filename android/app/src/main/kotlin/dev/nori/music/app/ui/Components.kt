@@ -301,7 +301,7 @@ internal fun Modifier.swipeable(
     /** The last command its list's state has answered, read with that state: what [SwipeState.leaving] waits for. */
     answered: Long = 0L,
 ): Modifier = composed {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
     val haptics = LocalHapticFeedback.current
     val back = AppMotion.settle<Float>()
     // A row that went but is still here once its list has answered (the change did not happen) comes

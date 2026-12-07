@@ -553,7 +553,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
         val plate = MaterialTheme.colorScheme.surfaceContainer
         val raised = MaterialTheme.colorScheme.surfaceContainerHighest
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
         val mine = drag?.block?.contains(row.id) == true
         val target = drag?.onto == row.id
         val following = mine && drag?.active == true

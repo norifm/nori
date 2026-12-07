@@ -2,7 +2,8 @@ package dev.nori.music.app.vm
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewModelScope as endedWithViewModel
+import dev.nori.music.caught
 import dev.nori.music.Nori
 import dev.nori.music.ffi.library.Pages
 import dev.nori.music.NoriLog
@@ -75,6 +76,9 @@ class Grown<T> private constructor(private val backing: ArrayList<T>, override v
  */
 abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     protected val nori: Nori = Nori.get(app)
+
+    /** The view model's own scope, ended with it, where what a launch throws is logged ([caught]). */
+    protected val viewModelScope: CoroutineScope = CoroutineScope(endedWithViewModel.coroutineContext + caught)
 
     /** Collected only while a screen is looking, and for five seconds after, so a rotation does not refetch. */
     protected fun <T> Flow<T>.asLoad(): StateFlow<Load<T>> =

@@ -1,7 +1,6 @@
 package dev.nori.music.app.vm
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.SearchResult
 import dev.nori.music.ffi.library.SearchKind
 import dev.nori.music.ffi.library.SearchLayout

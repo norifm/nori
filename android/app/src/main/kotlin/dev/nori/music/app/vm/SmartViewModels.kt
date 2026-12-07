@@ -1,7 +1,6 @@
 package dev.nori.music.app.vm
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.HistoryEntry
 import dev.nori.music.ffi.library.HistoryAfter
 import dev.nori.music.ffi.library.SmartPage

@@ -33,6 +33,12 @@ object NoriLog {
 }
 
 /**
+ * For every scope the app launches in: what a coroutine throws and nothing caught (a core error, a panic in
+ * the core) is logged, and the app goes on, as do the scope's other coroutines (each has a SupervisorJob).
+ */
+val caught = kotlinx.coroutines.CoroutineExceptionHandler { _, e -> NoriLog.w("a coroutine failed", e) }
+
+/**
  * [block]'s value, or null when it threw: a core error, a panic in the core (uniffi's `InternalException`),
  * I/O. What threw is logged as [what]; cancellation goes on through.
  */

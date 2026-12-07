@@ -219,7 +219,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Other devices see what plugins here can cast to and the cast's volume; follows them from the first remote on. */
     private val followsPlugins by lazy {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + dev.nori.music.caught).launch {
             // What reaches the remote is caught in [work].
             nori.plugins.castTargets.combine(nori.plugins.cast) { targets, _ -> targets }.collect { targets ->
                 val r = remote ?: return@collect

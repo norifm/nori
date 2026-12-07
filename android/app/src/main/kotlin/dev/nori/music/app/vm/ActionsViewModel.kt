@@ -2,7 +2,6 @@ package dev.nori.music.app.vm
 
 import dev.nori.music.ffi.Picked
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.data.StarKind
 import dev.nori.music.downloads.DownloadState
 import dev.nori.music.downloads.DownloadSubmission

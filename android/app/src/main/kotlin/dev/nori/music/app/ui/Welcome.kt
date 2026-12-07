@@ -90,7 +90,7 @@ fun WelcomePages(vm: SettingsViewModel) {
 private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow) {
     val providers by vm.providers.collectAsStateWithLifecycle()
     val offers by plugins.providerOffers.collectAsStateWithLifecycle()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     androidx.compose.runtime.LaunchedEffect(Unit) { plugins.loadOffers() }
     val installing = (flow.page as? WelcomePage.Installing)?.left.orEmpty()
     val sources = remember(providers, offers) { dev.nori.music.ffi.welcomeSources(providers.map { it.kind }, offers.map { it.id }) }
@@ -294,7 +294,7 @@ private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnsw
     val scheme = MaterialTheme.colorScheme
     val answers = remember(step) { dev.nori.music.ffi.settings.setupAnswers(step) }
     val playhead = remember { androidx.compose.animation.core.Animatable(0f) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     val pick = { a: SetupAnswer ->
         vm.setupAnswer(a)
         if (!AppMotion.reduce) scope.launch {

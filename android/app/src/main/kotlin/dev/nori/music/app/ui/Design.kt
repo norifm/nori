@@ -1197,7 +1197,7 @@ class Stamp(private val scope: kotlinx.coroutines.CoroutineScope, private val ha
 
 @Composable
 fun rememberStamp(): Stamp {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val plain = AppMotion.reduce
     return remember(scope, haptics, plain) { Stamp(scope, haptics, plain) }

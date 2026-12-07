@@ -147,7 +147,7 @@ fun SupportScreen(vm: SupportViewModel) {
     val focus = LocalFocusManager.current
     val density = LocalDensity.current
     val ime = WindowInsets.ime
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
     var pickingCurrency by remember { mutableStateOf(false) }
     var seeingMonthly by remember { mutableStateOf(false) }
     // Each tap on Other asks for the keyboard again, also when Other is already chosen.

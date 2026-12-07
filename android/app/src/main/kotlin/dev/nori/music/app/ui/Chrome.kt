@@ -602,7 +602,7 @@ internal fun <T> SwipeCarousel(
     still: State<Boolean>,
     item: @Composable (T?, Boolean) -> Unit,
 ) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Straight from the finger, not through a coroutine per pointer event: those queued up on a flick
     // and landed after the settle had started, which pulled the row back mid-change. Same story as the

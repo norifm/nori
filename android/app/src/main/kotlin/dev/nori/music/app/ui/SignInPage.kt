@@ -222,7 +222,7 @@ private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, 
     val onLoading by rememberUpdatedState(loading)
     val onSignedIn by rememberUpdatedState(signedIn)
     val isDone by rememberUpdatedState(done)
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     DisposableEffect(Unit) {
         onDispose {
             forgetWebSession()

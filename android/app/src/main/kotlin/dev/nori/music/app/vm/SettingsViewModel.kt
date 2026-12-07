@@ -1,7 +1,6 @@
 package dev.nori.music.app.vm
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.IngestStats
 import dev.nori.music.logged
 import dev.nori.music.net.said

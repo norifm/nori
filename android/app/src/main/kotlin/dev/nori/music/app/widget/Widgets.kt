@@ -102,7 +102,7 @@ object Widgets {
     }
 
     /** Where widgets are drawn: the main thread, with the reading and decoding sent off it. */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + dev.nori.music.caught)
     private val drawing = HashMap<String, Job>()
 
     /** Draws with [block] for [key], dropping a drawing of the same widget still under way. Main thread. */

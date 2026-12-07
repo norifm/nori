@@ -342,7 +342,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
 
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
-        val sheetScope = androidx.compose.runtime.rememberCoroutineScope()
+        val sheetScope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
         // Whether the player was open, kept with the rest of the saved state, so an app Android put back
         // together (stopped in the background, or a change of configuration as the phone is unlocked)
         // opens on the player it was left on, from its first frame: opened a frame later, the page under

@@ -126,7 +126,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * null while this phone plays.
      */
     private var mirror: Mirror? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + dev.nori.music.caught)
 
 
     /** The jam this phone is a guest in, while it is one: its controls go by its role. */

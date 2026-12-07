@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
  * one that is off. They only hand the event to the host.
  */
 internal object PluginReceivers {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + dev.nori.music.caught)
 
     private val wakes = mapOf(WakeEvent.BOOT to PluginBootReceiver::class.java, WakeEvent.BLUETOOTH_CONNECTED to PluginBluetoothReceiver::class.java)
 

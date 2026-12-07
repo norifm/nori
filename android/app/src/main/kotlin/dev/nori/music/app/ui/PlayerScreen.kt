@@ -1610,7 +1610,7 @@ private fun SleeveCarousel(
     motion: SleeveMotion?,
     live: State<Boolean>,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
     val haptics = LocalHapticFeedback.current
     val across = LocalWide.current
     // Where the record is, in pixels, written straight from the finger. Not an Animatable snapped to from
@@ -3025,7 +3025,7 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
     val drag = remember { QueueDrag() }
     val undo = remember { QueueUndo<Removal>() }
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
     val plain = AppMotion.reduce
     val look = LocalLook.current
     val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }

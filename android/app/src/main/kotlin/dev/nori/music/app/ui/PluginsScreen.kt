@@ -115,7 +115,7 @@ private fun CategoryPages(offers: List<Offer>, modifier: Modifier, page: @Compos
         return
     }
     val pager = rememberPagerState { categories.size }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
     Column(modifier) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter, vertical = 8.dp), Arrangement.spacedBy(6.dp)) {
             categories.forEachIndexed { i, c ->

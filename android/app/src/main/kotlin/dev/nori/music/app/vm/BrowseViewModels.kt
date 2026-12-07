@@ -2,7 +2,6 @@ package dev.nori.music.app.vm
 
 import dev.nori.music.data.key
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.LibraryFacets

@@ -298,7 +298,7 @@ val LocalPageOnTop = androidx.compose.runtime.compositionLocalOf { true }
 
 @Composable
 internal fun rememberPages(controller: NavHostController, navigator: PageNavigator): Pages {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
     return remember(controller) { Pages(controller, navigator, scope) }
 }
 
