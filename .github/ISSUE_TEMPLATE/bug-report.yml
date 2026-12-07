@@ -2,6 +2,14 @@ name: Bug report
 description: Report a crash or other problem with nori
 labels: ["bug"]
 body:
+  - type: checkboxes
+    id: not-a-plugin
+    attributes:
+      label: Not a plugin
+      description: A plugin's problems and ideas (DLNA, YouTube Music, SoundCloud, Sony, Soundcore and the others) go to [nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose), where the plugins live.
+      options:
+        - label: This is about nori itself, not a plugin
+          required: true
   - type: input
     id: version
     attributes:
