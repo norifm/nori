@@ -506,6 +506,8 @@ pub enum Page {
     /// `known`: what the entry that opened it knew, its head until it is read.
     Album { id: String, source: Option<String>, known: Option<Box<nori_core::Album>>, detail: Load<Box<AlbumDetail>>, sel: Sel },
     DownloadedAlbum { id: String, source: Option<String>, detail: Load<Box<AlbumDetail>>, sel: Sel },
+    DownloadedArtist { id: String, name: String, source: Option<String>, detail: Load<Box<ArtistDetail>>, sel: Sel },
+    DownloadedPlaylist { id: String, source: Option<String>, mixed: bool, detail: Load<Box<PlaylistDetail>>, sel: Sel },
     /// `about`: its about part once read, and whether its biography shows whole.
     Artist { id: String, source: Option<String>, known: Option<Box<nori_core::Artist>>, detail: Load<Box<ArtistDetail>>, about: Option<Box<ArtistAbout>>, whole: bool, sel: Sel },
     /// A playlist where it is kept; `editable` once its page says the profile may change it.
@@ -527,6 +529,8 @@ impl Page {
         Some(match self {
             Page::Album { id, source, .. } => Req::Album(id.clone(), source.clone()),
             Page::DownloadedAlbum { id, source, .. } => Req::DownloadedAlbum(id.clone(), source.clone()),
+            Page::DownloadedArtist { id, name, source, .. } => Req::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() },
+            Page::DownloadedPlaylist { id, source, mixed, .. } => Req::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed },
             Page::Artist { id, source, .. } => Req::Artist(id.clone(), source.clone()),
             Page::Playlist { id, at, .. } => Req::Playlist(id.clone(), at.clone()),
             Page::Mix { id, .. } => Req::Mix(id.clone()),
@@ -538,13 +542,15 @@ impl Page {
 
     fn sel(&mut self) -> &mut Sel {
         match self {
-            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Row { sel, .. } => sel,
+            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Row { sel, .. } => sel,
         }
     }
 
     fn len(&self) -> usize {
         match self {
             Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
+            Page::DownloadedArtist { detail, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, None).len() }),
+            Page::DownloadedPlaylist { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
             Page::Artist { detail, about, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, about.as_deref()).len() }),
             Page::Playlist { detail, filter, .. } => detail.ready().map_or(0, |d| filter.songs(&d.songs).len()),
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
@@ -558,10 +564,10 @@ impl Page {
     pub fn songs(&self) -> Option<&[Song]> {
         match self {
             Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
-            Page::Playlist { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
+            Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Mix { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(Vec::as_slice),
-            Page::Artist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
+            Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
             Page::Row { .. } => None,
         }
     }
@@ -653,6 +659,8 @@ pub enum Item {
     Song(Vec<Song>, usize),
     Album(Album),
     DownloadedAlbum(Album),
+    DownloadedArtist(Artist),
+    DownloadedPlaylist(Playlist),
     Artist(Artist),
     Playlist(Playlist),
     Mix(MixTile),
@@ -2855,7 +2863,10 @@ impl App {
             (Req::Stats { .. }, Err(e)) => self.stats.page = Load::Failed(e),
             (Req::DownloadsSize, Ok(Data::DownloadsSize(bytes))) => self.library.downloads_bytes = Some(bytes),
             (Req::DownloadsSize, Err(_)) => self.dirty = false,
-            (Req::Downloads | Req::DownloadProgress { .. }, Ok(Data::Downloads(d))) => {
+            (Req::Downloads | Req::DownloadProgress { .. }, Ok(Data::Downloads(mut d))) => {
+                let prev = self.downloads.ready().and_then(|old| old.kind);
+                let kinds = nori_core::library::download_kinds(&d.stored);
+                d.kind = prev.filter(|k| kinds.contains(k));
                 self.downloads_at = d.refresh_at();
                 self.downloads = Load::Ready(d);
             }
@@ -2914,7 +2925,7 @@ impl App {
                     }
                     match (page, r) {
                         (Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. }, Ok(Data::Album(d))) => *detail = Load::Ready(d),
-                        (Page::Artist { detail, sel, .. }, Ok(Data::Artist(d))) => {
+                        (Page::Artist { detail, sel, .. } | Page::DownloadedArtist { detail, sel, .. }, Ok(Data::Artist(d))) => {
                             // The first album, under its shelf's name.
                             if sel.at == 0 && !d.albums.is_empty() {
                                 sel.at = 1;
@@ -2922,14 +2933,15 @@ impl App {
                             *detail = Load::Ready(d);
                         }
                         (Page::Playlist { detail, editable, .. }, Ok(Data::Playlist(d, may))) => (*detail, *editable) = (Load::Ready(d), may),
+                        (Page::DownloadedPlaylist { detail, .. }, Ok(Data::Playlist(d, _))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Ok(Data::Mix(d))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         (Page::Genre { songs, .. }, Ok(Data::Genre(v))) => *songs = Load::Ready(v),
                         (Page::Decade { songs, .. }, Ok(Data::Decade(v))) => *songs = Load::Ready(v),
                         (Page::Genre { songs, .. } | Page::Decade { songs, .. }, Err(e)) => *songs = Load::Failed(e),
                         (Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. }, Err(e)) => *detail = Load::Failed(e),
-                        (Page::Artist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
-                        (Page::Playlist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
+                        (Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
+                        (Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         _ => {}
                     }
                     break;
@@ -4248,6 +4260,22 @@ impl App {
                 }
                 None => self.dirty = false,
             },
+            Action::GroupBack | Action::GroupOn if self.view == View::Downloads && self.pages.is_empty() && !self.full => {
+                if let Load::Ready(d) = &mut self.downloads {
+                    let kinds = nori_core::library::download_kinds(&d.stored);
+                    let chips: Vec<Option<nori_core::library::DownloadKind>> = std::iter::once(None).chain(kinds.into_iter().map(Some)).collect();
+                    if chips.len() > 1 {
+                        let at = chips.iter().position(|c| *c == d.kind).unwrap_or(0);
+                        let to = if a == Action::GroupOn { (at + 1).min(chips.len() - 1) } else { at.saturating_sub(1) };
+                        d.kind = chips[to];
+                        self.downloads_sel = Sel::default();
+                    } else {
+                        self.dirty = false;
+                    }
+                } else {
+                    self.dirty = false;
+                }
+            }
             Action::GroupBack | Action::GroupOn if self.view == View::Stats && self.pages.is_empty() && !self.full => {
                 let all = nori_core::browse::StatsPeriod::ALL;
                 let at = all.iter().position(|p| *p == self.stats.period).unwrap_or(0);
@@ -4709,8 +4737,12 @@ impl App {
         if let Some(p) = self.page() {
             return match p {
                 Page::Playlist { sel, filter, .. } => p.songs().and_then(|s| filter.songs(s).get(sel.at).map(|&i| Item::Song(s.to_vec(), i))),
-                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
-                Page::Artist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::DownloadedArtist { detail, sel, .. } => match artist_lines(detail.ready()?, None).get(sel.at)? {
+                    ArtistLine::Album(i) => detail.ready()?.albums.get(*i).cloned().map(Item::DownloadedAlbum),
+                    _ => None,
+                },
                 Page::Artist { detail, about, sel, .. } => match artist_lines(detail.ready()?, about.as_deref()).get(sel.at)? {
                     ArtistLine::Album(i) => detail.ready()?.albums.get(*i).cloned().map(Item::Album),
                     ArtistLine::SimilarArtist(i) => about.as_ref()?.similar.get(*i).cloned().map(Item::Artist),
@@ -4753,6 +4785,8 @@ impl App {
                 let rows = self.downloads.ready()?.rows();
                 match rows.get(self.downloads_sel.at)? {
                     DownloadRow::Album(a) => Some(Item::DownloadedAlbum((*a).clone())),
+                    DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
+                    DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
                     DownloadRow::Song(songs, i, _) => Some(Item::Song(songs.to_vec(), *i)),
                     DownloadRow::Header(_) => None,
                 }
@@ -4839,6 +4873,8 @@ impl App {
             (Action::Open, Item::Song(songs, i)) => self.tap(songs, i),
             (Action::Open, item @ Item::Album(_)) => self.open_known(item),
             (Action::Open, Item::DownloadedAlbum(a)) => self.open_page(Page::DownloadedAlbum { id: a.id, source: a.source, detail: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::DownloadedArtist(a)) => self.open_page(Page::DownloadedArtist { id: a.id, name: a.name, source: a.source, detail: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::DownloadedPlaylist(p)) => self.open_page(Page::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, item @ (Item::Artist(_) | Item::Playlist(_))) => self.open_known(item),
             (Action::Open, Item::Mix(m)) => self.open_page(Page::Mix { id: m.id, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, sel: Sel::default() }),
@@ -4848,6 +4884,8 @@ impl App {
                     Item::Song(songs, i) => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], next)),
                     Item::Album(al) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Album(al.id, al.source), next)),
                     Item::DownloadedAlbum(a) => self.cmds.push(Cmd::EnqueueFetch(Fetch::DownloadedAlbum(a.id, a.source), next)),
+                    Item::DownloadedArtist(a) => self.cmds.push(Cmd::EnqueueFetch(Fetch::DownloadedArtist { id: a.id, name: a.name, source: a.source }, next)),
+                    Item::DownloadedPlaylist(p) => self.cmds.push(Cmd::EnqueueFetch(Fetch::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed }, next)),
                     Item::Artist(ar) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Artist(ar.id, ar.source), next)),
                     Item::Playlist(p) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), next)),
                     Item::Mix(m) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Mix(m.id), next)),
@@ -4860,7 +4898,7 @@ impl App {
             (Action::Download, item) => match item {
                 Item::Song(songs, i) => self.cmds.push(Cmd::Download(vec![songs[i].clone()])),
                 Item::Album(al) => self.cmds.push(Cmd::DownloadFetch(Fetch::Album(al.id, al.source))),
-                Item::DownloadedAlbum(_) => {},
+                Item::DownloadedAlbum(_) | Item::DownloadedArtist(_) | Item::DownloadedPlaylist(_) => {},
                 Item::Artist(ar) => self.cmds.push(Cmd::DownloadFetch(Fetch::Artist(ar.id, ar.source))),
                 Item::Playlist(p) => self.cmds.push(Cmd::DownloadFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)))),
                 Item::Mix(m) => self.cmds.push(Cmd::DownloadFetch(Fetch::Mix(m.id))),
@@ -4871,8 +4909,8 @@ impl App {
                     Item::Song(songs, i) => (Starrable::Song, nori_core::Keyed::key(&songs[i]), songs[i].starred),
                     Item::Album(al) => (Starrable::Album, nori_core::Keyed::key(&al), al.starred),
                     Item::DownloadedAlbum(a) => (Starrable::Album, nori_core::Keyed::key(&a), a.starred),
-                    Item::Artist(ar) => (Starrable::Artist, nori_core::Keyed::key(&ar), ar.starred),
-                    Item::Playlist(_) | Item::Mix(_) | Item::Genre(_) => return,
+                    Item::Artist(ar) | Item::DownloadedArtist(ar) => (Starrable::Artist, nori_core::Keyed::key(&ar), ar.starred),
+                    Item::Playlist(_) | Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => return,
                 };
                 self.star(kind, id, listed);
             }
@@ -5130,7 +5168,7 @@ impl App {
         if let Some(page) = self.page() {
             return Some(match page {
                 Page::Album { id, source, .. } => PageOrigin::of(OriginKind::Album, id.as_str(), source.clone()),
-                Page::DownloadedAlbum { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
+                Page::DownloadedAlbum { id, source, .. } | Page::DownloadedArtist { id, source, .. } | Page::DownloadedPlaylist { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
                 Page::Artist { id, source, .. } => PageOrigin::of(OriginKind::Artist, id.as_str(), source.clone()),
                 Page::Playlist { id, at, .. } => Fetch::Playlist(id.clone(), at.clone()).origin(),
                 Page::Mix { id, .. } => PageOrigin::new(OriginKind::Mix, id.as_str()),
@@ -5197,6 +5235,7 @@ impl App {
         if self.focus == Focus::Main && self.page().is_some() {
             match self.page() {
                 Some(Page::Artist { id, source, .. }) => self.cmds.push(Cmd::PlayFetch(Fetch::Artist(id.clone(), source.clone()), shuffle)),
+                Some(Page::DownloadedArtist { id, name, source, .. }) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, shuffle)),
                 Some(p) => {
                     if let Some(songs) = p.songs() {
                         let from = self.origin_here();
@@ -5214,6 +5253,8 @@ impl App {
         match item {
             Some(Item::Album(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::Album(a.id, a.source), shuffle)),
             Some(Item::DownloadedAlbum(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), shuffle)),
+            Some(Item::DownloadedArtist(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedArtist { id: a.id, name: a.name, source: a.source }, shuffle)),
+            Some(Item::DownloadedPlaylist(p)) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed }, shuffle)),
             Some(Item::Artist(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::Artist(a.id, a.source), shuffle)),
             Some(Item::Playlist(p)) => self.cmds.push(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), shuffle)),
             Some(Item::Mix(m)) => self.cmds.push(Cmd::PlayFetch(Fetch::Mix(m.id), shuffle)),
@@ -5255,12 +5296,12 @@ impl App {
         let Some(page) = self.page() else { return Vec::new() };
         let kind = match page {
             Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
-            Page::Artist { .. } => PageKind::Artist,
-            Page::Playlist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
+            Page::Artist { .. } | Page::DownloadedArtist { .. } => PageKind::Artist,
+            Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
             Page::Row { .. } => return Vec::new(),
         };
-        if matches!(page, Page::Artist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. }) {
+        if matches!(page, Page::Artist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. } | Page::DownloadedArtist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. }) {
             return Vec::new();
         }
         let songs = page.songs().unwrap_or_default();
@@ -5281,6 +5322,8 @@ impl App {
         let fetch = match page {
             Page::Album { id, source, .. } => Some(Fetch::Album(id.clone(), source.clone())),
             Page::DownloadedAlbum { id, source, .. } => Some(Fetch::DownloadedAlbum(id.clone(), source.clone())),
+            Page::DownloadedArtist { id, name, source, .. } => Some(Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }),
+            Page::DownloadedPlaylist { id, source, mixed, .. } => Some(Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }),
             Page::Artist { id, source, .. } => Some(Fetch::Artist(id.clone(), source.clone())),
             Page::Playlist { id, at, .. } => Some(Fetch::Playlist(id.clone(), at.clone())),
             Page::Mix { id, .. } => Some(Fetch::Mix(id.clone())),
@@ -5593,6 +5636,8 @@ impl App {
             Some(Item::Song(songs, i)) => Some(Cmd::Play { songs, start: i, shuffle: false, from: self.origin_here() }),
             Some(Item::Album(a)) => Some(Cmd::PlayFetch(Fetch::Album(a.id, a.source), false)),
             Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), false)),
+            Some(Item::DownloadedArtist(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedArtist { id: a.id, name: a.name, source: a.source }, false)),
+            Some(Item::DownloadedPlaylist(p)) => Some(Cmd::PlayFetch(Fetch::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed }, false)),
             Some(Item::Artist(a)) => Some(Cmd::PlayFetch(Fetch::Artist(a.id, a.source), false)),
             Some(Item::Playlist(p)) => Some(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), false)),
             Some(Item::Mix(m)) => Some(Cmd::PlayFetch(Fetch::Mix(m.id), false)),
@@ -6050,31 +6095,50 @@ impl Downloads {
         (!self.active.is_empty() || !self.queued.is_empty()).then(|| Instant::now() + Duration::from_secs(1))
     }
 
-    /// Downloads page rows.
+    /// Downloads page rows, narrowed by `self.kind` when picked.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
+        use nori_core::library::DownloadKind;
         let mut out = Vec::new();
-        for (title, list, failures) in [(tr("Downloading"), &self.active, None), (tr("Waiting"), &self.queued, None), (tr("Failed"), &self.failed, Some(&self.failures)), (tr("Songs"), &self.stored.songs, None)] {
-            if list.is_empty() {
-                continue;
+        match self.kind {
+            None => {
+                for (title, list, failures) in [(tr("Downloading"), &self.active, None), (tr("Waiting"), &self.queued, None), (tr("Failed"), &self.failed, Some(&self.failures)), (tr("Songs"), &self.stored.songs, None)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    out.push(DownloadRow::Header(format!("{title} ({})", list.len())));
+                    for i in 0..list.len() {
+                        let failure = failures.map(|f| f.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other));
+                        out.push(DownloadRow::Song(list, i, failure));
+                    }
+                }
+                if !self.stored.playlists.is_empty() {
+                    out.push(DownloadRow::Header(format!("{} ({})", tr("Playlists"), self.stored.playlists.len())));
+                    out.extend(self.stored.playlists.iter().map(DownloadRow::Playlist));
+                }
+                if !self.stored.albums.is_empty() {
+                    out.push(DownloadRow::Header(format!("{} ({})", tr("Albums"), self.stored.albums.len())));
+                    out.extend(self.stored.albums.iter().map(DownloadRow::Album));
+                }
             }
-            out.push(DownloadRow::Header(format!("{title} ({})", list.len())));
-            for i in 0..list.len() {
-                let failure = failures.map(|f| f.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other));
-                out.push(DownloadRow::Song(list, i, failure));
+            Some(DownloadKind::Albums) => out.extend(self.stored.albums.iter().map(DownloadRow::Album)),
+            Some(DownloadKind::Artists) => out.extend(self.stored.artists.iter().map(DownloadRow::Artist)),
+            Some(DownloadKind::Songs) => {
+                for i in 0..self.stored.all_songs.len() {
+                    out.push(DownloadRow::Song(&self.stored.all_songs, i, None));
+                }
             }
-        }
-        if !self.stored.albums.is_empty() {
-            out.push(DownloadRow::Header(format!("{} ({})", tr("Albums"), self.stored.albums.len())));
-            out.extend(self.stored.albums.iter().map(DownloadRow::Album));
+            Some(DownloadKind::Playlists) => out.extend(self.stored.playlists.iter().map(DownloadRow::Playlist)),
         }
         out
     }
 }
 
-/// A downloads page row: a heading, album, or song in its list.
+/// A downloads page row: a heading, album, artist, playlist, or song in its list.
 pub enum DownloadRow<'a> {
     Header(String),
     Album(&'a Album),
+    Artist(&'a Artist),
+    Playlist(&'a Playlist),
     Song(&'a [Song], usize, Option<nori_core::transfers::DownloadFailure>),
 }
 

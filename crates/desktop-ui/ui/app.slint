@@ -9210,11 +9210,23 @@ export component AppWindow inherits Window {
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
     callback open-decade(int);
-    // Downloads: what is on its way ("4 to go · 1 failed"), the albums kept (the songs are `songs`).
+    // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
+    // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
     in property <string> downloads-line;
     in property <[string]> failed-downloads;
+    in property <[string]> downloads-chips;
+    in property <int> downloads-chip;
+    in property <int> downloads-picked: -1;
+    callback downloads-chip-picked(int);
     in property <[Card]> downloaded-albums;
+    in property <[Card]> downloaded-artists;
+    in property <[Card]> downloaded-playlists;
     callback open-downloaded-album(string, string);
+    callback open-downloaded-artist(string, string, string);
+    callback open-downloaded-playlist(string, string, bool);
+    callback play-downloaded-album(string, string);
+    callback play-downloaded-artist(string, string, string);
+    callback play-downloaded-playlist(string, string, bool);
     callback clear-history();
     // The listening stats (view stats, opened from History): the chips of whose plays and how far back with the
     // one chosen, whether the page is read, the plays and the words under them, the numbers on plates, the
@@ -9480,7 +9492,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0);
+    property <bool> list-empty: (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -11799,7 +11811,19 @@ export component AppWindow inherits Window {
                                     font-size: 13px;
                                 }
                             }
-                            if root.failed-downloads.length > 0: failures := Rectangle {
+                            if root.downloads-chips.length > 0: HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                padding-bottom: 20px;
+                                spacing: 8px;
+                                alignment: start;
+                                for c[i] in root.downloads-chips: Chip {
+                                    text: c;
+                                    lit: i == root.downloads-chip;
+                                    clicked => { root.downloads-chip-picked(i); }
+                                }
+                            }
+                            if root.downloads-picked < 0 && root.failed-downloads.length > 0: failures := Rectangle {
                                 property <length> seen-from: -downloads-flick.content-y - self.y;
                                 property <length> seen-to: self.seen-from + downloads-flick.height;
                                 height: 34px + root.failed-downloads.length * 32px;
@@ -11822,7 +11846,23 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.downloaded-albums.length > 0: kept-albums := ShelfView {
+                            if root.downloads-picked < 0 && root.downloaded-playlists.length > 0: kept-playlists := ShelfView {
+                                pad: root.page-gutter;
+                                least: Frame.least;
+                                title: L10n.t("Playlists");
+                                count: root.downloaded-playlists.length;
+                                for slot in kept-playlists.slots: CardView {
+                                    property <int> i: kept-playlists.first + slot;
+                                    property <Card> c: root.downloaded-playlists[self.i];
+                                    x: kept-playlists.gap + self.i * kept-playlists.step;
+                                    side: kept-playlists.side;
+                                    card: self.c;
+                                    picture: root.art(self.c.art, 0, root.covers-rev);
+                                    open => { root.open-downloaded-playlist(self.c.id, self.c.source, self.c.mixed); }
+                                    play => { root.play-downloaded-playlist(self.c.id, self.c.source, self.c.mixed); }
+                                }
+                            }
+                            if root.downloads-picked < 0 && root.downloaded-albums.length > 0: kept-albums := ShelfView {
                                 pad: root.page-gutter;
                                 least: Frame.least;
                                 title: L10n.t("Albums");
@@ -11835,10 +11875,43 @@ export component AppWindow inherits Window {
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
                                     open => { root.open-downloaded-album(self.c.id, self.c.source); }
-                                    play => { root.play-album(self.c.id, self.c.source); }
+                                    play => { root.play-downloaded-album(self.c.id, self.c.source); }
                                 }
                             }
-                            if root.songs.length > 0 && root.downloaded-albums.length > 0: HorizontalLayout {
+                            if root.downloads-picked == 0 || root.downloads-picked == 1 || root.downloads-picked == 3: HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                Grid {
+                                    height: self.content-height;
+                                    pad: 0;
+                                    bottom: 0;
+                                    interactive: false;
+                                    remember: false;
+                                    round: root.downloads-picked == 1;
+                                    cards: root.downloads-picked == 0 ? root.downloaded-albums : root.downloads-picked == 1 ? root.downloaded-artists : root.downloaded-playlists;
+                                    rev: root.covers-rev;
+                                    art(a, size, r) => { return root.art(a, size, r); }
+                                    open(c) => {
+                                        if root.downloads-picked == 1 {
+                                            root.open-downloaded-artist(c.id, c.title, c.source);
+                                        } else if root.downloads-picked == 3 {
+                                            root.open-downloaded-playlist(c.id, c.source, c.mixed);
+                                        } else {
+                                            root.open-downloaded-album(c.id, c.source);
+                                        }
+                                    }
+                                    play(c) => {
+                                        if root.downloads-picked == 1 {
+                                            root.play-downloaded-artist(c.id, c.title, c.source);
+                                        } else if root.downloads-picked == 3 {
+                                            root.play-downloaded-playlist(c.id, c.source, c.mixed);
+                                        } else {
+                                            root.play-downloaded-album(c.id, c.source);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.downloads-picked < 0 && root.songs.length > 0 && (root.downloaded-albums.length > 0 || root.downloaded-playlists.length > 0): HorizontalLayout {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 6px;
@@ -11847,7 +11920,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             // Only the rows on screen (and a few either side) are made, as a page's.
-                            kept-songs := Rectangle {
+                            if root.downloads-picked < 0 || root.downloads-picked == 2: kept-songs := Rectangle {
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -downloads-flick.content-y - self.y - self.head + downloads-flick.height + 400px;

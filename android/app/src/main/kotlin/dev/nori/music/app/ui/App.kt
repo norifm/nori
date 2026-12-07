@@ -137,6 +137,15 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
         albums[id] = hint
         go("downloaded/${Uri.encode(id)}".also { sources[it] = hint.source })
     }
+    fun downloadedArtist(id: String, hint: dev.nori.music.ffi.model.Artist) {
+        val key = id.ifEmpty { hint.name }
+        artists[key] = hint
+        go("downloaded-artist/${Uri.encode(key)}".also { sources[it] = hint.source })
+    }
+    fun downloadedPlaylist(id: String, hint: dev.nori.music.ffi.model.Playlist) {
+        playlists[id] = hint
+        go("downloaded-playlist/${Uri.encode(id)}".also { route -> kept[route] = dev.nori.music.ffi.playlistAt(hint) })
+    }
     fun artist(id: String, hint: dev.nori.music.ffi.model.Artist? = null, source: String? = hint?.source) {
         if (hint != null) artists[id] = hint
         go("artist/${Uri.encode(id)}".also { sources[it] = source })
@@ -627,6 +636,18 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("downloaded/{id}", inset = false) {
                         val id = it.arguments!!.getString("id")!!
                         AlbumScreen(id, actions, viewModel<dev.nori.music.app.vm.DownloadedAlbumViewModel>(), LocalNav.current.sourceOf("downloaded/${Uri.encode(id)}"))
+                    }
+                    page("downloaded-artist/{id}", inset = false) {
+                        val key = it.arguments!!.getString("id")!!
+                        val nav = LocalNav.current
+                        val hint = nav.artistHint(key)
+                        val artistId = hint?.id ?: key
+                        val artistName = hint?.name ?: key
+                        ArtistScreen(artistId, actions, viewModel<dev.nori.music.app.vm.DownloadedArtistViewModel>(), nav.sourceOf("downloaded-artist/${Uri.encode(key)}"), artistName)
+                    }
+                    page("downloaded-playlist/{id}", inset = false) {
+                        val id = it.arguments!!.getString("id")!!
+                        PlaylistScreen(id, actions, viewModel<dev.nori.music.app.vm.DownloadedPlaylistViewModel>(), LocalNav.current.playlistAt("downloaded-playlist/${Uri.encode(id)}"))
                     }
                     page("artist/{id}", inset = false) { ArtistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("artist/{id}/releases/{group}") { ArtistReleasesScreen(it.arguments!!.getString("id")!!, it.arguments!!.getString("group")!!.toInt()) }

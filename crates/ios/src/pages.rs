@@ -61,6 +61,8 @@ pub const PAGE_SMARTS: i32 = 16;
 /// One smart playlist by id: its songs.
 pub const PAGE_SMART: i32 = 17;
 pub const PAGE_DOWNLOADED_ALBUM: i32 = 18;
+pub const PAGE_DOWNLOADED_ARTIST: i32 = 22;
+pub const PAGE_DOWNLOADED_PLAYLIST: i32 = 23;
 /// A Home row in full: `arg` is its shelf's key, then a newline and the offset of a page past the first.
 pub const PAGE_HOME_ROW: i32 = 19;
 /// This iPod's listening history: `arg` empty for its newest page.
@@ -225,7 +227,7 @@ pub(crate) fn send(token: u64, v: &Value) {
 /// downloaded, none without a mark. A collection's page has its head say when every song is downloaded.
 fn with_download_marks(s: &nori_host::session::Session, mut v: Value) -> Value {
     use nori_core::menus::DownloadGlyph;
-    let page = matches!(v["head"]["k"].as_str(), Some("album" | "downloadedAlbum" | "playlist" | "mix" | "smart"));
+    let page = matches!(v["head"]["k"].as_str(), Some("album" | "downloadedAlbum" | "downloadedPlaylist" | "playlist" | "mix" | "smart"));
     let Some(sections) = v["sections"].as_array_mut() else { return v };
     let mut rows: Vec<&mut Value> = sections.iter_mut().filter_map(|x| x["items"].as_array_mut()).flatten().filter(|r| r["k"] == "song").collect();
     let ids: Vec<nori_core::ItemKey> = rows.iter().map(|r| row_key(r)).collect();
@@ -1101,41 +1103,117 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
         }
         PAGE_DOWNLOADS => {
+            use nori_core::library::{download_kinds, DownloadKind};
             let library = match core.downloaded_library() {
                 Ok(library) => library,
                 Err(e) => return send_error(token, &e.into()),
             };
-            let stored = library.songs;
+            let kinds = download_kinds(&library);
+            let picked = match arg.as_str() {
+                "albums" => Some(DownloadKind::Albums),
+                "artists" => Some(DownloadKind::Artists),
+                "songs" => Some(DownloadKind::Songs),
+                "playlists" => Some(DownloadKind::Playlists),
+                _ => None,
+            }
+            .filter(|k| kinds.contains(k));
+            let kind_name = |k: DownloadKind| match k {
+                DownloadKind::Albums => "albums",
+                DownloadKind::Artists => "artists",
+                DownloadKind::Songs => "songs",
+                DownloadKind::Playlists => "playlists",
+            };
             let (active, queued, failed) = match core.download_sections() {
                 Ok(s) => (s.active, s.queued, s.failed),
                 Err(e) => return send_error(token, &e.into()),
             };
             let mut all = Vec::new();
-            // What is kept, by album, above the lists.
-            let albums: Vec<Value> = library.albums.iter().map(|g| {
-                let mut card = album_json(g);
-                card["k"] = json!("downloadedAlbum");
-                card
-            }).collect();
-            let mut out = if albums.is_empty() { Vec::new() } else { vec![section("albums", true, albums)] };
-            for (key, songs) in [
-                ("active", &active),
-                ("queued", &queued),
-                ("failed", &failed),
-                ("stored", &stored),
-            ] {
-                let mut rows = songs_section(key, songs, all.len());
-                if key == "active" {
-                    with_progress(&core, &mut rows);
-                } else if key == "failed" {
-                    with_download_failures(&core, &mut rows);
+            let mut out = Vec::new();
+            let album_cards = || -> Vec<Value> {
+                library.albums.iter().map(|g| {
+                    let mut card = album_json(g);
+                    card["k"] = json!("downloadedAlbum");
+                    card
+                }).collect()
+            };
+            let artist_cards = || -> Vec<Value> {
+                library.artists.iter().map(|a| {
+                    let mut card = artist_json(a);
+                    card["k"] = json!("downloadedArtist");
+                    if a.id.is_empty() {
+                        card["ref"] = json!(ItemRef::sent(&a.name, &a.source, false));
+                    }
+                    card
+                }).collect()
+            };
+            let playlist_cards = || -> Vec<Value> {
+                library.playlists.iter().map(|p| {
+                    let mut card = playlist_json(p);
+                    card["k"] = json!("downloadedPlaylist");
+                    card
+                }).collect()
+            };
+            match picked {
+                None => {
+                    let playlists = playlist_cards();
+                    if !playlists.is_empty() {
+                        out.push(section("playlists", false, playlists));
+                    }
+                    let albums = album_cards();
+                    if !albums.is_empty() {
+                        out.push(section("albums", true, albums));
+                    }
+                    for (key, songs) in [
+                        ("active", &active),
+                        ("queued", &queued),
+                        ("failed", &failed),
+                        ("stored", &library.songs),
+                    ] {
+                        let mut rows = songs_section(key, songs, all.len());
+                        if key == "active" {
+                            with_progress(&core, &mut rows);
+                        } else if key == "failed" {
+                            with_download_failures(&core, &mut rows);
+                        }
+                        out.push(rows);
+                        all.extend(songs.iter().cloned());
+                    }
                 }
-                out.push(rows);
-                all.extend(songs.iter().cloned());
+                Some(DownloadKind::Albums) => {
+                    let albums = album_cards();
+                    if !albums.is_empty() {
+                        out.push(section("albums", true, albums));
+                    }
+                }
+                Some(DownloadKind::Artists) => {
+                    let artists = artist_cards();
+                    if !artists.is_empty() {
+                        out.push(section("artists", false, artists));
+                    }
+                }
+                Some(DownloadKind::Songs) => {
+                    let rows = songs_section("stored", &library.all_songs, 0);
+                    out.push(rows);
+                    all.extend(library.all_songs.iter().cloned());
+                }
+                Some(DownloadKind::Playlists) => {
+                    let playlists = playlist_cards();
+                    if !playlists.is_empty() {
+                        out.push(section("playlists", false, playlists));
+                    }
+                }
             }
             let list = keep_list(token, all, None);
             let work = with_session(|s| s.progress()).flatten();
-            send(token, &json!({ "running": !active.is_empty() || work.is_some(), "work": work.as_ref().map(work_json), "sections": out, "list": list }));
+            let kind_names: Vec<&str> = kinds.into_iter().map(kind_name).collect();
+            send(token, &json!({
+                "running": !active.is_empty() || work.is_some(),
+                "work": work.as_ref().map(work_json),
+                "kinds": kind_names,
+                "kind": picked.map(kind_name),
+                "sections": out,
+                "list": list,
+            }));
         }
         PAGE_DOWNLOADED_ALBUM => {
             let it = ItemRef::taken(&arg);
@@ -1149,6 +1227,54 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 }
                 // None left: the album's own page, so removing them leaves it open.
                 Ok(None) => album(&client, token, it),
+                Err(e) => send_error(token, &e.into()),
+            }
+        }
+        PAGE_DOWNLOADED_ARTIST => {
+            let it = ItemRef::taken(&arg);
+            let found = core
+                .downloaded_artist(it.id.clone(), it.id.clone(), it.source.clone())
+                .and_then(|d| match d {
+                    Some(v) => Ok(Some(v)),
+                    None => core.downloaded_artist(String::new(), it.id.clone(), it.source.clone()),
+                });
+            match found {
+                Ok(Some(v)) => {
+                    let mut value = artist_page(token, &v, None);
+                    value["head"]["k"] = json!("downloadedArtist");
+                    if let Some(sections) = value["sections"].as_array_mut() {
+                        for s in sections {
+                            if let Some(items) = s["items"].as_array_mut() {
+                                for item in items {
+                                    if item["k"] == "album" {
+                                        item["k"] = json!("downloadedAlbum");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    send(token, &value);
+                }
+                Ok(None) => send_error(token, &nori_core::transport::NetError::Parse { reason: "Not downloaded".into() }),
+                Err(e) => send_error(token, &e.into()),
+            }
+        }
+        PAGE_DOWNLOADED_PLAYLIST => {
+            let it = ItemRef::taken(&arg);
+            match core.downloaded_playlist(it.id.clone(), it.source.clone(), it.mixed) {
+                Ok(Some(v)) => {
+                    let pl = &v.playlist;
+                    let list = keep_list(token, v.songs.clone(), Some(v.queue.origin()));
+                    send(token, &with_list(json!({
+                        "head": {
+                            "k": "downloadedPlaylist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
+                            "c": cover(&pl.cover_art), "sec": v.seconds, "n": v.total,
+                            "note": pl.comment.as_deref().unwrap_or(""),
+                        },
+                        "sections": [songs_section("songs", &v.songs, 0)],
+                    }), list));
+                }
+                Ok(None) => send_error(token, &nori_core::transport::NetError::Parse { reason: "Not downloaded".into() }),
                 Err(e) => send_error(token, &e.into()),
             }
         }
@@ -1701,6 +1827,8 @@ fn fetch(kind: i32, id: String) -> Option<Fetch> {
     let it = ItemRef::taken(&id);
     match kind {
         PAGE_DOWNLOADED_ALBUM => Some(Fetch::DownloadedAlbum(it.id, it.source)),
+        PAGE_DOWNLOADED_ARTIST => Some(Fetch::DownloadedArtist { id: it.id.clone(), name: it.id, source: it.source }),
+        PAGE_DOWNLOADED_PLAYLIST => Some(Fetch::DownloadedPlaylist { id: it.id, source: it.source, mixed: it.mixed }),
         PAGE_ALBUM => Some(Fetch::Album(it.id, it.source)),
         PAGE_ARTIST => Some(Fetch::Artist(it.id, it.source)),
         PAGE_PLAYLIST => Some(Fetch::Playlist(it.id.clone(), it.at())),
@@ -1884,7 +2012,7 @@ pub(crate) fn request(token: u64, id: String, px: u32, mut stand_in: impl FnMut(
 /// ([`ItemRef::taken`]).
 fn page_origin(kind: i32, id: &str) -> Option<PageOrigin> {
     let kind = match kind {
-        PAGE_DOWNLOADED_ALBUM => OriginKind::Downloads,
+        PAGE_DOWNLOADED_ALBUM | PAGE_DOWNLOADED_ARTIST | PAGE_DOWNLOADED_PLAYLIST => OriginKind::Downloads,
         PAGE_ALBUM => OriginKind::Album,
         PAGE_ARTIST => OriginKind::Artist,
         PAGE_PLAYLIST => OriginKind::Playlist,

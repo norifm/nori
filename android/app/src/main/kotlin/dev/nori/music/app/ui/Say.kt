@@ -1236,6 +1236,14 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.library.SearchKind.PLAYLISTS -> playlists
     }
 
+    /** A kind's chip on the downloads page. */
+    fun downloadKind(k: dev.nori.music.ffi.library.DownloadKind): String = when (k) {
+        dev.nori.music.ffi.library.DownloadKind.ALBUMS -> albums
+        dev.nori.music.ffi.library.DownloadKind.ARTISTS -> artists
+        dev.nori.music.ffi.library.DownloadKind.SONGS -> songs
+        dev.nori.music.ffi.library.DownloadKind.PLAYLISTS -> playlists
+    }
+
     /** What the search's top result is, over its name. */
     fun topKind(k: dev.nori.music.ffi.library.SearchKind): String = r.getString(
         when (k) {

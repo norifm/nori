@@ -60,9 +60,11 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Finished albums and unfiled songs, in newest-download order.
+    /// Finished albums, artists, loose songs, all songs and kept playlists, in newest-download order.
     pub fn downloaded_library(&self) -> crate::Result<crate::library::DownloadedLibrary> {
-        Ok(crate::library::downloaded_library(self.downloads(true)?))
+        let songs = self.downloads(true)?;
+        let playlists = self.downloaded_playlists(&songs)?;
+        Ok(crate::library::downloaded_library_with_playlists(songs, playlists))
     }
 
     /// The downloaded tracks of album `id` of `source` (None: the profile's own), in disc and track order.
@@ -74,6 +76,56 @@ impl Core {
             crate::db::decoded(rows, "downloads")?
         };
         Ok(crate::library::downloaded_album(songs))
+    }
+
+    /// An artist's downloaded albums and tracks (matched by `id` when non-empty, else by `name`),
+    /// in `source` (None: the profile's own).
+    pub fn downloaded_artist(&self, id: String, name: String, source: Option<String>) -> crate::Result<Option<crate::ArtistDetail>> {
+        let songs = {
+            let c = self.db.lock();
+            let sql = if !id.is_empty() {
+                format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND artist_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG)
+            } else {
+                format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND lower_text(coalesce(artist, ''))=lower_text(?1) AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG)
+            };
+            let mut st = c.prepare_cached(&sql)?;
+            let arg = if !id.is_empty() { &id } else { &name };
+            let rows = st.query_map(rusqlite::params![arg, source], |r| crate::db::items::song(r, 0))?;
+            crate::db::decoded(rows, "downloads")?
+        };
+        Ok(crate::library::downloaded_artist(songs))
+    }
+
+    /// A kept or device playlist's downloaded tracks, in playlist order.
+    pub fn downloaded_playlist(&self, id: String, source: Option<String>, mixed: bool) -> crate::Result<Option<crate::PlaylistDetail>> {
+        if mixed {
+            let Some(detail) = self.mixed_playlist(id)? else { return Ok(None) };
+            let mut songs = Vec::new();
+            for s in detail.songs {
+                if self.download_finished(&s.key())? {
+                    songs.push(s);
+                }
+            }
+            return Ok(crate::library::downloaded_playlist(detail.playlist, songs));
+        }
+        let (stored_name, songs) = {
+            let c = self.db.lock();
+            let stored_name: Option<String> = rusqlite::OptionalExtension::optional(
+                c.prepare_cached("SELECT name FROM kept_playlists WHERE server=coalesce(?1, sid()) AND id=?2")?
+                    .query_row(rusqlite::params![source, id], |r| r.get(0)),
+            )?
+            .flatten();
+            let sql = format!(
+                "SELECT {} FROM kept_songs ks JOIN downloads i ON i.server=ks.server AND i.id=ks.song
+                 WHERE ks.server=coalesce(?1, sid()) AND ks.playlist=?2 AND i.done=1 ORDER BY ks.at, i.ts DESC",
+                crate::db::items::SONG
+            );
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map(rusqlite::params![source, id], |r| crate::db::items::song(r, 0))?;
+            (stored_name, crate::db::decoded(rows, "downloads")?)
+        };
+        let playlist = self.playlist_meta(&id, &source, stored_name);
+        Ok(crate::library::downloaded_playlist(playlist, songs))
     }
 
     /// Every profile's finished downloads on this device, from the one database they share.
@@ -321,8 +373,100 @@ impl Core {
         let queued = self.download_queue(songs)?;
         let brought: Vec<String> = queued.fresh.iter().filter(|k| k.source == source).map(|k| k.id.clone()).collect();
         let keeper = member.map_or(self, |(_, c)| c);
-        let gone = nori_transfers::kept::keep(&mut keeper.db.lock(), &id, &held, &brought)?;
+        let name = keeper.known_playlist_name(&id);
+        let gone = nori_transfers::kept::keep_named(&mut keeper.db.lock(), &id, name.as_deref(), &held, &brought)?;
         Ok(KeptChange { queued, gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect() })
+    }
+
+    /// Locally known name of playlist `id` in this core (from its cached playlist list or open page).
+    fn known_playlist_name(&self, id: &str) -> Option<String> {
+        if let Some(p) = self.cached_playlists_own().into_iter().find(|p| !p.mixed && p.id == id && !p.name.is_empty()) {
+            return Some(p.name);
+        }
+        let prefix = format!("page:playlist/{id}");
+        self.kept.lock().iter().find_map(|(k, v)| match (k.starts_with(&prefix), &v.page) {
+            (true, Page::PlaylistPage { v }) if !v.playlist.name.is_empty() => Some(v.playlist.name.clone()),
+            _ => None,
+        })
+    }
+
+    /// Best locally known metadata for kept playlist `(source, id)`.
+    fn playlist_meta(&self, id: &str, source: &Option<String>, stored_name: Option<String>) -> crate::Playlist {
+        if let Some(p) = self.cached_playlists().into_iter().find(|p| !p.mixed && p.id == id && p.source == *source) {
+            return p;
+        }
+        let name = stored_name.filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string());
+        crate::Playlist { id: id.to_string(), name, source: source.clone(), ..Default::default() }
+    }
+
+    /// Kept playlists and device mixed playlists that have finished downloads, newest download first.
+    fn downloaded_playlists(&self, finished: &[crate::Song]) -> crate::Result<Vec<crate::Playlist>> {
+        if finished.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cached = self.cached_playlists();
+        let lookup = |id: &str, source: &Option<String>, stored_name: Option<String>| {
+            if let Some(p) = cached.iter().find(|p| !p.mixed && p.id == id && p.source == *source) {
+                return p.clone();
+            }
+            let name = stored_name.filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string());
+            crate::Playlist { id: id.to_string(), name, source: source.clone(), ..Default::default() }
+        };
+        let mut out: Vec<(i64, crate::Playlist)> = Vec::new();
+        {
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(concat!(
+                "SELECT nullif(kp.server, sid()), kp.id, kp.name, count(i.id), coalesce(sum(i.duration), 0), max(i.ts), ",
+                "(SELECT d.cover_art FROM kept_songs ks2 JOIN downloads d ON d.server=ks2.server AND d.id=ks2.song ",
+                " WHERE ks2.server=kp.server AND ks2.playlist=kp.id AND d.done=1 AND d.cover_art IS NOT NULL ORDER BY ks2.at, d.ts DESC LIMIT 1) ",
+                "FROM kept_playlists kp JOIN kept_songs ks ON ks.server=kp.server AND ks.playlist=kp.id ",
+                "JOIN downloads i ON i.server=ks.server AND i.id=ks.song ",
+                "WHERE kp.server ", crate::db::in_profile!(), " AND i.done=1 ",
+                "GROUP BY kp.server, kp.id"
+            ))?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, u32>(3)?,
+                    r.get::<_, u32>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?;
+            for (source, id, stored_name, song_count, duration, ts, cover) in crate::db::decoded(rows, "kept playlists")? {
+                let mut p = lookup(&id, &source, stored_name);
+                p.song_count = song_count;
+                p.duration = duration;
+                if p.cover_art.is_none() {
+                    p.cover_art = cover.map(|c| match &source {
+                        Some(s) => ItemKey { source: Some(s.clone()), id: c }.text().into_owned(),
+                        None => c,
+                    });
+                }
+                out.push((ts, p));
+            }
+        }
+        let done_pos: HashMap<ItemKey, usize> = finished.iter().enumerate().map(|(i, s)| (s.key(), i)).collect();
+        for mp in self.mixed_playlists().unwrap_or_default() {
+            let Ok(Some(detail)) = self.mixed_playlist(mp.id.clone()) else { continue };
+            let kept: Vec<&crate::Song> = detail.songs.iter().filter(|s| done_pos.contains_key(&s.key())).collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let mut p = detail.playlist;
+            p.song_count = kept.len() as u32;
+            p.duration = kept.iter().fold(0u32, |n, s| s.duration.saturating_add(n));
+            if p.cover_art.is_none() {
+                p.cover_art = kept.iter().find_map(|s| s.cover_art.clone());
+            }
+            // Mixed playlists without a `ts` sort by their most recently downloaded song's position.
+            let rank = kept.iter().filter_map(|s| done_pos.get(&s.key())).min().copied().unwrap_or(usize::MAX);
+            out.push((i64::MAX - rank as i64, p));
+        }
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::db::natural_cmp(&a.1.name, &b.1.name)));
+        Ok(out.into_iter().map(|(_, p)| p).collect())
     }
 
     /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
@@ -900,5 +1044,45 @@ mod tests {
         // Removing the download reverts song_shown back to the original server metadata.
         core.download_settle(vec![ItemKey::own("s1")], vec![false]).unwrap();
         assert_eq!(core.song_shown(original.clone(), None).file_quality(), original.file_quality());
+    }
+
+    #[test]
+    fn downloaded_library_groups_artists_all_songs_and_playlists() {
+        let core = core();
+        let track = |id: &str, artist_id: &str, artist: &str, album_id: &str, album: &str| crate::Song {
+            id: id.into(),
+            title: id.into(),
+            artist_id: Some(artist_id.into()),
+            artist: artist.into(),
+            album_id: Some(album_id.into()),
+            album: album.into(),
+            duration: 180,
+            ..Default::default()
+        };
+        let s1 = track("s1", "ar1", "Pink Floyd", "al1", "Animals");
+        let s2 = track("s2", "ar2", "Björk", "al2", "Homogenic");
+        core.cache_put("page:playlists".into(), br#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl1","name":"Road Mix","songCount":2}]}}}"#.to_vec()).unwrap();
+        core.download_playlist("pl1".into(), vec![s2.clone(), s1.clone()]).unwrap();
+        let mixed = core.mixed_playlist_create("My Mix".into(), vec![s1.clone()]).unwrap();
+        core.download_settle(keys(&["s1", "s2"]), vec![true, true]).unwrap();
+
+        let lib = core.downloaded_library().unwrap();
+        assert_eq!(lib.albums.len(), 2);
+        assert_eq!(lib.artists.len(), 2);
+        assert_eq!(lib.all_songs.len(), 2);
+        assert!(lib.songs.is_empty());
+        let pl_names: Vec<&str> = lib.playlists.iter().map(|p| p.name.as_str()).collect();
+        assert!(pl_names.contains(&"Road Mix") && pl_names.contains(&"My Mix"), "{pl_names:?}");
+
+        let artist = core.downloaded_artist("ar1".into(), "Pink Floyd".into(), None).unwrap().unwrap();
+        assert_eq!((artist.artist.name.as_str(), artist.albums.len(), artist.songs.len()), ("Pink Floyd", 1, 1));
+
+        let pl = core.downloaded_playlist("pl1".into(), None, false).unwrap().unwrap();
+        assert_eq!(pl.playlist.name, "Road Mix");
+        assert_eq!(pl.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s2", "s1"], "keeps playlist order");
+
+        let mpl = core.downloaded_playlist(mixed.id, None, true).unwrap().unwrap();
+        assert_eq!(mpl.playlist.name, "My Mix");
+        assert_eq!(mpl.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1"]);
     }
 }

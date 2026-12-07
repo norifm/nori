@@ -1,14 +1,49 @@
 //! Small decisions every client shares: the local day, the random-songs fallback of a mix, and what
 //! resuming the server's queue plays.
 
-use nori_model::{Album, ItemKey, Keyed, PlayQueue, Song};
+use nori_model::{Album, Artist, ItemKey, Keyed, PlayQueue, Playlist, Song};
 
-/// Finished downloads, grouped by album in newest-download order, with unfiled songs kept separately.
+/// A kind of downloaded music on the Downloads page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum DownloadKind {
+    Albums,
+    Artists,
+    Songs,
+    Playlists,
+}
+
+/// The kinds in their chips' order on the Downloads page.
+pub const DOWNLOAD_KINDS: [DownloadKind; 4] = [DownloadKind::Albums, DownloadKind::Artists, DownloadKind::Songs, DownloadKind::Playlists];
+
+/// Finished downloads, grouped into albums, artists, loose songs, all songs and playlists, in
+/// newest-download order.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DownloadedLibrary {
     pub albums: Vec<Album>,
+    /// Artists with finished downloads, in newest-download order.
+    pub artists: Vec<Artist>,
+    /// Finished downloads without an album, in newest-download order (shown on All).
     pub songs: Vec<Song>,
+    /// Every finished download, in newest-download order (shown on Songs).
+    pub all_songs: Vec<Song>,
+    /// Kept playlists (and device playlists) with finished downloads.
+    pub playlists: Vec<Playlist>,
+}
+
+/// The kinds `library` holds, in their chips' order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn download_kinds(library: &DownloadedLibrary) -> Vec<DownloadKind> {
+    DOWNLOAD_KINDS
+        .into_iter()
+        .filter(|k| match k {
+            DownloadKind::Albums => !library.albums.is_empty(),
+            DownloadKind::Artists => !library.artists.is_empty(),
+            DownloadKind::Songs => !library.all_songs.is_empty(),
+            DownloadKind::Playlists => !library.playlists.is_empty(),
+        })
+        .collect()
 }
 
 struct DownloadedAlbum {
@@ -26,12 +61,97 @@ impl DownloadedAlbum {
 }
 
 pub fn downloaded_library(songs: Vec<Song>) -> DownloadedLibrary {
-    let (albums, songs) = group_downloads(songs);
-    DownloadedLibrary { albums: albums.into_iter().map(|g| g.album).collect(), songs }
+    downloaded_library_with_playlists(songs, Vec::new())
+}
+
+pub fn downloaded_library_with_playlists(all_songs: Vec<Song>, playlists: Vec<Playlist>) -> DownloadedLibrary {
+    let artists = group_download_artists(&all_songs);
+    let (albums, songs) = group_downloads(all_songs.clone());
+    DownloadedLibrary { albums: albums.into_iter().map(|g| g.album).collect(), artists, songs, all_songs, playlists }
 }
 
 pub fn downloaded_album(songs: Vec<Song>) -> Option<crate::pages::AlbumDetail> {
     group_downloads(songs).0.into_iter().next().map(|g| g.detail())
+}
+
+/// An artist's downloaded albums and downloaded songs, playable offline.
+pub fn downloaded_artist(mut songs: Vec<Song>) -> Option<crate::pages::ArtistDetail> {
+    let first = songs.first()?;
+    let artist_id = first.artist_id.clone().unwrap_or_default();
+    let artist_name = first.artist.clone();
+    let source = first.source.clone();
+    let cover_art = songs.iter().find_map(|s| s.cover_art.clone());
+    let albums: Vec<Album> = group_downloads(songs.clone()).0.into_iter().map(|g| g.album).collect();
+    songs.sort_by(|a, b| a.album.cmp(&b.album).then_with(|| (a.disc_number, a.track).cmp(&(b.disc_number, b.track))).then_with(|| a.title.cmp(&b.title)));
+    let artist = Artist {
+        id: artist_id,
+        name: artist_name,
+        cover_art,
+        album_count: (!albums.is_empty()).then_some(albums.len() as u32),
+        source: source.clone(),
+        ..Default::default()
+    };
+    let mut detail = crate::pages::ArtistDetail::new(artist, albums, songs);
+    detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.artist.id, source);
+    Some(detail)
+}
+
+/// A playlist's downloaded songs, playable offline.
+pub fn downloaded_playlist(mut playlist: Playlist, songs: Vec<Song>) -> Option<crate::pages::PlaylistDetail> {
+    if songs.is_empty() {
+        return None;
+    }
+    playlist.song_count = songs.len() as u32;
+    playlist.duration = songs.iter().fold(0, |n, s| s.duration.saturating_add(n));
+    if playlist.cover_art.is_none() {
+        playlist.cover_art = songs.iter().find_map(|s| s.cover_art.clone());
+    }
+    let source = playlist.source.clone();
+    let mut detail = crate::pages::PlaylistDetail::new(playlist, songs);
+    detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.playlist.id, source);
+    Some(detail)
+}
+
+fn group_download_artists(songs: &[Song]) -> Vec<Artist> {
+    let mut out: Vec<(Artist, std::collections::HashSet<String>)> = Vec::new();
+    let mut seen: std::collections::HashMap<(Option<String>, bool, String), usize> = std::collections::HashMap::new();
+    for song in songs {
+        let id = song.artist_id.as_deref().filter(|s| !s.is_empty());
+        let name = song.artist.trim();
+        if id.is_none() && name.is_empty() {
+            continue;
+        }
+        let key = match id {
+            Some(id) => (song.source.clone(), true, id.to_string()),
+            None => (song.source.clone(), false, name.to_lowercase()),
+        };
+        let at = *seen.entry(key).or_insert_with(|| {
+            out.push((
+                Artist {
+                    id: id.unwrap_or_default().to_string(),
+                    name: if name.is_empty() { id.unwrap_or_default().to_string() } else { song.artist.clone() },
+                    cover_art: song.cover_art.clone(),
+                    source: song.source.clone(),
+                    ..Default::default()
+                },
+                std::collections::HashSet::new(),
+            ));
+            out.len() - 1
+        });
+        let (artist, albums) = &mut out[at];
+        if artist.cover_art.is_none() {
+            artist.cover_art = song.cover_art.clone();
+        }
+        if let Some(album_id) = song.album_id.as_deref().filter(|s| !s.is_empty()) {
+            albums.insert(album_id.to_string());
+        }
+    }
+    out.into_iter()
+        .map(|(mut a, albums)| {
+            a.album_count = (!albums.is_empty()).then_some(albums.len() as u32);
+            a
+        })
+        .collect()
 }
 
 fn group_downloads(songs: Vec<Song>) -> (Vec<DownloadedAlbum>, Vec<Song>) {
@@ -189,6 +309,39 @@ mod tests {
         let detail = groups.remove(0).detail();
         assert_eq!(detail.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b1", "b3", "b2"]);
         assert_eq!(detail.queue.origin().kind, nori_model::OriginKind::Downloads);
+    }
+
+    #[test]
+    fn downloads_group_artists_all_songs_and_kinds() {
+        let s = |id: &str, artist_id: Option<&str>, artist: &str, album_id: Option<&str>, album: &str, track: u32| Song {
+            id: id.into(),
+            title: id.into(),
+            artist_id: artist_id.map(Into::into),
+            artist: artist.into(),
+            album_id: album_id.map(Into::into),
+            album: album.into(),
+            track,
+            duration: 120,
+            cover_art: Some(format!("cv-{id}")),
+            ..Default::default()
+        };
+        let tracks = vec![
+            s("s2", Some("ar1"), "Pink Floyd", Some("al2"), "Wish", 2),
+            s("s1", Some("ar1"), "Pink Floyd", Some("al1"), "Animals", 1),
+            s("s3", None, "Loose Artist", None, "", 0),
+        ];
+        let pl = Playlist { id: "p1".into(), name: "Mix".into(), song_count: 2, ..Default::default() };
+        let lib = downloaded_library_with_playlists(tracks.clone(), vec![pl.clone()]);
+        assert_eq!(download_kinds(&lib), [DownloadKind::Albums, DownloadKind::Artists, DownloadKind::Songs, DownloadKind::Playlists]);
+        assert_eq!(lib.all_songs.len(), 3);
+        assert_eq!(lib.songs.len(), 1);
+        assert_eq!(lib.artists.iter().map(|a| (a.name.as_str(), a.album_count)).collect::<Vec<_>>(), [("Pink Floyd", Some(2)), ("Loose Artist", None)]);
+        let artist = downloaded_artist(tracks[..2].to_vec()).unwrap();
+        assert_eq!((artist.artist.id.as_str(), artist.albums.len(), artist.songs.len()), ("ar1", 2, 2));
+        assert_eq!(artist.queue.origin().kind, nori_model::OriginKind::Downloads);
+        let playlist = downloaded_playlist(pl, tracks[..2].to_vec()).unwrap();
+        assert_eq!((playlist.playlist.song_count, playlist.playlist.duration), (2, 240));
+        assert_eq!(playlist.queue.origin().kind, nori_model::OriginKind::Downloads);
     }
 
     #[test]

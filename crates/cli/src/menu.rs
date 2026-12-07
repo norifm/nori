@@ -90,7 +90,7 @@ impl App {
     fn song_lines(&self, song: &Song, player: bool) -> Vec<MenuLine> {
         let page = match self.page().filter(|_| !player) {
             Some(Page::Album { id, .. } | Page::DownloadedAlbum { id, .. }) => Some(PageOrigin::new(OriginKind::Album, id.clone())),
-            Some(Page::Artist { id, .. }) => Some(PageOrigin::new(OriginKind::Artist, id.clone())),
+            Some(Page::Artist { id, .. } | Page::DownloadedArtist { id, .. }) => Some(PageOrigin::new(OriginKind::Artist, id.clone())),
             _ => None,
         };
         let starred = self.starred(Starrable::Song, &nori_core::Keyed::key(song), song.starred);
@@ -120,8 +120,8 @@ impl App {
         let Some(page) = self.page() else { return Vec::new() };
         let title = match page {
             Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. } => d.album.name.clone(),
-            Page::Playlist { detail: Load::Ready(d), .. } => d.playlist.name.clone(),
-            Page::Artist { detail: Load::Ready(d), .. } => d.artist.name.clone(),
+            Page::Playlist { detail: Load::Ready(d), .. } | Page::DownloadedPlaylist { detail: Load::Ready(d), .. } => d.playlist.name.clone(),
+            Page::Artist { detail: Load::Ready(d), .. } | Page::DownloadedArtist { detail: Load::Ready(d), .. } => d.artist.name.clone(),
             Page::Mix { detail: Load::Ready(m), .. } => crate::text::mix_name(m.name).into(),
             Page::Genre { name, songs: Load::Ready(_), .. } => name.clone(),
             _ => return Vec::new(),

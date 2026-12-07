@@ -47,8 +47,16 @@ pub fn check_due(check: KeptCheck, last_ms: Option<i64>, now_ms: i64) -> bool {
 /// Keeps playlist `id` downloaded, holding `songs`, of which keeping brought `brought` into the
 /// downloads. The songs it held before and holds no more that are to go are returned.
 pub fn keep(c: &mut Connection, id: &str, songs: &[String], brought: &[String]) -> rusqlite::Result<Vec<String>> {
+    keep_named(c, id, None, songs, brought)
+}
+
+/// [`keep`], also storing `name` when known so the playlist stays readable offline.
+pub fn keep_named(c: &mut Connection, id: &str, name: Option<&str>, songs: &[String], brought: &[String]) -> rusqlite::Result<Vec<String>> {
     let tx = c.transaction()?;
-    tx.execute("INSERT OR IGNORE INTO kept_playlists(server, id) VALUES(sid(), ?1)", [id])?;
+    tx.execute(
+        "INSERT INTO kept_playlists(server, id, name) VALUES(sid(), ?1, ?2) ON CONFLICT(server, id) DO UPDATE SET name=coalesce(excluded.name, kept_playlists.name)",
+        rusqlite::params![id, name],
+    )?;
     let gone = follow(&tx, id, songs, brought)?;
     tx.commit()?;
     Ok(gone)
@@ -102,9 +110,9 @@ fn follow(c: &Connection, id: &str, songs: &[String], brought: &[String]) -> rus
     for song in &left {
         leave.execute([id, song])?;
     }
-    let mut hold = c.prepare_cached("INSERT OR IGNORE INTO kept_songs(server, playlist, song) VALUES(sid(), ?1, ?2)")?;
-    for song in songs {
-        hold.execute([id, song])?;
+    let mut hold = c.prepare_cached("INSERT INTO kept_songs(server, playlist, song, at) VALUES(sid(), ?1, ?2, ?3) ON CONFLICT(server, playlist, song) DO UPDATE SET at=excluded.at")?;
+    for (at, song) in songs.iter().enumerate() {
+        hold.execute(rusqlite::params![id, song, at as i64])?;
     }
     let mut bring = c.prepare_cached("INSERT OR IGNORE INTO kept_brought(server, song) VALUES(sid(), ?1)")?;
     for song in brought {

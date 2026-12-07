@@ -624,7 +624,7 @@ class DownloadedAlbumViewModel(app: Application) : AlbumViewModel(app) {
 
 data class ArtistUi(val detail: ArtistDetail, val info: ArtistInfo?, val top: List<Song>)
 
-class ArtistViewModel(app: Application) : DetailViewModel<ArtistUi>(app) {
+open class ArtistViewModel(app: Application) : DetailViewModel<ArtistUi>(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun load(id: String, source: String?) = nori.library.artist(id, source).flatMapLatest { d ->
         combine(
@@ -636,16 +636,51 @@ class ArtistViewModel(app: Application) : DetailViewModel<ArtistUi>(app) {
     }
 }
 
+/** An artist's downloaded albums and songs; once none are left, the artist's own page if it has an id. */
+class DownloadedArtistViewModel(app: Application) : ArtistViewModel(app) {
+    private var artistName: String = ""
+    fun openDownloaded(id: String, name: String, source: String?) {
+        artistName = name
+        open(id, source)
+    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun load(id: String, source: String?) = nori.downloads.state
+        .map { withContext(Dispatchers.IO) { nori.core.downloadedArtist(id, artistName, source) } }
+        .distinctUntilChanged()
+        .flatMapLatest { saved ->
+            saved?.let { flowOf(ArtistUi(it, null, emptyList())) }
+                ?: if (id.isNotEmpty()) super.load(id, source) else flow { }
+        }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
-class PlaylistViewModel(app: Application) : NoriViewModel(app) {
+open class PlaylistViewModel(app: Application) : NoriViewModel(app) {
     /** The playlist shown: its id, and where it is kept. */
-    private val shown = MutableStateFlow<Pair<String, dev.nori.music.ffi.PlaylistAt>?>(null)
+    protected val shown = MutableStateFlow<Pair<String, dev.nori.music.ffi.PlaylistAt>?>(null)
     fun open(id: String, at: dev.nori.music.ffi.PlaylistAt) { shown.value = id to at }
+
+    protected open fun loadPlaylist(id: String, at: dev.nori.music.ffi.PlaylistAt) =
+        nori.library.playlistsVersion.flatMapLatest { nori.library.playlist(id, at) }
 
     /** Read again after a playlist changed here (renamed, a song moved or taken out). */
     val ui: StateFlow<Load<PlaylistDetail>> by lazy {
-        shown.flatMapLatest { s -> if (s == null) flow { } else nori.library.playlistsVersion.flatMapLatest { nori.library.playlist(s.first, s.second) } }.asLoad()
+        shown.flatMapLatest { s -> if (s == null) flow { } else loadPlaylist(s.first, s.second) }.asLoad()
     }
+}
+
+/** A playlist's downloaded songs; once none are left, the playlist's own page. */
+class DownloadedPlaylistViewModel(app: Application) : PlaylistViewModel(app) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun loadPlaylist(id: String, at: dev.nori.music.ffi.PlaylistAt) = nori.downloads.state
+        .map {
+            val (source, mixed) = when (at) {
+                is dev.nori.music.ffi.PlaylistAt.Source -> at.source to false
+                dev.nori.music.ffi.PlaylistAt.Device -> null to true
+            }
+            withContext(Dispatchers.IO) { nori.core.downloadedPlaylist(id, source, mixed) }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.loadPlaylist(id, at) }
 }
 
 /** A genre's songs, and the cover its tile in search shows. */

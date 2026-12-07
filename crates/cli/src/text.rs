@@ -1440,6 +1440,16 @@ pub fn search_all() -> &'static str {
     tr("All")
 }
 
+pub fn download_kind(kind: nori_core::library::DownloadKind) -> &'static str {
+    use nori_core::library::DownloadKind;
+    match kind {
+        DownloadKind::Albums => tr("Albums"),
+        DownloadKind::Artists => tr("Artists"),
+        DownloadKind::Songs => tr("Songs"),
+        DownloadKind::Playlists => tr("Playlists"),
+    }
+}
+
 /// The server search failed; the offline results stay.
 pub fn search_fallback(reason: Option<&str>) -> String {
     match reason {

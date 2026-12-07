@@ -674,6 +674,8 @@ class PageController: TablePage {
                 (view.window?.rootViewController as? ShellController)?.openPlayer()
             }
         case "downloadedAlbum": push(PageController(kind: NORI_PAGE_DOWNLOADED_ALBUM, arg: item.ref, title: item.title))
+        case "downloadedArtist": push(PageController(kind: NORI_PAGE_DOWNLOADED_ARTIST, arg: item.ref, title: item.title))
+        case "downloadedPlaylist": push(PageController(kind: NORI_PAGE_DOWNLOADED_PLAYLIST, arg: item.ref, title: item.title))
         case "album": push(PageController(kind: NORI_PAGE_ALBUM, arg: item.ref, title: item.title))
         case "artist": push(PageController(kind: NORI_PAGE_ARTIST, arg: item.ref, title: item.title))
         case "playlist": push(PageController(kind: NORI_PAGE_PLAYLIST, arg: item.ref, title: item.title))
@@ -754,6 +756,8 @@ class PageController: TablePage {
         let kind: Int32
         switch item.kind {
         case "downloadedAlbum": kind = NORI_PAGE_DOWNLOADED_ALBUM
+        case "downloadedArtist": kind = NORI_PAGE_DOWNLOADED_ARTIST
+        case "downloadedPlaylist": kind = NORI_PAGE_DOWNLOADED_PLAYLIST
         case "album": kind = NORI_PAGE_ALBUM
         case "artist": kind = NORI_PAGE_ARTIST
         case "playlist": kind = NORI_PAGE_PLAYLIST

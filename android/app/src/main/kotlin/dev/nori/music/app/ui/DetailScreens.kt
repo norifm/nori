@@ -326,9 +326,16 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
 }
 
 @Composable
-fun ArtistScreen(id: String, actions: ActionsViewModel, vm: ArtistViewModel = viewModel()) {
-    val source = LocalNav.current.sourceOf("artist/${android.net.Uri.encode(id)}")
-    LaunchedEffect(id) { vm.open(id, source) }
+fun ArtistScreen(
+    id: String,
+    actions: ActionsViewModel,
+    vm: ArtistViewModel = viewModel(),
+    source: String? = LocalNav.current.sourceOf("artist/${android.net.Uri.encode(id)}"),
+    name: String = "",
+) {
+    LaunchedEffect(id, name, source) {
+        if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) vm.openDownloaded(id, name, source) else vm.open(id, source)
+    }
     val load by vm.ui.collectAsStateWithLifecycle()
     val uri = LocalUriHandler.current
     var leaving by remember { mutableStateOf<String?>(null) }
@@ -336,7 +343,7 @@ fun ArtistScreen(id: String, actions: ActionsViewModel, vm: ArtistViewModel = vi
         AlertCard(title = { Text(say.openInBrowser) }, text = { Text(url) },
             confirmButton = { TextAction(say.open, { runCatching { uri.openUri(url) }; leaving = null }) }, dismissButton = { TextAction(say.cancel, { leaving = null }) })
     }
-    val hint = LocalNav.current.artistHint(id)
+    val hint = LocalNav.current.artistHint(id.ifEmpty { name })
     if (hint == null) {
         LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTIST) }) { ready -> ArtistPage(ready.detail.artist, ready, null, actions, vm) { leaving = it } }
         return
@@ -396,11 +403,26 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(artist)) },
         title = artist.name,
         titleSize = 32.sp,
-        onPlay = ui?.let { ready -> { actions.playArtist(ready.detail.artist) } },
-        onShuffle = ui?.let { ready -> { actions.playArtist(ready.detail.artist, shuffle = true) } },
+        onPlay = ui?.let { ready ->
+            if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
+                { actions.play(ready.detail.songs, 0, from = ready.detail.queue.origin()) }
+            } else {
+                { actions.playArtist(ready.detail.artist) }
+            }
+        },
+        onShuffle = ui?.let { ready ->
+            if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
+                { actions.shuffle(ready.detail.songs, ready.detail.queue.origin()) }
+            } else {
+                { actions.playArtist(ready.detail.artist, shuffle = true) }
+            }
+        },
         awaitingPlay = ui == null && failed == null,
         // Only a queue this page's Play or Shuffle started (all the artist's songs), not any song by them.
-        queue = rememberPageQueue(rememberOrigin(OriginKind.ARTIST, artist.id, artist.source), ui?.detail?.queue),
+        queue = rememberPageQueue(
+            rememberOrigin(if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) OriginKind.DOWNLOADS else OriginKind.ARTIST, artist.id, artist.source),
+            ui?.detail?.queue,
+        ),
         actions = {
             if (stars) FavoriteButton(artistStarred) { actions.starArtist(artist, !artistStarred) }
         },
@@ -423,7 +445,14 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                         Column(late(arrival)) {
                             SectionTitle(group, onMore = { nav.artistReleases(artist.id, n) })
                             LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
+                                items(albums, key = { it.rowKey }) { a ->
+                                    val open = if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
+                                        { nav.downloadedAlbum(a.id, a) }
+                                    } else {
+                                        { nav.album(a.id, a) }
+                                    }
+                                    AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, open, itemMotion())
+                                }
                             }
                         }
                     }
@@ -468,9 +497,13 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
 }
 
 @Composable
-fun PlaylistScreen(id: String, actions: ActionsViewModel, vm: PlaylistViewModel = viewModel()) {
-    val at = LocalNav.current.playlistAt("playlist/${android.net.Uri.encode(id)}")
-    LaunchedEffect(id) { vm.open(id, at) }
+fun PlaylistScreen(
+    id: String,
+    actions: ActionsViewModel,
+    vm: PlaylistViewModel = viewModel(),
+    at: dev.nori.music.ffi.PlaylistAt = LocalNav.current.playlistAt("playlist/${android.net.Uri.encode(id)}"),
+) {
+    LaunchedEffect(id, at) { vm.open(id, at) }
     val load by vm.ui.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf("") }
     val detail = (load as? Load.Ready)?.data

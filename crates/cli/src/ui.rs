@@ -294,10 +294,10 @@ fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tag
     let (name, by, end) = match item {
         Item::Album(a) | Item::DownloadedAlbum(a) => (tags.named(&a.name, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
         Item::Song(songs, at) => (tags.named(&songs[*at].title, &songs[*at].source), songs[*at].artist.clone(), clock(songs[*at].duration as i64 * 1000)),
-        Item::Playlist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
+        Item::Playlist(p) | Item::DownloadedPlaylist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
         Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
         Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
-        Item::Artist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
+        Item::Artist(a) | Item::DownloadedArtist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
     };
     let name = name.as_str();
     let name_w = (w * 11 / 20).max(12);
@@ -666,9 +666,9 @@ fn starred(item: &Item, seals: &Seals, stars: bool) -> bool {
     stars
         && match item {
             Item::Album(a) | Item::DownloadedAlbum(a) => seals.starred(Starrable::Album, &a.key(), a.starred),
-            Item::Artist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
+            Item::Artist(a) | Item::DownloadedArtist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
             Item::Song(songs, at) => seals.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
-            Item::Playlist(_) | Item::Mix(_) | Item::Genre(_) => false,
+            Item::Playlist(_) | Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => false,
         }
 }
 
@@ -1117,8 +1117,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let Some(p) = pages.last_mut() else { return };
     let reading = match p {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
-        Page::Artist { .. } => Reading::Artist,
-        Page::Playlist { .. } => Reading::Playlist,
+        Page::Artist { .. } | Page::DownloadedArtist { .. } => Reading::Artist,
+        Page::Playlist { .. } | Page::DownloadedPlaylist { .. } => Reading::Playlist,
         Page::Genre { .. } | Page::Decade { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
@@ -1126,15 +1126,15 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     // pin where the account's are).
     let (title, by, caption, star): (String, String, String, Option<bool>) = match p {
         Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. } => (d.album.name.clone(), d.album.artist.clone(), crate::text::album_caption(d), stars.then(|| marks.stars.starred(Starrable::Album, &d.album.key(), d.album.starred))),
-        Page::Artist { detail: Load::Ready(d), .. } => (d.artist.name.clone(), String::new(), crate::text::artist_caption(d), stars.then(|| marks.stars.starred(Starrable::Artist, &d.artist.key(), d.artist.starred))),
-        Page::Playlist { detail: Load::Ready(d), .. } => (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default(), crate::text::playlist_caption(d), account.then(|| pinned(prefs, &d.playlist))),
+        Page::Artist { detail: Load::Ready(d), .. } | Page::DownloadedArtist { detail: Load::Ready(d), .. } => (d.artist.name.clone(), String::new(), crate::text::artist_caption(d), stars.then(|| marks.stars.starred(Starrable::Artist, &d.artist.key(), d.artist.starred))),
+        Page::Playlist { detail: Load::Ready(d), .. } | Page::DownloadedPlaylist { detail: Load::Ready(d), .. } => (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default(), crate::text::playlist_caption(d), account.then(|| pinned(prefs, &d.playlist))),
         Page::Row { title, items, .. } => (title.clone(), String::new(), crate::text::count(items.len() as u64, "entry", "entries"), None),
         Page::Mix { detail: Load::Ready(m), .. } => (crate::text::mix_name(m.name).to_string(), String::new(), crate::text::songs_caption(m.songs.len() as u32, m.seconds), None),
         Page::Mix { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Genre { name, songs: Load::Ready(v), .. } => (name.clone(), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Decade { start, songs: Load::Ready(v), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } => return failed(f, area, t, e),
-        Page::Album { detail: Load::Failed(e), .. } | Page::DownloadedAlbum { detail: Load::Failed(e), .. } | Page::Artist { detail: Load::Failed(e), .. } | Page::Playlist { detail: Load::Failed(e), .. } => {
+        Page::Album { detail: Load::Failed(e), .. } | Page::DownloadedAlbum { detail: Load::Failed(e), .. } | Page::Artist { detail: Load::Failed(e), .. } | Page::DownloadedArtist { detail: Load::Failed(e), .. } | Page::Playlist { detail: Load::Failed(e), .. } | Page::DownloadedPlaylist { detail: Load::Failed(e), .. } => {
             return failed(f, area, t, e);
         }
         // Until it is read, what the entry that opened it knew.
@@ -1201,9 +1201,27 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 song_line(s, &marks, kept[i] + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), true)
             });
         }
-        Page::Artist { detail: Load::Ready(d), sel, .. } if d.albums.is_empty() && !d.songs.is_empty() => {
+        Page::DownloadedPlaylist { detail: Load::Ready(d), sel, .. } => {
+            let songs = &d.songs;
+            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| {
+                song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true)
+            });
+        }
+        Page::Artist { detail: Load::Ready(d), sel, .. } | Page::DownloadedArtist { detail: Load::Ready(d), sel, .. } if d.albums.is_empty() && !d.songs.is_empty() => {
             let songs = &d.songs;
             list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
+        }
+        Page::DownloadedArtist { detail: Load::Ready(d), sel, .. } => {
+            let lines = crate::app::artist_lines(d, None);
+            list(f, body, sel, lines.len(), ListRef::Page, hits, t, focused, &|i, w| match lines[i] {
+                crate::app::ArtistLine::Shelf(k) => spread(vec![Span::styled(crate::text::release_shelf(&d.groups[k]), bold().fg(t.ink))], Span::styled(format!("{} ", d.groups[k].albums.len()), t.dim()), w),
+                crate::app::ArtistLine::Album(k) => {
+                    let a = &d.albums[k];
+                    let seal = if starred(&Item::Album(a.clone()), seals, stars) { format!(" {SEAL}") } else { String::new() };
+                    spread(vec![Span::raw("  "), Span::styled(format!("{}{seal}", a.name), Style::default().fg(t.ink))], Span::styled(if a.year > 0 { format!("{} ", a.year) } else { String::new() }, t.dim()), w)
+                }
+                _ => Line::default(),
+            });
         }
         Page::Artist { detail: Load::Ready(d), about, sel, .. } => {
             let lines = crate::app::artist_lines(d, about.as_deref());
@@ -1268,7 +1286,7 @@ fn about(f: &mut Frame, area: Rect, a: &nori_core::pages::ArtistAbout, whole: bo
 }
 
 fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
-    let body = heading(f, area, View::Downloads.name(), tr("D on a song, an album or a playlist downloads it"), t);
+    let mut body = heading(f, area, View::Downloads.name(), tr("D on a song, an album or a playlist downloads it"), t);
     match &app.downloads {
         Load::Failed(e) => return failed(f, body, t, &e.clone()),
         Load::Ready(_) => {}
@@ -1276,6 +1294,18 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     }
     let App { downloads, downloads_sel, hits, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
+    let kinds = downloads.ready().map(|d| nori_core::library::download_kinds(&d.stored)).unwrap_or_default();
+    if !kinds.is_empty() && body.height >= 2 {
+        let active = downloads.ready().and_then(|d| d.kind);
+        let mut line: Vec<Span> = Vec::new();
+        let chips = std::iter::once((crate::text::search_all(), active.is_none())).chain(kinds.iter().map(|&k| (crate::text::download_kind(k), active == Some(k))));
+        for (name, lit) in chips {
+            line.push(Span::styled(format!(" {name} "), if lit { t.current() } else { t.dim() }));
+            line.push(Span::raw(" "));
+        }
+        put(f, Paragraph::new(Line::from(line)), row_of(body, 0));
+        body = below(body, 2);
+    }
     let rows = downloads.ready().map(|d| d.rows()).unwrap_or_default();
     if rows.is_empty() {
         return empty(f, body, t, tr("Nothing downloaded yet"));
@@ -1284,6 +1314,16 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         crate::app::DownloadRow::Header(title) => Line::from(Span::styled(title.clone(), bold().fg(t.ink))),
         crate::app::DownloadRow::Album(a) => {
             let mut line = item_line(&Item::DownloadedAlbum((*a).clone()), w.saturating_sub(2), t, false, false, tags);
+            line.spans.insert(0, Span::raw("  "));
+            line
+        }
+        crate::app::DownloadRow::Artist(a) => {
+            let mut line = item_line(&Item::DownloadedArtist((*a).clone()), w.saturating_sub(2), t, false, false, tags);
+            line.spans.insert(0, Span::raw("  "));
+            line
+        }
+        crate::app::DownloadRow::Playlist(p) => {
+            let mut line = item_line(&Item::DownloadedPlaylist((*p).clone()), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }

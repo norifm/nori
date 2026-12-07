@@ -613,6 +613,9 @@ pub struct App {
     /// How many of this session's downloads were done when the Downloads page read what is downloaded:
     /// it reads that again only once more are.
     downloads_finished: Option<usize>,
+    downloads_stored: Option<nori_core::library::DownloadedLibrary>,
+    downloads_kinds: Vec<nori_core::library::DownloadKind>,
+    downloads_kind: Option<nori_core::library::DownloadKind>,
     /// The row of each of Home's sections; None for a source's own shelf.
     shelf_rows: Vec<Option<nori_core::settings::HomeRow>>,
     /// The Home row shown whole (Show all), read a page at a time.
@@ -1165,6 +1168,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             shelf_songs: Vec::new(),
             card_song: None,
             downloads_finished: None,
+            downloads_stored: None,
+            downloads_kinds: Vec::new(),
+            downloads_kind: None,
             shelf_rows: Vec::new(),
             row_view: None,
             home_parts: Default::default(),
@@ -1797,6 +1803,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
     on!(ui.on_open_downloaded_album, h, |a, id, source| a.open_page(PageAsk::DownloadedAlbum(id.into(), source_of(&source))));
+    on!(ui.on_open_downloaded_artist, h, |a, id, name, source| a.open_page(PageAsk::DownloadedArtist { id: id.into(), name: name.into(), source: source_of(&source) }));
+    on!(ui.on_open_downloaded_playlist, h, |a, id, source, mixed| a.open_page(PageAsk::DownloadedPlaylist { id: id.into(), source: source_of(&source), mixed }));
+    on!(ui.on_play_downloaded_album, h, |a, id, source| a.play_fetch(Fetch::DownloadedAlbum(id.into(), source_of(&source))));
+    on!(ui.on_play_downloaded_artist, h, |a, id, name, source| a.play_fetch(Fetch::DownloadedArtist { id: id.into(), name: name.into(), source: source_of(&source) }));
+    on!(ui.on_play_downloaded_playlist, h, |a, id, source, mixed| a.play_fetch(Fetch::DownloadedPlaylist { id: id.into(), source: source_of(&source), mixed }));
+    on!(ui.on_downloads_chip_picked, h, |a, i| a.downloads_chip_picked(i as usize));
     on!(ui.on_clear_history, h, |a| a.clear_history());
     on!(ui.on_open_stats, h, |a| a.go(View::Stats));
     on!(ui.on_stats_source_chosen, h, |a, at| {
@@ -2457,21 +2469,23 @@ impl App {
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
+            PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist(None)),
             _ => return,
         };
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {
-            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id, _) => id.as_str().into(),
+            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id, _) | PageAsk::DownloadedArtist { id, .. } | PageAsk::DownloadedPlaylist { id, .. } => id.as_str().into(),
             _ => "".into(),
         });
         ui.set_page_source(match &ask {
-            PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::Playlist(_, PlaylistAt::Source { source }) => card_source(source),
+            PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::DownloadedArtist { source, .. } | PageAsk::Playlist(_, PlaylistAt::Source { source }) | PageAsk::DownloadedPlaylist { source, .. } => card_source(source),
             _ => SharedString::default(),
         });
         ui.set_page_kind(match &ask {
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => PageLayout::Album,
-            PageAsk::Artist(..) => PageLayout::Artist,
+            PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => PageLayout::Artist,
             _ => PageLayout::List,
         });
         ui.set_page_mix(matches!(ask, PageAsk::Mix(_)));
@@ -2890,10 +2904,8 @@ impl App {
             Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
                 download_sections_shown(&ui, &d.sections, failures);
                 self.downloads_finished = Some(d.sections.finished.len());
-                ui.set_downloaded_albums(cards(d.stored.albums.iter().map(album_card)));
-                self.songs = d.stored.songs;
-                ui.set_more_songs(false);
-                self.show_songs();
+                self.downloads_stored = Some(d.stored);
+                self.show_downloads();
             }
             Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => download_sections_shown(&ui, &s, failures),
             Data::Page(PageGot::Genre { songs, cover }) if shown => {
@@ -2915,7 +2927,7 @@ impl App {
     fn set_page_art(&mut self, art: Option<String>) {
         self.ui().set_page_art(art.as_deref().unwrap_or_default().into());
         let item = match &self.page_fetch {
-            Some(Fetch::Album(id, _) | Fetch::DownloadedAlbum(id, _) | Fetch::Artist(id, _) | Fetch::Playlist(id, _)) => Some(id.clone()),
+            Some(Fetch::Album(id, _) | Fetch::DownloadedAlbum(id, _) | Fetch::Artist(id, _) | Fetch::DownloadedArtist { id, .. } | Fetch::Playlist(id, _) | Fetch::DownloadedPlaylist { id, .. }) => Some(id.clone()),
             _ => None,
         };
         let tint = nori_look::cover::page_tint(self.page_tint.take(), item, art.clone());
@@ -3683,6 +3695,52 @@ impl App {
         let v = s.search_pick(kind);
         self.start_at(0.0);
         self.show_search(v);
+    }
+
+    /// Downloads kind chip `i` picked (0 All): narrows the Downloads page in place.
+    fn downloads_chip_picked(&mut self, i: usize) {
+        let picked = i.checked_sub(1).and_then(|at| self.downloads_kinds.get(at).copied());
+        self.downloads_kind = if picked == self.downloads_kind { None } else { picked };
+        self.start_at(0.0);
+        self.show_downloads();
+    }
+
+    fn show_downloads(&mut self) {
+        use nori_core::library::{download_kinds, DownloadKind};
+        let ui = self.ui();
+        let Some(stored) = self.downloads_stored.as_ref() else { return };
+        self.downloads_kinds = download_kinds(stored);
+        if self.downloads_kind.is_some_and(|k| !self.downloads_kinds.contains(&k)) {
+            self.downloads_kind = None;
+        }
+        let chips: Vec<SharedString> = if self.downloads_kinds.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(SharedString::from(words::all()))
+                .chain(self.downloads_kinds.iter().map(|&k| SharedString::from(words::download_kind(k))))
+                .collect()
+        };
+        let chip = self.downloads_kind.and_then(|k| self.downloads_kinds.iter().position(|&x| x == k).map(|p| (p + 1) as i32)).unwrap_or(0);
+        let picked = match self.downloads_kind {
+            None => -1,
+            Some(DownloadKind::Albums) => 0,
+            Some(DownloadKind::Artists) => 1,
+            Some(DownloadKind::Songs) => 2,
+            Some(DownloadKind::Playlists) => 3,
+        };
+        ui.set_downloads_chips(ModelRc::new(VecModel::from(chips)));
+        ui.set_downloads_chip(chip);
+        ui.set_downloads_picked(picked);
+        ui.set_downloaded_albums(cards(stored.albums.iter().map(album_card)));
+        ui.set_downloaded_artists(cards(stored.artists.iter().map(artist_card)));
+        ui.set_downloaded_playlists(cards(stored.playlists.iter().map(playlist_card)));
+        self.songs = match self.downloads_kind {
+            Some(DownloadKind::Songs) => stored.all_songs.clone(),
+            None => stored.songs.clone(),
+            _ => Vec::new(),
+        };
+        ui.set_more_songs(false);
+        self.show_songs();
     }
 
     /// Tab (`by` 1) or Shift+Tab (-1) in the field on the search page: the next or the previous chip, round

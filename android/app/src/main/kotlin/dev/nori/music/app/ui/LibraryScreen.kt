@@ -793,31 +793,84 @@ private fun Downloads(actions: ActionsViewModel) {
     val list = rememberSongListState(actions)
     val counts by actions.downloadQueueCounts.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    val library = done
+    val kinds = remember(library) { library?.let { dev.nori.music.ffi.library.downloadKinds(it) }.orEmpty() }
+    var pickedName by rememberSaveable { mutableStateOf<String?>(null) }
+    val active = pickedName?.let { runCatching { dev.nori.music.ffi.library.DownloadKind.valueOf(it) }.getOrNull() }?.takeIf { it in kinds }
     val scroll = rememberLazyListState()
-    val sealed = rememberSealed(done?.songs.orEmpty(), actions)
-    LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-        // The way to the queue, always there: what is on its way now, or where it went.
-        item(key = "queue") {
-            // Counted by the core as it splits the queue for the downloads screen: waiting is what is
-            // downloading or queued, the failed are counted apart.
-            val c = counts
-            NavRow(
-                say.downloadQueue, nav::downloads, chevron = true,
-                subtitle = remember(c) { say.downloadQueue((c?.waiting ?: 0u).toInt(), (c?.failed ?: 0u).toInt()) },
-                leading = { Icon(Iconoir.DataTransferDown, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
-            )
-        }
-        // Until the songs are read there is nothing to say, not "nothing downloaded" for a frame.
-        val library = done
-        if (library != null && library.albums.isEmpty() && library.songs.isEmpty()) item { EmptyNote(Note.NOTHING_DOWNLOADED) }
-        items(library?.albums.orEmpty().chunked(2), key = { it.first().rowKey }, contentType = { "albums" }) { row ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { album ->
-                    AlbumCard(album, actions.cover(album.coverArt, CoverSize.CARD), 132.dp, { nav.downloadedAlbum(album.id, album) }, Modifier.weight(1f), fill = true, menu = false)
+    val shownSongs = when (active) {
+        dev.nori.music.ffi.library.DownloadKind.SONGS -> library?.allSongs.orEmpty()
+        null -> library?.songs.orEmpty()
+        else -> emptyList()
+    }
+    val sealed = rememberSealed(shownSongs, actions)
+    Column {
+        if (kinds.isNotEmpty()) {
+            LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "all") { Chip(say.searchAll, active == null) { pickedName = null } }
+                items(kinds, key = { it.name }) { k ->
+                    Chip(say.downloadKind(k), active == k) { pickedName = if (active == k) null else k.name }
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        songRows(sealed, actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS)
+        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (active == null) {
+                // The way to the queue, always there: what is on its way now, or where it went.
+                item(key = "queue") {
+                    val c = counts
+                    NavRow(
+                        say.downloadQueue, nav::downloads, chevron = true,
+                        subtitle = remember(c) { say.downloadQueue((c?.waiting ?: 0u).toInt(), (c?.failed ?: 0u).toInt()) },
+                        leading = { Icon(Iconoir.DataTransferDown, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
+                    )
+                }
+            }
+            // Until the songs are read there is nothing to say, not "nothing downloaded" for a frame.
+            if (library != null && kinds.isEmpty()) item { EmptyNote(Note.NOTHING_DOWNLOADED) }
+            if (active == null || active == dev.nori.music.ffi.library.DownloadKind.PLAYLISTS) {
+                val playlists = library?.playlists.orEmpty()
+                if (active == null && playlists.isNotEmpty()) item(key = "head-playlists") { SectionTitle(say.playlists) }
+                items(playlists, key = { "pl-" + it.rowKey }) { p ->
+                    val subtitle = remember(p.songCount, p.duration) { say.listCaption(p.songCount.toInt(), p.duration.toLong()).ifEmpty { null } }
+                    NavRow(
+                        p.name, { nav.downloadedPlaylist(p.id, p) },
+                        subtitle = subtitle,
+                        leading = { Cover(actions.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
+                    )
+                }
+            }
+            if (active == null || active == dev.nori.music.ffi.library.DownloadKind.ALBUMS) {
+                val albums = library?.albums.orEmpty()
+                if (active == null && albums.isNotEmpty() && library?.playlists.orEmpty().isNotEmpty()) item(key = "head-albums") { SectionTitle(say.albums) }
+                items(albums.chunked(2), key = { it.first().rowKey }, contentType = { "albums" }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { album ->
+                            AlbumCard(album, actions.cover(album.coverArt, CoverSize.CARD), 132.dp, { nav.downloadedAlbum(album.id, album) }, Modifier.weight(1f), fill = true, menu = false)
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            if (active == dev.nori.music.ffi.library.DownloadKind.ARTISTS) {
+                items(library?.artists.orEmpty(), key = { "ar-" + it.id + "-" + it.name + "-" + (it.source ?: "") }, contentType = { "artist" }) { a ->
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { nav.downloadedArtist(a.id, a) }.padding(horizontal = Space.gutter, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text(a.name, style = MaterialTheme.typography.bodyLarge)
+                                a.albumCount?.let { n -> Text(remember(n) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                        Hairline(startIndent = Space.gutter + 60.dp, endIndent = Space.gutter)
+                    }
+                }
+            }
+            if (shownSongs.isNotEmpty()) {
+                songRows(sealed, actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS)
+            }
+        }
     }
 }

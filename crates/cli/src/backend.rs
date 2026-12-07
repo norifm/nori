@@ -223,6 +223,8 @@ pub enum Req {
     /// An album or artist by id, in its source (None: the profile's own).
     Album(String, Option<String>),
     DownloadedAlbum(String, Option<String>),
+    DownloadedArtist { id: String, name: String, source: Option<String> },
+    DownloadedPlaylist { id: String, source: Option<String>, mixed: bool },
     Artist(String, Option<String>),
     /// An artist page's about part, read after its page.
     ArtistAbout(String, Option<String>),
@@ -288,6 +290,8 @@ pub struct Downloads {
     pub failed: Vec<Song>,
     pub failures: Vec<Option<nori_core::transfers::DownloadFailure>>,
     pub stored: nori_core::library::DownloadedLibrary,
+    /// Active kind filter on the Downloads page; None for All.
+    pub kind: Option<nori_core::library::DownloadKind>,
     /// How many songs this session had finished when `stored` was read; more means read it again.
     pub finished: usize,
 }
@@ -375,6 +379,8 @@ impl Session {
             Req::Playlists => Some(PageAsk::Playlists),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
             Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
+            Req::DownloadedArtist { id, name, source } => Some(PageAsk::DownloadedArtist { id, name, source }),
+            Req::DownloadedPlaylist { id, source, mixed } => Some(PageAsk::DownloadedPlaylist { id, source, mixed }),
             Req::Artist(id, source) => Some(PageAsk::Artist(id, source)),
             Req::ArtistAbout(id, source) => Some(PageAsk::ArtistAbout(id, source)),
             Req::Playlist(id, at) => Some(PageAsk::Playlist(id, at)),
@@ -594,7 +600,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         PageGot::Downloads(d) => {
             let nori_host::pages::Downloads { sections, stored } = *d;
             let failures = core.download_failures(sections.failed.iter().map(nori_core::Keyed::key).collect());
-            Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, failures, stored }))
+            Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, failures, stored, kind: None }))
         }
         PageGot::DownloadProgress(s) => {
             let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());

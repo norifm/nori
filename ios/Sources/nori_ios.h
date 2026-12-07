@@ -318,6 +318,8 @@ void nori_ios_forget(const char *id);
 /// The listening stats: `arg` empty for the ones the page opens on, else `period\nsource\nsync` by the
 /// core's names (the answer's `periods` and `sources`), `sync` 1 to ask the server account's new plays first.
 #define NORI_PAGE_STATS 21
+#define NORI_PAGE_DOWNLOADED_ARTIST 22
+#define NORI_PAGE_DOWNLOADED_PLAYLIST 23
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 

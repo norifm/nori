@@ -59,6 +59,8 @@ pub enum PageAsk {
     /// An album or artist by id, in the source it comes from (its `source`).
     Album(String, Option<String>),
     DownloadedAlbum(String, Option<String>),
+    DownloadedArtist { id: String, name: String, source: Option<String> },
+    DownloadedPlaylist { id: String, source: Option<String>, mixed: bool },
     Artist(String, Option<String>),
     /// An artist page's about part (`pages::ArtistAbout`), read after its page: a provider answers both
     /// from one read of the artist.
@@ -82,8 +84,8 @@ impl PageAsk {
             PageAsk::Favorites => Reading::Favorites,
             PageAsk::Genres => Reading::Genres,
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => Reading::Album,
-            PageAsk::Artist(..) => Reading::Artist,
-            PageAsk::Playlist(..) => Reading::Playlist,
+            PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => Reading::Artist,
+            PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. } => Reading::Playlist,
             PageAsk::Mix(_) => Reading::Mix,
             _ => return None,
         })
@@ -240,6 +242,16 @@ impl Handle {
             ),
             PageAsk::DownloadedAlbum(id, source) => each(match self.downloaded_album(id, source) {
                 Ok(Some(a)) => Ok(PageGot::Album(Box::new(a))),
+                Ok(None) => Err(PageFailed::NotDownloaded),
+                Err(e) => Err(PageFailed::Stored(e)),
+            }),
+            PageAsk::DownloadedArtist { id, name, source } => each(match self.core.downloaded_artist(id, name, source) {
+                Ok(Some(a)) => Ok(PageGot::Artist(Box::new(a))),
+                Ok(None) => Err(PageFailed::NotDownloaded),
+                Err(e) => Err(PageFailed::Stored(e)),
+            }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => each(match self.core.downloaded_playlist(id, source, mixed) {
+                Ok(Some(p)) => Ok(PageGot::Playlist(Box::new(p))),
                 Ok(None) => Err(PageFailed::NotDownloaded),
                 Err(e) => Err(PageFailed::Stored(e)),
             }),

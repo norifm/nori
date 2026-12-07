@@ -677,6 +677,17 @@ pub fn search_kind(kind: nori_core::search::SearchKind) -> &'static str {
     }
 }
 
+/// A kind's chip on the downloads page.
+pub fn download_kind(kind: nori_core::library::DownloadKind) -> &'static str {
+    use nori_core::library::DownloadKind;
+    match kind {
+        DownloadKind::Albums => tr("Albums"),
+        DownloadKind::Artists => tr("Artists"),
+        DownloadKind::Songs => tr("Songs"),
+        DownloadKind::Playlists => tr("Playlists"),
+    }
+}
+
 /// What the top result is, over its name.
 pub fn top_kind(kind: nori_core::search::SearchKind) -> &'static str {
     use nori_core::search::SearchKind;

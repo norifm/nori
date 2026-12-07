@@ -558,17 +558,36 @@ final class DownloadsPage: PageController {
 
     /// What the downloads are doing, under the title while they do something.
     private let card = WorkCard()
+    /// Kind filter chips (All, Albums, Artists, Songs, Playlists) when downloads exist.
+    private let chips = ChipStrip(spacing: 6)
+    private var kinds: [String] = []
+    private let headStack: UIStackView = {
+        let s = UIStackView()
+        s.axis = .vertical
+        s.spacing = 8
+        return s
+    }()
 
     override func took(_ a: PageAnswer, appending: Bool) {
         super.took(a, appending: appending)
-        if let w = a.raw["work"] as? [String: Any] {
-            let lines = card.lines
-            card.show(w)
-            // Laid out again as it comes, or grows or shrinks by a line.
-            if underName !== card || card.lines != lines { underName = card }
-        } else if underName != nil {
-            underName = nil
+        let nextKinds = a.raw["kinds"] as? [String] ?? []
+        let active = a.raw["kind"] as? String
+        let hasWork = a.raw["work"] is [String: Any]
+        if let w = a.raw["work"] as? [String: Any] { card.show(w) }
+        kinds = nextKinds
+        let labels = [Say.searchAll] + nextKinds.map { Say.searchKind($0) }
+        let chosen = active.flatMap { k in nextKinds.firstIndex(of: k).map { $0 + 1 } } ?? 0
+        chips.set(labels, chosen: chosen)
+        chips.picked = { [weak self] i in
+            guard let self else { return }
+            let next = i == 0 ? "" : (self.kinds[safe: i - 1] ?? "")
+            self.arg = self.arg == next ? "" : next
+            self.reload()
         }
+        headStack.arrangedSubviews.forEach { headStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        if !nextKinds.isEmpty { headStack.addArrangedSubview(chips) }
+        if hasWork { headStack.addArrangedSubview(card) }
+        underName = headStack.arrangedSubviews.isEmpty ? nil : headStack
         stopAgain()
         guard a.raw["running"] as? Bool == true, view.window != nil,
               UIApplication.shared.applicationState == .active else { return }
