@@ -120,6 +120,23 @@ impl Session {
         self.scrobbler.lock().incoming = listen;
     }
 
+    /// Records `origin` as last listened at `at_ms` when it is a playlist and local history is on.
+    pub(crate) fn record_playlist_play(&self, origin: Option<&nori_model::PageOrigin>, at_ms: i64) {
+        let Some(origin) = origin.filter(|o| o.kind == nori_model::OriginKind::Playlist && !o.id.is_empty()) else { return };
+        if !self.settings.in_effect(|p| p.taste_model) {
+            return;
+        }
+        let Some(db) = self.db.rows_weak(&origin.source).upgrade() else { return };
+        let id = origin.id.clone();
+        self.settings.writer.run(move || {
+            let _ = db.lock().execute(
+                "INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), ?1, ?2)
+                 ON CONFLICT(server, id) DO UPDATE SET last_played_ms=max(last_played_ms, excluded.last_played_ms)",
+                rusqlite::params![id, at_ms],
+            );
+        });
+    }
+
     /// Plays go to `to` too from now on; None stops it.
     pub fn scrobble_to(&self, to: Option<Arc<dyn Scrobbles>>) {
         *self.scrobbles.lock() = to;
@@ -130,7 +147,14 @@ impl Session {
 impl Session {
     /// Playback started or stopped at `now_ms` (monotonic).
     pub fn scrobble_playing(&self, playing: bool, now_ms: i64) {
-        self.scrobbler.lock().edge(playing, now_ms);
+        let has_current = {
+            let mut s = self.scrobbler.lock();
+            s.edge(playing, now_ms);
+            s.current.is_some()
+        };
+        if playing && has_current {
+            self.record_playlist_play(self.origin().as_ref(), db::now_ms());
+        }
     }
 
     /// The player's song changed to `id`. Records the song left in the history when the taste model is
@@ -152,6 +176,9 @@ impl Session {
                 self.settings.writer.run(move || {
                     let _ = nori_library::history::record(&mut db.lock(), &song, at, heard, tz_offset_ms, db::now_ms());
                 });
+            }
+            if playing && next.is_some() {
+                self.record_playlist_play(self.origin().as_ref(), wall_ms);
             }
         }
         let counted = done.filter(|c| Weak::ptr_eq(&c.profile, &open) && c.heard_ms >= needed_ms(c.song.duration as i64));
@@ -230,4 +257,34 @@ mod tests {
         assert_eq!(told.0.lock().len(), 4, "stopped");
     }
 
+    #[test]
+    fn playlist_play_is_recorded_when_playing() {
+        let (_dir, session) = crate::playlist::tests::opened(|_| {});
+        let db = Arc::new(Mutex::new(db::open("", "s").unwrap()));
+        session.db.set(&db);
+        let song = |id: &str| Song { id: id.into(), duration: 100, ..Default::default() };
+        session.register(vec![song("a"), song("b")]);
+        let origin = nori_model::PageOrigin::new(nori_model::OriginKind::Playlist, "pl-1");
+        // Setting a queue (e.g., restoring a saved queue) does not record a listen by itself.
+        session.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, Some(origin));
+        session.settings.writer.flush();
+        let read = || -> Option<i64> {
+            let c = db.lock();
+            c.query_row("SELECT last_played_ms FROM playlist_played WHERE server=sid() AND id='pl-1'", [], |r| r.get(0)).ok()
+        };
+        assert_eq!(read(), None);
+
+        // Starting playback records the playlist's listen timestamp.
+        session.scrobble_track(Some(ItemKey::own("a")), TrackChange::Moved, true, 0, 5_000, 0);
+        session.settings.writer.flush();
+        assert_eq!(read(), Some(5_000));
+
+        // An older timestamp does not rewind last_played_ms; a newer one advances it.
+        session.scrobble_track(Some(ItemKey::own("b")), TrackChange::Moved, true, 1_000, 3_000, 0);
+        session.settings.writer.flush();
+        assert_eq!(read(), Some(5_000));
+        session.scrobble_track(Some(ItemKey::own("a")), TrackChange::Moved, true, 2_000, 9_000, 0);
+        session.settings.writer.flush();
+        assert_eq!(read(), Some(9_000));
+    }
 }

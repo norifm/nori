@@ -3,15 +3,24 @@ package dev.nori.music.app.vm
 import dev.nori.music.data.key
 import android.app.Application
 import androidx.lifecycle.viewModelScope
-import dev.nori.music.ffi.favoritesInOrder
 import dev.nori.music.ffi.library.AlbumSort
+import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.LibraryFacets
 import dev.nori.music.ffi.library.LibraryFilter
+import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.library.albumSortKept
 import dev.nori.music.ffi.library.albumSortSaved
 import dev.nori.music.ffi.library.albumsExhausted
 import dev.nori.music.ffi.library.artistRows
+import dev.nori.music.ffi.library.artistSortDirection
+import dev.nori.music.ffi.library.artistSortKept
+import dev.nori.music.ffi.library.artistSortSaved
+import dev.nori.music.ffi.library.artistSorts
 import dev.nori.music.ffi.library.libraryFilterEmpty
+import dev.nori.music.ffi.library.playlistSortDirection
+import dev.nori.music.ffi.library.playlistSortKept
+import dev.nori.music.ffi.library.playlistSortSaved
+import dev.nori.music.ffi.library.playlistSorts
 import dev.nori.music.ffi.library.songSortKept
 import dev.nori.music.ffi.library.songSortSaved
 import dev.nori.music.ffi.library.SortDirection
@@ -531,10 +540,10 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** Every favorite at once, in [sort]'s order (the core's `favorites_in_order`): the stored answer, then the server's. */
+    /** Every favorite at once, in [sort]'s order (the core's `favorite_albums_in_order`): the stored answer, then the server's. */
     private suspend fun loadFavorites(sort: AlbumSort, reversed: Boolean) {
         nori.library.starred().collect { starred ->
-            val all = withContext(Dispatchers.Default) { favoritesInOrder(starred.albums, sort, reversed) }
+            val all = withContext(Dispatchers.IO) { nori.core.favoriteAlbumsInOrder(starred.albums, sort, reversed) }
             if (sort == AlbumSort.ARTIST_ROWS) regroup(all, 0)
             _albums.value = _albums.value.from(0, all)
             _none.value = all.isEmpty()
@@ -553,15 +562,58 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
 }
 
 class ArtistsViewModel(app: Application) : NoriViewModel(app) {
-    val artists: StateFlow<Load<List<Artist>>> = eachOpening { nori.library.artists() }.asLoad()
+    private val _sort = MutableStateFlow(artistSortSaved(nori.settings.value.listPrefs))
+    val sort: StateFlow<ArtistSort> = _sort
+    private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.ARTISTS))
+    val reversed: StateFlow<Boolean> = _reversed
+
+    fun pick(s: ArtistSort) {
+        val sorts = artistSorts()
+        val now = sorts.indexOf(_sort.value).coerceAtLeast(0).toUInt()
+        val at = sorts.indexOf(s).coerceAtLeast(0).toUInt()
+        val picked = sortPicked(SortPick(now, _reversed.value), at, artistSortDirection(s) != SortDirection.SHUFFLED)
+        _sort.value = s
+        _reversed.value = picked.reversed
+        val kept = artistSortKept(s)
+        val turned = sortReversedKept(SortedList.ARTISTS, picked.reversed)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val artists: StateFlow<Load<List<Artist>>> = combine(
+        eachOpening { nori.library.artists() },
+        _sort,
+        _reversed,
+    ) { list, s, rev -> nori.core.artistsInOrder(list, s, rev) }.flowOn(Dispatchers.IO).asLoad()
 }
 
 class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
+    private val _sort = MutableStateFlow(playlistSortSaved(nori.settings.value.listPrefs))
+    val sort: StateFlow<PlaylistSort> = _sort
+    private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.PLAYLISTS))
+    val reversed: StateFlow<Boolean> = _reversed
+
+    fun pick(s: PlaylistSort) {
+        val sorts = playlistSorts()
+        val now = sorts.indexOf(_sort.value).coerceAtLeast(0).toUInt()
+        val at = sorts.indexOf(s).coerceAtLeast(0).toUInt()
+        val picked = sortPicked(SortPick(now, _reversed.value), at, playlistSortDirection(s) != SortDirection.SHUFFLED)
+        _sort.value = s
+        _reversed.value = picked.reversed
+        val kept = playlistSortKept(s)
+        val turned = sortReversedKept(SortedList.PLAYLISTS, picked.reversed)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }
-        // Split by the core off the main thread: asking it there would open the profile on it.
-        .flatMapLatest { nori.library.playlists().map { nori.core.splitPlaylists(it) }.flowOn(Dispatchers.IO) }
-        .asLoad()
+    val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = combine(
+        combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() },
+        _sort,
+        _reversed,
+    ) { list, s, rev ->
+        // Sort and split by the core off the main thread: asking it there would open the profile on it.
+        nori.core.splitPlaylists(nori.core.playlistsInOrder(list, s, rev))
+    }.flowOn(Dispatchers.IO).asLoad()
 
     fun create(name: String) = viewModelScope.launch { runCatching { nori.library.createPlaylist(name, emptyList()) } }
 }
@@ -691,7 +743,7 @@ class GenreViewModel(app: Application) : DetailViewModel<GenrePage>(app) {
 }
 
 /** The orders of the "all songs" list; what each sorts on is the core's (`song_sorts`), its name Say's. */
-enum class SongSort { TITLE, ARTIST, ALBUM, YEAR, ADDED, PLAYS, LONGEST }
+enum class SongSort { TITLE, ARTIST, ALBUM, YEAR, ADDED, RECENT, PLAYS, LONGEST }
 
 /** Every song of the offline index, a page at a time; the server's, where the profile keeps no index (the core's `songs_listed`). */
 class SongsViewModel(app: Application) : NoriViewModel(app) {

@@ -30,7 +30,12 @@ pub enum Ask {
         #[serde(default)]
         source: Option<String>,
     },
-    Artists,
+    Artists {
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        reversed: bool,
+    },
     Artist {
         id: String,
         #[serde(default)]
@@ -42,7 +47,12 @@ pub enum Ask {
         #[serde(default)]
         source: Option<String>,
     },
-    Playlists,
+    Playlists {
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        reversed: bool,
+    },
     Playlist {
         id: String,
         #[serde(default)]
@@ -93,10 +103,10 @@ impl Ask {
             Ask::Albums { favorites: true, .. } => Read::StarredItems,
             Ask::Albums { sort, size, offset, favorites: false, .. } => Read::AlbumList { kind: album_sort(&sort)?, size, offset, genre: None },
             Ask::Album { id, .. } => Read::AlbumById { id },
-            Ask::Artists => Read::ArtistIndex,
+            Ask::Artists { .. } => Read::ArtistIndex,
             Ask::Artist { id, .. } => Read::ArtistById { id },
             Ask::ArtistAbout { id, .. } => Read::ArtistAbout { id },
-            Ask::Playlists => Read::PlaylistList,
+            Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres => Read::GenreList,
             Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } => return Err("read by the core, not the cache".into()),
@@ -360,6 +370,22 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let tiles: Vec<Value> = core.genres_listed(v).iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
             return Ok(json!({ "genres": tiles }));
         }
+        Ask::Artists { sort, reversed } => {
+            let mut last = None;
+            client.read_each(Read::ArtistIndex, |p| last = Some(p)).await.map_err(net_error)?;
+            let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
+            let sort = sort.as_deref().and_then(nori_core::browse::ArtistSort::of_name).unwrap_or(nori_core::browse::ArtistSort::ByName);
+            let ordered = core.artists_in_order(v, sort, reversed).map_err(|e| error(e.to_string()))?;
+            return Ok(page(client, Page::Artists { v: ordered }));
+        }
+        Ask::Playlists { sort, reversed } => {
+            let mut last = None;
+            client.read_each(Read::PlaylistList, |p| last = Some(p)).await.map_err(net_error)?;
+            let Some(Page::Playlists { v }) = last else { return Ok(Value::Null) };
+            let sort = sort.as_deref().and_then(nori_core::browse::PlaylistSort::of_name).unwrap_or(nori_core::browse::PlaylistSort::ByName);
+            let ordered = core.playlists_in_order(v, sort, reversed).map_err(|e| error(e.to_string()))?;
+            return Ok(page(client, Page::Playlists { v: ordered }));
+        }
         Ask::Album { id, source } => {
             let mut last = None;
             client.clone().read_each_in(source, Read::AlbumById { id }, |p| last = Some(p)).await.map_err(net_error)?;
@@ -386,7 +412,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
     client.read_each(ask.read().map_err(error)?, |p| last = Some(p)).await.map_err(net_error)?;
     let p = match (last, paged) {
         (None, _) => return Ok(Value::Null),
-        (Some(Page::StarredPage { v }), Some((sort, true, ..))) => Page::Albums { v: nori_core::browse::favorites_in_order(v.albums, sort, false) },
+        (Some(Page::StarredPage { v }), Some((sort, true, ..))) => Page::Albums { v: core.favorite_albums_in_order(v.albums, sort, false).map_err(|e| error(e.to_string()))? },
         (Some(p), _) => p,
     };
     let got = match &p {

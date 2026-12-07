@@ -141,9 +141,10 @@ enum Say {
     static func sort(_ name: String) -> String {
         switch name {
         case "alphabeticalByName": return L("Title")
+        case "name": return L("Name")
         case "alphabeticalByArtist", "artistRows", "ARTIST": return L("Artist")
         case "newest", "ADDED": return L("Added")
-        case "recent": return L("Played")
+        case "recent", "RECENT": return L("Played")
         case "frequent", "PLAYS": return L("Most played")
         case "byYear", "YEAR": return L("Year")
         case "random": return L("Random")

@@ -577,8 +577,14 @@ fn worded(s: Said) -> Option<Msg> {
 fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: &nori_core::Core) -> Data {
     match got {
         PageGot::Albums(v) => Data::Albums(v),
-        PageGot::Artists(v) => Data::Artists(v),
-        PageGot::Playlists(v) => Data::Playlists(core.split_playlists(v)),
+        PageGot::Artists(v) => {
+            let sort = nori_core::browse::artist_sort_saved(core.session.settings.current().unwrap_or_default().list_prefs);
+            Data::Artists(core.artists_in_order(v, sort, false).unwrap_or_default())
+        }
+        PageGot::Playlists(v) => {
+            let sort = nori_core::browse::playlist_sort_saved(core.session.settings.current().unwrap_or_default().list_prefs);
+            Data::Playlists(core.split_playlists(core.playlists_in_order(v, sort, false).unwrap_or_default()))
+        }
         PageGot::Favorites(s) => Data::Favorites(s.songs),
         PageGot::Songs { songs, exhausted } => Data::Songs(songs, exhausted),
         PageGot::LibraryFacets(f) => Data::LibraryFacets(f),

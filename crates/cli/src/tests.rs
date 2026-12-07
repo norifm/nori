@@ -634,7 +634,7 @@ fn the_library_has_its_places_and_orders() {
     a.cmds.clear();
     key(&mut a, KeyCode::Char('S'));
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: false, filter: no_filter.clone(), offset: 0 })));
-    for _ in 0..6 {
+    for _ in 0..nori_core::browse::song_sorts().len() - 1 {
         key(&mut a, KeyCode::Char('S'));
     }
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "TITLE".into(), starred: false, filter: no_filter.clone(), offset: 0 })), "round to the first");
@@ -643,6 +643,21 @@ fn the_library_has_its_places_and_orders() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter.clone(), offset: 0 })));
     a.handle(Msg::Data(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter, offset: 0 }, Ok(Data::Songs(vec![song("1", "Kept", 100)], true))));
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Artist"));
+
+    // Artists and playlists cycle their orders with S too.
+    a.go(View::Artists);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('S'));
+    assert_eq!(a.library.artist_sort, nori_core::browse::ArtistSort::Recent);
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::artist_sort_kept(nori_core::browse::ArtistSort::Recent)), Cmd::Load(Req::Artists)]);
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Played"));
+
+    a.go(View::Playlists);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('S'));
+    assert_eq!(a.library.playlist_sort, nori_core::browse::PlaylistSort::Recent);
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::playlist_sort_kept(nori_core::browse::PlaylistSort::Recent)), Cmd::Load(Req::Playlists)]);
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Played"));
 }
 
 #[test]

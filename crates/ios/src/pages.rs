@@ -7,7 +7,11 @@ use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nori_core::browse::{album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, favorites_in_order, home_row_more, home_row_page, next_album_page, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts, AlbumSort, HomeShelf, SortDirection};
+use nori_core::browse::{
+    album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
+    next_album_page, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts,
+    AlbumSort, HomeShelf, SortDirection,
+};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
 use nori_core::numbers::{self, POINT};
@@ -610,7 +614,7 @@ fn album_grid(token: u64, client: &nori_core::client::Client, sort: AlbumSort, f
     let read = pages_sent(client, token, read, &|p| {
         let v = match p {
             Page::Albums { v } => v,
-            Page::StarredPage { v } => favorites_in_order(v.albums, sort, false),
+            Page::StarredPage { v } => client.core().favorite_albums_in_order(v.albums, sort, false).unwrap_or_default(),
             _ => return None,
         };
         let sections = if sort == AlbumSort::ArtistRows {
@@ -994,29 +998,39 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             arg == ALBUMS_FAVORITES,
             arg.parse().unwrap_or(0),
         ),
-        PAGE_ARTISTS => pages(&client, token, Read::ArtistIndex, &|p| match p {
-            Page::Artists { v } => Some(json!({
-                "sections": [section("artists", false, v.iter().map(artist_json).collect())]
-            })),
-            _ => None,
-        }),
-        PAGE_PLAYLISTS => pages(&client, token, Read::PlaylistList, &|p| match p {
-            Page::Playlists { v } => {
-                let split = core.split_playlists(v);
-                let sections = if split.shared.is_empty() {
-                    vec![section("playlists", false, split.mine.iter().map(playlist_json).collect())]
-                } else {
-                    let mut out = Vec::new();
-                    if !split.mine.is_empty() {
-                        out.push(section("myPlaylists", false, split.mine.iter().map(playlist_json).collect()));
-                    }
-                    out.push(section("sharedPlaylists", false, split.shared.iter().map(shared_playlist_json).collect()));
-                    out
-                };
-                Some(json!({ "sections": sections }))
-            }
-            _ => None,
-        }),
+        PAGE_ARTISTS => {
+            let sort = artist_sort_saved(list_prefs());
+            pages(&client, token, Read::ArtistIndex, &|p| match p {
+                Page::Artists { v } => {
+                    let ordered = core.artists_in_order(v, sort, false).unwrap_or_default();
+                    Some(json!({
+                        "sections": [section("artists", false, ordered.iter().map(artist_json).collect())]
+                    }))
+                }
+                _ => None,
+            })
+        }
+        PAGE_PLAYLISTS => {
+            let sort = playlist_sort_saved(list_prefs());
+            pages(&client, token, Read::PlaylistList, &|p| match p {
+                Page::Playlists { v } => {
+                    let ordered = core.playlists_in_order(v, sort, false).unwrap_or_default();
+                    let split = core.split_playlists(ordered);
+                    let sections = if split.shared.is_empty() {
+                        vec![section("playlists", false, split.mine.iter().map(playlist_json).collect())]
+                    } else {
+                        let mut out = Vec::new();
+                        if !split.mine.is_empty() {
+                            out.push(section("myPlaylists", false, split.mine.iter().map(playlist_json).collect()));
+                        }
+                        out.push(section("sharedPlaylists", false, split.shared.iter().map(shared_playlist_json).collect()));
+                        out
+                    };
+                    Some(json!({ "sections": sections }))
+                }
+                _ => None,
+            })
+        }
         // The genres with songs, by name (`Core::genres_listed`).
         PAGE_GENRES => pages(&client, token, Read::GenreList, &|p| match p {
             Page::Genres { v } => Some(json!({
@@ -2158,6 +2172,16 @@ pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
                 "all": song_sorts().into_iter().map(|s| s.name).collect::<Vec<_>>(),
                 "ways": song_sorts().into_iter().map(|s| way(song_sort_direction(s.name))).collect::<Vec<_>>(),
             }),
+            PAGE_ARTISTS => json!({
+                "now": artist_sort_saved(prefs).name(),
+                "all": artist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
+                "ways": artist_sorts().into_iter().map(|s| way(artist_sort_direction(s))).collect::<Vec<_>>(),
+            }),
+            PAGE_PLAYLISTS => json!({
+                "now": playlist_sort_saved(prefs).name(),
+                "all": playlist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
+                "ways": playlist_sorts().into_iter().map(|s| way(playlist_sort_direction(s))).collect::<Vec<_>>(),
+            }),
             _ => return std::ptr::null_mut(),
         };
         owned(&v)
@@ -2178,6 +2202,14 @@ pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
                 None => return,
             },
             PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => song_sort_kept(name),
+            PAGE_ARTISTS => match artist_sorts().into_iter().find(|s| s.name() == name) {
+                Some(s) => artist_sort_kept(s),
+                None => return,
+            },
+            PAGE_PLAYLISTS => match playlist_sorts().into_iter().find(|s| s.name() == name) {
+                Some(s) => playlist_sort_kept(s),
+                None => return,
+            },
             _ => return,
         };
         with_session(|s| {

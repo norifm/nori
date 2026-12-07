@@ -789,6 +789,10 @@ pub struct Library {
     pub songs: Load<Vec<Song>>,
     pub song_pages: Paged<u32>,
     pub songs_sel: Sel,
+    /// The artists' order (`browse::artist_sorts`).
+    pub artist_sort: nori_core::browse::ArtistSort,
+    /// The playlists' order (`browse::playlist_sorts`).
+    pub playlist_sort: nori_core::browse::PlaylistSort,
     /// The songs' order, one of `browse::song_sorts`, and whether only the favorites are listed.
     pub song_sort: String,
     pub songs_favorites: bool,
@@ -820,8 +824,10 @@ impl Default for Library {
             artists: Load::Idle,
             artists_sel: Sel::default(),
             artists_filter: Filter::default(),
+            artist_sort: nori_core::browse::artist_sort_saved(Default::default()),
             playlists: Load::Idle,
             playlists_shared_at: 0,
+            playlist_sort: nori_core::browse::playlist_sort_saved(Default::default()),
             genres: Load::Idle,
             genres_sel: Sel::default(),
             songs: Load::Idle,
@@ -2235,6 +2241,7 @@ impl App {
             }
             View::Artists if matches!(l.artists, Load::Idle) => {
                 l.artists = Load::Loading;
+                l.artist_sort = nori_core::browse::artist_sort_saved(self.prefs.list_prefs.clone());
                 self.read_list(view);
             }
             View::Songs if matches!(l.songs, Load::Idle) => {
@@ -2252,6 +2259,7 @@ impl App {
             }
             View::Playlists if matches!(l.playlists, Load::Idle) => {
                 l.playlists = Load::Loading;
+                l.playlist_sort = nori_core::browse::playlist_sort_saved(self.prefs.list_prefs.clone());
                 self.read_list(view);
             }
             View::Genres if matches!(l.genres, Load::Idle) => {
@@ -4940,6 +4948,20 @@ impl App {
                 self.cmds.push(Cmd::Keep(nori_core::browse::song_sort_kept(l.song_sort.clone())));
                 self.reload_list();
             }
+            View::Artists => {
+                let all = nori_core::browse::artist_sorts();
+                let at = all.iter().position(|&s| s == l.artist_sort).map_or(0, |i| (i + 1) % all.len());
+                l.artist_sort = all[at];
+                self.cmds.push(Cmd::Keep(nori_core::browse::artist_sort_kept(l.artist_sort)));
+                self.reload_list();
+            }
+            View::Playlists => {
+                let all = nori_core::browse::playlist_sorts();
+                let at = all.iter().position(|&s| s == l.playlist_sort).map_or(0, |i| (i + 1) % all.len());
+                l.playlist_sort = all[at];
+                self.cmds.push(Cmd::Keep(nori_core::browse::playlist_sort_kept(l.playlist_sort)));
+                self.reload_list();
+            }
             _ => self.dirty = false,
         }
     }
@@ -5111,6 +5133,14 @@ impl App {
                 l.song_pages.reset();
                 let filter = l.songs_filter.clone();
                 self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
+            }
+            View::Artists => {
+                (l.artists, l.artists_sel) = (Load::Loading, Sel::default());
+                self.cmds.push(Cmd::Load(Req::Artists));
+            }
+            View::Playlists => {
+                (l.playlists, l.playlists_sel) = (Load::Loading, Sel::default());
+                self.cmds.push(Cmd::Load(Req::Playlists));
             }
             _ => {}
         }

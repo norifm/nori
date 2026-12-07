@@ -17,7 +17,22 @@
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
-  const page = reading("artists", () => ({ kind: "artists" }), (asked) => read<{ artists: Artist[] }>(asked).then((p) => p.artists ?? []));
+  type Sort = { name: string; reversed: boolean; way: string };
+  let sorts = $state<string[]>([]);
+  let sort = $state<Sort>();
+  void Promise.all([ask<string>("artist_sorts"), ask<string>("artist_sort")]).then(([all, kept]) => {
+    sorts = JSON.parse(all);
+    sort = JSON.parse(kept);
+  });
+  async function choose(name: string) {
+    sort = JSON.parse(await ask<string>("pick_artist_sort", name));
+  }
+
+  const page = reading("artists", () => "artists", () => {
+    const by = sort;
+    if (!by) return new Promise<Artist[]>(() => {});
+    return read<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed }).then((p) => p.artists ?? []);
+  });
   let filter = $state("");
   let shown = $state.raw<Artist[]>([]);
   $effect(() => {
@@ -58,9 +73,27 @@
 </script>
 
 {#snippet field()}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterArtists} aria-label={W.filterArtists} bind:value={filter} /></label>{/snippet}
+{#snippet sortChip()}
+  {#if sort}
+    <button
+      class="chip on sort-chip"
+      aria-label="{W.sortBy} {W.artistSorts[sort.name] ?? sort.name}"
+      onclick={(e) => ui.drop(e, sorts.map((s) => ({ label: W.artistSorts[s] ?? s, chosen: s === sort?.name, run: () => void choose(s) })))}
+    >
+      {W.artistSorts[sort.name] ?? sort.name}
+      {#if sort.way === "up"}<Icon name="arrow-up" />{:else if sort.way === "down"}<Icon name="arrow-down" />{/if}
+      <Icon name="nav-arrow-down" />
+    </button>
+  {/if}
+{/snippet}
 
 <Page title={W.artists} back={!ui.wide} places sketch="Artists" ready={!!page.data} error={page.error}>
-  {#snippet head()}{#if !ui.wide}{@render field()}{/if}{/snippet}
+  {#snippet head()}
+    <div class="head-bar">
+      {@render sortChip()}
+      {#if !ui.wide}{@render field()}{/if}
+    </div>
+  {/snippet}
   {#if !shown.length}
     <p class="empty"><Icon name="user" />{W.empty}</p>
   {:else if ui.wide}
@@ -108,6 +141,19 @@
 </Page>
 
 <style>
+  .head-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .sort-chip {
+    gap: 6px;
+  }
+  .sort-chip :global(svg) {
+    width: 15px;
+    height: 15px;
+  }
   .filter {
     width: min(320px, 100%);
   }

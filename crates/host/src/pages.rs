@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{favorites_in_order, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
+use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -220,7 +220,14 @@ impl Handle {
                 self.core.albums_filtered(sort, false, favorites, filter, offset, ALBUM_PAGE).map(PageGot::Albums).map_err(PageFailed::Stored),
             ),
             PageAsk::Albums { sort, favorites: true, .. } => {
-                pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Albums(favorites_in_order(v.albums, sort, false))) } else { None });
+                pages(Read::StarredItems, &|p| {
+                    if let Page::StarredPage { v } = p {
+                        let ordered = self.core.favorite_albums_in_order(v.albums, sort, false).unwrap_or_default();
+                        Some(PageGot::Albums(ordered))
+                    } else {
+                        None
+                    }
+                });
             }
             PageAsk::Albums { sort, offset, favorites: false, .. } => {
                 let read = Read::AlbumList { kind: sort, size: ALBUM_PAGE as i32, offset: offset as i32, genre: None };

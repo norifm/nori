@@ -56,7 +56,7 @@ impl UserData {
             Self::Favorites => &["favorites_here", "local_sealed", "items", "local_files"],
             Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs"],
             Self::Searches => &["searches"],
-            Self::History => &["plays", "song_stats", "autofill_picks"],
+            Self::History => &["plays", "song_stats", "playlist_played", "autofill_picks"],
             Self::MixExclusions => &["mix_excluded"],
             Self::Unsent => &["pending", "scrobbles_waiting"],
             Self::Downloads => &["downloads", "kept_playlists", "kept_songs", "kept_brought"],

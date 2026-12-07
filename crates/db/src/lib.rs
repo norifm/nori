@@ -51,8 +51,10 @@ CREATE TABLE IF NOT EXISTS searches(server TEXT NOT NULL, query TEXT NOT NULL, t
 CREATE TABLE IF NOT EXISTS plays(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, song_id TEXT NOT NULL, started_ms INTEGER NOT NULL, heard_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, completed INTEGER NOT NULL, skipped INTEGER NOT NULL, hour INTEGER NOT NULL, day INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS plays_started ON plays(server, started_ms);
 CREATE TABLE IF NOT EXISTS song_stats(server TEXT NOT NULL, song_id TEXT NOT NULL, plays INTEGER NOT NULL DEFAULT 0, skips INTEGER NOT NULL DEFAULT 0, last_played_ms INTEGER NOT NULL DEFAULT 0, heard_ms_total INTEGER NOT NULL DEFAULT 0, taste REAL NOT NULL DEFAULT 0, PRIMARY KEY(server, song_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS playlist_played(server TEXT NOT NULL, id TEXT NOT NULL, last_played_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS server_plays(server TEXT NOT NULL, id INTEGER NOT NULL, song_id TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS server_plays_at ON server_plays(server, at_ms);
+CREATE INDEX IF NOT EXISTS server_plays_song ON server_plays(server, song_id, at_ms);
 CREATE TABLE IF NOT EXISTS mix_excluded(server TEXT NOT NULL, song_id TEXT NOT NULL, PRIMARY KEY(server, song_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS autofill_picks(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, picked_ms INTEGER NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS smart_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, updated_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
@@ -163,8 +165,8 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 23] = [
-    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
+const SERVER_TABLES: [&str; 24] = [
+    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
     "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed",
 ];
 
@@ -178,6 +180,9 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     // Unicode lower-casing as Rust does it; SQLite's own `lower` and LIKE fold ASCII only.
     c.create_scalar_function("lower_text", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
         Ok(ctx.get::<String>(0)?.to_lowercase())
+    })?;
+    c.create_scalar_function("iso_ms", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        Ok(ctx.get::<Option<String>>(0)?.as_deref().map_or(0, iso_ms))
     })?;
     c.create_collation("natural_order", natural_cmp)?;
     drop_old_analysis(&c)?;
@@ -306,6 +311,45 @@ fn drop_old_analysis(c: &Connection) -> rusqlite::Result<()> {
 /// Drops the song sort indexes from before the natural order (`natural_cmp`).
 fn drop_old_sort_indexes(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("DROP INDEX IF EXISTS items_title; DROP INDEX IF EXISTS items_by_artist; DROP INDEX IF EXISTS items_album;")
+}
+
+/// Parses an ISO-8601 / RFC 3339 timestamp (as Subsonic `played` sends) into epoch milliseconds; 0 on invalid.
+pub fn iso_ms(s: &str) -> i64 {
+    let b = s.trim().as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return 0;
+    }
+    let num = |from: usize, len: usize| -> Option<i64> { std::str::from_utf8(b.get(from..from + len)?).ok()?.parse().ok() };
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss)) = (num(0, 4), num(5, 2), num(8, 2), num(11, 2), num(14, 2), num(17, 2)) else { return 0 };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return 0;
+    }
+    let mut i = 19;
+    let mut ms = 0i64;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        let mut scale = 100i64;
+        while let Some(&c) = b.get(i).filter(|c| c.is_ascii_digit()) {
+            ms += (c - b'0') as i64 * scale;
+            scale /= 10;
+            i += 1;
+        }
+    }
+    let mut tz_secs = 0i64;
+    if let Some(&sign) = b.get(i).filter(|c| matches!(c, b'+' | b'-')) {
+        if let (Some(oh), Some(om)) = (num(i + 1, 2), if b.get(i + 3) == Some(&b':') { num(i + 4, 2) } else { num(i + 3, 2) }) {
+            let off = (oh * 60 + om) * 60;
+            tz_secs = if sign == b'+' { off } else { -off };
+        }
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3_600 + mm * 60 + ss - tz_secs;
+    secs.saturating_mul(1000).saturating_add(ms).max(0)
 }
 
 /// Text in the order people read it, SQL's `natural_order` collation: case aside, and a run of digits by its
@@ -1249,5 +1293,18 @@ mod tests {
         found.sort();
         assert_eq!(found, ["s1", "s3"]);
         assert!(decoded([Ok(1), Err(rusqlite::Error::QueryReturnedNoRows)], "numbers").is_err());
+    }
+
+    #[test]
+    fn iso_ms_parses_timestamps() {
+        assert_eq!(iso_ms("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(iso_ms("2025-03-01T12:30:45Z"), 1_740_832_245_000);
+        assert_eq!(iso_ms("2025-03-01T12:30:45.25Z"), 1_740_832_245_250);
+        assert_eq!(iso_ms("2025-03-01T14:30:45+02:00"), 1_740_832_245_000);
+        assert_eq!(iso_ms("2025-03-01T10:30:45-02:00"), 1_740_832_245_000);
+        assert_eq!(iso_ms("not a timestamp"), 0);
+        let c = open("", "s").unwrap();
+        let got: i64 = c.query_row("SELECT iso_ms('2025-03-01T12:30:45Z')", [], |r| r.get(0)).unwrap();
+        assert_eq!(got, 1_740_832_245_000);
     }
 }

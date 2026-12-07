@@ -91,7 +91,7 @@ impl Core {
     /// playlists).
     pub fn history_clear(&self) -> Result<()> {
         let in_profile = db::IN_PROFILE;
-        self.db.lock().execute_batch(&format!("DELETE FROM plays WHERE server {in_profile}; DELETE FROM song_stats WHERE server {in_profile};"))?;
+        self.db.lock().execute_batch(&format!("DELETE FROM plays WHERE server {in_profile}; DELETE FROM song_stats WHERE server {in_profile}; DELETE FROM playlist_played WHERE server {in_profile};"))?;
         Ok(())
     }
 }

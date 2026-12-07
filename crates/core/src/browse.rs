@@ -385,33 +385,54 @@ fn quoted(id: &str) -> String {
     format!("'{}'", id.replace('\'', "''"))
 }
 
+/// Last-listened timestamp (epoch ms) of indexed song row `i`, combining this device's plays,
+/// synced server plays, and the song's `played` timestamp.
+const SONG_LAST_PLAYED: &str = "max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=i.server AND sp.song_id=i.id), 0), iso_ms(i.played))";
+
+/// Last-listened timestamp (epoch ms) of indexed album row `i`: the latest across its indexed songs.
+const ALBUM_LAST_PLAYED: &str = "coalesce((SELECT max(max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=s.server AND st.song_id=s.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=s.server AND sp.song_id=s.id), 0), iso_ms(s.played))) FROM items s WHERE s.server=i.server AND s.kind=2 AND s.album_id=i.id), 0)";
+
 /// [`Core::browse_songs`]' query: offset ?1, limit ?2, and with `years` the range ?3..=?4. Over the
 /// profile's own rows, or a group's `members` ([`Core::indexed_members`]): each member's rows up to the
 /// page's end read in order from its own sort index, then those merged, so a page never sorts a member's
 /// whole library (one index can't give one order across members). Songs of one key keep the order of their rows, so a
 /// page goes on where the one before ended.
 pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
-    let key = match sort {
-        "title" | "artist" | "album" => format!("{sort}_key"),
-        "year" | "duration" | "created" => sort.to_string(),
-        "playCount" => "play_count".to_string(),
-        "userRating" => "user_rating".to_string(),
-        _ => "rowid".to_string(),
+    let recent = sort == "played";
+    let key_expr = if recent {
+        SONG_LAST_PLAYED.to_string()
+    } else {
+        let col = match sort {
+            "title" | "artist" | "album" => format!("{sort}_key"),
+            "year" | "duration" | "created" => sort.to_string(),
+            "playCount" => "play_count".to_string(),
+            "userRating" => "user_rating".to_string(),
+            _ => "rowid".to_string(),
+        };
+        format!("i.{col}")
     };
     // The song kind written out, so the songs' sort indexes (db.rs) serve the order a page at a time:
     // an index's rows of one key run in row order, so the row breaking ties costs no sort.
     // Starred songs are few: sorting them beats walking a sort index past all the others.
     let items = if starred_only { "items i INDEXED BY items_starred" } else { "items i" };
     let way = if descending { "DESC" } else { "ASC" };
+    let order = |key_ref: &str, row_ref: &str| {
+        if recent && !descending {
+            format!("({key_ref} = 0) ASC, {key_ref} ASC, {row_ref} ASC")
+        } else {
+            format!("{key_ref} {way}, {row_ref} {way}")
+        }
+    };
     let read = |rows: &str, page: &str| {
-        let mut sql = format!("SELECT {}, i.{key} AS shown_key, i.rowid AS shown_row FROM {items} WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
+        let mut sql = format!("SELECT {}, {key_expr} AS shown_key, i.rowid AS shown_row FROM {items} WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
         if starred_only {
             sql.push_str(" AND starred = 1");
         }
         if years {
             sql.push_str(" AND year BETWEEN ?3 AND ?4");
         }
-        sql.push_str(&format!(" ORDER BY {key} {way}, i.rowid {way} LIMIT {page}"));
+        let ord = if recent { order("shown_key", "i.rowid") } else { order(&key_expr, "i.rowid") };
+        sql.push_str(&format!(" ORDER BY {ord} LIMIT {page}"));
         sql
     };
     let page = "?2 OFFSET ?1";
@@ -422,7 +443,8 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
         }
         Some(members) => {
             let each: Vec<String> = members.iter().map(|m| format!("SELECT * FROM ({})", read(&format!("i.server={}", quoted(m)), "?1 + ?2"))).collect();
-            format!("SELECT * FROM ({}) ORDER BY shown_key {way}, shown_row {way} LIMIT {page}", each.join(" UNION ALL "))
+            let ord = order("shown_key", "shown_row");
+            format!("SELECT * FROM ({}) ORDER BY {ord} LIMIT {page}", each.join(" UNION ALL "))
         }
     }
 }
@@ -442,20 +464,32 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
         AlbumSort::ByArtist | AlbumSort::ArtistRows => format!("{artist} {up}, artist_id {up}, year, {name}"),
         AlbumSort::ByYear => format!("year {down}, {name}"),
         AlbumSort::Newest => format!("created {down}, {name}"),
+        AlbumSort::Recent => {
+            if reversed {
+                format!("(({ALBUM_LAST_PLAYED}) = 0) ASC, ({ALBUM_LAST_PLAYED}) ASC, {name}")
+            } else {
+                format!("({ALBUM_LAST_PLAYED}) DESC, {name}")
+            }
+        }
         AlbumSort::Frequent => format!("coalesce(play_count, 0) {down}, {name}"),
         AlbumSort::Random => "random()".into(),
-        AlbumSort::Recent | AlbumSort::ByGenre | AlbumSort::Starred => "rowid".into(),
+        AlbumSort::ByGenre | AlbumSort::Starred => "rowid".into(),
     }
 }
 
 fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
-    let key = match sort {
-        "title" | "artist" | "album" => format!("{sort}_key"),
-        "year" | "duration" | "created" => sort.to_string(),
-        "playCount" => "play_count".to_string(),
-        "userRating" => "user_rating".to_string(),
-        _ => "rowid".to_string(),
+    let recent = sort == "played";
+    let key = if recent {
+        SONG_LAST_PLAYED.to_string()
+    } else {
+        match sort {
+            "title" | "artist" | "album" => format!("i.{sort}_key"),
+            "year" | "duration" | "created" => format!("i.{sort}"),
+            "playCount" => "i.play_count".to_string(),
+            "userRating" => "i.user_rating".to_string(),
+            _ => "i.rowid".to_string(),
+        }
     };
     let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
     let mut args: Vec<Value> = Vec::new();
@@ -487,7 +521,11 @@ fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bo
     let off = push(&mut args, Value::Integer(offset as i64));
     // Songs of one key in the order of their rows, so a page goes on where the one before ended.
     let way = if descending { "DESC" } else { "ASC" };
-    sql.push_str(&format!(" ORDER BY {key} {way}, i.rowid {way} LIMIT {lim} OFFSET {off}"));
+    if recent && !descending {
+        sql.push_str(&format!(" ORDER BY ({key} = 0) ASC, ({key}) ASC, i.rowid ASC LIMIT {lim} OFFSET {off}"));
+    } else {
+        sql.push_str(&format!(" ORDER BY ({key}) {way}, i.rowid {way} LIMIT {lim} OFFSET {off}"));
+    }
     (sql, args)
 }
 
@@ -637,6 +675,165 @@ impl Core {
     /// checking each playlist against its own source's account.
     pub fn split_playlists(&self, playlists: Vec<crate::Playlist>) -> nori_library::browse::SplitPlaylists {
         nori_library::browse::split_playlists(playlists, |p| self.playlist_is_shared(p))
+    }
+
+    /// Orders `albums` (favorites) by `sort` and `reversed`, consulting local & server play times for
+    /// [`AlbumSort::Recent`].
+    pub fn favorite_albums_in_order(&self, mut albums: Vec<crate::Album>, sort: AlbumSort, reversed: bool) -> Result<Vec<crate::Album>> {
+        if sort != AlbumSort::Recent {
+            return Ok(favorites_in_order(albums, sort, reversed));
+        }
+        let mut played: std::collections::HashMap<(Option<String>, String), i64> = std::collections::HashMap::new();
+        {
+            let sql = format!(
+                "SELECT nullif(i.server, sid()), i.album_id, max({SONG_LAST_PLAYED})
+                 FROM items i WHERE {} AND i.kind={} AND i.album_id IS NOT NULL AND i.album_id <> ''
+                 GROUP BY i.server, i.album_id",
+                self.indexed_rows(),
+                db::ItemKind::Song as i64
+            );
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+            for (source, id, ts) in db::decoded(rows, "album plays")? {
+                if ts > 0 {
+                    played.insert((source, id), ts);
+                }
+            }
+        }
+        albums.sort_by(|a, b| {
+            let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
+            let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
+            (ta == 0)
+                .cmp(&(tb == 0))
+                .then_with(|| if reversed { ta.cmp(&tb) } else { tb.cmp(&ta) })
+                .then_with(|| db::natural_cmp(&a.name, &b.name))
+        });
+        Ok(albums)
+    }
+
+    /// Orders `artists` by `sort` and `reversed`, reading local and server play activity for
+    /// [`ArtistSort::Recent`] and [`ArtistSort::Frequent`].
+    pub fn artists_in_order(&self, mut artists: Vec<crate::Artist>, sort: ArtistSort, reversed: bool) -> Result<Vec<crate::Artist>> {
+        if sort == ArtistSort::ByName {
+            artists.sort_by(|a, b| {
+                let ord = db::natural_cmp(&a.name, &b.name);
+                if reversed { ord.reverse() } else { ord }
+            });
+            return Ok(artists);
+        }
+        let mut by_id: std::collections::HashMap<(Option<String>, String), (i64, u64)> = std::collections::HashMap::new();
+        let mut by_name: std::collections::HashMap<(Option<String>, String), (i64, u64)> = std::collections::HashMap::new();
+        {
+            let sql = format!(
+                "SELECT nullif(i.server, sid()), i.artist_id, i.artist, i.artists, {SONG_LAST_PLAYED},
+                        max(coalesce(i.play_count, 0), coalesce((SELECT st.plays FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0))
+                 FROM items i WHERE {} AND i.kind={}",
+                self.indexed_rows(),
+                db::ItemKind::Song as i64
+            );
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?.max(0) as u64,
+                ))
+            })?;
+            let add = |map: &mut std::collections::HashMap<(Option<String>, String), (i64, u64)>, source: &Option<String>, key: String, ts: i64, plays: u64| {
+                let e = map.entry((source.clone(), key)).or_default();
+                e.0 = e.0.max(ts);
+                e.1 = e.1.saturating_add(plays);
+            };
+            for (source, artist_id, artist, packed, ts, plays) in db::decoded(rows, "artist plays")? {
+                if ts == 0 && plays == 0 {
+                    continue;
+                }
+                let mut ids: Vec<String> = Vec::new();
+                let mut names: Vec<String> = Vec::new();
+                if let Some(id) = artist_id.filter(|s| !s.is_empty()) {
+                    ids.push(id);
+                }
+                if let Some(name) = artist.filter(|s| !s.is_empty()) {
+                    names.push(name.to_lowercase());
+                }
+                if let Some(packed) = packed {
+                    for part in packed.split('\u{1e}') {
+                        let (id, name) = part.split_once('\u{1f}').unwrap_or((part, ""));
+                        if !id.is_empty() && !ids.iter().any(|s| s == id) {
+                            ids.push(id.to_string());
+                        }
+                        if !name.is_empty() {
+                            let low = name.to_lowercase();
+                            if !names.iter().any(|s| s == &low) {
+                                names.push(low);
+                            }
+                        }
+                    }
+                }
+                for id in ids {
+                    add(&mut by_id, &source, id, ts, plays);
+                }
+                for name in names {
+                    add(&mut by_name, &source, name, ts, plays);
+                }
+            }
+        }
+        let metric = |a: &crate::Artist| {
+            let (ts, plays) = by_id
+                .get(&(a.source.clone(), a.id.clone()))
+                .or_else(|| by_name.get(&(a.source.clone(), a.name.to_lowercase())))
+                .copied()
+                .unwrap_or_default();
+            match sort {
+                ArtistSort::Recent => ts as u64,
+                ArtistSort::Frequent => plays,
+                ArtistSort::ByName => 0,
+            }
+        };
+        artists.sort_by(|a, b| {
+            let (ma, mb) = (metric(a), metric(b));
+            (ma == 0)
+                .cmp(&(mb == 0))
+                .then_with(|| if reversed { ma.cmp(&mb) } else { mb.cmp(&ma) })
+                .then_with(|| db::natural_cmp(&a.name, &b.name))
+        });
+        Ok(artists)
+    }
+
+    /// Orders `playlists` by `sort` and `reversed`, reading last-listened timestamps for
+    /// [`PlaylistSort::Recent`].
+    pub fn playlists_in_order(&self, mut playlists: Vec<crate::Playlist>, sort: PlaylistSort, reversed: bool) -> Result<Vec<crate::Playlist>> {
+        if sort == PlaylistSort::ByName {
+            playlists.sort_by(|a, b| {
+                let ord = db::natural_cmp(&a.name, &b.name);
+                if reversed { ord.reverse() } else { ord }
+            });
+            return Ok(playlists);
+        }
+        let mut played: std::collections::HashMap<(Option<String>, String), i64> = std::collections::HashMap::new();
+        {
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id, last_played_ms FROM playlist_played WHERE server {}", db::IN_PROFILE))?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+            for (source, id, ts) in db::decoded(rows, "playlist plays")? {
+                let e = played.entry((source, id)).or_default();
+                *e = (*e).max(ts);
+            }
+        }
+        playlists.sort_by(|a, b| {
+            let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
+            let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
+            (ta == 0)
+                .cmp(&(tb == 0))
+                .then_with(|| if reversed { ta.cmp(&tb) } else { tb.cmp(&ta) })
+                .then_with(|| db::natural_cmp(&a.name, &b.name))
+        });
+        Ok(playlists)
     }
 }
 
@@ -803,7 +1000,7 @@ pub(crate) mod tests {
         assert_eq!(years.songs[0].year, 2009);
         assert!(years.exhausted && years.songs.iter().all(|s| (2000..=2009).contains(&s.year)));
 
-        // Every sort reads its index, not the library; starred songs are read by the starred index.
+        // Every column-backed sort reads its index, not the library; starred songs are read by the starred index.
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let c = core.db.lock();
         for (_, key, descending) in SONG_SORTS {
@@ -812,7 +1009,9 @@ pub(crate) mod tests {
                 c.prepare(&sql).unwrap().query_map([0, 200], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
             };
             let all = plan(false);
-            assert!(all.contains("USING INDEX items_") && !all.contains("TEMP B-TREE"), "{key}: {all}");
+            if key != "played" {
+                assert!(all.contains("USING INDEX items_") && !all.contains("TEMP B-TREE"), "{key}: {all}");
+            }
             assert!(plan(true).contains("USING INDEX items_starred"), "{key} starred");
         }
         let decades: String = c.prepare(&format!("EXPLAIN QUERY PLAN {}", decades_sql("i.server=sid()"))).unwrap().query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ");
@@ -820,6 +1019,9 @@ pub(crate) mod tests {
         // A group's page reads each member's rows by that member's sort index, as far as the page goes.
         let members = ["a".to_string(), "b".to_string()];
         for (_, key, descending) in SONG_SORTS {
+            if key == "played" {
+                continue;
+            }
             let sql = format!("EXPLAIN QUERY PLAN {}", songs_sql(Some(&members[..]), key, descending, false, false));
             let plan = c.prepare(&sql).unwrap().query_map([0, 200], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>();
             let indexed = plan.iter().filter(|l| l.contains("USING INDEX items_")).count();
@@ -992,5 +1194,82 @@ pub(crate) mod tests {
         assert!(mix[0].id == "a" && mix.iter().all(|s| s.id != "b"), "an instant mix");
         let albums: Vec<String> = core.albums_indexed(AlbumSort::ByName, false, 0, 50).unwrap().into_iter().map(|a| a.id).collect();
         assert_eq!(albums, ["al-a"]);
+    }
+
+    #[test]
+    fn lists_sort_by_last_listened() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let artists = vec![
+            crate::Artist { id: "ar1".into(), name: "Alpha".into(), ..Default::default() },
+            crate::Artist { id: "ar2".into(), name: "Beta".into(), ..Default::default() },
+            crate::Artist { id: "ar3".into(), name: "Gamma".into(), ..Default::default() },
+        ];
+        let albums = vec![
+            crate::Album { id: "al1".into(), name: "First".into(), artist: "Alpha".into(), artist_id: Some("ar1".into()), starred: true, ..Default::default() },
+            crate::Album { id: "al2".into(), name: "Second".into(), artist: "Beta".into(), artist_id: Some("ar2".into()), starred: true, ..Default::default() },
+            crate::Album { id: "al3".into(), name: "Third".into(), artist: "Gamma".into(), artist_id: Some("ar3".into()), starred: true, ..Default::default() },
+        ];
+        let mk_song = |id: &str, title: &str, al: &str, ar: &str, ar_name: &str, played: Option<&str>, plays: u32| Song {
+            id: id.into(),
+            title: title.into(),
+            album: al.into(),
+            album_id: Some(al.into()),
+            artist: ar_name.into(),
+            artist_id: Some(ar.into()),
+            artists: vec![crate::ArtistRef { id: ar.into(), name: ar_name.into() }],
+            played: played.map(str::to_string),
+            play_count: plays,
+            ..Default::default()
+        };
+        let songs = vec![
+            mk_song("s1", "One", "al1", "ar1", "Alpha", Some("2025-01-01T00:00:00Z"), 10),
+            mk_song("s2", "Two", "al2", "ar2", "Beta", None, 2),
+            mk_song("s3", "Three", "al3", "ar3", "Gamma", None, 0),
+        ];
+        db::index(&mut core.db.lock(), &artists, &albums, &songs).unwrap();
+        // Record a newer local listen on s2 (Beta / al2).
+        crate::history::record(&mut core.db.lock(), &songs[1], 1_800_000_000_000, 120_000, 0, 1_800_000_120_000).unwrap();
+
+        // Songs: s2 (local play at 1.8e12) > s1 (server `played` in 2025) > s3 (never played).
+        let song_ids = |rev| core.songs_page("RECENT".into(), rev, false, 0, 0, 0).unwrap().songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(song_ids(false), ["s2", "s1", "s3"]);
+        assert_eq!(song_ids(true), ["s1", "s2", "s3"], "oldest played first, never played last");
+
+        let filtered: Vec<String> = core.songs_filtered("RECENT".into(), false, false, LibraryFilter::default(), 0).unwrap().songs.into_iter().map(|s| s.id).collect();
+        assert_eq!(filtered, ["s2", "s1", "s3"]);
+
+        // Albums & favorite albums: al2 > al1 > al3.
+        let album_ids = |rev| core.albums_indexed(AlbumSort::Recent, rev, 0, 10).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(album_ids(false), ["al2", "al1", "al3"]);
+        assert_eq!(album_ids(true), ["al1", "al2", "al3"]);
+
+        let fav_ids = |rev| core.favorite_albums_in_order(albums.clone(), AlbumSort::Recent, rev).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(fav_ids(false), ["al2", "al1", "al3"]);
+        assert_eq!(fav_ids(true), ["al1", "al2", "al3"]);
+
+        // Artists: recent (ar2 > ar1 > ar3) and frequent (ar1: 10 > ar2: 2 > ar3: 0), with no double-count from `artists` repeating `artist_id`.
+        let art_ids = |sort, rev| core.artists_in_order(artists.clone(), sort, rev).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(art_ids(ArtistSort::Recent, false), ["ar2", "ar1", "ar3"]);
+        assert_eq!(art_ids(ArtistSort::Recent, true), ["ar1", "ar2", "ar3"]);
+        assert_eq!(art_ids(ArtistSort::Frequent, false), ["ar1", "ar2", "ar3"]);
+        assert_eq!(art_ids(ArtistSort::ByName, true), ["ar3", "ar2", "ar1"]);
+
+        // Playlists: ordered by playlist_played, cleared by history_clear.
+        let playlists = vec![
+            crate::Playlist { id: "p1".into(), name: "Alpha".into(), ..Default::default() },
+            crate::Playlist { id: "p2".into(), name: "Beta".into(), ..Default::default() },
+            crate::Playlist { id: "p3".into(), name: "Gamma".into(), ..Default::default() },
+        ];
+        {
+            let c = core.db.lock();
+            c.execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'p2', 2000), (sid(), 'p1', 1000)", []).unwrap();
+        }
+        let pl_ids = |sort, rev| core.playlists_in_order(playlists.clone(), sort, rev).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p2", "p1", "p3"]);
+        assert_eq!(pl_ids(PlaylistSort::Recent, true), ["p1", "p2", "p3"]);
+        assert_eq!(pl_ids(PlaylistSort::ByName, true), ["p3", "p2", "p1"]);
+
+        core.history_clear().unwrap();
+        assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p1", "p2", "p3"], "cleared history falls back to name order");
     }
 }

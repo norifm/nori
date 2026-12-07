@@ -189,7 +189,11 @@ export const W = localized({
   /** A decade by its first year: "1990s". */
   decade: (start: number) => `${start}s`,
   /** The songs list's orders, by the core's names (`song_sorts`). */
-  songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
+  songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", RECENT: "Played", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
+  /** The artists list's orders, by the core's names (`artist_sorts`). */
+  artistSorts: { name: "Name", recent: "Played", frequent: "Most played" } as Record<string, string>,
+  /** The playlists list's orders, by the core's names (`playlist_sorts`). */
+  playlistSorts: { name: "Name", recent: "Played" } as Record<string, string>,
   noLibrarySongs: "Your library has no songs yet",
   nothingPlayed: "Nothing played yet, or listening history is off in Settings, under Library",
   clearHistory: "Clear history",

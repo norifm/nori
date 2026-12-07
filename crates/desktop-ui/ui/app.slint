@@ -9176,6 +9176,14 @@ export component AppWindow inherits Window {
     in property <[int]> song-sort-ways;
     in property <int> song-sort;
     callback song-sort-chosen(int);
+    in property <[string]> artist-sorts;
+    in property <[int]> artist-sort-ways;
+    in property <int> artist-sort;
+    callback artist-sort-chosen(int);
+    in property <[string]> playlist-sorts;
+    in property <[int]> playlist-sort-ways;
+    in property <int> playlist-sort;
+    callback playlist-sort-chosen(int);
     in property <bool> songs-favorites;
     callback songs-favorites-toggled();
     in property <bool> songs-filter-offered;
@@ -11144,10 +11152,16 @@ export component AppWindow inherits Window {
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
                         pad: root.page-gutter;
-                        orders: root.view == View.albums ? root.album-sorts : [];
-                        ways: root.album-sort-ways;
-                        order: root.album-sort;
-                        ordered(i) => { root.album-sort-chosen(i); }
+                        orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
+                        ways: root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
+                        order: root.view == View.albums ? root.album-sort : root.playlist-sort;
+                        ordered(i) => {
+                            if root.view == View.albums {
+                                root.album-sort-chosen(i);
+                            } else {
+                                root.playlist-sort-chosen(i);
+                            }
+                        }
                         filter: root.view == View.albums && root.favorites-offered ? L10n.t("Favorites") : "";
                         filtered: root.albums-favorites;
                         filter-toggled => { root.albums-favorites-toggled(); }
@@ -11205,6 +11219,16 @@ export component AppWindow inherits Window {
                                 title: L10n.t("Playlists");
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
+                            }
+                            if root.playlist-sorts.length > 0: HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                ListBar {
+                                    orders: root.playlist-sorts;
+                                    ways: root.playlist-sort-ways;
+                                    order: root.playlist-sort;
+                                    ordered(i) => { root.playlist-sort-chosen(i); }
+                                }
                             }
                             if root.playlists.length > 0: PlaylistSection {
                                 padding-left: root.page-gutter;
@@ -11283,9 +11307,17 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         letter-spacing: -0.5px;
                     }
+                    if root.artist-sorts.length > 0: ListBar {
+                        x: root.page-gutter;
+                        y: Chrome.top-room + 60px;
+                        orders: root.artist-sorts;
+                        ways: root.artist-sort-ways;
+                        order: root.artist-sort;
+                        ordered(i) => { root.artist-sort-chosen(i); }
+                    }
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
-                        y: Chrome.top-room + 64px;
+                        y: Chrome.top-room + 104px;
                         width: 300px;
                         pad: 20px;
                         parts: root.sketch;
@@ -11294,7 +11326,7 @@ export component AppWindow inherits Window {
                     }
                     artists-list := ListView {
                         x: parent.list-x;
-                        y: Chrome.top-room + 64px;
+                        y: Chrome.top-room + 104px;
                         width: 300px;
                         height: parent.height - self.y;
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;

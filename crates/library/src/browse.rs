@@ -306,9 +306,88 @@ pub fn album_sorts() -> Vec<AlbumSort> {
         AlbumSort::ArtistRows,
         AlbumSort::ByYear,
         AlbumSort::Newest,
+        AlbumSort::Recent,
         AlbumSort::Frequent,
         AlbumSort::Random,
     ]
+}
+
+/// The artists list's orders: alphabetical, last listened, or most played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ArtistSort {
+    ByName,
+    Recent,
+    Frequent,
+}
+
+impl ArtistSort {
+    const ALL: [ArtistSort; 3] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ArtistSort::ByName => "name",
+            ArtistSort::Recent => "recent",
+            ArtistSort::Frequent => "frequent",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<ArtistSort> {
+        ArtistSort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The artists list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_sorts() -> Vec<ArtistSort> {
+    ArtistSort::ALL.to_vec()
+}
+
+/// The way the artists list runs in `sort`: names from A, recency and plays from the most.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
+    match sort {
+        ArtistSort::ByName => SortDirection::Ascending,
+        ArtistSort::Recent | ArtistSort::Frequent => SortDirection::Descending,
+    }
+}
+
+/// The playlists list's orders: alphabetical, or last listened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PlaylistSort {
+    ByName,
+    Recent,
+}
+
+impl PlaylistSort {
+    const ALL: [PlaylistSort; 2] = [PlaylistSort::ByName, PlaylistSort::Recent];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PlaylistSort::ByName => "name",
+            PlaylistSort::Recent => "recent",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<PlaylistSort> {
+        PlaylistSort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The playlists list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_sorts() -> Vec<PlaylistSort> {
+    PlaylistSort::ALL.to_vec()
+}
+
+/// The way the playlists list runs in `sort`: names from A, last listened from the newest.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
+    match sort {
+        PlaylistSort::ByName => SortDirection::Ascending,
+        PlaylistSort::Recent => SortDirection::Descending,
+    }
 }
 
 /// Which way a list runs in one of its orders, for the client to mark beside the order's name.
@@ -340,8 +419,12 @@ pub struct ListPref {
 
 const ALBUMS_SORT_KEY: &str = "albums.sort";
 const SONGS_SORT_KEY: &str = "songs.sort";
+const ARTISTS_SORT_KEY: &str = "artists.sort";
+const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
 const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
 const SONGS_REVERSED_KEY: &str = "songs.reversed";
+const ARTISTS_REVERSED_KEY: &str = "artists.reversed";
+const PLAYLISTS_REVERSED_KEY: &str = "playlists.reversed";
 
 /// A long list whose order can be chosen and turned around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +432,8 @@ const SONGS_REVERSED_KEY: &str = "songs.reversed";
 pub enum SortedList {
     Albums,
     Songs,
+    Artists,
+    Playlists,
 }
 
 /// The order a list is in, by its place among the orders offered, and whether it runs against its own way.
@@ -397,7 +482,33 @@ fn reversed_key(list: SortedList) -> &'static str {
     match list {
         SortedList::Albums => ALBUMS_REVERSED_KEY,
         SortedList::Songs => SONGS_REVERSED_KEY,
+        SortedList::Artists => ARTISTS_REVERSED_KEY,
+        SortedList::Playlists => PLAYLISTS_REVERSED_KEY,
     }
+}
+
+/// The artists list's order as it was left (A–Z the first time), kept by [`ArtistSort::name`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_sort_saved(prefs: std::collections::HashMap<String, String>) -> ArtistSort {
+    prefs.get(ARTISTS_SORT_KEY).and_then(|n| ArtistSort::of_name(n)).unwrap_or(ArtistSort::ByName)
+}
+
+/// The list setting that remembers the artists list's order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_sort_kept(sort: ArtistSort) -> ListPref {
+    ListPref { key: ARTISTS_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// The playlists list's order as it was left (A–Z the first time), kept by [`PlaylistSort::name`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_sort_saved(prefs: std::collections::HashMap<String, String>) -> PlaylistSort {
+    prefs.get(PLAYLISTS_SORT_KEY).and_then(|n| PlaylistSort::of_name(n)).unwrap_or(PlaylistSort::ByName)
+}
+
+/// The list setting that remembers the playlists list's order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_sort_kept(sort: PlaylistSort) -> ListPref {
+    ListPref { key: PLAYLISTS_SORT_KEY.into(), value: sort.name().into() }
 }
 
 /// The album grid's order as it was left (A–Z the first time), kept by [`AlbumSort::name`]. A plain A–Z
@@ -705,13 +816,14 @@ pub struct SongSortOption {
     pub descending: bool,
 }
 
-/// Newest, longest and most played read from the top, the rest from A.
-pub const SONG_SORTS: [(&str, &str, bool); 7] = [
+/// Newest, recently played, longest and most played read from the top, the rest from A.
+pub const SONG_SORTS: [(&str, &str, bool); 8] = [
     ("TITLE", "title", false),
     ("ARTIST", "artist", false),
     ("ALBUM", "album", false),
     ("YEAR", "year", true),
     ("ADDED", "created", true),
+    ("RECENT", "played", true),
     ("PLAYS", "playCount", true),
     ("LONGEST", "duration", true),
 ];
@@ -924,9 +1036,14 @@ mod tests {
 
     #[test]
     fn album_orders_run_the_way_the_songs_list_does() {
-        for (album, song) in [(AlbumSort::ByName, "TITLE"), (AlbumSort::ArtistRows, "ARTIST"), (AlbumSort::ByYear, "YEAR"), (AlbumSort::Newest, "ADDED"), (AlbumSort::Frequent, "PLAYS")] {
+        for (album, song) in [(AlbumSort::ByName, "TITLE"), (AlbumSort::ArtistRows, "ARTIST"), (AlbumSort::ByYear, "YEAR"), (AlbumSort::Newest, "ADDED"), (AlbumSort::Recent, "RECENT"), (AlbumSort::Frequent, "PLAYS")] {
             assert_eq!(album_sort_direction(album), song_sort_direction(song.into()), "{album:?}");
         }
+        assert_eq!(artist_sort_direction(ArtistSort::ByName), SortDirection::Ascending);
+        assert_eq!(artist_sort_direction(ArtistSort::Recent), SortDirection::Descending);
+        assert_eq!(artist_sort_direction(ArtistSort::Frequent), SortDirection::Descending);
+        assert_eq!(playlist_sort_direction(PlaylistSort::ByName), SortDirection::Ascending);
+        assert_eq!(playlist_sort_direction(PlaylistSort::Recent), SortDirection::Descending);
     }
 
     #[test]

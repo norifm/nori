@@ -248,7 +248,7 @@ const PLUGIN_MENU: i32 = 100;
 #[derive(Default)]
 struct Lists {
     albums: Vec<nori_core::Album>,
-    artists: Vec<Card>,
+    artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<Card>,
     favorite_albums: Vec<Card>,
@@ -656,6 +656,10 @@ pub struct App {
     songs_favorites: bool,
     songs_filter: LibraryFilter,
     songs_facets: Option<LibraryFacets>,
+    artist_sort: nori_core::browse::ArtistSort,
+    artist_reversed: bool,
+    playlist_sort: nori_core::browse::PlaylistSort,
+    playlist_reversed: bool,
     /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
     /// currently being chosen (None: the facet list).
     filter_for_albums: bool,
@@ -1191,6 +1195,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             songs_favorites: false,
             songs_filter: LibraryFilter::default(),
             songs_facets: None,
+            artist_sort: nori_core::browse::ArtistSort::ByName,
+            artist_reversed: false,
+            playlist_sort: nori_core::browse::PlaylistSort::ByName,
+            playlist_reversed: false,
             filter_for_albums: true,
             filter_picking: None,
             filter_query: String::new(),
@@ -1778,6 +1786,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
     on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
+    on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
+    on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
     on!(ui.on_songs_favorites_toggled, h, |a| {
         a.songs_favorites = !a.songs_favorites;
         a.reload_songs();
@@ -2307,8 +2317,20 @@ impl App {
                 self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { sort, offset, favorites, filter: filter.clone() }))
             }
             View::Shelf => self.row_open(),
-            View::Artists => Some(Req::Page(PageAsk::Artists)),
-            View::Playlists => Some(Req::Page(PageAsk::Playlists)),
+            View::Artists => {
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                self.artist_sort = nori_core::browse::artist_sort_saved(lists.clone());
+                self.artist_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Artists);
+                self.show_artist_sorts();
+                Some(Req::Page(PageAsk::Artists))
+            }
+            View::Playlists => {
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                self.playlist_sort = nori_core::browse::playlist_sort_saved(lists.clone());
+                self.playlist_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Playlists);
+                self.show_playlist_sorts();
+                Some(Req::Page(PageAsk::Playlists))
+            }
             View::Favorites => {
                 // The favorites come whole.
                 self.song_pages.end();
@@ -2740,13 +2762,14 @@ impl App {
                 self.narrowed();
             }
             Data::Page(PageGot::Artists(v)) => {
-                self.lists.artists = v.iter().map(artist_card).collect();
+                self.lists.artists = v;
+                let ordered = self.ordered_artists();
                 self.narrowed();
                 // The Artists view opens on its first artist, unless one of these is chosen already (the last
                 // profile's is not).
                 let chosen = ui.get_artist_chosen();
-                if !v.iter().any(|a| a.id == chosen.as_str() && a.source == self.chosen_artist_source) {
-                    match v.first() {
+                if !ordered.iter().any(|a| a.id == chosen.as_str() && a.source == self.chosen_artist_source) {
+                    match ordered.first() {
                         Some(first) => self.choose_artist(first.id.clone(), first.source.clone()),
                         None => {
                             ui.set_artist_chosen("".into());
@@ -3227,8 +3250,10 @@ impl App {
             ui.set_album_rows(ModelRc::default());
         }
         ui.set_albums(cards(albums.iter().map(album_card)));
-        ui.set_artists(pick(&self.lists.artists));
-        let split = self.session.as_ref().map(|s| s.core.split_playlists(self.lists.playlists.clone())).unwrap_or_default();
+        let artists: Vec<Card> = self.ordered_artists().iter().map(artist_card).collect();
+        ui.set_artists(pick(&artists));
+        let ordered_playlists = self.session.as_ref().and_then(|s| s.core.playlists_in_order(self.lists.playlists.clone(), self.playlist_sort, self.playlist_reversed).ok()).unwrap_or_else(|| self.lists.playlists.clone());
+        let split = self.session.as_ref().map(|s| s.core.split_playlists(ordered_playlists)).unwrap_or_default();
         let keep_playlist = |p: &nori_core::Playlist| {
             let owner = p.owner.as_deref().unwrap_or("");
             find.keeps(&[p.name.as_str(), owner])
@@ -3342,6 +3367,75 @@ impl App {
         if let Some(offset) = self.song_pages.ask() {
             self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset, filter: self.songs_filter.clone() }));
         }
+    }
+
+    fn ordered_artists(&self) -> Vec<nori_core::Artist> {
+        self.session
+            .as_ref()
+            .and_then(|s| s.core.artists_in_order(self.lists.artists.clone(), self.artist_sort, self.artist_reversed).ok())
+            .unwrap_or_else(|| self.lists.artists.clone())
+    }
+
+    fn show_artist_sorts(&self) {
+        use nori_core::browse::{artist_sort_direction, artist_sorts, sort_way, SortDirection};
+        let ui = self.ui();
+        let sorts = artist_sorts();
+        ui.set_artist_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::artist_sort(s))).collect::<Vec<_>>())));
+        let way = |s, reversed| match sort_way(artist_sort_direction(s), reversed) {
+            SortDirection::Ascending => 1,
+            SortDirection::Descending => -1,
+            SortDirection::Shuffled => 0,
+        };
+        ui.set_artist_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.artist_sort && self.artist_reversed)).collect::<Vec<i32>>())));
+        ui.set_artist_sort(sorts.iter().position(|&s| s == self.artist_sort).unwrap_or(0) as i32);
+    }
+
+    fn sort_artists(&mut self, at: usize) {
+        use nori_core::browse::{artist_sort_direction, artist_sort_kept, artist_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
+        let sorts = artist_sorts();
+        let Some(&sort) = sorts.get(at) else { return };
+        let now = SortPick { order: sorts.iter().position(|&s| s == self.artist_sort).unwrap_or(0) as u32, reversed: self.artist_reversed };
+        let picked = sort_picked(now, at as u32, artist_sort_direction(sort) != SortDirection::Shuffled);
+        (self.artist_sort, self.artist_reversed) = (sort, picked.reversed);
+        let settings = &self.root.app.settings;
+        let mut prefs = settings.current().unwrap_or_default();
+        for kept in [artist_sort_kept(sort), sort_reversed_kept(SortedList::Artists, self.artist_reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        settings.put(prefs);
+        self.show_artist_sorts();
+        self.narrowed();
+    }
+
+    fn show_playlist_sorts(&self) {
+        use nori_core::browse::{playlist_sort_direction, playlist_sorts, sort_way, SortDirection};
+        let ui = self.ui();
+        let sorts = playlist_sorts();
+        ui.set_playlist_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::playlist_sort(s))).collect::<Vec<_>>())));
+        let way = |s, reversed| match sort_way(playlist_sort_direction(s), reversed) {
+            SortDirection::Ascending => 1,
+            SortDirection::Descending => -1,
+            SortDirection::Shuffled => 0,
+        };
+        ui.set_playlist_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.playlist_sort && self.playlist_reversed)).collect::<Vec<i32>>())));
+        ui.set_playlist_sort(sorts.iter().position(|&s| s == self.playlist_sort).unwrap_or(0) as i32);
+    }
+
+    fn sort_playlists(&mut self, at: usize) {
+        use nori_core::browse::{playlist_sort_direction, playlist_sort_kept, playlist_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
+        let sorts = playlist_sorts();
+        let Some(&sort) = sorts.get(at) else { return };
+        let now = SortPick { order: sorts.iter().position(|&s| s == self.playlist_sort).unwrap_or(0) as u32, reversed: self.playlist_reversed };
+        let picked = sort_picked(now, at as u32, playlist_sort_direction(sort) != SortDirection::Shuffled);
+        (self.playlist_sort, self.playlist_reversed) = (sort, picked.reversed);
+        let settings = &self.root.app.settings;
+        let mut prefs = settings.current().unwrap_or_default();
+        for kept in [playlist_sort_kept(sort), sort_reversed_kept(SortedList::Playlists, self.playlist_reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        settings.put(prefs);
+        self.show_playlist_sorts();
+        self.narrowed();
     }
 
     fn load_facets_if_needed(&self, albums: bool) {

@@ -539,17 +539,29 @@ private fun ArtistRows(vm: AlbumsViewModel) {
 @Composable
 private fun Artists(vm: ArtistsViewModel = viewModel()) {
     val load by vm.artists.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
-    val field: @Composable () -> Unit = { SearchField(filter, { filter = it }, say.filterArtists, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = LIST_GAP)) }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { field() } }) { all ->
+    val sorts = remember { dev.nori.music.ffi.library.artistSorts() }
+    val names = remember { sorts.map(say::artistSort) }
+    val header: @Composable () -> Unit = {
+        ListBar(
+            names, sorts.indexOf(sort).coerceAtLeast(0),
+            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.artistSortDirection(sort), reversed),
+            { vm.pick(sorts[it]) },
+            favorites = null, onFavorites = {}, shuffle = null,
+        )
+        SearchField(filter, { filter = it }, say.filterArtists, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = LIST_GAP))
+    }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { header() } }) { all ->
         // The names go over to nori-core's `TextIndex` once per list, each keystroke sends the filter.
         val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map { listOf(it.name) }) }
         val artists = remember(index, filter) { index.view(filter).rows.map { all[it.toInt()] } }
         if (all.isEmpty()) return@LoadBox EmptyNote(Note.NO_ARTISTS)
         val scroll = rememberLazyListState()
         Column {
-            field()
+            header()
             LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
                     val cardMenu = LocalCardMenu.current
@@ -638,9 +650,13 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
 @Composable
 private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewModel()) {
     val load by vm.playlists.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     var creating by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
+    val sortNames = remember { sorts.map(say::playlistSort) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickM3u = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull()?.let { text ->
@@ -666,7 +682,15 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
         }
     }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { tools() } }) { split ->
+    val sortBar: @Composable () -> Unit = {
+        ListBar(
+            sortNames, sorts.indexOf(sort).coerceAtLeast(0),
+            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(sort), reversed),
+            { vm.pick(sorts[it]) },
+            favorites = null, onFavorites = {}, shuffle = null,
+        )
+    }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { sortBar(); tools() } }) { split ->
         val scroll = rememberLazyListState()
         val cardMenu = LocalCardMenu.current
         @Composable
@@ -684,7 +708,9 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
                 action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
             )
         }
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        Column {
+            sortBar()
+            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { tools() }
             if (split.mine.isEmpty() && split.shared.isEmpty()) item { EmptyNote(Note.NO_PLAYLISTS) }
             if (split.shared.isEmpty()) {
@@ -696,6 +722,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
                 }
                 item(key = "head-shared") { SectionTitle(say.sharedPlaylists) }
                 items(split.shared, key = { it.rowKey }) { p -> PlaylistRow(p, true) }
+            }
             }
         }
     }

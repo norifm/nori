@@ -1066,6 +1066,74 @@ impl Nori {
         Ok(self.song_sort())
     }
 
+    /// The artists list's orders, in the order offered (`browse::artist_sorts`).
+    pub fn artist_sorts(&self) -> String {
+        Value::from(nori_core::browse::artist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The artists list's order as it was left: `{ name, reversed, way }`.
+    pub fn artist_sort(&self) -> String {
+        use nori_core::browse::{artist_sort_direction, artist_sort_saved, sort_reversed_saved, sort_way, SortDirection, SortedList};
+        let lists = self.app.settings.current().unwrap_or_default().list_prefs;
+        let (sort, reversed) = (artist_sort_saved(lists.clone()), sort_reversed_saved(lists, SortedList::Artists));
+        let way = match sort_way(artist_sort_direction(sort), reversed) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        json!({ "name": sort.name(), "reversed": reversed, "way": way }).to_string()
+    }
+
+    /// Order `name` picked for the artists list (`browse::sort_picked`), kept for the next time.
+    pub fn pick_artist_sort(&self, name: String) -> Result<String, JsValue> {
+        use nori_core::browse::{artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, SortDirection, SortPick, SortedList};
+        let sorts = artist_sorts();
+        let at = sorts.iter().position(|s| s.name() == name).ok_or_else(|| error(format!("no artist order {name}")))?;
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let now = artist_sort_saved(prefs.list_prefs.clone());
+        let now = SortPick { order: sorts.iter().position(|&s| s == now).unwrap_or(0) as u32, reversed: sort_reversed_saved(prefs.list_prefs.clone(), SortedList::Artists) };
+        let picked = sort_picked(now, at as u32, artist_sort_direction(sorts[at]) != SortDirection::Shuffled);
+        for kept in [artist_sort_kept(sorts[at]), sort_reversed_kept(SortedList::Artists, picked.reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        self.app.settings.put(prefs);
+        Ok(self.artist_sort())
+    }
+
+    /// The playlists list's orders, in the order offered (`browse::playlist_sorts`).
+    pub fn playlist_sorts(&self) -> String {
+        Value::from(nori_core::browse::playlist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The playlists list's order as it was left: `{ name, reversed, way }`.
+    pub fn playlist_sort(&self) -> String {
+        use nori_core::browse::{playlist_sort_direction, playlist_sort_saved, sort_reversed_saved, sort_way, SortDirection, SortedList};
+        let lists = self.app.settings.current().unwrap_or_default().list_prefs;
+        let (sort, reversed) = (playlist_sort_saved(lists.clone()), sort_reversed_saved(lists, SortedList::Playlists));
+        let way = match sort_way(playlist_sort_direction(sort), reversed) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        json!({ "name": sort.name(), "reversed": reversed, "way": way }).to_string()
+    }
+
+    /// Order `name` picked for the playlists list (`browse::sort_picked`), kept for the next time.
+    pub fn pick_playlist_sort(&self, name: String) -> Result<String, JsValue> {
+        use nori_core::browse::{playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, SortDirection, SortPick, SortedList};
+        let sorts = playlist_sorts();
+        let at = sorts.iter().position(|s| s.name() == name).ok_or_else(|| error(format!("no playlist order {name}")))?;
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let now = playlist_sort_saved(prefs.list_prefs.clone());
+        let now = SortPick { order: sorts.iter().position(|&s| s == now).unwrap_or(0) as u32, reversed: sort_reversed_saved(prefs.list_prefs.clone(), SortedList::Playlists) };
+        let picked = sort_picked(now, at as u32, playlist_sort_direction(sorts[at]) != SortDirection::Shuffled);
+        for kept in [playlist_sort_kept(sorts[at]), sort_reversed_kept(SortedList::Playlists, picked.reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        self.app.settings.put(prefs);
+        Ok(self.playlist_sort())
+    }
+
     /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
     /// values `query` keeps, by position (`browse::filter_value_matches`): `{ offered, kept }`.
     pub fn filter_values(&self, labels: Vec<String>, query: String) -> String {

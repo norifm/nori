@@ -1,7 +1,7 @@
 <script lang="ts">
   // Every playlist, and a new one.
   import { ui } from "../state/ui.svelte";
-  import { read } from "../rpc";
+  import { ask, read } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { newPlaylist } from "../state/menus";
   import type { Playlist } from "../state/types";
@@ -11,13 +11,41 @@
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
 
-  const page = reading("playlists", () => ({ kind: "playlists" }), (asked) => read<{ playlists: Playlist[] }>(asked).then((p) => p.playlists ?? []));
+  type Sort = { name: string; reversed: boolean; way: string };
+  let sorts = $state<string[]>([]);
+  let sort = $state<Sort>();
+  void Promise.all([ask<string>("playlist_sorts"), ask<string>("playlist_sort")]).then(([all, kept]) => {
+    sorts = JSON.parse(all);
+    sort = JSON.parse(kept);
+  });
+  async function choose(name: string) {
+    sort = JSON.parse(await ask<string>("pick_playlist_sort", name));
+  }
+
+  const page = reading("playlists", () => "playlists", () => {
+    const by = sort;
+    if (!by) return new Promise<Playlist[]>(() => {});
+    return read<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }).then((p) => p.playlists ?? []);
+  });
   const mine = $derived((page.data ?? []).filter((p) => !p.shared));
   const shared = $derived((page.data ?? []).filter((p) => p.shared));
 </script>
 
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}<button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>{/snippet}
+  {#if sort}
+    <div class="bar">
+      <button
+        class="chip on"
+        aria-label="{W.sortBy} {W.playlistSorts[sort.name] ?? sort.name}"
+        onclick={(e) => ui.drop(e, sorts.map((s) => ({ label: W.playlistSorts[s] ?? s, chosen: s === sort?.name, run: () => void choose(s) })))}
+      >
+        {W.playlistSorts[sort.name] ?? sort.name}
+        {#if sort.way === "up"}<Icon name="arrow-up" />{:else if sort.way === "down"}<Icon name="arrow-down" />{/if}
+        <Icon name="nav-arrow-down" />
+      </button>
+    </div>
+  {/if}
   {#if !page.data?.length}
     <p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>
   {:else if shared.length}
@@ -31,3 +59,19 @@
     <Cards playlists={page.data} />
   {/if}
 </Page>
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 18px;
+  }
+  .bar .chip {
+    gap: 6px;
+  }
+  .bar .chip :global(svg) {
+    width: 15px;
+    height: 15px;
+  }
+</style>

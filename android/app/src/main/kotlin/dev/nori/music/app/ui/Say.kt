@@ -27,7 +27,9 @@ import dev.nori.music.ffi.library.StatsSource
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.devices.OutputPort
 import dev.nori.music.ffi.library.AlbumSort
+import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.DownloadAct
+import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.settings.LibrarySection
 import dev.nori.music.ffi.library.MixName
 import dev.nori.music.ffi.library.ReleaseGroup
@@ -1197,9 +1199,23 @@ class Say(private val r: Resources) {
         "ALBUM" -> r.getString(R.string.sort_album)
         "YEAR" -> r.getString(R.string.sort_year)
         "ADDED" -> r.getString(R.string.sort_added)
+        "RECENT" -> r.getString(R.string.sort_played)
         "PLAYS" -> r.getString(R.string.sort_most_played)
         "LONGEST" -> r.getString(R.string.sort_longest)
         else -> name
+    }
+
+    /** One of the artists list's orders (`browse::artist_sorts`). */
+    fun artistSort(s: ArtistSort): String = when (s) {
+        ArtistSort.BY_NAME -> name
+        ArtistSort.RECENT -> r.getString(R.string.sort_played)
+        ArtistSort.FREQUENT -> r.getString(R.string.sort_most_played)
+    }
+
+    /** One of the playlists list's orders (`browse::playlist_sorts`). */
+    fun playlistSort(s: PlaylistSort): String = when (s) {
+        PlaylistSort.BY_NAME -> name
+        PlaylistSort.RECENT -> r.getString(R.string.sort_played)
     }
 
     /** A pill of the library. */

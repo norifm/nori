@@ -792,9 +792,27 @@ pub fn song_sort(name: &str) -> &'static str {
         "ALBUM" => tr("Album"),
         "YEAR" => tr("Year"),
         "ADDED" => tr("Added"),
+        "RECENT" => tr("Played"),
         "PLAYS" => tr("Most played"),
         "LONGEST" => tr("Longest"),
         _ => tr("Title"),
+    }
+}
+
+pub fn artist_sort(sort: nori_core::browse::ArtistSort) -> &'static str {
+    use nori_core::browse::ArtistSort;
+    match sort {
+        ArtistSort::ByName => tr("Name"),
+        ArtistSort::Recent => tr("Played"),
+        ArtistSort::Frequent => tr("Most played"),
+    }
+}
+
+pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
+    use nori_core::browse::PlaylistSort;
+    match sort {
+        PlaylistSort::ByName => tr("Name"),
+        PlaylistSort::Recent => tr("Played"),
     }
 }
 
