@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest something new for nori
+labels: ["feature request"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like nori to do?
+      description: Describe the feature and how you would use it.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why do you need it?
+      description: What you're trying to do, and what you do today instead.
+  - type: dropdown
+    id: clients
+    attributes:
+      label: Clients
+      description: Where you would use it.
+      multiple: true
+      options:
+        - Android
+        - Desktop
+        - Web
+        - Terminal
+        - iPod
+        - All of them
+  - type: textarea
+    id: examples
+    attributes:
+      label: Examples
+      description: Screenshots or links to other apps that already do this.

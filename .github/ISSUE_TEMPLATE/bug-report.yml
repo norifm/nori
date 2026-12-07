@@ -1,5 +1,6 @@
 name: Bug report
 description: Report a crash or other problem with nori
+labels: ["bug"]
 body:
   - type: input
     id: version
