@@ -73,6 +73,14 @@ The workspace defines these profiles in `Cargo.toml`:
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
 | `dist` | Release, perf and nightly APKs, desktop packages | Fat LTO, one codegen unit, stripped |
 
+`dev` is not incremental, so sccache can keep its crates and `target/` stays small, and an edit recompiles
+the whole crate it touches (`nori-core`, `-engine`, `-player`, `-desktop` and `-cli` each have 30,000 or
+more lines). For a long edit loop in one checkout, set `CARGO_INCREMENTAL=1` in the shell: Cargo then
+rebuilds only what an edit changed in the workspace's own crates, never in dependencies. The cost is that
+sccache cannot keep those crates and `target/debug/incremental` grows, so delete it or switch the variable
+off before a run that needs the shared cache (a fresh worktree). Changing the variable rebuilds the
+workspace crates once.
+
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
 an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
 or `CARGO_PROFILE_DEV_DEBUG=true` for that session.
@@ -312,7 +320,10 @@ no check on save. It keeps sccache, so its first check of a fresh worktree is mo
 
 The worktrees share these caches:
 
-- sccache keeps compiled crates, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`).
+- sccache keeps compiled crates, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). That
+  variable is read when the server starts, and a server started without it (another project's build)
+  uses the size in `~/.config/sccache/config` and evicts down to it. Set `size = 32212254720` there too.
+  `sccache --show-stats` shows the limit the running server holds.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
