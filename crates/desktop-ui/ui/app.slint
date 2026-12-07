@@ -15866,3 +15866,63 @@ export component TopBar inherits Window {
         search-chip-step(by) => { root.search-chip-step(by); }
     }
 }
+
+// A caption button: the system's thin glyph on a 10 px square, a plate under the pointer.
+component CaptionButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <brush> hover-plate: Theme.hover;
+    in property <brush> hover-ink: Theme.text;
+    callback clicked;
+    width: 46px;
+    background: touch.pressed ? Theme.chosen : touch.has-hover ? root.hover-plate : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.glyph;
+        stroke: touch.has-hover ? root.hover-ink : Theme.text;
+        stroke-width: 1px;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The window's minimize, maximize and close buttons where nori draws the title bar (Windows), a window of
+// its own over the page's top right corner (compositor.rs).
+export component CaptionBar inherits Window {
+    title: "nori";
+    no-frame: true;
+    preferred-width: 138px;
+    preferred-height: 32px;
+    background: transparent;
+    in property <bool> zoomed;
+    callback minimize();
+    callback zoom();
+    callback close-window();
+    HorizontalLayout {
+        CaptionButton {
+            glyph: "M0 5H10";
+            label: L10n.t("Minimize");
+            clicked => { root.minimize(); }
+        }
+        CaptionButton {
+            glyph: root.zoomed ? "M2.5 0.5H9.5V7.5M0.5 2.5H7.5V9.5H0.5Z" : "M0.5 0.5H9.5V9.5H0.5Z";
+            label: root.zoomed ? L10n.t("Restore") : L10n.t("Maximize");
+            clicked => { root.zoom(); }
+        }
+        CaptionButton {
+            glyph: "M0 0L10 10M10 0L0 10";
+            label: L10n.t("Close");
+            // The theme's danger red; in dark themes it is pale, so the cross turns dark on it.
+            hover-plate: Theme.danger;
+            hover-ink: Theme.dark ? #601410 : white;
+            clicked => { root.close-window(); }
+        }
+    }
+}
