@@ -4529,18 +4529,31 @@ component ShelfSong inherits Moving {
 component Heading inherits VerticalLayout {
     in property <string> title;
     in property <string> caption;
+    // A pencil at the title's end, for a page that can be arranged (Home).
+    in property <bool> editable;
+    callback edit;
     padding-left: 32px;
     padding-right: 32px;
     padding-top: Chrome.top-room + 8px;
     padding-bottom: 16px;
     spacing: 2px;
-    Text {
-        text: root.title;
-        color: Theme.text;
-        font-family: Type.title;
-        font-size: 34px;
-        font-weight: 700;
-        letter-spacing: -0.5px;
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: Theme.text;
+            font-family: Type.title;
+            font-size: 34px;
+            font-weight: 700;
+            letter-spacing: -0.5px;
+        }
+        if root.editable: IconButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.edit-pencil;
+            quiet: true;
+            clicked => { root.edit(); }
+        }
     }
     if root.caption != "": Text {
         text: root.caption;
@@ -9798,7 +9811,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.smart-open || root.smart-discard-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.home-menu-open || root.add-section-open || root.delete-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.smart-open || root.smart-discard-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.home-menu-open || root.home-edit-open || root.add-section-open || root.delete-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9946,6 +9959,10 @@ export component AppWindow inherits Window {
     callback scrobbler-sign-in();
     // A Home section's menu (a right press on its title): moving it, its layout and size, hiding it. `first` and
 // `last`: it stands there among the sections Home shows.
+// The sheet arranging Home's sections from Home: the rows of Settings' Home sections page.
+in-out property <bool> home-edit-open;
+in property <[SettingRow]> home-edit-rows;
+callback home-edit();
 in-out property <bool> home-menu-open;
 in property <string> home-menu-title;
 in property <bool> home-menu-first;
@@ -10685,6 +10702,8 @@ callback add-section-went-back();
                             padding-bottom: 100px;
                             Heading {
                                 title: root.greeting;
+                                editable: true;
+                                edit => { root.home-edit(); }
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
                                 padding-bottom: 22px;
@@ -15266,6 +15285,49 @@ callback add-section-went-back();
                     SmallButton {
                         text: L10n.t("Done");
                         clicked => { root.home-menu-open = false; }
+                    }
+                }
+            }
+        }
+
+        if root.home-edit-open: Dialog {
+            title: L10n.t("Home sections");
+            sheet-width: 460px;
+            dismissed => { root.home-edit-open = false; }
+            VerticalLayout {
+                spacing: 12px;
+                Rectangle {
+                    height: min(home-edit-list.preferred-height, 420px);
+                    home-edit-flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        // A mouse's press and drag moves a row; the wheel and touch still scroll.
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.width;
+                        content-height: home-edit-list.preferred-height;
+                        home-edit-list := VerticalLayout {
+                            for r in root.home-edit-rows: SettingLine {
+                                item: r;
+                                action(name) => { root.setting-action(name); }
+                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                placed(id, by) => { root.row-placed(r.kind, id, by); }
+                            }
+                        }
+                    }
+                    SlimScrollBar {
+                        x: parent.width - self.width;
+                        y: 0;
+                        height: parent.height;
+                        content-height: home-edit-flick.content-height;
+                        visible-height: home-edit-flick.height;
+                        content-y <=> home-edit-flick.content-y;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    SmallButton {
+                        text: L10n.t("Done");
+                        clicked => { root.home-edit-open = false; }
                     }
                 }
             }

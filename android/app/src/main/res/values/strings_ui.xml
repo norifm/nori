@@ -114,6 +114,7 @@
     <string name="for_you">For you</string>
     <string name="hold_a_row_to_move_it">Hold a row to move it</string>
     <string name="not_shown">Not shown</string>
+    <string name="edit_home">Edit Home</string>
     <string name="home_add_section">Add section</string>
     <string name="home_section_layout">Layout</string>
     <string name="home_section_size">Size</string>

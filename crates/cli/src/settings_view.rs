@@ -216,7 +216,7 @@ impl Placed {
     }
 
     /// What showing or hiding it sets.
-    fn shown(&self, on: bool) -> Cmd {
+    pub fn shown(&self, on: bool) -> Cmd {
         match self {
             Placed::Home(kind) => Cmd::Home(if on { HomeEdit::Add { kind: kind.clone() } } else { HomeEdit::Remove { kind: kind.clone() } }),
             Placed::Library(section) => Cmd::Setting(format!("librarySection:{}", section.name()), on.to_string()),
@@ -505,6 +505,12 @@ impl SettingsView {
         self.invalidate();
     }
 
+    /// Settings' Home sections page, as Home's Edit Home sheet shows it.
+    pub fn home_sections_page(&self, prefs: &StoredPrefs) -> Page {
+        let state = settings_model::state(prefs, settings_model::Output::default(), &self.own.shared.settings.model);
+        Page { title: tr("Home sections").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeSections, prefs, &state, &self.facts, &self.own, Day::now()) }
+    }
+
     /// Every group's page, built if not cached.
     pub fn pages(&mut self, prefs: &StoredPrefs) -> &[Page] {
         if self.pages.is_none() {
@@ -512,7 +518,7 @@ impl SettingsView {
             let today = Day::now();
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
-                Some((PluginPage::HomeSections, _)) => vec![Page { title: tr("Home sections").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeSections, prefs, &state, &self.facts, &self.own, today) }],
+                Some((PluginPage::HomeSections, _)) => vec![self.home_sections_page(prefs)],
                 Some((PluginPage::HomeSection(kind), _)) => vec![Page { title: text::home_section(kind, self.facts.home_name(kind)), summary: String::new(), sections: home_section_page(kind, prefs) }],
                 Some((PluginPage::LibrarySections, _)) => vec![Page { title: tr("Library sections").into(), summary: String::new(), sections: core_sections(SettingsPage::LibrarySections, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::PlayerControls, _)) => vec![Page { title: tr("Player controls").into(), summary: String::new(), sections: core_sections(SettingsPage::PlayerControls, prefs, &state, &self.facts, &self.own, today) }],
@@ -851,21 +857,24 @@ impl SettingsView {
     /// Moves the selection off a heading onto a row, preferring direction `down`.
     pub fn skip_titles(&mut self, down: bool) {
         let Some(pages) = &self.pages else { return };
-        let lines = Self::lines(pages);
-        let title = |i: usize| matches!(lines.get(i), Some(Line::Title(_) | Line::Group(..)));
-        let mut at = self.row.at;
-        while title(at) && at + 1 < lines.len() && down {
-            at += 1;
-        }
-        while title(at) && at > 0 && !down {
-            at -= 1;
-        }
-        // Stuck on a heading at an end: go the other way.
-        while title(at) && at + 1 < lines.len() {
-            at += 1;
-        }
-        self.row.at = at;
+        self.row.at = past_titles(&Self::lines(pages), self.row.at, down);
     }
+}
+
+/// Line `at` of `lines`, or the next one going `down` (up) that is a row, not a heading.
+pub fn past_titles(lines: &[Line], mut at: usize, down: bool) -> usize {
+    let title = |i: usize| matches!(lines.get(i), Some(Line::Title(_) | Line::Group(..)));
+    while title(at) && at + 1 < lines.len() && down {
+        at += 1;
+    }
+    while title(at) && at > 0 && !down {
+        at -= 1;
+    }
+    // Stuck on a heading at an end: go the other way.
+    while title(at) && at + 1 < lines.len() {
+        at += 1;
+    }
+    at
 }
 
 /// Slider step: 0.5 for wide (dB) ranges, else a fortieth of the range.

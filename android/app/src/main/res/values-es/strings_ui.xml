@@ -109,6 +109,7 @@
     <string name="for_you">Para ti</string>
     <string name="hold_a_row_to_move_it">Mantén una fila para moverla</string>
     <string name="not_shown">No se muestra</string>
+    <string name="edit_home">Editar inicio</string>
     <string name="home_add_section">Añadir sección</string>
     <string name="home_section_layout">Diseño</string>
     <string name="home_section_size">Tamaño</string>

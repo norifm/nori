@@ -37,9 +37,12 @@ private fun rememberSectionTitles(settings: SettingsViewModel, sections: List<Ho
     return { kind -> say.homeKind(kind, names[kind]) }
 }
 
-/** Which sections the open profile's Home has, their order, and adding one (Settings, Appearance). */
+/**
+ * Which sections the open profile's Home has, their order, and adding one (Settings, Appearance). In the sheet
+ * [onClose] closes, which opening a section's page does first.
+ */
 @Composable
-fun HomeSections(settings: SettingsViewModel) {
+fun HomeSections(settings: SettingsViewModel, onClose: (() -> Unit)? = null) {
     val prefs by settings.prefs.collectAsStateWithLifecycle()
     val sections = remember(prefs) { dev.nori.music.ffi.settings.homeSectionsIn(prefs, prefs.activeServerId) }
     val title = rememberSectionTitles(settings, sections)
@@ -51,13 +54,20 @@ fun HomeSections(settings: SettingsViewModel) {
         key = { it.toString() }, label = title,
         onToggle = { kind, on -> settings.editHome(if (on) HomeEdit.Add(kind) else HomeEdit.Remove(kind)) },
         onMove = { from, to -> settings.editHome(HomeEdit.Place(sections[from].kind, sections[to].kind)) },
-        onOpen = nav::homeSection,
+        onOpen = { at -> onClose?.invoke(); nav.homeSection(at) },
+        inSheet = onClose != null,
         footer = {
             val room = dev.nori.music.ffi.settings.homeHasRoom(sections)
             GroupRow(say.addSection, onClick = if (room) ({ adding = true }) else null, subtitle = if (room) null else say.sectionsFull, icon = Iconoir.Plus, divider = false)
         },
     )
     AddSectionSheet(settings, adding) { adding = false }
+}
+
+/** Home's sections arranged from Home: Settings' page of them in a sheet, each change made as it is touched. */
+@Composable
+fun HomeSectionsSheet(settings: SettingsViewModel, open: Boolean, onDismiss: () -> Unit) {
+    NoriSheet(open, onDismiss) { HomeSections(settings, onDismiss) }
 }
 
 /** One section of the open profile's Home: its layout and size, and taking it off. */

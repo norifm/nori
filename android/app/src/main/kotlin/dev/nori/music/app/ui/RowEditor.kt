@@ -82,6 +82,8 @@ internal fun <T> RowEditor(
     onOpen: ((Int) -> Unit)? = null,
     /** Under the shown rows: adding one. */
     footer: (@Composable () -> Unit)? = null,
+    /** Drawn in a sheet, under its title, not as a page. */
+    inSheet: Boolean = false,
 ) {
     // Tracked by which row is being held, never by its position: the position changes the instant the
     // list reorders, and a gesture keyed on that is cancelled mid-drag - which is why a row could only
@@ -96,9 +98,9 @@ internal fun <T> RowEditor(
 
     // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
     val plate = MaterialTheme.colorScheme.surfaceContainer
-    Column(Modifier.fillMaxSize()) {
-        LargeTitle(title)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalChromeInset.current)) {
+    Column(if (inSheet) Modifier else Modifier.fillMaxSize()) {
+        if (inSheet) SheetTitle(title) else LargeTitle(title)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = if (inSheet) 16.dp else LocalChromeInset.current)) {
             GroupLabel(say.holdARowToMoveIt)
             GroupCard {
                 shown.forEachIndexed { i, row ->

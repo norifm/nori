@@ -83,9 +83,15 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     val shownOffer = remember { arrayOfNulls<dev.nori.music.ffi.library.QueueOffer>(1) }
     // Each time the page comes into sight: back from another app, or the phone unlocked.
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { vm.lookForOffer(); onStopOrDispose {} }
+    // The sheet arranging the sections, opened from the top bar.
+    var editing by remember { mutableStateOf(false) }
+    val titleEnd: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        GlyphButton(Iconoir.EditPencil, say.editHome, quiet = true) { editing = true }
+        ProfileButton(settings) { nav.settingsGroup("servers") }
+    }
     val sketch: @Composable () -> Unit = {
         PageSketch(dev.nori.music.ffi.library.Reading.HOME, Modifier.pageToEdges().underStatusBar(), pagePadding(0.dp, LocalStatusRoom.current)) {
-            LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } })
+            LargeTitle(say.listenNow, trailing = titleEnd)
         }
     }
     LoadBox(load, sketch = sketch) { ui ->
@@ -102,7 +108,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
         LazyColumn(Modifier.pageToEdges().underStatusBar().graphicsLayer { translationY = pullGap(pull).toPx() }, contentPadding = pagePadding(LocalChromeInset.current, top = LocalStatusRoom.current)) {
             // The title and the profile in use, as Apple's has the account: shuffling the library lives in
             // Library, and which rows this page has in Settings, Appearance.
-            item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
+            item(key = "title") { LargeTitle(say.listenNow, trailing = titleEnd) }
             // The card stays in the list while it goes: taken or turned down, it fades and settles back as its
             // room folds away and the page below rises into it. Arriving, it is simply there. Taken, the queue
             // starts once the card has gone: starting playback holds the main thread for a few frames, which
@@ -197,6 +203,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             onMove = { up -> kinds.getOrNull(if (up) at - 1 else at + 1)?.let { over -> settings.editHome(dev.nori.music.ffi.settings.HomeEdit.Place(kinds[at], over)) } },
         ) { menu = null }
     }
+    HomeSectionsSheet(settings, editing) { editing = false }
 }
 
 /** The favorites' tile and the mixes: Home's "For you" section. */

@@ -1448,6 +1448,8 @@ impl Devices {
 /// A popup over the screen.
 pub enum Overlay {
     Help { scroll: usize },
+    /// Settings' Home sections page over Home: its rows, as the selection `sel` walks them.
+    HomeSections { sel: Sel },
     /// A choice list; `target` receives the value picked.
     Picker { title: String, options: Vec<(String, String)>, sel: Sel, target: Target },
     /// A text field whose text goes to `target`.
@@ -1744,6 +1746,8 @@ pub enum ListRef {
     /// A first-run page's answers, or the look's setting rows.
     Setup,
     Picker,
+    /// The sheet arranging Home's sections.
+    HomeSections,
     Menu,
     Help,
     /// The smart playlist editor's rows, or the list picked from over them.
@@ -1805,6 +1809,8 @@ pub enum Button {
     SetupStart,
     LoginSignIn,
     LoginGuest,
+    /// Home's top line's Edit Home.
+    EditHome,
     /// Plays the queue offered on Home, or turns it down.
     Resume,
     Dismiss,
@@ -2463,6 +2469,59 @@ impl App {
         let kinds = self.home.sections();
         let place = kinds.iter().position(|k| *k == section.kind).unwrap_or(0);
         self.overlay = Some(crate::text::home_menu(title, &section, place == 0, place + 1 >= kinds.len()));
+    }
+
+    /// Opens the sheet arranging Home's sections: Settings' Home sections page, on its first row.
+    fn edit_home(&mut self) {
+        let page = self.settings.home_sections_page(&self.prefs);
+        let lines = crate::settings_view::SettingsView::lines(std::slice::from_ref(&page));
+        // The page's own title is the sheet's.
+        let first = crate::settings_view::past_titles(&lines[1..], 0, true);
+        self.overlay = Some(Overlay::HomeSections { sel: Sel::on(first) });
+    }
+
+    /// A key in the Home sections sheet: ↑ ↓ walk the rows; ← → (or K J) move a shown section over its neighbor,
+    /// and → shows a hidden one; enter (or space) hides a shown section, shows a hidden one, or does the row's
+    /// own action (Add section); d hides; esc closes. Each change is made at once, Home behind it.
+    fn home_sheet_key(&mut self, k: KeyEvent) {
+        use crate::settings_view::{Line, Placed, Row, SettingsView};
+        let page = self.settings.home_sections_page(&self.prefs);
+        let lines = SettingsView::lines(std::slice::from_ref(&page));
+        let lines = &lines[1..];
+        let Some(Overlay::HomeSections { sel }) = &mut self.overlay else { return };
+        let row = match lines.get(sel.at) {
+            Some(Line::Row(r)) => Some((*r).clone()),
+            _ => None,
+        };
+        let shown_off = |row: &Option<Row>| match row {
+            Some(Row::Placed { item: item @ Placed::Home(_), on, enabled: true, .. }) => Some(item.shown(!on)),
+            _ => None,
+        };
+        match k.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                sel.by(1, lines.len());
+                sel.at = crate::settings_view::past_titles(lines, sel.at, true);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                sel.by(-1, lines.len());
+                sel.at = crate::settings_view::past_titles(lines, sel.at, false);
+            }
+            KeyCode::Left | KeyCode::Char('K') => self.cmds.extend(row.and_then(|r| crate::settings_view::step_row(r, false, &mut Sel::default()).into_iter().next())),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('J') => self.cmds.extend(row.and_then(|r| crate::settings_view::step_row(r, true, &mut Sel::default()).into_iter().next())),
+            KeyCode::Enter | KeyCode::Char(' ') => match shown_off(&row) {
+                Some(cmd) => self.cmds.push(cmd),
+                None => match row.and_then(|r| crate::settings_view::open_row(r, 0)) {
+                    Some(Opened::Cmds(c)) => self.cmds.extend(c),
+                    _ => self.dirty = false,
+                },
+            },
+            KeyCode::Char('d') => match row {
+                Some(Row::Placed { item: item @ Placed::Home(_), on: true, enabled: true, .. }) => self.cmds.push(item.shown(false)),
+                _ => self.dirty = false,
+            },
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') => self.overlay = None,
+            _ => self.dirty = false,
+        }
     }
 
     /// A line of the menu of Home's section `kind` picked.
@@ -4011,6 +4070,7 @@ impl App {
                     _ => {}
                 }
             }
+            Overlay::HomeSections { .. } => self.home_sheet_key(k),
             Overlay::Thanks { .. } => self.overlay = None,
             Overlay::Pair { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if flow.busy() && k.code != KeyCode::Esc => self.dirty = false,
@@ -4395,6 +4455,8 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
+            Action::EditHome if self.home_line().is_some() => self.edit_home(),
+            Action::EditHome => self.dirty = false,
             Action::Menu => match self.home_line() {
                 Some(HomeLine::Shelf(at)) => self.home_menu(at),
                 _ => self.open_menu(),
@@ -5823,6 +5885,11 @@ impl App {
                     sel.by(d * 3, len);
                 }
             }
+            ListRef::HomeSections => {
+                if let Some(Overlay::HomeSections { sel }) = &mut self.overlay {
+                    sel.by(d, self.settings.home_sections_page(&self.prefs).sections.iter().map(|s| s.rows.len() + usize::from(!s.title.is_empty())).sum());
+                }
+            }
             ListRef::Menu => {
                 if let Some(Overlay::Menu { sel, lines, .. }) = &mut self.overlay {
                     sel.by(d, lines.len());
@@ -5870,7 +5937,7 @@ impl App {
             }
             Hit::Button(b) => self.button(b),
             Hit::List(l) => {
-                if !matches!(l, ListRef::Help | ListRef::Picker | ListRef::Smart | ListRef::Menu | ListRef::Profiles | ListRef::Providers) && !self.full {
+                if !matches!(l, ListRef::Help | ListRef::Picker | ListRef::HomeSections | ListRef::Smart | ListRef::Menu | ListRef::Profiles | ListRef::Providers) && !self.full {
                     self.focus = l.focus();
                 } else {
                     self.dirty = false;
@@ -5980,6 +6047,7 @@ impl App {
             Button::SetupSkip => self.setup_next(),
             Button::SetupContinue => self.setup_continue(),
             Button::SetupStart => self.setup = None,
+            Button::EditHome => self.edit_home(),
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
             Button::CloseRepair => self.close_repair(),
@@ -5999,6 +6067,13 @@ impl App {
                 if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
                     let len = picker_visible_options(options, target).len();
                     sel.to(i, len);
+                }
+                self.overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                return;
+            }
+            ListRef::HomeSections => {
+                if let Some(Overlay::HomeSections { sel }) = &mut self.overlay {
+                    sel.at = i;
                 }
                 self.overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                 return;

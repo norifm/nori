@@ -61,6 +61,8 @@ pub enum Action {
     Filter,
     /// The menu of what is selected, or of the song playing in the full player.
     Menu,
+    /// Home's sections arranged in a sheet.
+    EditHome,
     /// A profile's or a group's icon.
     Icon,
     /// History's listening stats.
@@ -183,6 +185,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "R", Action::Refresh, "Ask the server again", [(Char('R'), S), (Char('R'), N)]),
     b!(Global, "E", Action::Curve, "AutoEQ for the headphones just connected: apply it, or undo it", [(Char('E'), S), (Char('E'), N)]),
     b!(Global, "m", Action::Menu, "The menu of what is selected, or of the song playing in the player", [(Char('m'), N)]),
+    b!(Global, "e", Action::EditHome, "On Home: arrange its sections", [(Char('e'), N)]),
     b!(Global, "M", Action::Mouse, "Mouse on or off (off: the terminal selects text)", [(Char('M'), S), (Char('M'), N)]),
     b!(Global, "I", Action::Images, "Covers on or off", [(Char('I'), S), (Char('I'), N)]),
     b!(Global, "?", Action::Help, "This help", [(Char('?'), N), (Char('?'), S), (F(1), N)]),

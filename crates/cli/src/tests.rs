@@ -786,6 +786,36 @@ fn a_home_titles_menu_moves_sizes_and_hides_its_section() {
 }
 
 #[test]
+fn edit_home_arranges_the_sections_in_a_sheet_over_home() {
+    use nori_core::settings::{HomeEdit, HomeKind, HomeSection, SavedServer};
+    let mut a = app();
+    let kinds = [HomeKind::Newest, HomeKind::Frequent];
+    let prefs = StoredPrefs { servers: vec![SavedServer { id: "s".into(), home_sections: Some(kinds.iter().cloned().map(HomeSection::new).collect()), ..SavedServer::default() }], active_server_id: "s".into(), ..StoredPrefs::default() };
+    a.prefs_changed(prefs.clone(), prefs);
+    a.go(View::Home);
+    home_of(&mut a, vec![(HomeSection::new(HomeKind::Newest), "Added", 3), (HomeSection::new(HomeKind::Frequent), "Played", 3)]);
+    // Its word ends Home's top line; a click on it opens the sheet, as e does.
+    draw(&mut a, 120, 30);
+    let at = hit_rect(&a, Hit::Button(crate::app::Button::EditHome));
+    click(&mut a, at.x, at.y);
+    assert!(matches!(a.overlay, Some(Overlay::HomeSections { .. })), "the word opens the sheet");
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+    key(&mut a, KeyCode::Char('e'));
+    let sheet = draw(&mut a, 120, 30);
+    assert!(sheet.contains("Home sections") && sheet.contains("Played") && sheet.contains("Added"), "{sheet}");
+    // On the first section, ↓ to the second, ← moves it over the first; Home is behind the sheet.
+    key(&mut a, KeyCode::Down);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Left);
+    assert_eq!(a.cmds, [Cmd::Home(HomeEdit::Place { kind: HomeKind::Frequent, over: HomeKind::Newest })]);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::Home(HomeEdit::Remove { kind: HomeKind::Frequent })], "a shown section is switched off");
+    assert!(matches!(a.overlay, Some(Overlay::HomeSections { .. })), "the sheet stays for the next change");
+}
+
+#[test]
 fn home_adds_a_kind_a_genre_or_a_playlist() {
     use nori_core::home::HomeAdditions;
     use nori_core::settings::{HomeEdit, HomeKind};

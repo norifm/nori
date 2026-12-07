@@ -113,6 +113,7 @@
     <string name="for_you">Dla Ciebie</string>
     <string name="hold_a_row_to_move_it">Przytrzymaj wiersz, aby go przesunąć</string>
     <string name="not_shown">Ukryte</string>
+    <string name="edit_home">Edytuj stronę główną</string>
     <string name="home_add_section">Dodaj sekcję</string>
     <string name="home_section_layout">Układ</string>
     <string name="home_section_size">Rozmiar</string>

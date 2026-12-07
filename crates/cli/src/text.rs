@@ -1589,7 +1589,7 @@ pub fn search_fallback(reason: Option<&str>) -> String {
 /// The keys the bottom line shows, as (key, what it does, a word of the catalog), by what has them.
 pub mod hints {
     type Hints = &'static [(&'static str, &'static str)];
-    pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
+    pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("e", "edit home"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
     pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "filter"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const OFFER: Hints = &[("enter", "resume"), ("d", "close"), ("/", "search"), ("1-9", "go"), ("?", "keys")];
@@ -1627,6 +1627,10 @@ pub mod hints {
 
 pub fn listen_now() -> &'static str {
     tr("Listen now")
+}
+/// Home's top line's word that opens the sheet arranging its sections.
+pub fn edit_home() -> &'static str {
+    tr("Edit Home")
 }
 pub fn show_all() -> &'static str {
     tr("Show all")

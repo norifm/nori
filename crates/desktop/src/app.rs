@@ -1930,6 +1930,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_row_placed, h, |a, kind, id, by| a.row_placed(kind, &id, by));
     on!(ui.on_home_menu, h, |a, at| a.home_menu_open(at.max(0) as usize));
+    on!(ui.on_home_edit, h, |a| a.home_edit_opened());
     on!(ui.on_home_menu_move, h, |a, up| a.home_menu_edit(|kind, sections| {
         let at = sections.iter().position(|s| s.kind == kind)?;
         let over = sections.get(if up { at.checked_sub(1)? } else { at + 1 })?.kind.clone();
@@ -6937,6 +6938,9 @@ impl App {
         if view == View::HomeRows {
             ui.set_sub_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
+        if ui.get_home_edit_open() {
+            ui.set_home_edit_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+        }
         if view == View::Columns {
             ui.set_sub_rows(crate::settings::columns(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
@@ -7075,6 +7079,13 @@ impl App {
         }
     }
 
+    /// Opens the sheet arranging Home's sections: the rows of Settings' Home sections page.
+    fn home_edit_opened(&mut self) {
+        self.on_session(|s| s.home_names());
+        self.ui().set_home_edit_open(true);
+        self.settings_shown();
+    }
+
     /// Opens the menu of the Home shelf at `at`, if it is a section's.
     fn home_menu_open(&mut self, at: usize) {
         let Some(Some(section)) = self.shelf_sections.get(at) else { return };
@@ -7108,7 +7119,6 @@ impl App {
         let Some(sections) = self.session.as_ref().map(|s| s.home_sections()) else { return };
         if let Some(edit) = edit(kind, &sections) {
             self.home_edit(edit);
-            self.home_changed();
             self.home_menu_shown();
         }
     }
@@ -7140,7 +7150,7 @@ impl App {
                 self.on_session(|s| {
                     let _ = s.core.pin_playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist), true);
                 });
-                self.settings_shown();
+                self.home_sections_changed();
             }
         }
         self.home_offer = None;
@@ -7153,11 +7163,19 @@ impl App {
         nori_core::settings::home_sections_in(&p, &p.active_server_id).into_iter().nth(at).map(|s| s.kind)
     }
 
-    /// The profile's Home after `edit`, kept; Home reads its sections again when shown.
+    /// The profile's Home after `edit`, kept; Home, shown behind a sheet or a menu, reads its sections again at once.
     fn home_edit(&mut self, edit: nori_core::settings::HomeEdit) {
         let profile = self.root.app.settings.current().map(|p| p.active_server_id).unwrap_or_default();
         self.root.app.settings.home_edit(profile, edit);
+        self.home_sections_changed();
+    }
+
+    /// Settings' rows draw again, and Home, if shown, its sections.
+    fn home_sections_changed(&mut self) {
         self.settings_shown();
+        if self.ui().get_view() == View::Home {
+            self.home_changed();
+        }
     }
 
     /// Column `name` switched on or off from the table heads' checklist.
@@ -7805,6 +7823,7 @@ impl App {
             Some(Act::ResetPlaylistColumns) => self.setting("playlistColumnReset", ""),
             Some(Act::AddHomeSection) => self.on_session(|s| s.home_additions()),
             Some(Act::HomeSection(at)) => {
+                self.ui().set_home_edit_open(false);
                 self.home_section = at;
                 self.go(View::HomeSection);
             }
@@ -12071,8 +12090,11 @@ pub(crate) mod tests {
             slint::platform::update_timers_and_animations();
             let frame = ui.window().take_snapshot().unwrap();
             let dim = ui.global::<crate::Theme>().get_dim().to_argb_u8();
-            let links: Vec<_> = frame.as_slice().iter().enumerate().filter(|(i, p)| i % 1280 > 1100 && (100..320).contains(&(i / 1280)) && p.r.abs_diff(dim.red) < 24 && p.g.abs_diff(dim.green) < 24 && p.b.abs_diff(dim.blue) < 24).map(|(i, _)| (i % 1280, i / 1280)).collect();
+            let mut links: Vec<_> = frame.as_slice().iter().enumerate().filter(|(i, p)| i % 1280 > 1100 && (100..320).contains(&(i / 1280)) && p.r.abs_diff(dim.red) < 24 && p.g.abs_diff(dim.green) < 24 && p.b.abs_diff(dim.blue) < 24).map(|(i, _)| (i % 1280, i / 1280)).collect();
             assert!(!links.is_empty(), "Show all is visible in the shelf header");
+            // Home's title has its pencil above, in the same quiet ink: the link is the lowest of them.
+            let lowest = links.iter().map(|l| l.1).max().unwrap_or_default();
+            links.retain(|l| l.1 + 20 > lowest);
             let position = slint::LogicalPosition::new(links[links.len() / 2].0 as f32, links[links.len() / 2].1 as f32);
             for event in [
                 slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left },

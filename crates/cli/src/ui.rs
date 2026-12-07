@@ -689,7 +689,12 @@ fn empty(f: &mut Frame, area: Rect, t: &Theme, text: &str) {
 }
 
 fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
+    let top = area;
     let area = heading(f, area, crate::text::listen_now(), "", t);
+    // Edit Home ends Home's top line.
+    let word = crate::text::edit_home();
+    let edit = Rect { x: top.x + top.width.saturating_sub(word.width() as u16 + 2), width: word.width() as u16, height: 1, ..top };
+    buttons(f, &mut app.hits, edit, &[(Span::styled(word, t.dim()), Button::EditHome)]);
     let lines = app.home.lines();
     if lines.is_empty() {
         match &app.home.error {
@@ -2820,7 +2825,7 @@ fn smart_editor(f: &mut Frame, area: Rect, editor: &mut crate::smart::Editor, hi
 
 fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let missing = app.page_missing();
-    let App { overlay, hits, devices, settings, login, view, note, .. } = app;
+    let App { overlay, hits, devices, settings, login, view, note, prefs, .. } = app;
     let kinds = &*settings.own.kinds;
     let Some(o) = overlay else { return };
     match o {
@@ -2875,6 +2880,18 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let opts: Vec<String> = visible.iter().map(|o| o.0.clone()).collect();
                 list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
             }
+        }
+        // Settings' Home sections page, its title the popup's; Home shows behind it as it changes.
+        Overlay::HomeSections { sel } => {
+            let page = settings.home_sections_page(prefs);
+            let lines = SettingsView::lines(std::slice::from_ref(&page));
+            let lines = &lines[1..];
+            let r = centred(area, 64, (lines.len() as u16 + 4).min(area.height.saturating_sub(2)));
+            let inner = popup(f, r, Span::styled(format!(" {} ", page.title), bold().fg(t.ink)), t);
+            let list_area = Rect { height: inner.height.saturating_sub(1), ..inner };
+            text(f, Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner }, tr("enter shows or hides · ← → moves · esc closes"), t.dim());
+            let (at, across) = (sel.at, sel.across());
+            list(f, list_area, sel, lines.len(), ListRef::HomeSections, hits, t, true, &|i, w| setting_line(&lines[i], (i == at).then_some(across), w, t));
         }
         Overlay::Smart(editor) => smart_editor(f, area, editor, hits, t),
         // The seal in its season's accent, as a stamp, and the thanks under it.
