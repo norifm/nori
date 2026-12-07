@@ -91,7 +91,7 @@ struct App {
 }
 
 impl Host for App {
-    fn plan_for(&mut self, _: &crate::key::ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, _: &crate::key::ItemKey, _: u64) -> Option<Plan> {
         self.plan.clone()
     }
     fn wants_analysis(&mut self, _: &crate::key::ItemKey) -> Option<u64> {
@@ -104,7 +104,7 @@ impl Host for App {
 }
 
 fn stream(id: &str, f: Format) -> StreamFormat {
-    StreamFormat { id: crate::engine::StreamId { song: crate::key::ItemKey::own(id), serial: id.as_bytes()[0] as u64 }, format: f }
+    StreamFormat { id: crate::engine::StreamId { song: crate::key::ItemKey::own(id), seq: id.as_bytes()[0] as u64, serial: id.as_bytes()[0] as u64 }, format: f }
 }
 
 /// Feeds `data` from `from_us`; total allocations after the first `warm` buffers.

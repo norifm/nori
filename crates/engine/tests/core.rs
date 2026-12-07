@@ -101,7 +101,8 @@ fn webm_arrivals_keep_analysis_and_voice() {
         assert!(nori_core::race::LyricsCache::voice(&*core, song).is_some(), "the same pass keeps the vocal curve for lyrics sync");
     }
     core.session.window();
-    let plan = core.session.planner.plan_for(&ItemKey::own("yt-a")).expect("a transition from the two analyses");
+    let seq = core.session.playlist(|p| p.seqs()[0]);
+    let plan = core.session.planner.plan_for(&ItemKey::own("yt-a"), seq).expect("a transition from the two analyses");
     assert_eq!(plan.incoming_id, ItemKey::own("yt-b"));
     assert!(plan.mixer.duration_ms > 0);
 }

@@ -1281,9 +1281,10 @@ fn a_handoff_during_a_mix_carries_it_on() {
     phone.playing(&["s1", "s2", "s3"], 1);
     session.planner.transition_window(
         ["s1", "s2", "s3"].into_iter().map(|id| nori_player::transitions::WindowSong { id: ItemKey::own(id), duration_ms: 200_000, ..Default::default() }).collect(),
+        vec![1, 2, 3],
         false,
     );
-    let plan = session.planner.plan_for(&ItemKey::own("s1")).expect("a crossfade out of s1");
+    let plan = session.planner.plan_for(&ItemKey::own("s1"), 1).expect("a crossfade out of s1");
     // Three seconds into the crossfade: s2 is the song shown, s1's ending still sounds.
     phone.remote.clone().played(Playing {
         playing: true,
@@ -1309,7 +1310,7 @@ fn a_handoff_during_a_mix_carries_it_on() {
         }
         op => panic!("{op:?}"),
     }
-    assert_eq!(desk.core.session.planner.plan_for(&ItemKey::own("s1")), Some(plan), "the desk mixes on by the phone's plan");
+    assert_eq!(desk.core.session.planner.plan_for(&ItemKey::own("s1"), 1), Some(plan), "the desk mixes on by the phone's plan");
     relay.close();
 }
 

@@ -205,7 +205,7 @@ fn mix(at_ms: i64, secs: f64, tempo: f32, ramp_s: f64) -> Plan {
 struct Planned(sim::App, Option<Plan>, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
 
 impl Host for Planned {
-    fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, id_key: &ItemKey, _seq: u64) -> Option<Plan> {
         let id = id_key.id.as_str();
         self.1.clone().filter(|_| id == "a")
     }
@@ -233,8 +233,8 @@ impl App for Planned {
     fn auto_mix(&self) -> bool {
         false
     }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.window(songs, ids, shuffling)
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.window(songs, ids, seqs, shuffling)
     }
     fn transitions_off(&mut self, off: bool) {
         self.0.transitions_off(off)

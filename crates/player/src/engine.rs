@@ -92,12 +92,13 @@ impl Plan {
     }
 }
 
-/// A stream the decoder announces: its song, and a serial new for each stream, so the same song twice in
-/// a row (queued twice, repeat one) is two streams. The engine tells streams apart by serial; the song
-/// is only for the host.
+/// A stream the decoder announces: its song, the queue entry it plays (its sequence number), and a serial
+/// new for each stream, so the same song twice in a row (queued twice, repeat one) is two streams. The
+/// engine tells streams apart by serial; the song and entry are for the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamId {
     pub song: ItemKey,
+    pub seq: u64,
     pub serial: u64,
 }
 
@@ -139,8 +140,9 @@ pub trait Downstream {
 
 /// What the engine asks of the platform. Called on the engine's thread; must be quick.
 pub trait Host {
-    /// The transition out of `outgoing_id`, or `None` for gapless.
-    fn plan_for(&mut self, outgoing_id: &ItemKey) -> Option<Plan>;
+    /// The transition out of song `outgoing_id` as queue entry `outgoing_seq` (the same song queued twice
+    /// ends twice, each time into what follows it), or `None` for gapless.
+    fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan>;
     /// `Some(length in ms, 0 if unknown)` if `song_id` still needs analysing; sizes the analyser up front.
     fn wants_analysis(&mut self, song_id: &ItemKey) -> Option<u64>;
     /// The analyser finished `song_id`: `frames` at `rate`, `channels` wide.
@@ -453,10 +455,10 @@ pub enum Plans {
 }
 
 impl Plans {
-    /// The plan out of `outgoing_id`.
-    pub fn plan_for<H: Host>(&self, host: &mut H, outgoing_id: &ItemKey) -> Option<Plan> {
+    /// The plan out of song `outgoing_id` as queue entry `outgoing_seq`; a leader's word names the song.
+    pub fn plan_for<H: Host>(&self, host: &mut H, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan> {
         match self {
-            Plans::Own => host.plan_for(outgoing_id),
+            Plans::Own => host.plan_for(outgoing_id, outgoing_seq),
             Plans::Led(p) => p.as_ref().filter(|(id, _)| id == outgoing_id).map(|(_, p)| (**p).clone()),
         }
     }
@@ -980,7 +982,7 @@ impl TransitionEngine {
             if matches!(self.analysis, Analysis::On { .. }) && self.current_id.as_ref() == Some(id) && host.wants_analysis(&id.song).is_none() {
                 self.analysis = Analysis::Off;
             }
-            self.flight.ending = self.plans.plan_for(host, &id.song).map_or(Ending::Gapless(now), Ending::Planned);
+            self.flight.ending = self.plans.plan_for(host, &id.song, id.seq).map_or(Ending::Gapless(now), Ending::Planned);
             if self.flight.plan_for.as_ref() != Some(id) {
                 self.flight.plan_for = Some(id.clone());
             }
@@ -1956,7 +1958,7 @@ mod tests {
     }
 
     impl Host for Host_ {
-        fn plan_for(&mut self, id: &ItemKey) -> Option<Plan> {
+        fn plan_for(&mut self, id: &ItemKey, _: u64) -> Option<Plan> {
             self.plans.get(&id.id).cloned()
         }
         fn wants_analysis(&mut self, _: &ItemKey) -> Option<u64> {
@@ -1975,7 +1977,7 @@ mod tests {
 
     /// Song `id`'s stream; its serial is the id's first byte, so each song here is one stream.
     fn stream(id: &str, f: Format) -> StreamFormat {
-        StreamFormat { id: StreamId { song: ItemKey::own(id), serial: id.as_bytes()[0] as u64 }, format: f }
+        StreamFormat { id: StreamId { song: ItemKey::own(id), seq: id.as_bytes()[0] as u64, serial: id.as_bytes()[0] as u64 }, format: f }
     }
 
     /// `secs` of a constant stereo 16-bit value at 44.1 kHz.
@@ -2284,7 +2286,7 @@ mod tests {
     fn same_song_twice_is_two_streams() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         h.plans.insert("a".into(), fade("a", 2_500_000));
-        let copy = |serial| StreamFormat { id: StreamId { song: ItemKey::own("a"), serial }, format: FMT };
+        let copy = |serial| StreamFormat { id: StreamId { song: ItemKey::own("a"), seq: 1, serial }, format: FMT };
         e.configure(&mut d, &mut h, copy(1));
         feed(&mut e, &mut d, &mut h, &tone(8000, 3.0), 0);
         e.configure(&mut d, &mut h, copy(2));

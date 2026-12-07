@@ -105,7 +105,7 @@ fn beat_matched() -> Plan {
 struct Planned(sim::App);
 
 impl Host for Planned {
-    fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, id_key: &ItemKey, _seq: u64) -> Option<Plan> {
         let id = id_key.id.as_str();
         (id == "a").then(beat_matched)
     }
@@ -132,8 +132,8 @@ impl App for Planned {
     fn auto_mix(&self) -> bool {
         true
     }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.window(songs, ids, shuffling)
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.window(songs, ids, seqs, shuffling)
     }
     fn transitions_off(&mut self, off: bool) {
         self.0.transitions_off(off)

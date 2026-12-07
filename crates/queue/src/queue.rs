@@ -86,10 +86,11 @@ impl Session {
         self.store(|s| ids.iter().map(|id| (id.clone(), s.songs.get(id).map_or(0, |(song, _)| song.duration as i64 * 1000))).collect())
     }
 
-    /// Hands the planner its window: the previous, current and next songs in play order.
-    pub(crate) fn hand_window(&self, songs: &[ItemKey], shuffling: bool) {
+    /// Hands the planner its window: the previous, current and next songs in play order, and their queue
+    /// entries' sequence numbers.
+    pub(crate) fn hand_window(&self, songs: &[ItemKey], seqs: Vec<u64>, shuffling: bool) {
         let window = self.store(|s| songs.iter().map(|id| window_song(s, id)).collect());
-        self.planner.transition_window(window, shuffling);
+        self.planner.transition_window(window, seqs, shuffling);
     }
 
     /// The ReplayGain volume for `current` given its neighbours (album gain applies only inside an album

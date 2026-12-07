@@ -681,14 +681,16 @@ pub struct App {
     pub prefs: TransitionPrefs,
     pub transitions_off: bool,
     pub window: Vec<WindowSong>,
+    /// The window's queue entries' sequence numbers.
+    pub seqs: Vec<u64>,
     pub shuffling: bool,
     pub analyses: std::collections::HashMap<String, TrackAnalysis>,
     pub log: Vec<String>,
     /// Every sound change, as [`pipeline::App::spliced`] said it.
     pub splices: Vec<pipeline::Splice>,
     pub now_ms: i64,
-    /// The last "no transition" answer, logged once.
-    none: Option<(String, Option<Skip>)>,
+    /// The last "no transition" answer, by queue entry, logged once.
+    none: Option<(u64, Option<Skip>)>,
     /// Analyse the playing song (slow in debug builds).
     pub measure_playing: bool,
     /// Analyse the songs ahead whole, on the player's thread (where the app's measurer would).
@@ -723,6 +725,7 @@ impl App {
             prefs: prefs_off(),
             transitions_off: false,
             window: Vec::new(),
+            seqs: Vec::new(),
             shuffling: false,
             analyses: Default::default(),
             log: Vec::new(),
@@ -763,15 +766,14 @@ impl Default for App {
 }
 
 impl Host for App {
-    fn plan_for(&mut self, outgoing: &ItemKey) -> Option<Plan> {
-        let outgoing_id = outgoing.id.as_str();
-        let chosen = match pick(&self.prefs, self.transitions_off, &self.window, outgoing, self.shuffling) {
+    fn plan_for(&mut self, outgoing: &ItemKey, seq: u64) -> Option<Plan> {
+        let chosen = match pick(&self.prefs, self.transitions_off, &self.window, &self.seqs, seq, self.shuffling) {
             Err(skip) => {
-                let repeated = self.none.as_ref().is_some_and(|(id, s)| *s == Some(skip) && id == outgoing_id);
+                let repeated = self.none.is_some_and(|(s, k)| k == Some(skip) && s == seq);
                 if !repeated {
                     self.log.push(format!("planFor: {}", skip.describe(outgoing)));
                 }
-                self.none = Some((outgoing_id.to_string(), Some(skip)));
+                self.none = Some((seq, Some(skip)));
                 return None;
             }
             Ok(p) => p,
@@ -784,11 +786,11 @@ impl Host for App {
             None => format!("planFor: gapless ({})", t.reason),
             Some(_) => format!("transition {} -> {}: {:?} {} ms at {}, tempo x{:.3} ({})", o.title, n.title, t.kind, t.duration_ms, t.out_start_ms, t.tempo_ratio, t.reason),
         };
-        let repeated = p.is_none() && self.none.as_ref().is_some_and(|(id, s)| s.is_none() && id == outgoing_id);
+        let repeated = p.is_none() && self.none.is_some_and(|(s, k)| k.is_none() && s == seq);
         if !repeated {
             self.log.push(line);
         }
-        self.none = p.is_none().then(|| (outgoing_id.to_string(), None));
+        self.none = p.is_none().then_some((seq, None));
         p
     }
 
@@ -821,8 +823,9 @@ impl pipeline::App for App {
         self.prefs.auto_mix
     }
 
-    fn window<S: Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
+    fn window<S: Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
         self.window = ids.iter().map(|id| songs.about(id)).collect();
+        self.seqs = seqs.to_vec();
         self.shuffling = shuffling;
     }
 

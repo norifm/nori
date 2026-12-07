@@ -14,8 +14,9 @@ use crate::{queue, Session};
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(crate) list: Playlist,
-    /// The planner window last handed over and whether shuffling, to skip unchanged ones.
-    window: (Vec<ItemKey>, bool),
+    /// The planner window last handed over, its entries' sequence numbers and whether shuffling, to skip
+    /// unchanged ones.
+    window: (Vec<ItemKey>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
     origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
@@ -249,13 +250,12 @@ impl Session {
         let window = {
             let mut q = self.queue.lock();
             let p = &q.list;
-            let mut ids = Vec::with_capacity(WINDOW_LEN + 1);
-            let at = |i: usize| p.ids()[i].clone();
+            let mut at = Vec::with_capacity(WINDOW_LEN + 1);
             if let Some(c) = p.current() {
-                ids.extend(p.previous_of(c, p.repeat()).map(at));
-                ids.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN).map(at));
+                at.extend(p.previous_of(c, p.repeat()));
+                at.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN));
             }
-            let window = (ids, p.shuffling());
+            let window = (at.iter().map(|&i| p.ids()[i].clone()).collect(), at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
             if q.window == window {
                 return false;
             }
@@ -263,7 +263,7 @@ impl Session {
             window
         };
         // Outside the queue's lock: the planner may take the database's.
-        self.hand_window(&window.0, window.1);
+        self.hand_window(&window.0, window.1, window.2);
         true
     }
 

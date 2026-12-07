@@ -91,8 +91,8 @@ pub trait App: Host {
     /// AutoMix is on (upcoming songs are measured).
     fn auto_mix(&self) -> bool;
     /// The planner's window: the ids of the previous song, then the current and following in play
-    /// order. `songs` describes them.
-    fn window<S: Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool);
+    /// order, and their entries' sequence numbers. `songs` describes them.
+    fn window<S: Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool);
     /// Measures the unmeasured songs among `ids`.
     fn measure_ahead<S: Songs>(&mut self, _songs: &mut S, _ids: &[ItemKey]) {}
     /// How work the app does on threads of its own wakes the player's thread (through its clock, which a
@@ -562,7 +562,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     fn configure(&mut self, i: usize, serial: u64, format: Format) {
-        let s = StreamFormat { id: StreamId { song: self.id_at(i), serial }, format };
+        let s = StreamFormat { id: StreamId { song: self.id_at(i), seq: self.seq_at(i), serial }, format };
         self.call(|e, d, a| e.configure(d, a, s));
     }
 
@@ -631,7 +631,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // Read on gaplessly into a song that no longer follows.
         let astray = self.read_astray(cur);
         self.app.clock(self.now_ms);
-        let plan = self.engine.plans.plan_for(&mut self.app, &id);
+        let seq = self.seq_at(cur);
+        let plan = self.engine.plans.plan_for(&mut self.app, &id, seq);
         let made = match self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) {
             Some(made) => made,
             None if astray => None,
@@ -1215,7 +1216,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// `Session::window`).
     fn sync_queue(&mut self) {
         let current = self.current;
-        let (ids, shuffling) = self.queue.read(|q| {
+        let (ids, seqs, shuffling) = self.queue.read(|q| {
             let repeat = q.repeat();
             let mut window = Vec::new();
             if let Some(c) = current.or(q.current()) {
@@ -1227,10 +1228,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                     at = q.next_of(i, repeat);
                 }
             }
-            let ids: Vec<ItemKey> = window.into_iter().map(|i| q.ids()[i].clone()).collect();
-            (ids, q.shuffling())
+            let ids: Vec<ItemKey> = window.iter().map(|&i| q.ids()[i].clone()).collect();
+            let seqs: Vec<u64> = window.iter().map(|&i| q.seqs()[i]).collect();
+            (ids, seqs, q.shuffling())
         });
-        self.app.window(&self.tracks, &ids, shuffling);
+        self.app.window(&self.tracks, &ids, &seqs, shuffling);
     }
 
     fn set_current(&mut self, i: usize) {

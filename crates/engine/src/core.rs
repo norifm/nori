@@ -113,8 +113,8 @@ impl CoreApp {
 }
 
 impl Host for CoreApp {
-    fn plan_for(&mut self, outgoing_id: &ItemKey) -> Option<Plan> {
-        self.session.planner.plan_for(outgoing_id)
+    fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan> {
+        self.session.planner.plan_for(outgoing_id, outgoing_seq)
     }
 
     /// Not a song being measured as it arrives: that measure ends sooner, with the song's bytes.
@@ -187,7 +187,7 @@ impl App for CoreApp {
     }
 
     /// The core keeps the window itself.
-    fn window<S: nori_player::pipeline::Songs>(&mut self, _songs: &S, _ids: &[ItemKey], _shuffling: bool) {
+    fn window<S: nori_player::pipeline::Songs>(&mut self, _songs: &S, _ids: &[ItemKey], _seqs: &[u64], _shuffling: bool) {
         self.session.window();
     }
 

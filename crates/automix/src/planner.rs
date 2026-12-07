@@ -31,11 +31,13 @@ struct State {
     prefs: Option<TransitionPrefs>,
     transitions_off: bool,
     window: Vec<WindowSong>,
+    /// The window's queue entries' sequence numbers.
+    seqs: Vec<u64>,
     shuffling: bool,
     /// Bumped whenever anything a plan depends on changes: the window, the settings, a stored analysis.
     generation: u64,
-    /// The last "no transition" answer: song, generation, and why (`None`: the planner chose gapless).
-    none: Option<(ItemKey, u64, Option<Skip>)>,
+    /// The last "no transition" answer: queue entry, generation, and why (`None`: the planner chose gapless).
+    none: Option<(u64, u64, Option<Skip>)>,
     /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
     /// learn the plan out of the song heard once the host's decoder has planned the next one.
     made: Vec<(TransitionNote, Option<Plan>)>,
@@ -46,7 +48,7 @@ struct State {
 
 impl State {
     const fn new() -> Self {
-        State { prefs: None, transitions_off: false, window: Vec::new(), shuffling: false, generation: 0, none: None, made: Vec::new(), handed: None }
+        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, none: None, made: Vec::new(), handed: None }
     }
 
     fn take_prefs(&mut self, prefs: TransitionPrefs) {
@@ -152,21 +154,23 @@ impl Planner {
         self.changed.notify();
     }
 
-    /// The songs in play order: the one before the current one, the current one, and those after it.
-    pub fn transition_window(&self, window: Vec<WindowSong>, shuffling: bool) {
+    /// The songs in play order: the one before the current one, the current one, and those after it; and
+    /// their queue entries' sequence numbers.
+    pub fn transition_window(&self, window: Vec<WindowSong>, seqs: Vec<u64>, shuffling: bool) {
         let mut p = self.state.lock();
-        if p.window == window && p.shuffling == shuffling {
+        if p.window == window && p.seqs == seqs && p.shuffling == shuffling {
             return;
         }
         p.window = window;
+        p.seqs = seqs;
         p.shuffling = shuffling;
         p.generation += 1;
         drop(p);
         self.changed.notify();
     }
 
-    /// The engine's question: how to mix out of `outgoing_id`, if at all.
-    pub fn plan_for(&self, outgoing_id: &ItemKey) -> Option<Plan> {
+    /// The engine's question: how to mix out of song `outgoing_id` as queue entry `seq`, if at all.
+    pub fn plan_for(&self, outgoing_id: &ItemKey, seq: u64) -> Option<Plan> {
         // Read without the planner locked: the settings may call into the planner under their own lock.
         let kept = (self.read_settings)();
         let mut p = self.state.lock();
@@ -182,7 +186,7 @@ impl Planner {
         }
         let prefs = p.prefs?;
         let generation = p.generation;
-        if p.none.as_ref().is_some_and(|(id, g, _)| *g == generation && id == outgoing_id) {
+        if p.none.is_some_and(|(s, g, _)| g == generation && s == seq) {
             return None;
         }
         if prefs.auto_mix && p.window.iter().any(|s| s.duration_ms <= 0) {
@@ -190,13 +194,13 @@ impl Planner {
             self.measured_lengths();
             p = self.state.lock();
         }
-        let chosen = match pick(&prefs, p.transitions_off, &p.window, outgoing_id, p.shuffling) {
+        let chosen = match pick(&prefs, p.transitions_off, &p.window, &p.seqs, seq, p.shuffling) {
             Ok(chosen) => chosen,
             Err(skip) => {
-                if !p.none.as_ref().is_some_and(|(id, _, s)| *s == Some(skip) && id == outgoing_id) {
+                if !p.none.is_some_and(|(s, _, k)| k == Some(skip) && s == seq) {
                     alog::info(&format!("planFor: {}", skip.describe(outgoing_id)));
                 }
-                p.none = Some((outgoing_id.clone(), generation, Some(skip)));
+                p.none = Some((seq, generation, Some(skip)));
                 return None;
             }
         };
@@ -222,7 +226,7 @@ impl Planner {
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
         {
             let mut p = self.state.lock();
-            p.none = plan.is_none().then(|| (outgoing_id.clone(), generation, None));
+            p.none = plan.is_none().then_some((seq, generation, None));
             p.keep(note, plan.clone());
         }
         if let Some(told) = &*self.planned.lock() {
@@ -509,9 +513,9 @@ mod tests {
     #[test]
     fn a_cached_no_follows_what_it_depends_on() {
         let (planner, crossfade, _db) = crossfading();
-        assert!(planner.plan_for(&k("a")).is_none(), "an empty window");
-        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], false);
-        assert!(planner.plan_for(&k("a")).is_some(), "a new window");
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "an empty window");
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_some(), "a new window");
         let note = planner.transition_note(&k("a")).unwrap();
         assert_eq!((note.incoming_id.id.as_str(), note.kind, note.duration_ms), ("b", TransitionKind::EqualPowerFade, 6000));
         assert_eq!(planner.transition_into(&k("b")), Some(note));
@@ -519,15 +523,15 @@ mod tests {
 
         planner.transition_setup(true);
         assert!(planner.transitions_off());
-        assert!(planner.plan_for(&k("a")).is_none(), "the output forbids it");
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "the output forbids it");
         planner.transition_setup(false);
         assert!(!planner.transitions_off());
-        assert!(planner.plan_for(&k("a")).is_some(), "the output allows it again");
+        assert!(planner.plan_for(&k("a"), 1).is_some(), "the output allows it again");
 
         *crossfade.lock() = 0;
-        assert!(planner.plan_for(&k("a")).is_none(), "crossfade off");
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "crossfade off");
         *crossfade.lock() = 4;
-        assert!(planner.plan_for(&k("a")).is_some(), "crossfade on again");
+        assert!(planner.plan_for(&k("a"), 1).is_some(), "crossfade on again");
         assert_eq!(planner.transition_note(&k("a")).unwrap().duration_ms, 4000);
     }
 
@@ -542,14 +546,27 @@ mod tests {
         planner.on_plan(Some(Box::new(move || *count.lock() += 1)));
         let track = |id: &str, track| WindowSong { album_id: Some(k("x")), track, ..song(id, 200_000) };
         let window = || vec![track("a", 1), track("b", 2)];
-        planner.transition_window(window(), false);
-        assert!(planner.plan_for(&k("a")).is_none(), "same album in order: gapless");
-        planner.transition_window(window(), false);
-        assert!(planner.plan_for(&k("a")).is_none());
+        planner.transition_window(window(), vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "same album in order: gapless");
+        planner.transition_window(window(), vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none());
         assert_eq!(*made.lock(), 1, "planned once");
-        planner.transition_window(vec![track("a", 1), track("c", 2)], false);
-        assert!(planner.plan_for(&k("a")).is_none());
+        planner.transition_window(vec![track("a", 1), track("c", 2)], vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none());
         assert_eq!(*made.lock(), 2, "another window is planned again");
+    }
+
+    /// The same song queued twice is two entries, each planned into what follows it: the first's gapless
+    /// answer (one album, in order) is not the second's.
+    #[test]
+    fn the_same_song_twice_is_planned_per_entry() {
+        let (planner, _, _db) = crossfading();
+        let a = WindowSong { album_id: Some(k("x")), track: 1, ..song("a", 200_000) };
+        planner.transition_window(vec![a.clone(), a, song("b", 200_000)], vec![1, 2, 3], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "into itself, on its album: gapless");
+        let second = planner.plan_for(&k("a"), 2).expect("the second time mixes into b");
+        assert_eq!(second.incoming_id, k("b"));
+        assert!(planner.plan_for(&k("a"), 4).is_none(), "an entry the window doesn't hold");
     }
 
     /// The engine's decoder asks for the plan out of the next song while the song heard still plays to its
@@ -558,10 +575,10 @@ mod tests {
     #[test]
     fn the_plan_out_of_the_song_heard_outlives_the_next_ones() {
         let (planner, _, _db) = crossfading();
-        planner.transition_window(vec![song("a", 200_000), song("b", 200_000), song("c", 200_000)], false);
-        let a = planner.plan_for(&k("a")).expect("a plan out of a");
-        planner.transition_window(vec![song("a", 200_000), song("b", 200_000), song("c", 200_000)], false);
-        assert!(planner.plan_for(&k("b")).is_some());
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000), song("c", 200_000)], vec![1, 2, 3], false);
+        let a = planner.plan_for(&k("a"), 1).expect("a plan out of a");
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000), song("c", 200_000)], vec![1, 2, 3], false);
+        assert!(planner.plan_for(&k("b"), 2).is_some());
         assert_eq!(planner.made(&k("a")), Some(Some(a)), "still known");
         assert!(planner.made(&k("b")).is_some_and(|p| p.is_some_and(|p| p.incoming_id.id == "c")));
         assert_eq!(planner.made(&k("c")), None, "not planned");
@@ -571,8 +588,8 @@ mod tests {
     fn measures_with_automix_off_unless_the_profile_does_not() {
         let (planner, crossfade, _db) = crossfading();
         *crossfade.lock() = 0;
-        planner.transition_window(vec![song("a", 200_000), song("b", 180_000)], false);
-        assert!(planner.plan_for(&k("a")).is_none(), "no transition with AutoMix and crossfade off");
+        planner.transition_window(vec![song("a", 200_000), song("b", 180_000)], vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "no transition with AutoMix and crossfade off");
         assert_eq!(planner.wants_analysis(&k("b")), Some(180_000), "sized by the window");
         assert!(planner.may_measure(&k("b")));
         planner.set_measures(false);
@@ -586,7 +603,7 @@ mod tests {
         use nori_player::automix::synth::Synth;
         for (secs, window_ms, stored) in [(60.0, 60_000, true), (60.0, 0, true), (60.0, 200_000, false), (20.0, 20_000, false)] {
             let (planner, _, db) = crossfading();
-            planner.transition_window(vec![song("s", window_ms)], false);
+            planner.transition_window(vec![song("s", window_ms)], vec![1], false);
             let s = Synth { secs, ..Synth::new(120.0) };
             let mut analyzer = Analyzer::new(s.rate, 60_000);
             let pcm = s.render();
@@ -604,8 +621,8 @@ mod tests {
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
         let planner = Planner::new(profile, Box::new(|| Some(TransitionPrefs { auto_mix: true, ..nori_player::sim::prefs_off() })));
-        planner.transition_window(vec![song("a", 0), song("b", 0)], false);
-        assert!(planner.plan_for(&k("a")).is_none(), "nothing measured yet");
+        planner.transition_window(vec![song("a", 0), song("b", 0)], vec![1, 2], false);
+        assert!(planner.plan_for(&k("a"), 1).is_none(), "nothing measured yet");
         for id in ["a", "b"] {
             let s = Synth { secs: 60.0, ..Synth::new(120.0) };
             let mut analyzer = Analyzer::new(s.rate, 60_000);
@@ -613,7 +630,7 @@ mod tests {
             analyzer.feed(&pcm);
             planner.finish(Finished { song_id: k(id), analyzer, frames: pcm.len() as u64, rate: s.rate });
         }
-        let plan = planner.plan_for(&k("a")).expect("a mix from the measured lengths");
+        let plan = planner.plan_for(&k("a"), 1).expect("a mix from the measured lengths");
         assert_eq!(plan.incoming_id, k("b"));
         let note = planner.transition_note(&k("a")).unwrap();
         assert!((40_000..60_000).contains(&note.start_ms), "{note:?}");
@@ -629,8 +646,8 @@ mod tests {
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
         let planner = Planner::new(profile, Box::new(|| Some(TransitionPrefs { auto_mix: true, ..nori_player::sim::prefs_off() })));
-        planner.transition_window(vec![song("a", 60_000), song("b", 60_000)], false);
-        let awaits = || planner.plan_for(&k("a")).expect("a mix").awaits_analysis;
+        planner.transition_window(vec![song("a", 60_000), song("b", 60_000)], vec![1, 2], false);
+        let awaits = || planner.plan_for(&k("a"), 1).expect("a mix").awaits_analysis;
         assert!(awaits(), "neither song measured");
         for id in ["a", "b"] {
             let s = Synth { secs: 60.0, ..Synth::new(120.0) };

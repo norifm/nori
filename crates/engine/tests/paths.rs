@@ -847,9 +847,9 @@ impl Logged {
 }
 
 impl Host for Logged {
-    fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, id_key: &ItemKey, seq: u64) -> Option<Plan> {
         let id = id_key.id.as_str();
-        self.0.lock().plan_for(&ItemKey::own(id))
+        self.0.lock().plan_for(&ItemKey::own(id), seq)
     }
     fn wants_analysis(&mut self, id_key: &ItemKey) -> Option<u64> {
         let id = id_key.id.as_str();
@@ -874,8 +874,8 @@ impl App for Logged {
     fn auto_mix(&self) -> bool {
         self.0.lock().auto_mix()
     }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.lock().window(songs, ids, shuffling)
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.lock().window(songs, ids, seqs, shuffling)
     }
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, songs: &mut S, ids: &[ItemKey]) {
         self.0.lock().measure_ahead(songs, ids)
@@ -1667,9 +1667,9 @@ fn bridging(kind: PlaybackError) -> OnError {
 }
 
 impl Host for Ruled {
-    fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, id_key: &ItemKey, seq: u64) -> Option<Plan> {
         let id = id_key.id.as_str();
-        self.0.plan_for(&ItemKey::own(id))
+        self.0.plan_for(&ItemKey::own(id), seq)
     }
     fn wants_analysis(&mut self, id_key: &ItemKey) -> Option<u64> {
         let id = id_key.id.as_str();
@@ -1691,8 +1691,8 @@ impl App for Ruled {
     fn auto_mix(&self) -> bool {
         false
     }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.window(songs, ids, shuffling)
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.window(songs, ids, seqs, shuffling)
     }
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _: &mut S, _: &[ItemKey]) {}
     fn on_error(&mut self, kind: PlaybackError, _: bool) -> Option<OnError> {
@@ -2775,10 +2775,10 @@ impl Watched {
 }
 
 impl Host for Watched {
-    fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, id_key: &ItemKey, seq: u64) -> Option<Plan> {
         let id = id_key.id.as_str();
         let skip = *self.1.lock();
-        self.0.lock().plan_for(&ItemKey::own(id)).map(|p| if skip > 0 { Plan { mixer: TransitionPlan { in_start_ms: skip / 1000, ..p.mixer }, ..p } } else { p })
+        self.0.lock().plan_for(&ItemKey::own(id), seq).map(|p| if skip > 0 { Plan { mixer: TransitionPlan { in_start_ms: skip / 1000, ..p.mixer }, ..p } } else { p })
     }
     fn wants_analysis(&mut self, id_key: &ItemKey) -> Option<u64> {
         let id = id_key.id.as_str();
@@ -2803,8 +2803,8 @@ impl App for Watched {
     fn auto_mix(&self) -> bool {
         false
     }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.lock().window(songs, ids, shuffling)
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.lock().window(songs, ids, seqs, shuffling)
     }
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _: &mut S, _: &[ItemKey]) {}
 }

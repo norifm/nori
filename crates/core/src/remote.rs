@@ -5379,10 +5379,11 @@ mod tests {
                     ..Default::default()
                 })
                 .collect(),
+            vec![1, 2, 3],
             false,
         );
-        let a = session.planner.plan_for(&ItemKey::own("a")).unwrap();
-        session.planner.plan_for(&ItemKey::own("b")).unwrap();
+        let a = session.planner.plan_for(&ItemKey::own("a"), 1).unwrap();
+        session.planner.plan_for(&ItemKey::own("b"), 2).unwrap();
         let remote = Remote::new(
             client,
             RemoteMe {

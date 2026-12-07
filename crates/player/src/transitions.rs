@@ -99,14 +99,14 @@ impl Skip {
     }
 }
 
-/// The pair and planner settings for mixing out of `outgoing_id`, given the play-order `window`
-/// (previous song first).
-pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong], outgoing_id: &ItemKey, shuffling: bool) -> Result<Pick, Skip> {
+/// The pair and planner settings for mixing out of queue entry `outgoing`, given the play-order `window`
+/// (previous song first) and its entries' sequence numbers `seqs`.
+pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong], seqs: &[u64], outgoing: u64, shuffling: bool) -> Result<Pick, Skip> {
     if transitions_off || (!prefs.auto_mix && prefs.crossfade_s == 0) {
         return Err(Skip::Off { transitions_off, auto_mix: prefs.auto_mix, crossfade_s: prefs.crossfade_s });
     }
     // The previous song is in the window because decoding runs ahead: its ending may still be flowing.
-    let out = window.iter().position(|s| s.id == *outgoing_id).ok_or(Skip::NotInWindow)?;
+    let out = seqs.iter().position(|&s| s == outgoing).ok_or(Skip::NotInWindow)?;
     let next = out + 1;
     let (o, n) = (&window[out], window.get(next).ok_or(Skip::NothingAfter)?);
     if o.radio || n.radio {
@@ -176,37 +176,42 @@ mod tests {
     #[test]
     fn what_is_not_mixed() {
         let w = [song("a", None, 1), song("b", None, 2)];
-        assert!(pick(&TransitionPrefs { auto_mix: false, ..prefs() }, false, &w, &ItemKey::own("a"), false).is_err());
-        assert!(pick(&prefs(), true, &w, &ItemKey::own("a"), false).is_err(), "the output forbids touching samples");
-        assert!(pick(&TransitionPrefs { auto_mix: false, crossfade_s: 4, ..prefs() }, false, &w, &ItemKey::own("a"), false).is_ok());
+        assert!(pick(&TransitionPrefs { auto_mix: false, ..prefs() }, false, &w, &[1, 2], 1, false).is_err());
+        assert!(pick(&prefs(), true, &w, &[1, 2], 1, false).is_err(), "the output forbids touching samples");
+        assert!(pick(&TransitionPrefs { auto_mix: false, crossfade_s: 4, ..prefs() }, false, &w, &[1, 2], 1, false).is_ok());
 
         // Radio and unknown lengths not mixed.
         let mut w = [song("a", None, 1), song("b", None, 2)];
         w[1].radio = true;
-        assert_eq!(pick(&prefs(), false, &w, &ItemKey::own("a"), false).unwrap_err(), Skip::Radio);
+        assert_eq!(pick(&prefs(), false, &w, &[1, 2], 1, false).unwrap_err(), Skip::Radio);
         w[1].radio = false;
         w[0].duration_ms = 0;
-        assert_eq!(pick(&prefs(), false, &w, &ItemKey::own("a"), false).unwrap_err(), Skip::Durations(0, 200_000));
+        assert_eq!(pick(&prefs(), false, &w, &[1, 2], 1, false).unwrap_err(), Skip::Durations(0, 200_000));
     }
 
     #[test]
     fn pair_is_outgoing_and_next() {
         let w = [song("before", None, 1), song("a", None, 1), song("b", None, 1)];
-        let p = pick(&prefs(), false, &w, &ItemKey::own("a"), false).unwrap();
+        let seqs = [7, 8, 9];
+        let p = pick(&prefs(), false, &w, &seqs, 8, false).unwrap();
         assert_eq!((p.out, p.next), (1, 2));
-        let p = pick(&prefs(), false, &w, &ItemKey::own("before"), false).unwrap();
+        let p = pick(&prefs(), false, &w, &seqs, 7, false).unwrap();
         assert_eq!((p.out, p.next), (0, 1));
-        assert_eq!(pick(&prefs(), false, &w, &ItemKey::own("b"), false).unwrap_err(), Skip::NothingAfter);
-        assert_eq!(pick(&prefs(), false, &w, &ItemKey::own("x"), false).unwrap_err(), Skip::NotInWindow);
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 9, false).unwrap_err(), Skip::NothingAfter);
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 4, false).unwrap_err(), Skip::NotInWindow);
+        // The same song queued twice: each entry ends into what follows it.
+        let w = [song("a", None, 1), song("a", None, 1), song("b", None, 1)];
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 8, false).map(|p| (p.out, p.next)), Ok((1, 2)));
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 7, false).map(|p| (p.out, p.next)), Ok((0, 1)));
     }
 
     #[test]
     fn album_order() {
         let w = [song("a", Some("x"), 3), song("b", Some("x"), 4)];
-        assert!(!pick(&TransitionPrefs { keep_albums: false, ..prefs() }, false, &w, &ItemKey::own("a"), false).unwrap().settings.same_album_in_order);
+        assert!(!pick(&TransitionPrefs { keep_albums: false, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings.same_album_in_order);
         assert!(in_album_order(None, &w[0], Some(&w[1]), false) && in_album_order(Some(&w[0]), &w[1], None, false));
         assert!(!in_album_order(None, &song("c", None, 1), None, false));
-        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], &ItemKey::own("a"), false).unwrap().settings.same_album_in_order;
+        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], &[1, 2], 1, false).unwrap().settings.same_album_in_order;
         let tagged = |id: &str, disc: i32, track: i32| WindowSong { disc, ..song(id, Some("x"), track) };
         assert!(in_order(tagged("a", 1, 3), tagged("b", 1, 4)));
         assert!(in_order(tagged("a", 1, 2), tagged("b", 1, 4)), "a track left out");
@@ -231,7 +236,7 @@ mod tests {
         assert!(!in_order(tagged("a", 1, 0), WindowSong { album_id: Some(ItemKey::own("y")), ..tagged("b", 1, 0) }), "another album");
         let elsewhere = Some(ItemKey { source: Some("nd2".into()), id: "x".into() });
         assert!(!in_order(tagged("a", 1, 3), WindowSong { album_id: elsewhere, ..tagged("b", 1, 4) }), "the same album id in another source");
-        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], &ItemKey::own("a"), true).unwrap().settings.same_album_in_order, "shuffled");
+        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], &[1, 2], 1, true).unwrap().settings.same_album_in_order, "shuffled");
         assert!(!in_order(tagged("a", 1, 12), tagged("b", 1, 1)), "the album queued twice: its end and its start again");
         assert!(!in_album_order(Some(&tagged("p", 1, 5)), &tagged("c", 1, 2), Some(&tagged("n", 1, 1)), false), "ReplayGain's album gain likewise");
         assert!(in_album_order(Some(&tagged("p", 1, 1)), &tagged("c", 1, 2), None, false));
@@ -240,10 +245,10 @@ mod tests {
     #[test]
     fn plain_crossfade() {
         let w = [song("a", None, 1), song("b", None, 2)];
-        let s = pick(&TransitionPrefs { auto_mix: false, crossfade_s: 5, ..prefs() }, false, &w, &ItemKey::own("a"), false).unwrap().settings;
+        let s = pick(&TransitionPrefs { auto_mix: false, crossfade_s: 5, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings;
         assert_eq!(s.max_transition_s, 5.0);
         assert!(!s.beat_match && !s.bass_swap && !s.filter_effects && !s.match_loudness);
-        let s = pick(&TransitionPrefs { replay_gain: true, ..prefs() }, false, &w, &ItemKey::own("a"), false).unwrap().settings;
+        let s = pick(&TransitionPrefs { replay_gain: true, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings;
         assert!(!s.match_loudness, "replaygain already levels them");
 
     }

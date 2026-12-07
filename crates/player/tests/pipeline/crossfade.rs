@@ -63,6 +63,21 @@ fn crossfade_at_planned_boundary() {
     assert!(p.sink.gaps.is_empty() && p.sink.timestamp_jumps == 0, "no hole, no stutter: {:?}", p.sink.gaps);
 }
 
+/// The same song queued twice, then another album's: each entry is planned as itself. Its first time
+/// joins its second gaplessly (one album, in order); its second time mixes into the next song.
+#[test]
+fn a_song_queued_twice_ends_each_time_as_itself() {
+    let (a, b) = (music(SONG_S, 1), music(SONG_S, 2));
+    let first = track("a", &a).on_album("x", 1);
+    let mut p = Player::with_prefs(vec![first.clone(), first, track("b", &b).on_album("y", 1)], crossfade(4));
+    p.play_from(0);
+    assert!(p.run_until(60_000, |p| p.app.logged("planFor: gapless (same album in order")), "{:?}", p.app.log);
+    assert!(p.run_until(60_000, |p| p.current() == Some(1)), "the second time");
+    assert!(p.run_until(60_000, |p| p.app.logged("transition a -> b")), "the second time mixes into b: {:?}", p.app.log);
+    assert!(p.run_to_end(120_000));
+    assert_eq!(p.sink.heard_frames as usize, frames(3.0 * SONG_S - 4.0), "a, a straight on, then four seconds of a mixed into b");
+}
+
 #[test]
 fn enabling_mid_song_plans_current() {
     let (a, b, _) = three();

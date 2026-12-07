@@ -2510,9 +2510,9 @@ impl Live {
 }
 
 impl Host for Live {
-    fn plan_for(&mut self, outgoing_id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, outgoing_id_key: &ItemKey, seq: u64) -> Option<Plan> {
         let outgoing_id = outgoing_id_key.id.as_str();
-        self.0.lock().plan_for(&ItemKey::own(outgoing_id))
+        self.0.lock().plan_for(&ItemKey::own(outgoing_id), seq)
     }
 
     fn wants_analysis(&mut self, song_id_key: &ItemKey) -> Option<u64> {
@@ -2543,8 +2543,8 @@ impl App for Live {
         self.0.lock().auto_mix()
     }
 
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.0.lock().window(songs, ids, shuffling);
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.0.lock().window(songs, ids, seqs, shuffling);
     }
 
     fn transitions_off(&mut self, off: bool) {
@@ -3356,9 +3356,9 @@ impl Measuring {
 }
 
 impl Host for Measuring {
-    fn plan_for(&mut self, outgoing_id_key: &ItemKey) -> Option<Plan> {
+    fn plan_for(&mut self, outgoing_id_key: &ItemKey, seq: u64) -> Option<Plan> {
         let outgoing_id = outgoing_id_key.id.as_str();
-        self.live.plan_for(&ItemKey::own(outgoing_id))
+        self.live.plan_for(&ItemKey::own(outgoing_id), seq)
     }
 
     fn wants_analysis(&mut self, _song_id: &ItemKey) -> Option<u64> {
@@ -3388,8 +3388,8 @@ impl App for Measuring {
         self.live.auto_mix()
     }
 
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool) {
-        self.live.window(songs, ids, shuffling);
+    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
+        self.live.window(songs, ids, seqs, shuffling);
     }
 
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _songs: &mut S, ids: &[ItemKey]) {
