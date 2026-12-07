@@ -241,6 +241,10 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: release-tooling
+      # tools/flatpak.py reads Cargo.lock with tomllib (Python 3.11+); 22.04's own is 3.10.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
           path: source/build/workflow-release
