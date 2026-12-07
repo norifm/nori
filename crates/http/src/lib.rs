@@ -982,7 +982,7 @@ mod tests {
             let mut waits = Waits::default();
             waits.stall_ms = 10 * STUCK.as_millis() as u64;
             let source: Arc<dyn ByteSource> = Arc::new(Reading(http.clone(), Mutex::new(reading_to)));
-            let loader = Loader::start_within(&Arc::default(), source, url, AHEAD, Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full);
+            let loader = Loader::start_within(&Arc::default(), source, url, AHEAD, Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full, false);
             assert_eq!(holding.recv_timeout(STUCK), Ok(()), "the server has the request");
             if answers {
                 assert_eq!(reading.recv_timeout(STUCK), Ok(()), "the body's read begins");

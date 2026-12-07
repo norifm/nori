@@ -967,7 +967,7 @@ fn a_playlist_cut_off_is_asked_again() {
     let mut waits = nori_engine::Clock::waits(&Still);
     waits.retry_ms = 1;
     let fetching = Arc::new(nori_engine::Fetching::timed(Still));
-    let loader = nori_engine::Loader::start_within(&fetching, resolving, "hls:song".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, nori_player::pipeline::Patience::Full);
+    let loader = nori_engine::Loader::start_within(&fetching, resolving, "hls:song".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, nori_player::pipeline::Patience::Full, false);
     let mut reader = loader.reader();
     let (read_to, read) = std::sync::mpsc::channel();
     // `Still` reads have no deadline: a retry that never comes would hang the read, not fail it.

@@ -1631,7 +1631,7 @@ mod tests {
     fn opened_early_reads_as_file() {
         let gate = Arc::new(Gated::default());
         // On a still clock: the request waits for the gate however long the machine takes to open it.
-        let loader = Loader::start_within(&Arc::new(Fetching::timed(Still)), gate.clone(), "tone".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, Still.waits(), Patience::Full);
+        let loader = Loader::start_within(&Arc::new(Fetching::timed(Still)), gate.clone(), "tone".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, Still.waits(), Patience::Full, false);
         let arriving = Demuxed::load(loader.clone(), std::thread::current(), Some("mp3"), 0, None, false, Encoding::Pcm16, Platform::default());
         let mut packets = Demuxed::load_packets(loader.clone(), std::thread::current(), Some("mp3"), 0, None, false);
         // The bytes come once both openings wait for them.

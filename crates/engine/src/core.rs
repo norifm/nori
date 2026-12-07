@@ -290,6 +290,10 @@ impl Library for CoreLibrary {
         self.analyses.measure_as_it_comes(id, hint, false)
     }
 
+    fn is_provider(&self, id: &ItemKey) -> bool {
+        self.client.is_provider(id)
+    }
+
     fn forget(&mut self, id: &ItemKey) {
         let Some(store) = &self.store else { return };
         let Some(target) = self.client.resolve(id.clone(), false, self.client.metered()) else { return };

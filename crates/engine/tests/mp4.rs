@@ -200,7 +200,7 @@ fn mp4_plays_before_it_is_whole() {
     let source = Arc::new(Holding { song: std::fs::read(&m4a).unwrap(), each: 16 << 10, holds: Mutex::new(1), asked: Mutex::default(), clock: clock.clone() });
     // On the test's clock, which only the server moves: nothing but the far seek ends the held request.
     let fetching = Arc::new(Fetching::timed(clock.clone()));
-    let loader = Loader::start_within(&fetching, source.clone(), "song".into(), [1_000, 4_000, 0, 0, 1 << 30], Some(20_000), None, None, None, clock.waits(), Patience::Full);
+    let loader = Loader::start_within(&fetching, source.clone(), "song".into(), [1_000, 4_000, 0, 0, 1 << 30], Some(20_000), None, None, None, clock.waits(), Patience::Full, false);
     let mut d = Demuxed::load(loader, std::thread::current(), Some("m4a"), 0, Some(20_000), false, Encoding::Pcm16, Platform::default());
     let until = Instant::now() + nori_testdir::STUCK;
     wait_ready(&mut d, until, || format!("opened with its index asked for where it is: {:?}", source.asked.lock()));

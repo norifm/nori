@@ -90,7 +90,7 @@ fn encode(_dir: &Path, name: &str, secs: u32, codec: &[&str]) -> Vec<u8> {
 /// and the requests made, and what the same song decodes to from a file.
 fn pushed_and_file(song: &[u8], hint: &str, secs: i64, from_ms: i64, load: [i64; 5], chunk: usize) -> (Vec<u8>, Vec<u8>, Vec<u64>) {
     let pushes = Arc::new(Pushes::default());
-    let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), load, Some(secs * 1000), None, None, None, Waits::default(), Patience::Full);
+    let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), load, Some(secs * 1000), None, None, None, Waits::default(), Patience::Full, false);
     let mut fill = pushes.0.lock().pop().expect("the fetching was pushed");
     let mut net = Network { song, chunk, asked: Vec::new() };
     let mut d = Demuxed::load(loader.clone(), std::thread::current(), Some(hint), from_ms, Some(secs * 1000), false, Encoding::Pcm16, Default::default());
@@ -200,7 +200,7 @@ fn a_pushed_song_cut_short_on_the_server_is_fetched_again_once() {
     let last_page = song.windows(4).rposition(|w| w == b"OggS").unwrap();
     song.truncate(last_page);
     let cached = Arc::new(Cached::default());
-    let loader = Loader::start_within(&Arc::new(Fetching::default()), cached.clone(), "song".into(), WHOLE, Some(20_000), None, None, None, Waits::default(), Patience::Full);
+    let loader = Loader::start_within(&Arc::new(Fetching::default()), cached.clone(), "song".into(), WHOLE, Some(20_000), None, None, None, Waits::default(), Patience::Full, false);
     let mut fill = cached.0 .0.lock().pop().expect("the fetching was pushed");
     let mut net = Network { song: &song, chunk: 16 * 1024, asked: Vec::new() };
     let mut d = Demuxed::load(loader, std::thread::current(), Some("ogg"), 0, Some(20_000), false, Encoding::Pcm16, Default::default());
@@ -213,7 +213,7 @@ fn a_pushed_song_cut_short_on_the_server_is_fetched_again_once() {
 #[test]
 fn a_pushed_song_opened_mid_way_and_refused_fails_at_once() {
     let pushes = Arc::new(Pushes::default());
-    let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), WHOLE, Some(60_000), None, None, None, Waits::default(), Patience::Full);
+    let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), WHOLE, Some(60_000), None, None, None, Waits::default(), Patience::Full, false);
     let mut fill = pushes.0.lock().pop().expect("the fetching was pushed");
     let mut d = Demuxed::load_from(loader, std::thread::current(), Some("wav"), 30_000, 30_000, Some(60_000), false, Encoding::Pcm16, Default::default());
     for _ in 0..10 {

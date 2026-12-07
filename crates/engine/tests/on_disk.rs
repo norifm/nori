@@ -68,7 +68,7 @@ fn a_whole_song_moves_to_its_cache_files_when_they_hold_its_bytes() {
         let source = Arc::new(Cached { song: song.clone(), over, files, opens: AtomicU32::new(0), asked: AtomicU32::new(0) });
         let clock = Virtual::default();
         let fetching = Arc::new(Fetching::timed(clock.clone()));
-        let l = Loader::start_within(&fetching, source.clone(), "song".into(), LOAD, Some(3_000), None, None, None, clock.waits(), Patience::Full);
+        let l = Loader::start_within(&fetching, source.clone(), "song".into(), LOAD, Some(3_000), None, None, None, clock.waits(), Patience::Full, false);
         let mut r = l.reader();
         let mut all = Vec::new();
         r.read_to_end(&mut all).unwrap();
@@ -117,7 +117,7 @@ fn a_song_over_its_cap_is_read_from_its_cache_entry_once_it_has_all_come() {
     let fetching = Arc::new(Fetching::timed(clock.clone()));
     let entry = store.clone();
     let keep: nori_engine::source::Keep = Box::new(move || entry.writer("song:0"));
-    let l = Loader::start_within(&fetching, source.clone(), "song".into(), load, Some(60_000), Some(keep), None, None, clock.waits(), Patience::Full);
+    let l = Loader::start_within(&fetching, source.clone(), "song".into(), load, Some(60_000), Some(keep), None, None, clock.waits(), Patience::Full, false);
     let mut all = Vec::new();
     l.reader().read_to_end(&mut all).unwrap();
     assert!(all == song, "the song's bytes ({} of {})", all.len(), song.len());
@@ -144,7 +144,7 @@ fn a_song_over_its_cap_moves_to_its_cache_files_once_it_has_all_come() {
     let source = Arc::new(Cached { song: song.clone(), over: 0, files: vec![a, b], opens: AtomicU32::new(0), asked: AtomicU32::new(0) });
     let clock = Virtual::default();
     let fetching = Arc::new(Fetching::timed(clock.clone()));
-    let l = Loader::start_within(&fetching, source.clone(), "song".into(), load, Some(60_000), None, None, None, clock.waits(), Patience::Full);
+    let l = Loader::start_within(&fetching, source.clone(), "song".into(), load, Some(60_000), None, None, None, clock.waits(), Patience::Full, false);
     let mut all = Vec::new();
     l.reader().read_to_end(&mut all).unwrap();
     assert!(all == song, "the song's bytes ({} of {})", all.len(), song.len());

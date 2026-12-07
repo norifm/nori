@@ -390,8 +390,15 @@ impl Fetching {
         w.running = true;
         drop(w);
         let fetching = self.clone();
-        if std::thread::Builder::new().name("nori-stall".into()).spawn(move || fetching.watching()).is_err() {
+        // Loading while it runs: a test's clock moves on only once the watch rests on it.
+        self.loading(true);
+        let watching = move || {
+            fetching.watching();
+            fetching.loading(false);
+        };
+        if std::thread::Builder::new().name("nori-stall".into()).spawn(watching).is_err() {
             self.watch.lock().running = false;
+            self.loading(false);
         }
     }
 
@@ -430,7 +437,15 @@ impl Fetching {
             }
             match next {
                 Some(at) => {
-                    self.watch_cv.wait_for(&mut w, at.saturating_duration_since(self.now()));
+                    // A test's clock keeps its own time: the watch rests on it. A call watched meanwhile
+                    // is due no sooner (every stall is as long), so waking at `at` still finds it.
+                    let left = at.saturating_duration_since(self.now());
+                    drop(w);
+                    let rested = self.rest(left);
+                    w = self.watch.lock();
+                    if !rested {
+                        self.watch_cv.wait_for(&mut w, left);
+                    }
                 }
                 None => {
                     w.running = false;
@@ -723,6 +738,11 @@ struct State {
     before: Option<u64>,
     /// How long its server is waited for while the song opens.
     patience: Patience,
+    /// A provider's song (octo-fiesta's, a plugin's): its server answers once the provider gives the song,
+    /// so a request that times out before any of its bytes came is the song's failure, not the network's.
+    provider: bool,
+    /// Some of the song's bytes came.
+    came: bool,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
     /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
@@ -805,6 +825,11 @@ impl State {
             Some(b) if b < w.cap => Window { low: w.low.min(b / 2), high: w.high.min(b), cap: b },
             _ => w,
         }
+    }
+
+    /// A request that timed out fails the song itself ([`State::provider`]), not the network.
+    fn timeout_is_the_songs(&self) -> bool {
+        self.provider && !self.came && self.data.is_empty()
     }
 
     fn end(&self) -> u64 {
@@ -1179,15 +1204,15 @@ pub struct Loader(Arc<Loaded>, Arc<dyn ByteSource>, String);
 impl Loader {
     /// Starts loading `url` on a thread of its own, writing into `keep` if given.
     pub fn start(source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Writer>) -> Arc<Loader> {
-        Loader::start_within(&Arc::default(), source, url, load, duration_ms, keep.map(|w| Box::new(move || Some(w)) as Keep), None, None, Waits::default(), Patience::Full)
+        Loader::start_within(&Arc::default(), source, url, load, duration_ms, keep.map(|w| Box::new(move || Some(w)) as Keep), None, None, Waits::default(), Patience::Full, false)
     }
 
     /// [`Loader::start`] among `fetching`'s, with a `budget` (`Loader::limit`), a lazily made cache entry,
     /// a `taker` fed every byte in order from the first (AutoMix's measuring, `crate::arriving`; a seek
     /// drops it), and its server waited for as `patience` says.
     #[allow(clippy::too_many_arguments)]
-    pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, ..State::default() }, waits));
+    pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool) -> Arc<Loader> {
+        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
@@ -1765,6 +1790,7 @@ impl Loaded {
                     let by = match e {
                         OpenError::Status(404 | 410) => Failure::Missing,
                         OpenError::Status(_) | OpenError::Refused(_) => Failure::Server,
+                        OpenError::TimedOut if s.timeout_is_the_songs() => Failure::Server,
                         _ => Failure::Network,
                     };
                     s.outcome = Outcome::Failed(e.to_string(), by);
@@ -1793,6 +1819,7 @@ impl Loaded {
             Ok(bytes) => {
                 run.failures = 0;
                 run.brought = true;
+                s.came = true;
                 if s.end() == from && s.restart.is_none() {
                     if s.data.capacity() - s.data.len() < bytes.len() {
                         let high = s.window(run.load, run.duration_ms).high;
@@ -1817,7 +1844,9 @@ impl Loaded {
                 let stalled = self.cancel.timed_out();
                 if stalled || !run.brought {
                     run.failures += 1;
-                    if run.failures > RETRIES {
+                    if stalled && s.timeout_is_the_songs() {
+                        s.outcome = Outcome::Failed(OpenError::TimedOut.to_string(), Failure::Server);
+                    } else if run.failures > RETRIES {
                         s.outcome = Outcome::Failed(if stalled { OpenError::TimedOut.to_string() } else { e }, Failure::Network);
                     } else if !stalled {
                         return Some(self.resting(run.failures));
@@ -2290,7 +2319,7 @@ mod tests {
 
     /// Starts loading `url` on a still clock: only the test ends a request or a read's wait.
     fn start(source: Arc<dyn ByteSource>, url: &str, load: [i64; 5], duration_ms: Option<i64>) -> Arc<Loader> {
-        Loader::start_within(&still(), source, url.into(), load, duration_ms, None, None, None, Still.waits(), Patience::Full)
+        Loader::start_within(&still(), source, url.into(), load, duration_ms, None, None, None, Still.waits(), Patience::Full, false)
     }
 
     /// Fetches on a clock of their own, moved to each time a loader rests until by a thread of its own
@@ -2475,7 +2504,7 @@ mod tests {
     #[test]
     fn ahead_holds_budget_then_rest() {
         let s = server(600_000);
-        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Still.waits(), Patience::Full);
+        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Still.waits(), Patience::Full, false);
         let ahead = settled(&s, 1);
         assert!(ahead <= 200_000 + CHUNK as u64, "no more than its budget while it waits: {ahead}");
         assert!(l.held() >= 100_000, "but its start is at hand: {}", l.held());
@@ -2507,7 +2536,7 @@ mod tests {
         let s = server(300_000);
         let fetching = still();
         let keep = store.writer("song:0").map(|w| Box::new(move || Some(w)) as Keep);
-        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Still.waits(), Patience::Full);
+        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Still.waits(), Patience::Full, false);
         let mut r = l.reader();
         let all = read(&mut r, 300_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8));
@@ -2947,7 +2976,7 @@ mod tests {
         ] {
             let s = Arc::new(Answers(status, Mutex::new(0)));
             let d = Driven::new();
-            let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, patience);
+            let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, patience, false);
             until(&l, "the song fails", State::done);
             assert_eq!(l.playback_failure(), Some((kind, format!("HTTP {status}"))));
             assert_eq!(*s.1.lock(), asked, "{status} with {patience:?}");
@@ -2985,7 +3014,7 @@ mod tests {
         }
         let s = Arc::new(NoThereThenDown(Mutex::new(Vec::new())));
         let d = Driven::new();
-        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full);
+        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full, false);
         let mut r = l.reader();
         read(&mut r, 16);
         let far = 1 << 40;
@@ -3016,7 +3045,7 @@ mod tests {
         let s = Arc::new(Down(Signal::default(), gone.clone()));
         // A rest far longer than the test waits: only letting go ends it.
         let waits = Waits { retry_ms: 3_600_000, ..Still.waits() };
-        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, waits, Patience::Full);
+        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, waits, Patience::Full, false);
         s.0.reach(1);
         drop((s, l));
         gone.reach(1);
@@ -3051,7 +3080,7 @@ mod tests {
         }
         let s = Arc::new(Resets(Mutex::new(0)));
         let d = Driven::new();
-        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full);
+        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full, false);
         until(&l, "the song fails", State::done);
         assert!(l.error().is_some(), "failed");
         assert_eq!(*s.0.lock(), RETRIES + 1, "asked once and again {RETRIES} times");

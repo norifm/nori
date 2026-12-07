@@ -2743,7 +2743,7 @@ mod tests {
         let audio = Arc::new(Audio::new(patient::Patient::new(), false));
         let mut waits = nori_engine::Waits::default();
         waits.stall_ms = 2 * nori_testdir::STUCK.as_millis() as u64;
-        let loader = Loader::start_within(&Arc::default(), audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, Default::default());
+        let loader = Loader::start_within(&Arc::default(), audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, Default::default(), false);
         asked.1.recv_timeout(nori_testdir::STUCK).expect("the request came");
         drop(loader);
         assert_eq!(closed.1.recv_timeout(nori_testdir::STUCK), Ok(Some(0)), "the client hung up");

@@ -13,6 +13,12 @@ impl Client {
         self.resolve(id.clone(), kept, !kept && self.metered())
     }
 
+    /// Whether `id` is a provider's song, octo-fiesta's or a plugin's: its server answers only once the
+    /// provider gives it.
+    pub fn is_provider(&self, id: &ItemKey) -> bool {
+        crate::is_provider_id(&id.id) || self.in_song_source(id, |c| matches!(c.core.kind(), crate::settings::ServerKind::Plugin { .. })).unwrap_or(false)
+    }
+
     /// [`Client::precache_targets`] on the network now.
     pub fn precache_now(&self) -> Vec<Fetch> {
         self.precache_targets(self.metered())

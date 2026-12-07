@@ -79,6 +79,12 @@ pub trait Library: Send + 'static {
 
     /// `id` played nothing and is restarted: drop its stream cache entry (a download stays).
     fn forget(&mut self, _id: &ItemKey) {}
+
+    /// Whether `id` is a provider's song (octo-fiesta's, a plugin's): its server answers only once the
+    /// provider gives the song, so a request it never answers fails the song, not the network.
+    fn is_provider(&self, _id: &ItemKey) -> bool {
+        false
+    }
 }
 
 /// Songs whose bytes are kept: the current and the next. The previous one is on disk by then, and
@@ -154,7 +160,7 @@ impl<L: Library> Sources<L> {
             Box::new(move || store.writer_for_player(&key)) as Keep
         });
         let stream = stream.to_string();
-        let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default());
+        let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id));
         self.keep(Held { song: id.clone(), from_second: None, stream }, loader)
     }
 
@@ -221,7 +227,7 @@ impl<L: Library> Sources<L> {
             if secs > 0 {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
-                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience);
+                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id));
                 let loader = self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, loader);
                 return Ok(Demuxed::load_from(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform));
             }
