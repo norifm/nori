@@ -498,6 +498,21 @@ else
     --title "nori $version" --notes-file "$notes" ${flags[@]+"${flags[@]}"}
 fi
 
+# Flathub builds the tag the manifest names, and the tag can't hold its own commit: master gets it after.
+if ! is_beta "$version"; then
+  echo "==> pointing the Flatpak manifest on master at v$version"
+  pinned=$(mktemp -d)
+  git fetch -q origin master
+  git worktree add -q --detach "$pinned" origin/master
+  python3 "$pinned/tools/flatpak.py" --stamp "v$version" "$(git rev-parse "v$version^{commit}")"
+  if [ -n "$(git -C "$pinned" status --porcelain)" ]; then
+    git -C "$pinned" commit -qam "build: the flatpak manifest builds $version"
+    git -C "$pinned" push -q origin HEAD:master ||
+      echo "warning: master moved; run python3 tools/flatpak.py --stamp v$version $(git rev-parse "v$version^{commit}") and push" >&2
+  fi
+  git worktree remove --force "$pinned"
+fi
+
 echo
 echo "done: $(gh release view "v$version" --json url --jq .url 2>/dev/null || echo "v$version")"
 if [ -n "$DRAFT" ] && [ "$existing" = 0 ]; then

@@ -560,7 +560,8 @@ python3 tools/flatpak.py --lint --offline                 # same, without fetchi
 The guided `tools/release.sh` syncs the metainfo and regenerates `cargo-sources.json` for a stable
 release. The release workflow builds the commit it is given and can't change it, so its first job
 (`tools/release.sh --check-notes`) stops a stable release whose Flatpak files don't match
-`CHANGELOG.md` and `Cargo.lock`.
+`CHANGELOG.md` and `Cargo.lock`. Once a stable release is tagged, `tools/release.sh --publish` runs
+`--stamp` on master and pushes it, so the manifest there always builds the latest release.
 
 To build and verify locally with `flatpak-builder`:
 
