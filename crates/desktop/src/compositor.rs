@@ -47,8 +47,16 @@ const MENU_RADIUS: f32 = 14.0;
 const SIDE: f32 = 16.0;
 #[cfg(target_os = "macos")]
 const TRAFFIC: f32 = 92.0;
-#[cfg(not(target_os = "macos"))]
-const TRAFFIC: f32 = SIDE;
+/// The caption buttons nori draws in the top right corner (`CaptionBar`), and the gap the top pill keeps from
+/// them.
+const CAPTION_W: f32 = 128.0;
+const CAPTION_H: f32 = TOP_Y + TOP_H;
+#[cfg(any(test, not(target_os = "macos")))]
+const CAPTION_GAP: f32 = 12.0;
+/// How far in from the window's edge a press resizes it while nori draws the title bar, and how far along an
+/// edge from a corner it takes the corner.
+const RESIZE_BORDER: f32 = 6.0;
+const RESIZE_CORNER: f32 = 16.0;
 /// The pills blur the page by this much, and the content fades into the page over this much, as Android's
 /// chrome does (`BACKDROP_BLUR`, `EDGE_REACH`).
 const BLUR_SIGMA: f32 = 24.0;
@@ -130,6 +138,8 @@ enum Role {
     Page,
     Top,
     Player,
+    /// The caption buttons, where nori draws the title bar.
+    Caption,
 }
 
 /// Layers in creation order, each with its role once assigned.
@@ -148,6 +158,11 @@ struct Shared {
     proxy: EventLoopProxy<Wake>,
     top_shown: Cell<bool>,
     player_shown: Cell<bool>,
+    /// nori draws the title bar: the caption buttons show, and the window's edges resize it.
+    own_title_bar: Cell<bool>,
+    /// The window is maximized, as `on_maximized` was last told.
+    maximized: Cell<bool>,
+    on_maximized: RefCell<Option<Maximized>>,
     /// The page's colour as painted (RGB, 0 to 1): what the content fades into.
     page_colour: Cell<[f32; 3]>,
     /// The window is not on screen (minimised, covered, locked): nothing is drawn until it shows again.
@@ -289,7 +304,16 @@ impl Shared {
             Role::Page => true,
             Role::Top => self.top_shown.get(),
             Role::Player => self.player_shown.get(),
+            Role::Caption => self.own_title_bar.get(),
         }
+    }
+
+    /// What the window's top corners keep clear of the top pill on each side.
+    fn corner(&self) -> f32 {
+        #[cfg(target_os = "macos")]
+        return TRAFFIC;
+        #[cfg(not(target_os = "macos"))]
+        if self.own_title_bar.get() { CAPTION_W + CAPTION_GAP } else { SIDE }
     }
 
     /// The lyrics focus blur to draw this frame, with the page's open menus raised over it.
@@ -329,7 +353,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, modifiers: Default::default() };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default() };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -376,6 +400,9 @@ pub fn install() -> Result<Compositor, String> {
         proxy: event_loop.create_proxy(),
         top_shown: Cell::new(false),
         player_shown: Cell::new(false),
+        own_title_bar: Cell::new(false),
+        maximized: Cell::new(false),
+        on_maximized: RefCell::new(None),
         page_colour: Cell::new([0.0; 3]),
         occluded: Cell::new(false),
         focus: RefCell::new(None),
@@ -433,7 +460,7 @@ impl Compositor {
     pub fn on_mosaics_ready(&self, callback: impl Fn() + 'static) { self.0.gpu.on_mosaics_ready(callback); }
 
     /// Assigns each Slint window its layer role.
-    pub fn roles(&self, page: &slint::Window, top: &slint::Window, player: &slint::Window) {
+    pub fn roles(&self, page: &slint::Window, top: &slint::Window, player: &slint::Window, caption: Option<&slint::Window>) {
         let s = &self.0;
         for (layer, role) in s.layers.borrow().iter() {
             let w = &layer.window as *const slint::Window;
@@ -443,6 +470,8 @@ impl Compositor {
                 role.set(Some(Role::Top));
             } else if std::ptr::eq(w, player) {
                 role.set(Some(Role::Player));
+            } else if caption.is_some_and(|c| std::ptr::eq(w, c)) {
+                role.set(Some(Role::Caption));
             }
         }
         s.top_shown.set(true);
@@ -470,7 +499,8 @@ impl Compositor {
             let l = w.inner_size().to_logical::<f32>(w.scale_factor());
             LogicalSize::new(l.width, l.height)
         });
-        let (top, player) = (pill_rect(Role::Top, size), pill_rect(Role::Player, size));
+        let corner = self.0.corner();
+        let (top, player) = (pill_rect(Role::Top, size, corner), pill_rect(Role::Player, size, corner));
         ((top.x, top.w), (player.x, player.w))
     }
 
@@ -496,6 +526,22 @@ impl Compositor {
         if let Some(w) = self.0.window.borrow().as_ref() {
             w.set_maximized(!w.is_maximized());
         }
+    }
+
+    pub fn minimize_window(&self) {
+        if let Some(w) = self.0.window.borrow().as_ref() {
+            w.set_minimized(true);
+        }
+    }
+
+    /// nori draws the title bar: the window is made without the system's frame. Set before the window exists.
+    pub fn set_own_title_bar(&self, own: bool) {
+        self.0.own_title_bar.set(own);
+    }
+
+    /// Runs `f` when the window is maximized (true) or no longer is (false).
+    pub fn on_maximized(&self, f: impl Fn(bool) + 'static) {
+        *self.0.on_maximized.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn menu(&self) -> &MenuBar {
@@ -555,6 +601,8 @@ fn close_menus(s: &Shared, kept: Option<Role>) -> bool {
 type ShownChanged = Rc<dyn Fn(bool)>;
 /// Called with true for forward, false for back.
 type History = Rc<dyn Fn(bool)>;
+/// Called with whether the window is maximized now.
+type Maximized = Rc<dyn Fn(bool)>;
 
 /// Notes whether the window is off screen, telling `on_shown` when that changes.
 fn set_occluded(s: &Shared, occluded: bool) {
@@ -598,11 +646,11 @@ impl Rect {
 }
 
 /// A pill's rect: as wide as the page beside the panel allows up to [`PILL_MAX_W`], centred on that page.
-/// The top pill keeps clear of the traffic lights on both sides.
-fn pill_rect(role: Role, window: LogicalSize) -> Rect {
+/// The top pill keeps `corner` clear on both sides, for the traffic lights or the caption buttons.
+fn pill_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
     let page = window.width;
     let (side, h, y) = match role {
-        Role::Top => (TRAFFIC, TOP_H, TOP_Y),
+        Role::Top => (corner, TOP_H, TOP_Y),
         _ => (SIDE, PLAYER_H, window.height - PLAYER_H - PLAYER_BOTTOM),
     };
     let w = (page - 2.0 * side).clamp(200.0, PILL_MAX_W);
@@ -621,8 +669,8 @@ struct Fade {
     top: bool,
 }
 
-fn fade_of(role: Role, window: LogicalSize) -> Fade {
-    let pill = pill_rect(role, window);
+fn fade_of(role: Role, window: LogicalSize, corner: f32) -> Fade {
+    let pill = pill_rect(role, window, corner);
     let top = role == Role::Top;
     let strip = if top { pill.y + pill.h + FADE_PAD } else { window.height - pill.y + FADE_PAD };
     let h = strip + EDGE_REACH;
@@ -635,12 +683,42 @@ fn blur_level(scale: f32) -> f32 {
 }
 
 /// A layer's rect in the window, logical pixels.
-fn place(role: Role, window: LogicalSize) -> (LogicalPosition, LogicalSize) {
-    if role == Role::Page {
-        return (LogicalPosition::new(0.0, 0.0), window);
-    }
-    let r = pill_rect(role, window);
+fn place(role: Role, window: LogicalSize, corner: f32) -> (LogicalPosition, LogicalSize) {
+    let r = layer_rect(role, window, corner);
     (LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h))
+}
+
+fn layer_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
+    match role {
+        Role::Page => Rect { x: 0.0, y: 0.0, w: window.width, h: window.height },
+        Role::Caption => Rect { x: window.width - CAPTION_W, y: 0.0, w: CAPTION_W, h: CAPTION_H },
+        Role::Top | Role::Player => pill_rect(role, window, corner),
+    }
+}
+
+/// The edge or corner of the window a press at `at` resizes from, if any.
+fn resize_edge(at: LogicalPosition, window: LogicalSize) -> Option<winit::window::ResizeDirection> {
+    use winit::window::ResizeDirection as D;
+    // -1 near the start of an axis, 1 near its end, 0 between.
+    let side = |p: f32, len: f32, band: f32| if p < band { -1 } else if p >= len - band { 1 } else { 0 };
+    let (x, y) = (side(at.x, window.width, RESIZE_BORDER), side(at.y, window.height, RESIZE_BORDER));
+    // Along an edge, the last few pixels before a corner take the corner.
+    let (x, y) = match (x, y) {
+        (0, 0) => return None,
+        (0, y) => (side(at.x, window.width, RESIZE_CORNER), y),
+        (x, 0) => (x, side(at.y, window.height, RESIZE_CORNER)),
+        both => both,
+    };
+    Some(match (x, y) {
+        (-1, -1) => D::NorthWest,
+        (1, -1) => D::NorthEast,
+        (-1, 1) => D::SouthWest,
+        (1, 1) => D::SouthEast,
+        (_, -1) => D::North,
+        (_, 1) => D::South,
+        (-1, _) => D::West,
+        _ => D::East,
+    })
 }
 
 /// Resizes every layer to the current window size.
@@ -656,7 +734,7 @@ fn layout_layers(s: &Shared) {
     let logical = LogicalSize::new(phys.width as f32 / scale, phys.height as f32 / scale);
     for (layer, role) in s.layers.borrow().iter() {
         let Some(role) = role.get() else { continue };
-        fit_layer(layer, place(role, logical).1, scale);
+        fit_layer(layer, place(role, logical, s.corner()).1, scale);
     }
 }
 
@@ -687,6 +765,8 @@ struct Runner {
     held: Option<Role>,
     /// A press that closed another layer's menus: it and its release go nowhere.
     swallowed: bool,
+    /// The window edge under the pointer, which a press resizes from (where nori draws the title bar).
+    edge: Option<winit::window::ResizeDirection>,
     modifiers: winit::keyboard::ModifiersState,
 }
 
@@ -704,12 +784,19 @@ impl Runner {
 
     fn under(&self, at: LogicalPosition) -> Role {
         let Some(win) = self.logical_window() else { return Role::Page };
+        let corner = self.shared.corner();
+        if self.shared.shown(Role::Caption) && self.layer(Role::Caption).is_some() {
+            let r = layer_rect(Role::Caption, win, corner);
+            if at.x >= r.x && at.y < r.y + r.h {
+                return Role::Caption;
+            }
+        }
         // A pill takes the pointer over its margin too, so a click beside it opens nothing under it.
         for role in [Role::Player, Role::Top] {
             if !self.shared.shown(role) || self.layer(role).is_none() {
                 continue;
             }
-            let r = pill_rect(role, win);
+            let r = pill_rect(role, win, corner);
             let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
             if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
                 return role;
@@ -720,7 +807,7 @@ impl Runner {
 
     fn local(&self, role: Role, at: LogicalPosition) -> LogicalPosition {
         let Some(win) = self.logical_window() else { return at };
-        let (o, _) = place(role, win);
+        let (o, _) = place(role, win, self.shared.corner());
         LogicalPosition::new(at.x - o.x, at.y - o.y)
     }
 
@@ -734,6 +821,24 @@ impl Runner {
         }
         if let Some(l) = self.layer(to) {
             l.window.dispatch_event(event(self.local(to, self.pointer)));
+        }
+    }
+
+    /// Notes the window edge under the pointer; over an edge the layers lose the pointer.
+    fn find_edge(&mut self) {
+        let window = self.shared.window.borrow().clone();
+        let edge = window.filter(|w| self.held.is_none() && self.shared.own_title_bar.get() && !w.is_maximized()).and_then(|_| resize_edge(self.pointer, self.logical_window()?));
+        if self.edge == edge {
+            return;
+        }
+        self.edge = edge;
+        if edge.is_some() {
+            if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
+                old.window.dispatch_event(WindowEvent::PointerExited);
+            }
+        }
+        if let Some(w) = self.shared.window.borrow().as_ref() {
+            w.set_cursor(edge.map_or(winit::window::CursorIcon::Default, Into::into));
         }
     }
 
@@ -870,6 +975,10 @@ impl ApplicationHandler<Wake> for Runner {
             Ok(attrs) => attrs,
             Err(e) => { nori_core::alog::info(&format!("no window visual: {e}")); el.exit(); return; }
         };
+        #[cfg(not(target_os = "macos"))]
+        let attrs = attrs.with_decorations(!self.shared.own_title_bar.get());
+        #[cfg(target_os = "windows")]
+        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attrs, true);
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -911,6 +1020,7 @@ impl ApplicationHandler<Wake> for Runner {
         }
         let size = window.inner_size();
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
+        self.shared.maximized.set(window.is_maximized());
         *self.shared.window.borrow_mut() = Some(window);
         relayout(&self.shared);
         self.shared.menu.install();
@@ -963,6 +1073,11 @@ impl ApplicationHandler<Wake> for Runner {
             }
             E::Resized(size) => {
                 self.shared.size.set(PhysicalSize::new(size.width, size.height));
+                let maximized = self.shared.window.borrow().as_ref().is_some_and(|w| w.is_maximized());
+                if self.shared.maximized.replace(maximized) != maximized {
+                    let f = self.shared.on_maximized.borrow().clone();
+                    if let Some(f) = f { f(maximized); }
+                }
                 redraw(&self.shared);
             }
             // The size that goes with the new scale comes after, in Resized: the next frame lays the layers out.
@@ -982,9 +1097,13 @@ impl ApplicationHandler<Wake> for Runner {
                 let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor());
                 let p = position.to_logical::<f32>(scale);
                 self.pointer = LogicalPosition::new(p.x, p.y);
-                self.pointer(|position| WindowEvent::PointerMoved { position });
+                self.find_edge();
+                if self.edge.is_none() {
+                    self.pointer(|position| WindowEvent::PointerMoved { position });
+                }
             }
             E::CursorLeft { .. } => {
+                self.edge = None;
                 if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
                     old.window.dispatch_event(WindowEvent::PointerExited);
                 }
@@ -1001,6 +1120,13 @@ impl ApplicationHandler<Wake> for Runner {
                     _ => PointerEventButton::Other,
                 };
                 match state {
+                    // The system's resize loop takes the release.
+                    ElementState::Pressed if self.edge.is_some() => {
+                        if let (Some(edge), Some(w), PointerEventButton::Left) = (self.edge, self.shared.window.borrow().as_ref(), button) {
+                            let _ = w.drag_resize_window(edge);
+                        }
+                    }
+                    ElementState::Released if self.edge.is_some() && self.held.is_none() => {}
                     ElementState::Pressed => {
                         let on = self.under(self.pointer);
                         if close_menus(&self.shared, Some(on)) {
@@ -1168,30 +1294,54 @@ mod tests {
 
     #[test]
     fn pills_centre_in_the_window_and_stop_at_their_width() {
-        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0));
+        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0), SIDE);
         assert_eq!((wide.x, wide.w, wide.h), ((1600.0 - PILL_MAX_W) / 2.0, PILL_MAX_W, PLAYER_H));
         assert_eq!(wide.y + wide.h + PLAYER_BOTTOM, 900.0);
-        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0));
+        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE);
         assert_eq!((narrow.x, narrow.w), (SIDE, 900.0 - 2.0 * SIDE));
-        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0));
+        let corner = CAPTION_W + CAPTION_GAP;
+        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner);
         assert_eq!((top.x + top.w / 2.0, top.y, top.h), (640.0, TOP_Y, TOP_H));
-        assert!(top.x >= TRAFFIC, "clear of the traffic lights");
-        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0));
-        assert!(tight.x >= TRAFFIC && tight.x + tight.w <= 860.0 - TRAFFIC);
+        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner);
+        let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner);
+        assert!(tight.x >= corner && tight.x + tight.w + CAPTION_GAP <= caption.x, "clear of the corners");
+    }
+
+    #[test]
+    fn a_press_near_the_windows_edge_resizes_it() {
+        use winit::window::ResizeDirection as D;
+        let window = LogicalSize::new(1000.0, 600.0);
+        for ((x, y), edge) in [
+            ((500.0, 300.0), None),
+            ((500.0, 2.0), Some(D::North)),
+            ((999.0, 300.0), Some(D::East)),
+            ((500.0, 598.0), Some(D::South)),
+            ((0.0, 300.0), Some(D::West)),
+            ((1.0, 1.0), Some(D::NorthWest)),
+            // Along an edge, near a corner: the corner.
+            ((10.0, 2.0), Some(D::NorthWest)),
+            ((998.0, 590.0), Some(D::SouthEast)),
+            ((995.0, 3.0), Some(D::NorthEast)),
+            ((2.0, 590.0), Some(D::SouthWest)),
+            // Near a corner but off both edges: inside.
+            ((10.0, 10.0), None),
+        ] {
+            assert_eq!(resize_edge(LogicalPosition::new(x, y), window), edge, "{x}, {y}");
+        }
     }
 
     #[test]
     fn a_fade_runs_from_the_windows_edge_to_a_reach_past_the_pill() {
         let window = LogicalSize::new(1280.0, 800.0);
-        let bottom = fade_of(Role::Player, window);
-        let pill = pill_rect(Role::Player, window);
+        let bottom = fade_of(Role::Player, window, SIDE);
+        let pill = pill_rect(Role::Player, window, SIDE);
         assert_eq!(bottom.strip.y + bottom.strip.h, 800.0);
         assert!(!bottom.top);
         // The pill's outer side is `at` of the way up the strip's height from where the ramp begins.
         let from_top_of_strip = pill.y - bottom.strip.y;
         assert!((from_top_of_strip - (EDGE_REACH + FADE_PAD)).abs() < 1e-3, "{from_top_of_strip}");
         assert!((bottom.at - EDGE_REACH / bottom.strip.h).abs() < 1e-6);
-        let top = fade_of(Role::Top, window);
+        let top = fade_of(Role::Top, window, SIDE);
         assert!(top.top && top.strip.y == 0.0);
     }
 

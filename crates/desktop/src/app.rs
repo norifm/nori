@@ -38,7 +38,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -670,6 +670,8 @@ pub struct App {
     /// The player pill and the top pill: windows of their own, laid over the blurred page.
     player: Option<PlayerBar>,
     top: Option<TopBar>,
+    /// The caption buttons' window, where nori draws the title bar (Windows, Linux).
+    caption: Option<CaptionBar>,
     /// Cover id whose wash is the window backdrop.
     backdrop: Option<String>,
     /// The paper that wash and the mixes' cards were dyed on.
@@ -876,6 +878,27 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
     use nori_core::settings::LibrarySection::*;
     let has = |s| rules.sections.contains(&s);
     LibraryTabs { albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
+}
+
+/// The caption buttons' window on Windows and Linux; macOS keeps its traffic lights.
+fn caption(compositor: &Compositor) -> Option<CaptionBar> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let bar = CaptionBar::new().map_err(|e| nori_core::alog::info(&format!("no caption buttons: {e}"))).ok()?;
+    words::bind(bar.global::<crate::L10n>());
+    let c = compositor.clone();
+    bar.on_minimize_window(move || c.minimize_window());
+    let c = compositor.clone();
+    bar.on_zoom_window(move || c.zoom_window());
+    bar.on_close_window(|| {
+        let _ = slint::quit_event_loop();
+    });
+    let weak = bar.as_weak();
+    compositor.on_maximized(move |maximized| {
+        if let Some(bar) = weak.upgrade() { bar.set_window_maximized(maximized); }
+    });
+    Some(bar)
 }
 
 fn top(ui: &AppWindow) -> Option<TopBar> {
@@ -1107,6 +1130,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             ui: ui.as_weak(),
             top: top(ui),
             player: player(ui, art_cb(&art)),
+            caption: caption(&compositor),
             me,
             compositor,
             tx,
@@ -1254,7 +1278,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         ui.set_lyric_backing_pieces_side(ModelRc::from(a.backing_pieces[0].clone()));
         ui.set_lyric_backing_pieces_full(ModelRc::from(a.backing_pieces[1].clone()));
         if let (Some(top), Some(player)) = (&a.top, &a.player) {
-            a.compositor.roles(ui.window(), top.window(), player.window());
+            a.compositor.roles(ui.window(), top.window(), player.window(), a.caption.as_ref().map(|c| c.window()));
             let compositor = a.compositor.clone();
             top.on_typing(move |on| compositor.set_typing(on));
             let weak = top.as_weak();
@@ -1285,6 +1309,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             });
         }
         ui.set_traffic_lights(cfg!(target_os = "macos"));
+        // Before the window is made, so it starts without the system's frame.
+        a.compositor.set_own_title_bar(a.caption.is_some());
         menu_actions(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
@@ -2637,6 +2663,9 @@ impl App {
         }
         if let Some(t) = &self.top {
             look.paint(t);
+        }
+        if let Some(c) = &self.caption {
+            look.paint(c);
         }
         self.compositor.set_page_colour(look.page());
     }
@@ -6139,6 +6168,9 @@ impl App {
         if let Some(p) = &self.player {
             p.set_room(player.1);
         }
+        if let Some(c) = &self.caption {
+            c.set_beside_pill(shown && self.top.is_some());
+        }
     }
 
     /// Updates the lyrics view from the playback position and schedules the next update.
@@ -6515,7 +6547,7 @@ impl App {
                 ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
                 ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
                 ui.set_first_run_words(words::first_run());
-                let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global())];
+                let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global()), self.caption.as_ref().map(|b| b.global())];
                 for l10n in windows.into_iter().flatten() {
                     l10n.set_rev(l10n.get_rev().wrapping_add(1));
                 }

@@ -15866,3 +15866,72 @@ export component TopBar inherits Window {
         search-chip-step(by) => { root.search-chip-step(by); }
     }
 }
+
+component CaptionButton inherits TouchArea {
+    in property <Glyph> glyph;
+    in property <length> middle;
+    in property <string> label;
+    // Close: red under the pointer, as the system's is.
+    in property <bool> closes;
+    width: 40px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 4px;
+        y: root.middle - 16px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: !root.has-hover ? transparent : root.closes ? #c42b1c : Theme.hover;
+        Icon {
+            glyph: root.glyph;
+            colour: root.closes && root.has-hover ? white : Theme.text;
+            width: 16px;
+            height: 16px;
+        }
+    }
+}
+
+// The window's minimize, maximize and close where the system draws none (Windows, Linux): at its top right, over
+// the page and the pills. The compositor's `CAPTION_W` by `CAPTION_H`.
+export component CaptionBar inherits Window {
+    title: "nori";
+    no-frame: true;
+    preferred-width: 128px;
+    preferred-height: 60px;
+    background: transparent;
+    in property <bool> window-maximized;
+    // The top pill shows: the buttons are level with its middle. Without it, with Now Playing's back disc and
+    // tabs (36 high, 8 from the top).
+    in property <bool> beside-pill: true;
+    property <length> middle: root.beside-pill ? 36px : 26px;
+    callback minimize-window();
+    callback zoom-window();
+    callback close-window();
+    HorizontalLayout {
+        CaptionButton {
+            middle: root.middle;
+            glyph: Icons.minus;
+            label: L10n.t("Minimize");
+            clicked => { root.minimize-window(); }
+        }
+        CaptionButton {
+            middle: root.middle;
+            glyph: root.window-maximized
+                ? { lines: "M5 18.4V9.6C5 9.26863 5.26863 9 5.6 9H14.4C14.7314 9 15 9.26863 15 9.6V18.4C15 18.7314 14.7314 19 14.4 19H5.6C5.26863 19 5 18.7314 5 18.4ZM9 9V5.6C9 5.26863 9.26863 5 9.6 5H18.4C18.7314 5 19 5.26863 19 5.6V14.4C19 14.7314 18.7314 15 18.4 15H15" }
+                : { lines: "M5 18.4V5.6C5 5.26863 5.26863 5 5.6 5H18.4C18.7314 5 19 5.26863 19 5.6V18.4C19 18.7314 18.7314 19 18.4 19H5.6C5.26863 19 5 18.7314 5 18.4Z" };
+            label: root.window-maximized ? L10n.t("Restore") : L10n.t("Maximize");
+            clicked => { root.zoom-window(); }
+        }
+        // Its press runs on to the window's right edge.
+        CaptionButton {
+            middle: root.middle;
+            width: 48px;
+            glyph: Icons.xmark;
+            label: L10n.t("Close");
+            closes: true;
+            clicked => { root.close-window(); }
+        }
+    }
+}

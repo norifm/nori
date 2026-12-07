@@ -741,11 +741,12 @@ impl Draw {
         }
         let [red, green, blue] = shared.page_colour.get();
         let target = (None, [w as i32, h as i32]);
+        let corner = shared.corner();
         for role in [Role::Top, Role::Player] {
             let (Some(texture), true) = (find(role), shared.shown(role)) else {
                 continue;
             };
-            let f = fade_of(role, win);
+            let f = fade_of(role, win, corner);
             let u = uniforms(
                 f.strip.scaled(scale),
                 [w, h, w, h],
@@ -755,7 +756,7 @@ impl Draw {
                 [0.0; 4],
             );
             self.pass(target, &self.fade, &u, [page, pyramid], false, true);
-            let rect = pill_rect(role, win).scaled(scale);
+            let rect = pill_rect(role, win, corner).scaled(scale);
             let (program, face) = if self.software {
                 (&self.plate, [red, green, blue, 0.0])
             } else {
@@ -770,6 +771,12 @@ impl Draw {
                 [0.0; 4],
             );
             self.pass(target, program, &u, [page, pyramid], false, true);
+            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            self.pass(target, &self.copy, &u, [texture, texture], false, true);
+        }
+        // The caption buttons lie over the top fade, on no glass of their own.
+        if let (Some(texture), true) = (find(Role::Caption), shared.shown(Role::Caption)) {
+            let rect = layer_rect(Role::Caption, win, corner).scaled(scale);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }
