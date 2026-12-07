@@ -590,7 +590,7 @@ pub struct SearchResult {
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub songs: Vec<Song>,
-    /// A provider's playlists; a Subsonic server's search finds none.
+    /// Matching playlists from the library and providers.
     pub playlists: Vec<Playlist>,
 }
 

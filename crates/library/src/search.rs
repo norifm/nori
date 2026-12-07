@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use nori_model::{is_provider_id, Album, ItemKey, Keyed, SearchResult, Song};
+use nori_model::{is_provider_id, Album, ItemKey, Keyed, Playlist, SearchResult, Song};
 
 #[derive(Debug, Clone, Default)]
 pub struct SearchSplit {
@@ -89,8 +89,32 @@ pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
         (place, Reverse(a.play_count))
     });
     r.artists.sort_by_cached_key(|a| (!by_top(&a.source, &Some(a.id.clone())), !answers(&a.name)));
-    r.playlists.sort_by_cached_key(|p| !answers(&p.name));
+    r.playlists.sort_by_cached_key(|p| Reverse(playlist_score(&p.name, &q)));
     r
+}
+
+/// How well playlist `name` matches query words `q`: 3 exact words, 2 every query word starts a word
+/// of `name`, 1 every query word appears anywhere in the folded name (e.g. "mix" in "Artistmixes"),
+/// 0 neither.
+fn playlist_score(name: &str, q: &[String]) -> u8 {
+    let score = answering(name, q);
+    if score > 0 || q.is_empty() {
+        return score;
+    }
+    let plain = folded(&crate::merged::plain(name));
+    u8::from(q.iter().all(|w| plain.contains(w.as_str())))
+}
+
+/// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
+/// best matches first while keeping ties in their original order.
+pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist> {
+    let q = words(query);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut matched: Vec<Playlist> = playlists.into_iter().filter(|p| playlist_score(&p.name, &q) > 0).collect();
+    matched.sort_by_cached_key(|p| Reverse(playlist_score(&p.name, &q)));
+    matched
 }
 
 /// The album `song` is on, as far as the song tells it.
@@ -722,5 +746,16 @@ mod tests {
         // A query naming the artist and the song finds it by both.
         let r = ranked(SearchResult { songs: vec![song("cover", "Eminem Rap God karaoke", ("k", "Karaoke"), "k", 0), song("real", "Rap God", eminem, "mmlp2", 0)], ..Default::default() }, "eminem rap god");
         assert_eq!(ids(&r.songs, |s| &s.id), ["cover", "real"], "equally answered: the source's order");
+    }
+
+    #[test]
+    fn playlists_match_by_words_substrings_and_accents() {
+        let list = named(&["Rock ’n’ Roll", "Artistmixes", "Mix", "Evening Mix", "Białas Mix", "Unrelated"], |id, name| Playlist { id, name, ..Default::default() });
+        let found = |q: &str| matching_playlists(list.clone(), q).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(found("mix"), ["Mix", "Evening Mix", "Białas Mix", "Artistmixes"], "exact, then word prefix, then substring");
+        assert_eq!(found("artist"), ["Artistmixes"]);
+        assert_eq!(found("bialas"), ["Białas Mix"]);
+        assert_eq!(found("rock 'n'"), ["Rock ’n’ Roll"]);
+        assert!(found("   ").is_empty());
     }
 }

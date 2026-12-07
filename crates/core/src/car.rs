@@ -289,10 +289,17 @@ impl Client {
     async fn search_page(&self, query: &str) -> BrowsePage {
         let sizes = crate::browse::library_sizes();
         let read = Read::Search { query: query.into(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
-        let Ok(Page::Found { v }) = self.read_now(read).await else { return failed() };
+        let Ok(Page::Found { mut v }) = self.read_now(read).await else { return failed() };
+        v.playlists.extend(self.search_playlists(query).await);
+        v.playlists = crate::search::distinct(v.playlists, Keyed::key);
         let mut p = self.songs_page(library_songs(v.songs), false);
         p.folders = v.artists.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, Some(CarGroup::Artists))).collect();
         p.folders.extend(album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX));
+        p.folders.extend(v.playlists.iter().filter(|pl| !crate::is_provider_id(&pl.id)).map(|pl| {
+            let mut f = playlist_folder(pl);
+            f.group = Some(CarGroup::Playlists);
+            f
+        }));
         p.songs_group = Some(CarGroup::Songs);
         p
     }
@@ -491,11 +498,14 @@ pub(crate) mod tests {
     fn search_results_listed_from_the_search() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s1","isDir":false},{"id":"s2","isDir":false}]}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Quick Mix","songCount":3}]}}}"#);
         let found = block(c.car_search("q".into()));
+        let asked = fake.asked().len();
         let listed = block(c.browse_children("search:q".into(), 0, 50));
         assert_eq!(listed.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
+        assert_eq!(listed.folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["playlist:p1"]);
         assert_eq!(listed.songs.len(), found.songs.len());
-        assert_eq!(fake.asked().len(), 1, "the car's listing of the results asks the server again");
+        assert_eq!(fake.asked().len(), asked, "the car's listing of the results does not ask the server again");
     }
 
     #[test]

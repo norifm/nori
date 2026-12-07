@@ -323,7 +323,7 @@ pub(crate) struct Turn {
 /// A page kept in memory for the session, when it came and its digest.
 #[derive(Clone)]
 pub(crate) struct Kept {
-    page: Page,
+    pub(crate) page: Page,
     pub(crate) at: i64,
     digest: u64,
 }

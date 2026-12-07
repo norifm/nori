@@ -80,12 +80,18 @@ impl SearchSession {
         use futures_util::future::{select, Either};
         let sizes = crate::browse::library_sizes();
         let read = crate::cache_policy::Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
-        let read = std::pin::pin!(client.read_now(read));
-        let page = match select(std::pin::pin!(self.typed_over(&query)), read).await {
-            Either::Left(_) => return Ok(None),
-            Either::Right((page, _)) => page?,
+        let fetch = async {
+            let page = client.read_now(read).await?;
+            let crate::cache_policy::Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
+            let playlists = client.search_playlists(&query).await;
+            v.playlists.extend(playlists);
+            Ok(Some(v))
         };
-        let crate::cache_policy::Page::Found { v } = page else { return Ok(None) };
+        let found = match select(std::pin::pin!(self.typed_over(&query)), std::pin::pin!(fetch)).await {
+            Either::Left(_) => return Ok(None),
+            Either::Right((found, _)) => found?,
+        };
+        let Some(v) = found else { return Ok(None) };
         Ok(self.server(query, v))
     }
 
@@ -180,6 +186,27 @@ impl Core {
         }
         self.search_remember(query)?;
         Ok(Some(self.search_history()?))
+    }
+}
+
+impl crate::client::Client {
+    /// Playlists matching `query` across the profile's sources and nori's own playlists: cached while
+    /// fresh, else asked of the server, falling back to locally known playlists on error.
+    pub(crate) async fn search_playlists(&self, query: &str) -> Vec<crate::Playlist> {
+        if !self.core.rules().sections.contains(&crate::browse::LibrarySection::Playlists) {
+            return Vec::new();
+        }
+        let all = match self.cached_or_fetched_merged(crate::cache_policy::Read::PlaylistList).await {
+            Ok(Some(crate::cache_policy::Page::Playlists { v })) => {
+                if self.core.others().is_empty() && !self.core.is_group() {
+                    self.core.mixed_playlists().unwrap_or_default().into_iter().chain(v).collect()
+                } else {
+                    v
+                }
+            }
+            _ => self.core.cached_playlists(),
+        };
+        matching_playlists(all, query)
     }
 }
 
@@ -351,6 +378,31 @@ pub(crate) mod tests {
         let after = core.search_history().unwrap();
         assert_eq!(after.len(), newest.len() - 1);
         assert!(!after.contains(&newest[1]) && after.contains(&newest[0]));
+    }
+
+    #[test]
+    fn search_finds_server_cached_and_mixed_playlists() {
+        let (c, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+        c.core.mixed_playlist_create("Road Artistmix".into(), Vec::new()).unwrap();
+        net.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#);
+        net.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Pink Floyd Artistmixes","songCount":12},{"id":"p2","name":"Classical","songCount":5}]}}}"#);
+        let s = SearchSession::new();
+        s.typed("artistmix".into());
+        let v = crate::client::tests::block(s.ask(c.clone(), "artistmix".into())).unwrap().unwrap();
+        let SearchShown::Found { result } = &v.answer else { panic!("{:?}", v.answer) };
+        let names: Vec<&str> = result.playlists.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Road Artistmix", "Pink Floyd Artistmixes"]);
+        assert_eq!(v.kinds, [SearchKind::Playlists]);
+
+        // Subsequent keystrokes hit cached playlists offline without another getPlaylists request.
+        let local = c.core.local_search("mix".into(), 10).unwrap();
+        let local_names: Vec<&str> = local.playlists.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(local_names, ["Road Artistmix", "Pink Floyd Artistmixes"]);
+
+        // A guest profile without Playlists in its rules does not ask for or return playlists.
+        c.core.set_rules(crate::browse::profile_rules(true));
+        assert!(c.core.local_search("mix".into(), 10).unwrap().playlists.is_empty());
+        assert!(crate::client::tests::block(c.search_playlists("mix")).is_empty());
     }
 
 }

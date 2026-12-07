@@ -33,6 +33,14 @@ pub(super) enum Parser {
     Queue,
 }
 
+/// Parses a cached `getPlaylists` response body without a client.
+pub(crate) fn playlists(body: &[u8]) -> Option<Vec<Playlist>> {
+    match page(Parser::Playlists, parse(body).ok()?).ok()? {
+        Page::Playlists { v } => Some(v),
+        _ => None,
+    }
+}
+
 /// `r` as the page `parser` makes of it.
 pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
     Ok(match parser {

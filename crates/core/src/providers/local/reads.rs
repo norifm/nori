@@ -93,6 +93,7 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             v.songs.truncate(s.max(0) as usize);
             v.albums.truncate(a.max(0) as usize);
             v.artists.truncate(r.max(0) as usize);
+            v.playlists = nori_library::search::matching_playlists(playlists(c)?.into_iter().map(|(list, _)| list).collect(), &query);
             Page::Found { v }
         }
         Read::SongPage { offset, count } => Page::Found { v: SearchResult { songs: songs(c, "ORDER BY title_key LIMIT ?1 OFFSET ?2", params![count, offset])?, ..Default::default() } },
@@ -131,7 +132,7 @@ fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Resu
 }
 
 /// The playlists the sync found, with their songs as the index has them.
-fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
+pub(crate) fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
     let found: Vec<Found> = db::kv_get(c, PLAYLISTS)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     let mut out = Vec::with_capacity(found.len());
     for f in found {

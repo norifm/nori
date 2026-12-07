@@ -4,7 +4,7 @@
 //! are the index's, so they follow a song that moved; its playlists are the `.m3u` files beside the
 //! music, read only.
 
-mod reads;
+pub(crate) mod reads;
 mod scan;
 
 use std::io;
@@ -357,6 +357,9 @@ mod tests {
 
         let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
         assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", 2)]);
+        let Page::Found { v: found_mix } = read(&c, Read::Search { query: "mix".into(), songs: 5, albums: 5, artists: 5 }) else { panic!() };
+        assert_eq!(found_mix.playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
+        assert_eq!(c.core.local_search("mix".into(), 5).unwrap().playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Opening"]);
 

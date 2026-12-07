@@ -369,12 +369,20 @@ impl Core {
     }
 
     /// The offline index's best `limit` matches of each kind; a group's are its members', as one
-    /// ([`Core::members_found`]).
+    /// ([`Core::members_found`]). Includes matching locally known playlists.
     pub fn local_search(&self, query: String, limit: u32) -> Result<SearchResult> {
         if self.is_group() {
-            return self.members_found(query, limit);
+            let mut found = self.members_found(query.clone(), limit)?;
+            let mixed = search::matching_playlists(self.mixed_playlists().unwrap_or_default(), &query);
+            found.playlists.splice(0..0, mixed);
+            found.playlists = search::distinct(found.playlists, Keyed::key);
+            found.playlists.truncate(limit as usize);
+            return Ok(found);
         }
-        Ok(db::search(&self.db.lock(), &query, limit)?)
+        let mut found = db::search(&self.db.lock(), &query, limit)?;
+        found.playlists = search::matching_playlists(self.cached_playlists_own(), &query);
+        found.playlists.truncate(limit as usize);
+        Ok(found)
     }
 
     /// What the offline index holds: nothing for a profile that keeps none, whose rows are only what its
@@ -492,6 +500,51 @@ impl Core {
 }
 
 impl Core {
+    /// Playlists known locally without network I/O: nori's own mixed playlists plus cached server or
+    /// local playlists across every source of the profile.
+    pub(crate) fn cached_playlists(&self) -> Vec<Playlist> {
+        if self.is_group() {
+            let mut out = self.mixed_playlists().unwrap_or_default();
+            for (id, member) in self.others() {
+                for mut p in member.core.cached_playlists_own() {
+                    p.of_source(&id);
+                    out.push(p);
+                }
+            }
+            return search::distinct(out, Keyed::key);
+        }
+        self.cached_playlists_own()
+    }
+
+    /// This profile's own locally known playlists (mixed, in-memory cache, on-disk cache, or local files).
+    pub(crate) fn cached_playlists_own(&self) -> Vec<Playlist> {
+        if !self.rules().sections.contains(&browse::LibrarySection::Playlists) {
+            return Vec::new();
+        }
+        let mut out = self.mixed_playlists().unwrap_or_default();
+        let kept = self.kept.lock().iter().find_map(|(k, v)| match (k.starts_with("page:playlists"), &v.page) {
+            (true, cache_policy::Page::Playlists { v }) => Some(v.clone()),
+            _ => None,
+        });
+        if let Some(v) = kept {
+            out.extend(v);
+            return search::distinct(out, Keyed::key);
+        }
+        let c = self.db.lock();
+        if let Ok(Some(body)) = c
+            .prepare_cached("SELECT body FROM cache WHERE server=sid() AND key LIKE 'page:playlists%' ORDER BY ts DESC LIMIT 1")
+            .and_then(|mut st| rusqlite::OptionalExtension::optional(st.query_row([], |r| r.get::<_, Vec<u8>>(0))))
+        {
+            if let Some(v) = providers::subsonic::wire::playlists(&body) {
+                out.extend(v);
+            }
+        }
+        if let Ok(local) = providers::local::reads::playlists(&c) {
+            out.extend(local.into_iter().map(|(list, _)| list));
+        }
+        search::distinct(out, Keyed::key)
+    }
+
     /// [`Self::browse_songs`] with the number of rows read, those that don't decode included.
     #[allow(clippy::too_many_arguments, reason = "browse_songs' arguments")]
     pub(crate) fn songs_read(&self, sort: &str, descending: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32, limit: u32) -> Result<(Vec<Song>, usize)> {
