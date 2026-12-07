@@ -18,6 +18,7 @@ use crate::Level;
 
 pub mod folder;
 pub mod instance;
+pub mod watch;
 
 /// A calendar date, and whether the zone it is in lies south of the equator (the seasons turn half a year
 /// later there).

@@ -807,7 +807,8 @@ pub unsafe extern "C" fn nori_ios_open(
     })
 }
 
-/// Keeps the core's log in `dir/nori.log` (`alog_persist`), local times at `utc_offset_min`.
+/// Keeps the core's log in `dir/nori.log` (`alog_persist`), local times at `utc_offset_min`, and there
+/// the steps a crash makes the next run skip ([`nori_core::recovery`]).
 ///
 /// # Safety
 /// `dir` is NUL-terminated UTF-8, or `NULL`.
@@ -815,6 +816,7 @@ pub unsafe extern "C" fn nori_ios_open(
 pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i32) {
     nori_core::door::door(|| {
         if let Some(dir) = text(dir).filter(|d| !d.is_empty()) {
+            nori_core::recovery::start(Path::new(&dir), env!("CARGO_PKG_VERSION"));
             nori_core::alog::alog_persist(dir, utc_offset_min);
         }
     })

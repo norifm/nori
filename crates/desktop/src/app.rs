@@ -4801,7 +4801,10 @@ impl App {
             let picture = match artwork.looping {
                 false => Some(artwork.url.clone()),
                 true => {
-                    tx.send(Msg::Loop { song: song.clone(), artwork: artwork.clone() });
+                    // After a run that ended decoding a loop, its poster stands still.
+                    if !nori_core::recovery::skips(nori_core::recovery::Step::MovingCover) {
+                        tx.send(Msg::Loop { song: song.clone(), artwork: artwork.clone() });
+                    }
                     artwork.poster.as_ref().map(|p| p.replace("{size}", &cover_px(CoverSize::Large).to_string()))
                 }
             };

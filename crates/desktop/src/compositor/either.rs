@@ -2,6 +2,7 @@
 //! resource binding tier 2 (Intel's 4th and 5th generation) and is left with the CPU (WARP), too slow to use.
 
 use super::*;
+use nori_core::recovery::{self, Step};
 
 pub(super) enum Gpu {
     Wgpu(Rc<wgpu_draw::Gpu>),
@@ -20,7 +21,11 @@ pub(super) enum Draw {
 
 impl Gpu {
     /// wgpu on a GPU; OpenGL when that leaves wgpu with only the CPU and OpenGL has one; else wgpu as it is.
+    /// After a run that ended opening the GPU, wgpu on the CPU.
     pub(super) fn new() -> Result<Gpu, String> {
+        let Some(_running) = recovery::step(Step::Renderer) else {
+            return wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g)));
+        };
         let wgpu = wgpu_draw::Gpu::new();
         if wgpu.as_ref().is_ok_and(|g| !g.software()) {
             return wgpu.map(|g| Gpu::Wgpu(Rc::new(g)));
@@ -74,6 +79,8 @@ impl LayerGpu {
 
 impl Draw {
     pub(super) fn new(gpu: &Gpu, window: Arc<WinitWindow>, proxy: &EventLoopProxy<Wake>) -> Result<Draw, String> {
+        // The driver makes the window's surface: a crash here is the GPU's too.
+        let _running = recovery::step(Step::Renderer);
         match gpu {
             Gpu::Wgpu(g) => wgpu_draw::Draw::new(g, window, proxy).map(Draw::Wgpu),
             Gpu::Gl(g) => gl::Draw::new(g, window, proxy).map(Draw::Gl),

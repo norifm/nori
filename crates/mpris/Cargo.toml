@@ -8,6 +8,10 @@ description = "nori in the desktop's media controls: MPRIS over D-Bus on Linux, 
 [lib]
 name = "nori_mpris"
 
+[dependencies]
+# The log, and the steps a crash makes the next run skip (the controls starting, a cover handed over).
+nori-model = { path = "../model" }
+
 # Pure Rust D-Bus on async-io, its executor driven by the crate's one thread: no libdbus, no tokio.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
@@ -44,8 +48,6 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
-# The log, for a cover the controls could not take.
-nori-model = { path = "../model" }
 
 # The thumbnail's test decodes it as the shell does.
 [target.'cfg(target_os = "windows")'.dev-dependencies]

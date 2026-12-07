@@ -756,10 +756,12 @@ mod mac {
             number(MPMediaItemPropertyPlaybackDuration, n.length_ms as f64 / 1000.0);
             number(MPNowPlayingInfoPropertyElapsedPlaybackTime, n.position_ms.max(0) as f64 / 1000.0);
             number(MPNowPlayingInfoPropertyPlaybackRate, if n.playing { 1.0 } else { 0.0 });
-            if let Some(art) = n.art.as_ref().and_then(artwork) {
+            let running = n.art.as_ref().and_then(|_| nori_model::recovery::step(nori_model::recovery::Step::MediaCover));
+            if let Some(art) = n.art.as_ref().filter(|_| running.is_some()).and_then(artwork) {
                 info.insert(MPMediaItemPropertyArtwork, AsRef::<AnyObject>::as_ref(&*art));
             }
             center.setNowPlayingInfo(Some(&info));
+            drop(running);
             center.setPlaybackState(if n.status() == Status::Playing { MPNowPlayingPlaybackState::Playing } else { MPNowPlayingPlaybackState::Paused });
         }
     }
@@ -838,10 +840,16 @@ pub struct Mpris {
     win: win::Handle,
 }
 
+/// The media controls starting, unless the last run ended while they did.
+fn running() -> Result<nori_model::recovery::Running, String> {
+    nori_model::recovery::step(nori_model::recovery::Step::MediaControls).ok_or_else(|| "skipped: the last run ended while they started".into())
+}
+
 impl Mpris {
     /// `desktop_entry`: the app's .desktop file without `.desktop`, empty for one without (the terminal's).
     /// Errors without a session bus, or off Linux.
     pub fn start(desktop_entry: &str) -> Result<Mpris, String> {
+        let _running = running()?;
         let current = Arc::new(Current::default());
         #[cfg(target_os = "linux")]
         return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone())?, current });
@@ -858,6 +866,7 @@ impl Mpris {
     pub fn for_app(desktop_entry: &str) -> Result<Mpris, String> {
         #[cfg(target_os = "macos")]
         {
+            let _running = running()?;
             let _ = desktop_entry;
             let current = Arc::new(Current::default());
             mac::listen(current.clone());

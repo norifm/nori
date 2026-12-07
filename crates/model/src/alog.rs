@@ -15,6 +15,8 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::recovery::Step;
+
 #[cfg(target_os = "android")]
 mod sys {
     use std::ffi::{c_char, c_int};
@@ -179,14 +181,14 @@ pub enum CrashEvent<'a> {
     EventLoopFailed,
     AlbumPlayRequested,
     AlbumPlaybackStarting,
-    RestoringQueue,
     NoSavedQueue,
     SavedQueueReadFailed,
-    SavedQueueRestored,
-    WindowsMediaAttaching,
-    WindowsMediaAttached,
-    WindowsThumbnailUpdating,
-    WindowsThumbnailUpdated,
+    StepStarted(Step),
+    StepEnded(Step),
+    /// The last run ended inside this step: this one goes without it.
+    StepSkipped(Step),
+    /// Started again by the app's watcher after it crashed, this many times in a row.
+    Restarted(u32),
     Panic { location: Option<&'a Location<'a>>, backtrace: &'a Backtrace },
     /// A fault the OS raised (Windows' exception code), at `offset` into the module `module` names.
     NativeException { code: u32, module: Option<&'a str>, offset: usize },
@@ -203,14 +205,12 @@ pub fn crash(event: CrashEvent<'_>) {
         EventLoopFailed => "The window event loop failed",
         AlbumPlayRequested => "Album playback requested",
         AlbumPlaybackStarting => "Starting playback from an album",
-        RestoringQueue => "Restoring the queue",
         NoSavedQueue => "There was no saved queue",
         SavedQueueReadFailed => "The saved queue could not be read",
-        SavedQueueRestored => "Saved queue restored paused",
-        WindowsMediaAttaching => "Attaching Windows media controls",
-        WindowsMediaAttached => "Windows media controls attached",
-        WindowsThumbnailUpdating => "Updating the Windows media thumbnail",
-        WindowsThumbnailUpdated => "Windows media thumbnail update ended",
+        StepStarted(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Started {step:?}")),
+        StepEnded(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Finished {step:?}")),
+        StepSkipped(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Skipped {step:?}: the last run ended in it")),
+        Restarted(times) => return journal(JournalKind::Crash, wall_ms(), &format!("Restarted after a crash ({times} in a row)")),
         Panic { location, backtrace } => {
             use std::fmt::Write as _;
             let site = location.map(|site| {

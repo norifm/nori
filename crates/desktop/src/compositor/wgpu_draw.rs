@@ -38,12 +38,22 @@ pub(super) struct Gpu {
 impl Gpu {
     /// The GPU to draw with: the lowest-power one there is.
     pub(super) fn new() -> Result<Gpu, String> {
+        Gpu::with(false)
+    }
+
+    /// Drawn on the CPU (WARP), with no GPU driver in the process.
+    #[cfg(target_os = "windows")]
+    pub(super) fn on_cpu() -> Result<Gpu, String> {
+        Gpu::with(true)
+    }
+
+    fn with(cpu: bool) -> Result<Gpu, String> {
         let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         // Every draw uses a fixed vertex range; indirect-command pipelines are unused.
         instance_descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
         let instance = wgpu::Instance::new(instance_descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() }))
-            .map_err(|e| format!("no GPU: {e}"))?;
+        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: cpu, ..Default::default() };
+        let adapter = pollster::block_on(instance.request_adapter(&options)).map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
         nori_core::alog::info(&format!("drawing with {} ({:?}, {:?}, driver {} {})", info.name, info.backend, info.device_type, info.driver, info.driver_info));
         let descriptor = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };

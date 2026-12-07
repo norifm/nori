@@ -415,6 +415,10 @@ pub fn play(net: Arc<dyn ByteSource>, url: String, kept: Kept, show: impl Fn() +
             Err(e) => return failed(e),
         };
         *kept.lock().expect("not poisoned") = Some(video.clone());
+        // The decoder is C reading a server's bytes: a crash in it leaves the next run with still covers.
+        let Some(_running) = nori_core::recovery::step(nori_core::recovery::Step::MovingCover) else {
+            return failed(Failed::Unplayable("the last run ended decoding one".into()));
+        };
         if let Err(e) = run(&video, &halt, &wait, &frame, &show) {
             failed(e);
         }

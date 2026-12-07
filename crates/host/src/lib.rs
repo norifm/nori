@@ -58,10 +58,16 @@ pub fn db_path(data: &Path) -> String {
 
 pub use nori_core::{net_profile as net, server_config as config};
 
-/// Saves crash diagnostics under `data` for the desktop and terminal clients.
+/// Saves crash diagnostics under `data` for the desktop and terminal clients, and starts the steps a
+/// crash makes the next run skip ([`nori_core::recovery`]).
 pub fn keep_log(data: &std::path::Path) {
     if !nori_core::alog::start_crash_journal(data.join("logs")) {
         return;
+    }
+    nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
+    #[cfg(feature = "desktop")]
+    if let Some(times) = std::num::NonZeroU32::new(desktop::watch::restarts()) {
+        nori_core::alog::crash(nori_core::alog::CrashEvent::Restarted(times.get()));
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {

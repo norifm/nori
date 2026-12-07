@@ -46,7 +46,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 pub use nori_db::{self as db, background};
-pub use nori_model::{alog, deciders, door, heap, lines, locked, model, numbers, CoreError, SmartProblem, Unopened};
+pub use nori_model::{alog, deciders, door, heap, lines, locked, model, numbers, recovery, CoreError, SmartProblem, Unopened};
 #[cfg(feature = "plugins")]
 pub use nori_backup as backup;
 #[cfg(feature = "cert")]

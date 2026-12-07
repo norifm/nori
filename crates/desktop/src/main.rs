@@ -35,6 +35,11 @@ const APP_ID: &str = "com.norifm.nori";
 fn main() -> Result<(), String> {
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).
     nori_sign_in_window::serve_if_asked();
+    // Started again after a crash by a watcher of the same binary; a test build is ended by its process id.
+    #[cfg(not(feature = "test-control"))]
+    if let Some(code) = nori_host::desktop::watch::watched() {
+        std::process::exit(code);
+    }
     // Return large freed cover/analysis buffers to Linux.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {

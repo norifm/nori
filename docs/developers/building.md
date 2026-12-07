@@ -208,6 +208,14 @@ The desktop and terminal apps write `logs/nori-crash.log` under their data folde
 predefined events, Rust panic locations and stack addresses, and UTC timestamps. The previous
 file is `nori-crash.log.1`. The desktop sends detailed diagnostic messages to standard error.
 Run the terminal app with `--debug` to save those messages in a private `nori.log`.
+
+A crash does not stop the desktop app for good. On Windows and Linux it runs under a watcher, a
+second process of the same binary, which starts it again after a crash (three crashes within two
+minutes end the watch). Set `NORI_WATCHED=0` to run it unwatched; a `test-control` build always is.
+Steps that can take the process down mark the data folder's `recovery` file while they run
+(`nori_model::recovery`): opening the saved queue, the system's media controls and their cover, the
+GPU, a moving cover's decoder. The run after a crash inside one skips it: the saved queue once,
+the others until the app's version changes. Without the GPU, Windows draws on the CPU (WARP).
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
 

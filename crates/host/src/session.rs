@@ -798,10 +798,18 @@ impl Handle {
     /// ([`Client::queue_favourites`]); with none saved
     /// the queue is empty (the one left by the profile open before, a jam's host's songs, is no queue of
     /// this one's).
+    /// A queue the last run ended while opening is set aside: this one starts empty.
     fn restore(&self) {
         use nori_core::alog::{self, CrashEvent};
-        alog::crash(CrashEvent::RestoringQueue);
+        use nori_core::recovery::{self, Step};
         let session = &self.core.session;
+        let Some(_running) = recovery::step(Step::RestoreQueue) else {
+            if let Err(e) = self.core.save_queue(Default::default()) {
+                alog::info(&format!("the queue that crashed the last run was not set aside: {e}"));
+            }
+            session.set(Vec::new(), None, false, None);
+            return self.engine.queue_changed();
+        };
         let saved = self.core.load_queue();
         let empty = if saved.is_ok() { CrashEvent::NoSavedQueue } else { CrashEvent::SavedQueueReadFailed };
         let Some(q) = saved.ok().filter(|q| !q.songs.is_empty()) else {
@@ -819,7 +827,6 @@ impl Handle {
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
         self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
-        alog::crash(CrashEvent::SavedQueueRestored);
         if !self.offline {
             let (client, hearts) = (self.client.clone(), self.hearts());
             self.run(async move { client.queue_favourites(hearts).await });
@@ -2685,6 +2692,42 @@ mod tests {
         settings.writer.flush();
         let reopened = nori_core::settings_store::Settings::new();
         assert_eq!(reopened.open(&db).unwrap().active_server().unwrap().music_folder_ids, ["1", "3"]);
+        s.close();
+    }
+
+    /// A queue the last run ended while opening is set aside: the next run starts with none, and none is
+    /// saved for the run after. In a process of its own: the marks are the whole process's.
+    #[test]
+    fn a_queue_that_crashed_the_last_run_is_set_aside() {
+        const DATA: &str = "NORI_CRASHED_QUEUE";
+        let Some(data) = std::env::var_os(DATA) else {
+            let dir = nori_testdir::TempDir::new("host-crashed-queue");
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::a_queue_that_crashed_the_last_run_is_set_aside", "--nocapture"])
+                .env(DATA, dir.path())
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+            return;
+        };
+        let dir = std::path::Path::new(&data);
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir)).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let profile = SavedServer { id: "own".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let open = || Session::open(Open { offline: true, ..test_open(queue.clone(), dir, profile.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let s = open();
+        let song = |id: &str| Song { id: id.into(), title: id.into(), duration: 100, ..Default::default() };
+        s.play(vec![song("a"), song("b")], 1, false, None);
+        s.keep(QueueMoment::Closing);
+        s.close();
+        std::fs::write(dir.join("recovery"), "version 1\nskip \nrunning restore-queue\n").unwrap();
+        nori_core::recovery::start(dir, "1");
+        let s = open();
+        assert_eq!(s.core.session.playlist(|p| p.current()), None);
+        assert!(s.core.load_queue().unwrap().songs.is_empty());
         s.close();
     }
 
