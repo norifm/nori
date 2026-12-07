@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A plugin's bug or idea
+    url: https://github.com/norifm/nori-plugins/issues/new/choose
+    about: DLNA, YouTube Music, SoundCloud, Sony, Soundcore and the other plugins are in nori-plugins.
