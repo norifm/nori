@@ -56,6 +56,12 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether an artist page's songs are the artist's top songs, which playing the artist plays at once.
+    /// Elsewhere they are songs beyond its albums (local files'), and playing it plays its albums.
+    fn artist_pages_list_top_songs(&self) -> bool {
+        false
+    }
+
     /// Whether favorites its account can't keep are kept on this device (`ProfileRules::stars_here`).
     fn favorites_here(&self) -> bool {
         false

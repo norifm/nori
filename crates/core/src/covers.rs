@@ -132,13 +132,10 @@ pub struct CoverWant {
 }
 
 /// `arts` at both sizes, deduplicated, provider covers skipped, at most `cap` covers.
-pub(crate) fn cover_wants(arts: Vec<String>, cap: u32) -> Vec<CoverWant> {
+pub(crate) fn cover_wants(arts: Vec<String>) -> Vec<CoverWant> {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
     for art in arts.iter().filter(|a| !provider_cover_id(&crate::cover_id(a))) {
-        if seen.len() == cap as usize {
-            break;
-        }
         if seen.insert(art.as_str()) {
             out.extend(SIZES.iter().map(|&size| CoverWant { id: art.clone(), size }));
         }
@@ -146,17 +143,21 @@ pub(crate) fn cover_wants(arts: Vec<String>, cap: u32) -> Vec<CoverWant> {
     out
 }
 
-/// Cover cap per download batch.
-const DOWNLOAD_COVERS: u32 = 500;
+/// The covers a profile keeps for its downloads, so they have artwork offline: the profile they are kept
+/// for, and their addresses.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct DownloadCovers {
+    pub owner: String,
+    pub urls: Vec<String>,
+}
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Cover URLs to warm for songs being downloaded, so they have artwork offline ([`cover_wants`]).
-    pub fn download_cover_urls(&self, arts: Vec<String>) -> Vec<String> {
-        let mut urls: Vec<String> = cover_wants(arts, DOWNLOAD_COVERS).into_iter().filter_map(|w| self.cover_address(w.id, w.size)).collect();
-        // An address with no size in it is the same at every size.
-        urls.dedup();
-        urls
+    /// The covers of every song downloaded or waiting to be: what the profile keeps, and nothing else.
+    pub fn download_covers(&self) -> crate::Result<DownloadCovers> {
+        let songs = [self.downloads(true)?, self.downloads(false)?].concat();
+        Ok(DownloadCovers { owner: self.id.clone(), urls: self.cover_urls(songs.into_iter().filter_map(|s| s.cover_art).collect()) })
     }
 
     /// The URL of cover `id` at `size` px: its own when it is an address already (a plugin's song
@@ -182,6 +183,14 @@ impl Core {
 }
 
 impl Core {
+    /// The addresses of `arts` at both sizes ([`cover_wants`]).
+    pub(crate) fn cover_urls(&self, arts: Vec<String>) -> Vec<String> {
+        let mut urls: Vec<String> = cover_wants(arts).into_iter().filter_map(|w| self.cover_address(w.id, w.size)).collect();
+        // An address with no size in it is the same at every size.
+        urls.dedup();
+        urls
+    }
+
     /// Cover `id`'s address for a view of `px` ([`cover_rendition`]), and the addresses of the renditions
     /// that stand in while it comes ([`cover_stand_ins`]), but not its own again (a provider's picture
     /// of one size only). None for a source the profile does not have.
@@ -248,7 +257,7 @@ fn around(len: u32, art: impl Fn(u32) -> Option<String>, index: i32, previous: i
     let at = |i: u32| (i < len).then(|| art(i)).flatten();
     let current = u32::try_from(index).ok().and_then(at);
     let near = current.into_iter().chain(cover_neighbours(index, previous, next, 1, len).into_iter().filter_map(at)).collect();
-    let wants = cover_wants(cover_neighbours(index, previous, next, ahead, len).into_iter().filter_map(at).collect(), u32::MAX);
+    let wants = cover_wants(cover_neighbours(index, previous, next, ahead, len).into_iter().filter_map(at).collect());
     CoversAround { near, wants }
 }
 
@@ -417,16 +426,34 @@ mod tests {
     }
 
     #[test]
+    fn downloads_keep_the_covers_of_every_song_queued_or_done_and_no_others() {
+        let core = crate::Core::new(String::new(), "profile-1".into(), Default::default()).unwrap();
+        core.configure(crate::ServerConfig { url: "http://m".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let song = |id: &str, art: &str| crate::Song { id: id.into(), title: id.into(), cover_art: Some(art.into()), ..Default::default() };
+        let songs: Vec<crate::Song> = (0..=600).map(|n| song(&format!("s{n}"), &format!("al-{n}"))).collect();
+        core.download_queue(songs.clone()).unwrap();
+        core.download_settle(vec![crate::ItemKey::own("s0")], vec![true]).unwrap();
+        core.download_remove(crate::ItemKey::own("s1")).unwrap();
+        let kept = core.download_covers().unwrap();
+        assert_eq!(kept.owner, "profile-1");
+        let ids = |urls: &[String]| urls.iter().filter(|u| u.ends_with("size=320")).map(|u| u.split("&id=").nth(1).unwrap().split('&').next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>();
+        let mut want: std::collections::BTreeSet<String> = (0..=600).map(|n| format!("al-{n}")).collect();
+        want.remove("al-1");
+        assert_eq!(ids(&kept.urls), want);
+        assert_eq!(kept.urls.len(), want.len() * SIZES.len());
+    }
+
+    #[test]
     fn cover_keys() {
         let core = crate::Core::new(String::new(), "t".into(), Default::default()).unwrap();
         core.configure(crate::ServerConfig { url: "http://m".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
-        let urls = core.download_cover_urls(["al 1", "ext-2", "al 1"].map(String::from).to_vec());
+        let urls = core.cover_urls(["al 1", "ext-2", "al 1"].map(String::from).to_vec());
         let prefix = core.url_prefix("getCoverArt");
         assert_eq!(urls, [format!("{prefix}&id=al%201&size=320"), format!("{prefix}&id=al%201&size=800")]);
         assert_eq!(core.cover_address("al 1".into(), 320).unwrap(), urls[0]);
         // A plugin's cover is its own address on any profile (a YouTube song on a device this one controls).
         assert_eq!(core.cover_address("https://yt.example/c=w{size}-h{size}".into(), 320).unwrap(), "https://yt.example/c=w320-h320");
-        assert_eq!(core.download_cover_urls(vec!["https://yt.example/plain.jpg".into()]), ["https://yt.example/plain.jpg"], "one address, whatever the size");
+        assert_eq!(core.cover_urls(vec!["https://yt.example/plain.jpg".into()]), ["https://yt.example/plain.jpg"], "one address, whatever the size");
 
         // Cover key ignores signature and address.
         let core = crate::Core::new(String::new(), "t".into(), Default::default()).unwrap();
@@ -481,11 +508,10 @@ mod tests {
     }
 
     #[test]
-    fn cover_wants_dedup_and_cap() {
+    fn cover_wants_dedup() {
         let arts = ["a", "ext-1", "b", "a", "pl-deezer-2", "c"].map(String::from).to_vec();
-        let w = cover_wants(arts.clone(), 500);
+        let w = cover_wants(arts);
         assert_eq!(w.iter().map(|w| (w.id.as_str(), w.size)).collect::<Vec<_>>(), [("a", 320), ("a", 800), ("b", 320), ("b", 800), ("c", 320), ("c", 800)]);
-        assert_eq!(cover_wants(arts, 2).len(), 4);
     }
 
     #[test]

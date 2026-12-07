@@ -79,6 +79,10 @@ impl Provider for Fake {
         Ok(())
     }
 
+    fn artist_pages_list_top_songs(&self) -> bool {
+        true
+    }
+
     fn favorites_here(&self) -> bool {
         true
     }
@@ -295,6 +299,15 @@ mod tests {
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
     }
 
+    /// Playing an artist whose page lists its top songs plays those at once, reading none of its albums.
+    #[test]
+    fn an_artist_plays_its_top_songs_without_reading_its_albums() {
+        let (c, fake) = fake();
+        let songs = block(c.artist_songs_of("f-ar".into())).unwrap();
+        assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["f-1", "f-2"]);
+        assert_eq!(*fake.albums_read.lock(), 0);
+    }
+
     #[test]
     fn signing_in_is_offered_again_once_the_session_ended_until_told_to_stop() {
         use crate::providers::flow::SignInEvent;
@@ -488,7 +501,7 @@ mod tests {
         let at = |px: u32| format!("https://img.example/a=w{px}-h{px}");
         assert_eq!(c.core.cover_addresses(art, 160), Some((at(544), Vec::new())));
         assert_eq!(c.core.cover_addresses(art, 1080), Some((at(1200), vec![at(544)])));
-        assert_eq!(c.core.download_cover_urls(vec![art.into()]), [at(544), at(1200)]);
+        assert_eq!(c.core.cover_urls(vec![art.into()]), [at(544), at(1200)]);
     }
 
     /// Signing in is the provider's to judge; signed in, its rules give hearts, and a heart goes to it.

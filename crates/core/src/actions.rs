@@ -113,10 +113,13 @@ impl Client {
         songs
     }
 
-    /// What playing artist page `page` plays: its albums' songs ([`Client::artist_songs`]), or the page's
-    /// own songs when it lists no albums (a YouTube Music profile's videos).
+    /// What playing artist page `page` plays: its top songs where the provider's pages list them
+    /// ([`Provider::artist_pages_list_top_songs`]), else its albums' songs ([`Client::artist_songs`]), or
+    /// the page's own songs when it lists no albums (a YouTube Music profile's videos).
+    ///
+    /// [`Provider::artist_pages_list_top_songs`]: crate::providers::Provider::artist_pages_list_top_songs
     pub async fn artist_page_songs(&self, page: crate::ArtistDetail) -> Vec<Song> {
-        if page.albums.is_empty() {
+        if page.albums.is_empty() || (!page.songs.is_empty() && self.core.provider().artist_pages_list_top_songs()) {
             return page.songs;
         }
         self.artist_songs(page.albums).await

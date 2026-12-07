@@ -1611,6 +1611,7 @@ class Say(private val r: Resources) {
     val excludedFromMixes: String get() = r.getString(R.string.said_excluded_from_mixes)
     val serverDownloading: String get() = r.getString(R.string.said_server_downloading)
     val saidFailed: String get() = r.getString(R.string.said_failed)
+    val nothingToPlay: String get() = r.getString(R.string.said_nothing_to_play)
     fun downloadingSongs(n: Int): String = r.getQuantityString(R.plurals.said_downloading, n, n)
     fun downloadSubmission(result: DownloadSubmission): String? {
         val queued = result.accepted.takeIf { it > 0 }?.let(::downloadingSongs)

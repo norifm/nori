@@ -43,7 +43,7 @@ class CoverLoader private constructor(context: Context) {
     private val main = Handler(Looper.getMainLooper())
 
     /** Cheap to open: the core reads its directory on the loader's first thread, not here. */
-    private val loader = CoverPixels.open(dev.nori.music.Nori.get(app).coverNet.uniffiCloneHandle(), File(app.cacheDir, DIR).path, Covers.rules.diskBytes.toLong(), CoverPixels.hardware, true)
+    private val loader = CoverPixels.open(dev.nori.music.Nori.get(app).coverNet.uniffiCloneHandle(), File(app.cacheDir, DIR).path, File(app.filesDir, KEPT_DIR).path, Covers.rules.diskBytes.toLong(), CoverPixels.hardware, true)
 
     /** The loader for the player's cast; open for as long as the app runs. */
     internal val handle: Long get() = loader
@@ -180,6 +180,9 @@ class CoverLoader private constructor(context: Context) {
     /** Fetches the cover at [url] onto the disk, not decoded, behind every cover a view is waiting for. */
     fun warm(url: String) = CoverPixels.warm(loader, url)
 
+    /** Keeps [covers], the covers of a profile's downloads, and lets go of the rest it kept. Blocks; off the main thread. */
+    fun keepOnly(covers: dev.nori.music.ffi.DownloadCovers) = CoverPixels.keepOnly(loader, covers.owner, covers.urls.joinToString("\n"))
+
     /** A cover's own page and its page on AMOLED black, each null when it was not asked for. */
     class Pages(val plain: CoverLook.Colours?, val black: CoverLook.Colours?)
 
@@ -314,6 +317,9 @@ class CoverLoader private constructor(context: Context) {
     companion object {
         /** The disk cache's directory in the app's cache dir. */
         const val DIR = "art"
+
+        /** Where the covers of downloads are kept, in the app's files dir: Android never clears it to make room. */
+        const val KEPT_DIR = "download-covers"
 
         /** [key] of an address the core could not key (`CoverPixels.key` failed): nothing is kept under it. */
         const val NO_KEY = 0L

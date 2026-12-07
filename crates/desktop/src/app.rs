@@ -613,6 +613,8 @@ pub struct App {
     lyric_faces: Option<crate::sung::Faces>,
     /// Id and record of the song being heard.
     heard: Option<nori_core::ItemKey>,
+    /// The song the seek bar shows, by its place and key: another one counts on `mix-song`.
+    bar_song: (Option<usize>, Option<nori_core::ItemKey>),
     song: Option<Song>,
     queue: Option<QueueShown>,
     /// Songs behind the clickable lists: the page's, the Songs view's, the search's.
@@ -1177,6 +1179,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             art,
             lyric_faces: crate::sung::Faces::inter(),
             heard: None,
+            bar_song: (None, None),
             song: None,
             queue: None,
             page_songs: Vec::new(),
@@ -2590,6 +2593,7 @@ impl App {
         ui.set_page_pinnable(matches!(ask, PageAsk::Playlist(_, PlaylistAt::Source { .. })) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
+        ui.set_page_sub_awaited(ask.reading().is_some_and(nori_core::sketch::head_line_awaited));
         ui.set_page_sub_artist("".into());
         ui.set_page_caption("".into());
         ui.set_page_art("".into());
@@ -2943,7 +2947,7 @@ impl App {
                 let caption = match (d.songs.is_empty(), d.filling) {
                     (true, _) => String::new(),
                     (false, true) => words::songs(d.total as usize),
-                    (false, false) => words::songs_caption(d.songs.len(), d.seconds),
+                    (false, false) => words::songs_caption(d.total as usize, d.seconds),
                 };
                 ui.set_page_caption(caption.into());
                 self.set_page_art(d.playlist.cover_art.clone());
@@ -4579,7 +4583,7 @@ impl App {
             5 | 6 => self.on_session(|s| s.enqueue(vec![one], how == 5)),
             7 => self.pick_playlist(vec![one]),
             8 => self.ask_remove(vec![nori_core::Keyed::key(&one)]),
-            9 => self.on_session(|s| s.download_remove(&nori_core::Keyed::key(&one))),
+            9 => self.on_session(|s| s.downloads_remove(&[nori_core::Keyed::key(&one)])),
             10 => self.on_session(|s| s.star(one.source, nori_core::client::Starrable::Song, one.id, true)),
             12 | 19 => {
                 let done = self.session.as_ref().is_some_and(|s| s.core.mix_excluded_set(nori_core::Keyed::key(&one), how == 12).is_ok());
@@ -5415,7 +5419,7 @@ impl App {
     /// The removal [`App::ask_remove`] asked about, confirmed.
     fn remove_asked(&mut self) {
         let ids = std::mem::take(&mut self.removing);
-        self.on_session(|s| ids.iter().for_each(|id| s.download_remove(id)));
+        self.on_session(|s| s.downloads_remove(&ids));
         if self.page.is_some() {
             self.page_head();
         }
@@ -5939,7 +5943,14 @@ impl App {
 
     fn sign_out(&mut self) {
         let Some(account) = self.sheet_account() else { return };
-        account.sign_out();
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-sign-out", move || {
+            account.sign_out();
+            tx.send(Msg::SignedOut);
+        });
+    }
+
+    fn signed_out(&mut self) {
         self.identities.clear();
         self.identities_shown();
         self.sign_in_on(SignInEvent::SignedOut);
@@ -6420,6 +6431,7 @@ impl App {
                 }
                 self.support_shown();
             }
+            Msg::SignedOut => self.signed_out(),
             Msg::SignedIn(r) => {
                 let signed_in = matches!(r, nori_core::providers::SignInResult::SignedIn { .. });
                 self.sign_in_on(SignInEvent::Answered { result: r });
@@ -6552,6 +6564,7 @@ impl App {
             p.set_duration_ms(ui.get_duration_ms());
             p.set_mix_from(ui.get_mix_from());
             p.set_mix_to(ui.get_mix_to());
+            p.set_mix_song(ui.get_mix_song());
             p.set_live(ui.get_live());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
@@ -8006,6 +8019,11 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
+        let bar_song = (now.index, now.song.as_ref().map(nori_core::Keyed::key));
+        if bar_song != self.bar_song {
+            self.bar_song = bar_song;
+            ui.set_mix_song(ui.get_mix_song().wrapping_add(1));
+        }
         let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
         ui.set_mix_from(mix_from);
         ui.set_mix_to(mix_to);
@@ -9683,6 +9701,43 @@ pub(crate) mod tests {
         assert!(short > 10 && long <= short + 4, "one row each, never wrapped again: {long} px against {short} px");
     }
 
+    /// A new song's mix mark fades in where it stands, even when its plan comes with the song: never the
+    /// old song's mark moved or a new one drawn whole at once.
+    #[test]
+    fn a_new_songs_mix_mark_fades_in_with_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )))
+        .unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Home);
+        ui.set_full_player(true);
+        ui.set_now_title("Playing track".into());
+        ui.set_has_song(true);
+        ui.set_duration_ms(200_000);
+        ui.set_mix_from(0.5);
+        ui.set_mix_to(0.6);
+        ui.set_mix_song(1);
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        settle();
+        let old: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "MixMark").collect();
+        assert!(!old.is_empty(), "the mark shows");
+        ui.set_mix_from(0.7);
+        ui.set_mix_to(0.9);
+        ui.set_mix_song(2);
+        let at_once = ui.window().take_snapshot().unwrap();
+        assert!(old.iter().all(|m| !m.is_valid()), "the old song's mark goes");
+        let settled = settle();
+        assert!(at_once.as_slice() != settled.as_slice(), "the new song's mark fades in");
+        assert_eq!(settle().as_slice(), settled.as_slice(), "and then holds");
+    }
+
     #[test]
     fn resizing_does_not_animate_layout() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -10302,6 +10357,24 @@ pub(crate) mod tests {
                 settle();
             }
             assert_eq!(*did.borrow(), want, "with {options:?}");
+        }
+        // With a picture of its own: a press on its × takes the picture away, one on the last tile chooses another.
+        let sv = nori_core::settings::SavedServer { icon: nori_core::settings::ProfileIcon::Picture, own_picture: Some("a.png".into()), ..sv };
+        let picker = crate::settings::icon_picker(&crate::settings::Plugged::default(), &sv, "Home", "OpenSubsonic");
+        icons.on_picker(move |_| picker.clone());
+        let seen = did.clone();
+        icons.on_remove_picture(move |id| seen.borrow_mut().push(format!("removed {id}")));
+        let seen = did.clone();
+        icons.on_choose_picture(move |id| seen.borrow_mut().push(format!("choose {id}")));
+        for (label, want) in [("Remove picture", "removed a"), ("Choose picture", "choose a")] {
+            did.borrow_mut().clear();
+            click(middle(&circle()));
+            // The popup opens under the circle; its elements give where they are in it.
+            let under = circle().absolute_position().y + circle().size().height + 6.0;
+            let target = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().expect(label);
+            let inside = middle(&target);
+            click(slint::LogicalPosition::new(circle().absolute_position().x + inside.x, under + inside.y));
+            assert_eq!(*did.borrow(), vec![want.to_string()], "a press on {label}");
         }
     }
 

@@ -78,6 +78,8 @@ pub enum Msg {
     SmartDeleted(Result<(), NetError>),
     /// How signing the account in went.
     SignedIn(nori_core::providers::SignInResult),
+    /// The account signed out, off the UI thread: a plugin answers behind its other calls.
+    SignedOut,
     #[cfg(feature = "sign-in-window")]
     SignInWindowDone { id: u32, result: Result<Option<nori_core::providers::SignInResult>, crate::app::NoWindow> },
     /// The account acts as another of its identities now, or why not.
@@ -168,6 +170,7 @@ impl Msg {
             Msg::SmartDeleted(r) => format!("smart playlist deleted: {}", r.is_ok()),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
+            Msg::SignedOut => "signed out".into(),
             Msg::SignedIn(r) => format!("signed in: {}", matches!(r, nori_core::providers::SignInResult::SignedIn { .. })),
             Msg::IdentityChosen(r) => format!("identity chosen: {}", r.is_ok()),
             Msg::ScrobblerSignedIn { account, .. } => format!("scrobbler signed in: {}", account.is_ok()),
@@ -352,7 +355,7 @@ impl Session {
             profile: o.profile,
             output: o.output,
             volume: own::number(&o.root.app.settings, own::VOLUME, 1.0),
-            covers: o.images.then(|| nori_covers::Config::new(o.root.data().join("covers"))),
+            covers: o.images.then(|| nori_covers::Config { kept_dir: Some(o.root.data().join("download-covers")), ..nori_covers::Config::new(o.root.data().join("covers")) }),
             offline: o.offline,
             mpris: o.mpris,
             kind: nori_core::remote::wire::DeviceKind::Terminal,

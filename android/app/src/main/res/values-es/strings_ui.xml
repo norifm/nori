@@ -653,6 +653,7 @@
     <string name="said_playlist_created">Creado %1$s</string>
     <string name="said_server_downloading">El servidor lo está descargando en su biblioteca</string>
     <string name="said_failed">Falló</string>
+    <string name="said_nothing_to_play">No hay nada que reproducir</string>
     <plurals name="said_downloading">
         <item quantity="one">Descargando %d canción</item>
         <item quantity="other">Descargando %d canciones</item>

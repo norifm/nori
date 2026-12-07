@@ -980,8 +980,8 @@ component ArtistLine inherits HorizontalLayout {
                             }
                             pointer-event(e) => {
                                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                    list.close();
                                     Go.card-menu({ kind: 1, id: c.id, source: root.source, title: c.text }, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    list.close();
                                 }
                             }
                         }
@@ -1653,6 +1653,15 @@ component Capsule inherits Rectangle {
 
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
 // let go, `moved` where it is while held.
+// The mix out of a song on its seek bar, fading in once as it is made.
+component MixMark inherits Rectangle {
+    opacity: 0;
+    init => {
+        self.opacity = 1;
+    }
+    animate opacity { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
+}
+
 component Bar inherits Rectangle {
     in property <float> value;
     in property <duration> settling: 180ms;
@@ -1661,8 +1670,6 @@ component Bar inherits Rectangle {
     property <duration> transition: 0ms;
     init => {
         root.previous = root.value;
-        root.drawn-from = root.mark-from;
-        root.drawn-to = root.mark-to;
     }
     changed value => {
         root.transition = !Motion.reduced && (!root.progress || abs(root.value - root.previous) * root.width >= 1px) ? root.settling : 0ms;
@@ -1675,15 +1682,12 @@ component Bar inherits Rectangle {
     // A part of the track drawn stronger, from `mark-from` to `mark-to` (0 to 1): the mix out of the song.
     in property <float> mark-from;
     in property <float> mark-to;
-    // The mark as drawn: it fades in where it comes, slides where a new plan moves it, and fades out where it was.
+    // Counts the songs the bar has shown: each song's mark is a mark of its own.
+    in property <int> mark-song;
+    // Shown once the core's plan is final, the mark fades in where it is and never slides; gone (another
+    // song, a gapless ending) it goes at once. A song's mark is made anew for each song, the two branches
+    // taking turns, so a new song's mark fades in even when its plan comes with it.
     property <bool> marked: root.mark-to > root.mark-from;
-    property <float> mark-alpha: root.marked ? 1 : 0;
-    animate mark-alpha { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
-    property <float> drawn-from;
-    property <float> drawn-to;
-    animate drawn-from { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced && root.mark-alpha > 0; }
-    changed mark-from => { if root.marked { root.drawn-from = root.mark-from; root.drawn-to = root.mark-to; } }
-    changed mark-to => { if root.marked { root.drawn-from = root.mark-from; root.drawn-to = root.mark-to; } }
     // The song's place: an accent dot at the end of the fill, larger under the pointer.
     in property <bool> playhead;
     // A setting's value: a white knob at the end of the fill, as Android's slider.
@@ -1703,10 +1707,15 @@ component Bar inherits Rectangle {
         border-radius: self.height / 2;
         background: root.track;
         clip: true;
-        if root.mark-alpha > 0: Rectangle {
-            x: parent.width * root.drawn-from;
-            width: parent.width * (root.drawn-to - root.drawn-from);
-            background: root.fill.with-alpha(0.45 * root.mark-alpha);
+        if root.marked && Math.mod(root.mark-song, 2) == 0: MixMark {
+            x: parent.width * root.mark-from;
+            width: parent.width * (root.mark-to - root.mark-from);
+            background: root.fill.with-alpha(0.45);
+        }
+        if root.marked && Math.mod(root.mark-song, 2) == 1: MixMark {
+            x: parent.width * root.mark-from;
+            width: parent.width * (root.mark-to - root.mark-from);
+            background: root.fill.with-alpha(0.45);
         }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
         Rectangle {
@@ -4745,6 +4754,8 @@ component PlayerControls inherits Rectangle {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -4960,6 +4971,7 @@ component PlayerControls inherits Rectangle {
                     track: Theme.text.with-alpha(0.22);
                     mark-from: root.mix-from;
                     mark-to: root.mix-to;
+                    mark-song: root.mix-song;
                     moved(v) => { root.dragged = v * root.duration-ms; }
                     done(v) => {
                         root.dragged = -1;
@@ -6352,21 +6364,34 @@ component WidePill inherits HorizontalLayout {
     }
 }
 
-// A profile row's circle. Where `pickable`, a click opens a popover of the icons it can show, each as the
-// circle would show it, the one shown ringed in the accent, and picking one keeps it.
+// A profile row's circle. Where `pickable`, a click opens a popover of the icons it can show, five to a line,
+// each as the circle would show it, the one shown ringed in the accent, and picking one keeps it. Its own
+// picture, last of them where it has one, carries an × that takes it away; a tile after them chooses one.
 component ProfileCircle inherits Rectangle {
     in property <string> profile;
     in property <Mark> mark;
     in property <bool> pickable;
     property <IconPicker> picker;
-    // The choice under the pointer, whose name the popover's head shows instead of the one shown's; -1 for none.
+    // The choice under the pointer, whose name the popover's head shows instead of the one shown's: -1 for none,
+    // -2 the ×, -3 the tile choosing a picture.
     property <int> hovered: -1;
     property <length> cell: 44px;
-    property <length> gap: 8px;
-    property <int> columns: 4;
+    property <length> gap: 10px;
+    property <int> columns: 5;
+    // The icons and the tile choosing a picture.
+    property <int> tiles: root.picker.choices.length + 1;
+    // Each acts before the popover closes: closing it ends the element whose handler is running.
     function pick(at: int) {
-        pop.close();
         ProfileIcons.picked(root.profile, at);
+        pop.close();
+    }
+    function remove-picture() {
+        ProfileIcons.remove-picture(root.profile);
+        pop.close();
+    }
+    function choose-picture() {
+        ProfileIcons.choose-picture(root.profile);
+        pop.close();
     }
     width: 36px;
     height: 36px;
@@ -6411,8 +6436,8 @@ component ProfileCircle inherits Rectangle {
                     }
                     Text {
                         horizontal-stretch: 1;
-                        property <int> named: root.hovered >= 0 ? root.hovered : root.picker.chosen;
-                        text: self.named >= 0 && self.named < root.picker.choices.length ? root.picker.choices[self.named].name : "";
+                        property <int> named: root.hovered != -1 ? root.hovered : root.picker.chosen;
+                        text: self.named == -2 ? L10n.t("Remove picture") : self.named == -3 ? L10n.t("Choose picture") : self.named >= 0 && self.named < root.picker.choices.length ? root.picker.choices[self.named].name : "";
                         color: Theme.dim;
                         font-size: 12px;
                         horizontal-alignment: right;
@@ -6420,7 +6445,7 @@ component ProfileCircle inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    height: ceil(root.picker.choices.length / root.columns) * (root.cell + root.gap) - root.gap;
+                    height: ceil(root.tiles / root.columns) * (root.cell + root.gap) - root.gap;
                     for c[i] in root.picker.choices: Rectangle {
                         x: mod(i, root.columns) * (root.cell + root.gap);
                         y: floor(i / root.columns) * (root.cell + root.gap);
@@ -6453,22 +6478,59 @@ component ProfileCircle inherits Rectangle {
                             }
                             clicked => { root.pick(i); }
                         }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    SmallButton {
-                        text: L10n.t("Choose picture");
-                        clicked => {
-                            pop.close();
-                            ProfileIcons.choose-picture(root.profile);
+                        // The × on its own picture's corner.
+                        if root.picker.picture && i == root.picker.choices.length - 1: Rectangle {
+                            x: parent.width - self.width;
+                            y: 0;
+                            width: 18px;
+                            height: 18px;
+                            border-radius: self.width / 2;
+                            background: xa.has-hover ? Theme.raised.mix(Theme.text, 0.9) : Theme.raised;
+                            border-width: 1px;
+                            border-color: Theme.hairline;
+                            accessible-role: button;
+                            accessible-label: L10n.t("Remove picture");
+                            accessible-action-default => { root.remove-picture(); }
+                            Icon {
+                                glyph: Icons.xmark;
+                                colour: Theme.text;
+                                width: 12px;
+                                height: 12px;
+                            }
+                            xa := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    root.hovered = self.has-hover ? -2 : ca.has-hover ? i : -1;
+                                }
+                                clicked => { root.remove-picture(); }
+                            }
                         }
                     }
-                    if root.picker.picture: SmallButton {
-                        text: L10n.t("Remove picture");
-                        clicked => {
-                            pop.close();
-                            ProfileIcons.remove-picture(root.profile);
+                    // Choosing a picture from the computer's files.
+                    Rectangle {
+                        x: mod(root.tiles - 1, root.columns) * (root.cell + root.gap);
+                        y: floor((root.tiles - 1) / root.columns) * (root.cell + root.gap);
+                        width: root.cell;
+                        height: root.cell;
+                        border-radius: root.cell / 2;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: pa.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: L10n.t("Choose picture");
+                        accessible-action-default => { root.choose-picture(); }
+                        Icon {
+                            glyph: Icons.media-image-plus;
+                            colour: Theme.dim;
+                            width: 22px;
+                            height: 22px;
+                        }
+                        pa := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                root.hovered = self.has-hover ? -3 : -1;
+                            }
+                            clicked => { root.choose-picture(); }
                         }
                     }
                 }
@@ -9395,6 +9457,9 @@ export component AppWindow inherits Window {
     in property <string> page-id;
     in property <string> page-title;
     in property <string> page-sub;
+    // The line under the page's name comes with its answer (the core's `head_line_awaited`): its room is held
+    // with a placeholder while it reads, and given back smoothly when none comes.
+    in property <bool> page-sub-awaited;
     // The artist the page's subtitle names (an album's), whose page a click on it opens.
     in property <string> page-sub-artist;
     // The source of the album or artist the page shows; empty for the profile's own.
@@ -9465,6 +9530,8 @@ export component AppWindow inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -12290,6 +12357,18 @@ callback add-section-went-back();
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
                                                 }
                                             }
+                                            if root.page-sub-awaited && root.page-sub == "": Rectangle {
+                                                height: root.loading ? 26px : 0px;
+                                                animate height { duration: Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+                                                clip: true;
+                                                SketchBar {
+                                                    y: 0;
+                                                    height: 26px;
+                                                    share: 0.5;
+                                                    size: 20px;
+                                                    opacity: waiting.sketch;
+                                                }
+                                            }
                                             if root.page-sub != "": Link {
                                                 text: root.page-sub;
                                                 artist: root.page-sub-artist;
@@ -12299,7 +12378,11 @@ callback add-section-went-back();
                                                 font-weight: 500;
                                                 wrap: word-wrap;
                                             }
+                                            // What the list holds fades in when the page's answer brings it.
                                             if root.page-caption != "": Text {
+                                                opacity: 0;
+                                                init => { self.opacity = 1; }
+                                                animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
                                                 text: root.page-caption;
                                                 color: Theme.dim;
                                                 font-size: 13px;
@@ -13678,6 +13761,7 @@ callback add-section-went-back();
                         track: Theme.text.with-alpha(0.22);
                         mark-from: root.mix-from;
                         mark-to: root.mix-to;
+                        mark-song: root.mix-song;
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
@@ -16311,6 +16395,8 @@ export component PlayerBar inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -16366,6 +16452,7 @@ export component PlayerBar inherits Window {
         duration-ms: root.duration-ms;
         mix-from: root.mix-from;
         mix-to: root.mix-to;
+        mix-song: root.mix-song;
         live: root.live;
         shuffle: root.shuffle;
         repeat: root.repeat;

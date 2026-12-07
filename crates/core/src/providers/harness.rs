@@ -487,7 +487,7 @@ fn a_subsonic_session() {
     }
     t.line(format!("cover {}", c.core.cover_address("al 1".into(), 320).unwrap().split_once("/rest/").unwrap().1));
     t.line(format!("cover prefix {:?}", c.core.cover_prefix().map(|p| p.split_once("/rest/").unwrap().1.to_string())));
-    t.line(format!("download covers {:?}", c.core.download_cover_urls(vec!["al 1".into()]).iter().map(|u| u.split_once("/rest/").map_or(u.clone(), |x| x.1.to_string())).collect::<Vec<_>>()));
+    t.line(format!("download covers {:?}", c.core.cover_urls(vec!["al 1".into()]).iter().map(|u| u.split_once("/rest/").map_or(u.clone(), |x| x.1.to_string())).collect::<Vec<_>>()));
 
     t.step("the library walk");
     s.answer("search3&query=&songCount=500&songOffset=500&albumCount=500&albumOffset=500&artistCount=500&artistOffset=500&musicFolderId=7", r#""searchResult3":{}"#);

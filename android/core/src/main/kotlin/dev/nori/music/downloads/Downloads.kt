@@ -141,6 +141,11 @@ class Downloads(
     private val sources by lazySources
     /** The index's bookkeeping. Downloads never run here: see [TrackedDownloaders]. */
     private val io = Executors.newFixedThreadPool(2)
+    /**
+     * Held while the downloads' covers are made the ones kept, one pass at a time: a pass that read the
+     * downloads before another's change would let go of its covers.
+     */
+    private val coversKept = Any()
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(DownloadState())
     val state: StateFlow<DownloadState> = _state
@@ -345,6 +350,16 @@ class Downloads(
         resumed = false
         reconcile()
         main.post { if (lazyManager.isInitialized()) claim(manager) }
+        keepCovers()
+    }
+
+    /**
+     * Keeps the covers of the profile's downloads and lets go of the others, on the pool: which covers is the
+     * core's (`Core::download_covers`), a cover not on the device yet is fetched.
+     */
+    private fun keepCovers() = io.execute {
+        runCatching { synchronized(coversKept) { dev.nori.music.data.CoverLoader.get(context).keepOnly(core.downloadCovers()) } }
+            .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
     }
 
     /**
@@ -665,14 +680,6 @@ class Downloads(
     private suspend fun applyKept(change: KeptChange): DownloadSubmission {
         val result = queued(change.queued)
         if (change.gone.isNotEmpty()) main.post { remove(change.gone) }
-        val ids = (change.queued.fresh + change.queued.again).toSet()
-        if (result.accepted > 0) io.execute {
-            runCatching {
-                val covers = core.downloads(false).filter { it.key in ids }.mapNotNull { it.coverArt }
-                val loader = dev.nori.music.data.CoverLoader.get(context)
-                for (url in core.downloadCoverUrls(covers)) loader.warm(url)
-            }.onFailure { Log.w(TAG, "could not warm download covers", it) }
-        }
         return result
     }
 
@@ -717,7 +724,7 @@ class Downloads(
             } catch (e: Exception) {
                 DownloadSubmission(accepted, e)
             }
-        }
+        }.also { if (it.accepted > 0) keepCovers() }
     }
 
     /**
@@ -749,6 +756,7 @@ class Downloads(
         }.onFailure { Log.w(TAG, "could not remove ${ids.size} downloads", it) }
         val h = DownloadsJni.h
         for (id in ids) settle(h, id, false)
+        keepCovers()
     }
 
     /** Stops downloads that have not finished and forgets them. */
@@ -771,6 +779,7 @@ class Downloads(
         if (ids.isEmpty()) return@execute
         for (id in ids) progress.remove(id)
         publish()
+        keepCovers()
         main.post {
             refreshMarks()
             for (name in names) manager.removeDownload(name)

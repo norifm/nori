@@ -2758,11 +2758,11 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long) {
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
     val mix = vm.mixOut.collectAsStateWithLifecycle()
-    val mark = remember { MixMark() }
-    LaunchedEffect(mix.value) { mark.follow(mix.value) }
+    val mark = remember { MixMark(mix.value, state.index) }
+    LaunchedEffect(mix.value, state.index) { mark.follow(mix.value, state.index) }
     drawing.look = look
     drawing.length = length
-    drawing.mix = mix.value
+    drawing.mix = mix.value?.takeIf { mark.shown && mark.song == state.index }
     drawing.rate = if (playing) 1f else 0f
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
@@ -2884,7 +2884,7 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long) {
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
                     val markAlpha = mark.alpha.value
-                    if (markAlpha > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to - mark.from.value), h), r, alpha = markAlpha)
+                    if (markAlpha > 0f && mark.song == state.index) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to - mark.from.value), h), r, alpha = markAlpha)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3466,32 +3466,40 @@ private val EINK_BLOCK_GAP = 3.dp
 private const val SEEK_THICKNESS = 7.3f
 
 /**
- * The mix mark as the bar draws it: it fades in where it comes, slides where a new plan moves it, and fades
- * out where it was, rather than jumping. [moving] while it changes, when the bar is drawn by composition.
+ * The mix mark as the bar draws it, from [start], the mark the bar comes on screen with, drawn where it is:
+ * shown once the core's plan is final, it fades in where it is and never slides; gone (another song, a
+ * gapless ending) it goes at once. [moving] while it fades in, when the bar is drawn by composition; the
+ * island draws it only once it is [shown] in full.
  */
-private class MixMark {
-    val from = Animatable(0f)
-    val alpha = Animatable(0f)
-    var to = 1f
+private class MixMark(start: dev.nori.music.playback.MixOnBar?, song: Int) {
+    val from = Animatable(start?.from ?: 0f)
+    val alpha = Animatable(if (start != null) 1f else 0f)
+    var to = start?.to ?: 1f
     var moving by mutableStateOf(false)
-    /** The bar's first mark is drawn where it is: the bar coming on screen moves nothing. */
-    private var placed = false
+    var shown by mutableStateOf(start != null)
+    /** The song (queue index) the mark is of: another song's first mark fades in too. */
+    var song by mutableIntStateOf(song)
 
-    suspend fun follow(target: dev.nori.music.playback.MixOnBar?) = kotlinx.coroutines.coroutineScope<Unit> {
-        if (!placed) {
-            placed = true
-            target?.let { from.snapTo(it.from); to = it.to; alpha.snapTo(1f) }
-            return@coroutineScope
+    suspend fun follow(target: dev.nori.music.playback.MixOnBar?, of: Int) {
+        if (of != song) {
+            song = of
+            shown = false
+            alpha.snapTo(0f)
+        }
+        if (target == null) {
+            shown = false
+            return alpha.snapTo(0f)
+        }
+        from.snapTo(target.from)
+        to = target.to
+        if (alpha.value == 1f) {
+            shown = true
+            return
         }
         moving = true
         try {
-            if (target == null) {
-                alpha.animateTo(0f, AppMotion.move())
-            } else {
-                to = target.to
-                if (alpha.value == 0f) from.snapTo(target.from) else launch { from.animateTo(target.from, AppMotion.move()) }
-                alpha.animateTo(1f, AppMotion.move())
-            }
+            alpha.animateTo(1f, AppMotion.show())
+            shown = true
         } finally {
             moving = false
         }

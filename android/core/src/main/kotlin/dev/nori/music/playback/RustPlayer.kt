@@ -73,7 +73,7 @@ internal object RustPlayerJni {
     /** The engine reads its output once, now. */
     @JvmStatic @CriticalNative external fun look(h: Long)
     @JvmStatic @CriticalNative external fun mixing(h: Long): Boolean
-    @JvmStatic @CriticalNative external fun mixOut(h: Long, durationMs: Long): Long
+    @JvmStatic @CriticalNative external fun mixOut(h: Long, index: Long, durationMs: Long): Long
     @JvmStatic @CriticalNative external fun placeRuns(h: Long): Boolean
     @JvmStatic @CriticalNative external fun waiting(h: Long): Boolean
     @JvmStatic @CriticalNative external fun networkBack(h: Long)
@@ -331,8 +331,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     fun setShallow(on: Boolean) = RustPlayerJni.setShallow(h, on)
     fun replan() = RustPlayerJni.replan(h)
     val mixing: Boolean get() = RustPlayerJni.mixing(h)
-    /** The mix planned out of the song on a seek bar over [durationMs]; null for none. */
-    fun mixOut(durationMs: Long): MixOnBar? = RustPlayerJni.mixOut(h, durationMs).takeIf { it >= 0 }?.let { MixOnBar(Float.fromBits((it ushr 32).toInt()), Float.fromBits(it.toInt())) }
+    /** The mix planned out of song [index] on a seek bar over its [durationMs]; null for none, and while the
+     *  engine still plays another song. */
+    fun mixOut(index: Int, durationMs: Long): MixOnBar? = RustPlayerJni.mixOut(h, index.toLong(), durationMs).takeIf { it >= 0 }?.let { MixOnBar(Float.fromBits((it ushr 32).toInt()), Float.fromBits(it.toInt())) }
     /** A song the network would not bring is held, playing still, and tried again by the engine. */
     val waiting: Boolean get() = RustPlayerJni.waiting(h)
 

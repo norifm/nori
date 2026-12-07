@@ -294,7 +294,7 @@ fn dir(name: &str) -> nori_testdir::TempDir {
 }
 
 fn config(dir: Option<PathBuf>, workers: usize) -> Config {
-    Config { dir, disk_bytes: 1 << 20, memory_bytes: 1 << 20, workers, fetches: workers, alpha: Alpha::Straight, timeout_ms: 0, idle: IDLE }
+    Config { dir, disk_bytes: 1 << 20, kept_dir: None, memory_bytes: 1 << 20, workers, fetches: workers, alpha: Alpha::Straight, timeout_ms: 0, idle: IDLE }
 }
 
 /// Receives `n` answers.
@@ -698,6 +698,26 @@ fn kept_never_waits_on_the_network() {
     assert!(loader.kept(PHOTO, &mut bytes));
     assert_eq!(bytes, *server.body.lock());
     assert_eq!(server.calls(), 2, "read from the disk, not fetched again");
+}
+
+#[test]
+fn a_downloads_cover_outlives_the_cache_and_the_server() {
+    let (cache, kept) = (dir("keep-cache"), dir("keep-kept"));
+    let server = Server::new(200);
+    let loader = Loader::new(Config { kept_dir: Some(kept.to_path_buf()), ..config(Some(cache.to_path_buf()), 1) }, CoverNet::over(server.clone()));
+    loader.keep_only("p1", &[PHOTO.into()]);
+    loader.keep_only("p1", &[PHOTO.into()]);
+    assert_eq!(server.calls(), 1, "fetched once");
+
+    // An empty cache (its limit reached, or the platform cleared it) and no server.
+    let (empty, offline) = (dir("keep-empty"), Server::new(0));
+    let loader = Loader::new(Config { kept_dir: Some(kept.to_path_buf()), ..config(Some(empty.to_path_buf()), 1) }, CoverNet::over(offline.clone()));
+    let mut bytes = Vec::new();
+    assert!(loader.kept(PHOTO, &mut bytes));
+    assert_eq!(bytes, *server.body.lock());
+
+    loader.keep_only("p1", &[]);
+    assert!(!loader.kept(PHOTO, &mut bytes), "let go once no download has it");
 }
 
 /// Painter that panics at width 13.

@@ -466,7 +466,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
             sleep = nori.session.sleep(),
         )
-        _mixOut.value = PlaybackService.rustPlayer?.mixOut(_state.value.durationMs)
+        _mixOut.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixOut(s.index, s.durationMs) }
     }
 
     /**

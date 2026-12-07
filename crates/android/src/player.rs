@@ -57,7 +57,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"shownMs", c"(JI)J", shown_ms),
         native!(c"look", c"(J)V", look),
         native!(c"mixing", c"(J)Z", mixing),
-        native!(c"mixOut", c"(JJ)J", mix_out),
+        native!(c"mixOut", c"(JJJ)J", mix_out),
         native!(c"placeRuns", c"(J)Z", place_runs),
         native!(c"waiting", c"(J)Z", waiting),
         native!(c"networkBack", c"(J)V", network_back),
@@ -1762,11 +1762,13 @@ extern "system" fn mixing(h: jlong) -> jboolean {
     })
 }
 
-/// The mix planned out of the song on a seek bar over `duration_ms`: its start's and end's f32 bits
-/// (0 to 1) in the high and low halves; -1 for none.
-extern "system" fn mix_out(h: jlong, duration_ms: jlong) -> jlong {
+/// The mix planned out of song `index` on a seek bar over its `duration_ms`: its start's and end's f32 bits
+/// (0 to 1) in the high and low halves; -1 for none, and while the engine still shows another song (a
+/// switch's fade still heard).
+extern "system" fn mix_out(h: jlong, index: jlong, duration_ms: jlong) -> jlong {
     nori_core::door::door_or(-1, || {
-        let span = player(h).and_then(|p| p.engine.status_with(|s| s.mix_out)).and_then(|m| m.on_bar(duration_ms));
+        let shown = |s: &nori_engine::Status| s.mix_out.filter(|_| s.index.is_some_and(|i| i as jlong == index));
+        let span = player(h).and_then(|p| p.engine.status_with(shown)).and_then(|m| m.on_bar(duration_ms));
         span.map_or(-1, |(from, to)| (from.to_bits() as jlong) << 32 | to.to_bits() as jlong)
     })
 }

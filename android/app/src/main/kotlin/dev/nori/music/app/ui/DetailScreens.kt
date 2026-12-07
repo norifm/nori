@@ -515,7 +515,9 @@ private fun PlaylistPage(
         item = playlist.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(playlist)) },
         title = playlist.name,
-        subtitle = remember(playlist.comment, prefs.playlistNotes) { dev.nori.music.ffi.library.playlistDescription(playlist.comment, prefs.playlistNotes) },
+        // The page's own description: the card that opened it may carry another line there (a provider's, who made it).
+        subtitle = remember(detail?.playlist?.comment, prefs.playlistNotes) { dev.nori.music.ffi.library.playlistDescription(detail?.playlist?.comment, prefs.playlistNotes) },
+        subtitleAwaited = detail == null && failed == null && remember { dev.nori.music.ffi.library.headLineAwaited(dev.nori.music.ffi.library.Reading.PLAYLIST) },
         onPlay = detail?.let { d -> { actions.play(d.songs, from = from) } },
         onShuffle = detail?.let { d -> { actions.shuffle(d.songs, from) } },
         awaitingPlay = detail == null && failed == null,

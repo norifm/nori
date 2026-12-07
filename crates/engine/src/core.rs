@@ -1012,6 +1012,9 @@ impl Measurer {
                     continue;
                 }
                 let listen = asked_to_listen && model.ready(&client);
+                if asked_to_listen {
+                    core.session.planner.set_beats_read(listen);
+                }
                 // Ask again: it may have been measured as it arrived meanwhile.
                 let classical = missing.contains(id) && !core.analysis_missing(vec![id.clone()]).unwrap_or_default().is_empty();
                 if !classical && !listen {
@@ -1055,10 +1058,10 @@ impl Measurer {
         let measured = stream.is_some_and(|stream| self.finish(core, id, stream, expected_ms));
         let listened = match (job.model, ends) {
             (Some(model), Some(mut ends)) => {
-                let adopted = listen(core, id, model, &mut ends);
+                let checked = listen(core, id, model, &mut ends);
                 drop(ends);
                 crate::arriving::give_memory_back();
-                adopted
+                checked
             }
             _ => false,
         };
@@ -1335,13 +1338,13 @@ struct Job<'m, 'a> {
     model: Option<&'m Model<'a>>,
 }
 
-/// Runs Beat This! over each unread end of `id`; returns whether a grid was stored.
+/// Runs Beat This! over each unread end of `id`; returns whether an end was checked, which a plan waits for.
 pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) -> bool {
     let Some(beats_model) = model.model() else { return false };
     let Ok(Some(row)) = core.analysis_get(id.clone()) else { return false };
     let _one = model.models.running.lock();
     let rate = ends.rate();
-    let mut adopted = false;
+    let mut checked = false;
     for end in [MixEnd::Intro, MixEnd::Outro] {
         if !beats::needs_end(&row, end) {
             continue;
@@ -1355,17 +1358,17 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
         let grid = match beats::window(&row, end, have) {
             Some((from, to)) => {
                 let at = |ms: i64| ((ms - start_ms) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-                match beats_model.read(&x[at(from)..at(to)], rate, end, from) {
-                    Ok(g) => g,
-                    Err(e) => {
-                        nori_core::alog::info(&format!("beat model on the {end:?} of {id}: {e}"));
-                        continue;
-                    }
-                }
+                // A read that fails leaves the end checked like one it was not sure of: it would fail again.
+                beats_model.read(&x[at(from)..at(to)], rate, end, from).unwrap_or_else(|e| {
+                    nori_core::alog::info(&format!("beat model on the {end:?} of {id}: {e}"));
+                    None
+                })
             }
             None => None,
         };
-        let used = core.analysis_neural_store(id, end, grid).unwrap_or(false);
+        let stored = core.analysis_neural_store(id, end, grid);
+        checked |= stored.is_ok();
+        let used = stored.unwrap_or(false);
         nori_core::alog::info(&match grid {
             Some(g) => format!(
                 "beat model on the {end:?} of {id}: {:.2} bpm (conf {:.2}, stab {:.2}), {} to the bar, {}, {} ms",
@@ -1378,9 +1381,8 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
             ),
             None => format!("beat model on the {end:?} of {id}: nothing it was sure of"),
         });
-        adopted |= used;
     }
-    adopted
+    checked
 }
 
 /// The beat model's runs for one [`Analyses`]: one at a time (each holds tens of megabytes), and the heap

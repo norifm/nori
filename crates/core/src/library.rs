@@ -411,7 +411,6 @@ impl Client {
                 Either::Right((Some(mut part), _)) => {
                     if let (Some(origin), Page::PlaylistPage { v }) = (listed_origin(&read, source), &mut part) {
                         v.filling = true;
-                        v.total = v.total.max(v.playlist.song_count);
                         plays.page_listed(origin, Listed::Partly);
                         parted = true;
                     }

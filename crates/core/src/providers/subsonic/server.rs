@@ -292,6 +292,9 @@ impl Client {
     /// [`Client::fetch`] of a request that may not be `repeatable`.
     async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool) -> NetResult<Vec<u8>> {
         let p = self.scoped(endpoint, params);
+        if self.on_second_address() && *self.second_on.lock() != (self.nets)() {
+            self.choose_address().await;
+        }
         match self.get(endpoint, &p).await {
             Err(e) if self.moved_for(&e, repeatable).await => self.get(endpoint, &p).await,
             r => r,
@@ -345,8 +348,9 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Pings the first address briefly and uses the second if it does not answer. Called on foreground and
-    /// after failures. Returns whether the address changed.
+    /// Pings the first address briefly and uses the second if it does not answer. Called on foreground,
+    /// after failures, and on the second address once the device's networks changed. Returns whether the
+    /// address changed.
     pub async fn choose_address(&self) -> bool {
         let (url, alt) = {
             let p = self.profile.read();
@@ -356,7 +360,9 @@ impl Client {
             return false;
         }
         let probe = self.core.server.read().rebased(&url);
+        let nets = (self.nets)();
         let first_answers = ping(&*self.transport, &probe, ADDRESS_PROBE_MS).await.is_ok();
+        *self.second_on.lock() = if first_answers { Vec::new() } else { nets };
         self.core.use_address(if first_answers { url } else { alt });
         let changed = self.second.swap(!first_answers, Ordering::Relaxed) == first_answers;
         if changed {
@@ -790,7 +796,52 @@ mod tests {
         assert!(during.starts_with("https://wan.example/"), "{during}");
     }
 
-    const EMPTY_PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+    thread_local! {
+        static NETS: std::cell::RefCell<Vec<nori_remote::lan::Net>> = Default::default();
+    }
+
+    /// Puts this thread's device on the network of `ip`.
+    fn join_network(ip: [u8; 4]) {
+        NETS.with(|n| *n.borrow_mut() = vec![nori_remote::lan::Net { ip: ip.into(), prefix: 24 }]);
+    }
+
+    #[test]
+    fn the_first_address_is_tried_again_once_the_network_changes() {
+        let (mut c, fake) = client(two_addresses());
+        Arc::get_mut(&mut c).unwrap().nets = || NETS.with(|n| n.borrow().clone());
+        join_network([10, 0, 0, 5]);
+        fake.fail(FailureKind::Timeout);
+        assert!(block(c.choose_address()));
+
+        // On the same network the second address stays, with no ping.
+        fake.answer(OK);
+        assert!(block(c.fetch("getGenres", vec![])).is_ok());
+        assert!(fake.asked().last().unwrap().starts_with("https://wan.example/rest/getGenres"));
+
+        // Another network where the first still doesn't answer: one ping, then the second until it changes again.
+        join_network([172, 20, 1, 9]);
+        fake.fail(FailureKind::Timeout);
+        fake.answer(OK);
+        fake.answer(OK);
+        assert!(block(c.fetch("getGenres", vec![])).is_ok());
+        assert!(block(c.fetch("getGenres", vec![])).is_ok());
+        let asked = fake.asked();
+        assert!(asked[asked.len() - 3].starts_with("http://lan:4533/rest/ping"));
+        assert!(asked[asked.len() - 2..].iter().all(|a| a.starts_with("https://wan.example/rest/getGenres")), "{asked:?}");
+
+        // Home again: the first answers and takes the requests back.
+        join_network([192, 168, 1, 30]);
+        fake.answer(OK);
+        fake.answer(OK);
+        assert!(block(c.fetch("getGenres", vec![])).is_ok());
+        let asked = fake.asked();
+        assert!(asked[asked.len() - 2].starts_with("http://lan:4533/rest/ping"));
+        assert!(asked[asked.len() - 1].starts_with("http://lan:4533/rest/getGenres"));
+        assert!(!c.on_second_address());
+        assert_eq!(*fake.switched.lock(), 2);
+    }
+
+    const EMPTY_PAGE: &str =r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
 
     #[test]
     fn sync_drops_what_the_server_no_longer_has() {

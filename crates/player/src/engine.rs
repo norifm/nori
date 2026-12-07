@@ -504,13 +504,13 @@ impl TransitionEngine {
     }
 
     /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
-    /// for a gapless ending, nor while it awaits an analysis before its ending is made.
+    /// for a gapless ending, nor while its plan awaits an analysis (a fallback made meanwhile plays unshown).
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
         let plan = match self.flight.plan_for.as_ref() {
-            Some(p) if p.serial == serial => self.plan().filter(|p| !p.awaits_analysis || self.holding()),
+            Some(p) if p.serial == serial => self.plan(),
             _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
         }?;
-        (plan.duration_us() > 0).then(|| MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+        (plan.duration_us() > 0 && !plan.awaits_analysis).then(|| MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
     }
 
     /// How the ending of stream `serial` was made: `Some(plan)` once its hold began or its last buffer

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -84,6 +85,8 @@ fun HeroPage(
     item: String? = null,
     /** The artist line under the title, in ink; tapping it opens [onSubtitle]. */
     subtitle: String? = null,
+    /** The line under the title comes with the page's answer: its room is held with a placeholder until then. */
+    subtitleAwaited: Boolean = false,
     /** The title's size: Literata 27 for a record, larger for an artist. */
     titleSize: TextUnit = 27.sp,
     onSubtitle: (() -> Unit)? = null,
@@ -210,6 +213,14 @@ fun HeroPage(
         }
         // Upright over a picture the title block rises into the melt, overlapping the picture's last rows.
         val rise = !wide && picture != null
+        // The room of the line under the title, from 0 (none) to 1: held while [subtitleAwaited], its words
+        // fading in over the placeholder when they come; given back smoothly when none come.
+        val subtitled = !subtitle.isNullOrEmpty()
+        val lineHeld = subtitled || subtitleAwaited
+        val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (lineHeld) 1f else 0f) }
+        androidx.compose.runtime.LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
+        val subtitleWords = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
+        androidx.compose.runtime.LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
         // The title, the artist, the buttons and the list head. Nothing is painted here: the artwork above has
         // already dissolved onto the page colour, and the page colour is what the root is painted with.
         val head: @Composable () -> Unit = {
@@ -222,12 +233,24 @@ fun HeroPage(
                     title, held, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = titleSize)), textAlign = TextAlign.Center,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                if (!subtitle.isNullOrEmpty()) Text(
-                    subtitle,
-                    Modifier.padding(top = 3.dp).then(if (onSubtitle != null) Modifier.clickable(onClick = onSubtitle) else Modifier),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium),
-                    textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                val subtitleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                if (lineHeld || subtitleLine.value > 0f) Box(
+                    Modifier.fillMaxWidth().layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, (ARTIST_LINE.toPx() * subtitleLine.value).roundToInt()) { placeable.place(0, 0) }
+                    },
+                    Alignment.TopCenter,
+                ) {
+                    if (subtitleAwaited && !subtitled) SketchLine(subtitleStyle, 0.5f, Modifier.padding(top = 3.dp))
+                    if (subtitled) Text(
+                        subtitle.orEmpty(),
+                        Modifier
+                            .graphicsLayer { alpha = subtitleWords.value }
+                            .padding(top = 3.dp).then(if (onSubtitle != null) Modifier.clickable(onClick = onSubtitle) else Modifier),
+                        style = subtitleStyle,
+                        textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
@@ -340,11 +363,11 @@ fun HeroPage(
                 LazyColumn(state = list) {
                     // The artwork takes up less than it draws: the head below lays its status bar room, and over a
                     // picture its title block, over the artwork's last rows.
-                    val tuck = if (rise) Space.titleRise + HERO_DEEPER - (if (subtitle.isNullOrEmpty()) ARTIST_LINE else 0.dp) else 0.dp
                     item(key = HERO_KEY, contentType = "hero") {
                         Box(Modifier.layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
-                            layout(placeable.width, (placeable.height - tuck.roundToPx() - room.getTop(this)).coerceAtLeast(0)) { placeable.place(0, 0) }
+                            val tuck = if (rise) (Space.titleRise + HERO_DEEPER - ARTIST_LINE * (1f - subtitleLine.value)).roundToPx() else 0
+                            layout(placeable.width, (placeable.height - tuck - room.getTop(this)).coerceAtLeast(0)) { placeable.place(0, 0) }
                         }) { artwork() }
                     }
                     // The name, the buttons and the list head stay at the top once they reach it, and the songs go on
@@ -408,10 +431,13 @@ internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = edge, end = actionsEnd), verticalAlignment = Alignment.CenterVertically) {
-            LookText(
-                label, { look.color(CoverLook.ON_VARIANT) }, Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            // What the list holds fades in when the page's answer brings it, and from one count to the next.
+            androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
+                LookText(
+                    words, { look.color(CoverLook.ON_VARIANT) }, Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             actions?.invoke(this)
         }
         Box(Modifier.padding(end = hairlineEnd)) { Hairline(startIndent = edge, endIndent = 0.dp) }

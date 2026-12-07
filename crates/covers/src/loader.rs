@@ -40,6 +40,7 @@ use tests::WorkSignal;
 
 use crate::decode::{self, header, Decoder};
 use crate::disk::{DiskCache, Key};
+use crate::kept::KeptCovers;
 use crate::lru::Lru;
 use crate::memory::{Image, MemoryCache, Sized};
 use crate::scale::Alpha;
@@ -48,6 +49,8 @@ pub struct Config {
     /// Disk cache directory; None disables the disk cache.
     pub dir: Option<PathBuf>,
     pub disk_bytes: u64,
+    /// Where the covers of downloads are kept ([`Loader::keep`]); None keeps none.
+    pub kept_dir: Option<PathBuf>,
     /// Memory cache limit in bytes; 0 for a client with its own cache (Android keeps its Bitmaps).
     pub memory_bytes: usize,
     /// Maximum worker threads.
@@ -69,6 +72,7 @@ impl Config {
         Config {
             dir: Some(dir.into()),
             disk_bytes: nori_core::covers::cover_rules().disk_bytes,
+            kept_dir: None,
             memory_bytes: 64 << 20,
             workers: thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)),
             fetches: FETCHES,
@@ -277,6 +281,7 @@ struct Inner<P: Paint> {
     disk_bytes: u64,
     /// Opened lazily, off the requesting thread.
     disk: OnceLock<Option<DiskCache>>,
+    kept: Option<KeptCovers>,
     memory: MemoryCache<P::Picture>,
     /// Provider covers' files, which never reach the disk: the page a list's tile opens measures the
     /// picture the tile just drew without asking the provider again.
@@ -391,6 +396,7 @@ impl<P: Paint> Loader<P> {
             dir: config.dir,
             disk_bytes: config.disk_bytes,
             disk: OnceLock::new(),
+            kept: config.kept_dir.map(KeptCovers::new),
             memory: MemoryCache::new(config.memory_bytes),
             provider_files: Mutex::new(Lru::default()),
             failures: Mutex::new(HashMap::new()),
@@ -532,6 +538,30 @@ impl<P: Paint> Loader<P> {
     pub fn read(&self, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         let waker = Waker::from(Arc::new(Unpark(thread::current())));
         self.inner.bytes(Key::of(&self.inner.net, url), url, out, Some(&waker))
+    }
+
+    /// Makes the covers at `urls` the ones `owner` (a profile) keeps for its downloads: the others go, and
+    /// each not kept yet is, fetched if it is not on this device. On this thread.
+    pub fn keep_only(&self, owner: &str, urls: &[String]) {
+        let Some(kept) = &self.inner.kept else { return };
+        kept.keep_only(owner, &urls.iter().map(|u| self.key(u)).collect());
+        let failed: Vec<Error> = urls.iter().filter_map(|url| self.keep(kept, owner, url).err()).collect();
+        if let Some(e) = failed.last() {
+            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e})", failed.len(), urls.len()));
+        }
+    }
+
+    fn keep(&self, kept: &KeptCovers, owner: &str, url: &str) -> Result<(), Error> {
+        let key = self.key(url);
+        if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || kept.contains(owner, key) {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        self.read(url, &mut bytes)?;
+        if decode::format(&bytes).is_none() {
+            return Err(Error::Decode(decode::Error::Unknown));
+        }
+        kept.put(owner, key, &bytes).map_err(|e| Error::Transport { kind: FailureKind::Other, detail: Some(e.to_string()) })
     }
 
     /// Reads the raw cover file into `out` from what this device keeps only, for a thread that must not
@@ -1070,6 +1100,9 @@ impl<P: Paint> Inner<P> {
                 d.remove(whole);
                 return Ok(());
             }
+        }
+        if !provider && self.kept.as_ref().is_some_and(|k| k.read(key, out)) {
+            return Ok(());
         }
         let Some(waker) = fetch else { return Err(Error::NotKept) };
         self.fetched(key, url, out, waker)

@@ -524,6 +524,10 @@ impl Engine {
     fn press_jump(&self, c: Command, index: usize, ms: i64, play: bool) -> u64 {
         let n = self.jumps.fetch_add(1, Ordering::AcqRel) + 1;
         self.press(c, |s| {
+            // The mix out shown is the song's before: another song shows none until its own is planned.
+            if s.index != Some(index) {
+                s.mix_out = None;
+            }
             s.index = Some(index);
             s.position_ms = ms.max(0);
             s.at = Instant::now();
@@ -865,6 +869,8 @@ struct Told {
     due: Option<i64>,
     /// The place last read (song, ms).
     read: Option<(usize, i64)>,
+    /// The mix out last said ([`Event::MixOut`]); a jump pressed takes it off the status before it is said.
+    mix_out: Option<crate::MixSpan>,
 }
 
 /// Where the position stood still since `since` (engine ms), and whether it did at the last look.
@@ -2734,7 +2740,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.heard = Some((i, id));
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
-            let mut mix_out_was = None;
             self.write_status(i, there.map_or(ms, |t| t.1), Instant::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
@@ -2746,13 +2751,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
                 // The mix planned out of the song before is not this one's.
                 if other {
-                    mix_out_was = s.mix_out.take();
+                    s.mix_out = None;
                 }
             });
-            if mix_out_was.is_some() {
-                (self.events)(Event::MixOut(None));
-            }
             if other {
+                self.say_mix_out(None);
                 self.say_song(i, false);
             }
             self.say_position(now, i, ms);
@@ -2803,9 +2806,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (speed, underruns, switching) = (self.p.speed().0, self.p.sink.track.underruns(), self.dip.is_some());
         let (chain, meter, compression) = (self.p.sink.chain_in(), self.p.sink.meter_db(), self.p.sink.compression_db());
         let heard = self.state() == State::Playing && !stalled && !switching;
-        let mut mix_out_was = None;
+        let mut mix_out = mix_out;
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), self.p.placed_at(), |s| {
-            mix_out_was = std::mem::replace(&mut s.mix_out, mix_out);
+            // Only song `i`'s, under song `i`: a jump pressed and not taken yet shows the song it asks for.
+            mix_out = mix_out.filter(|_| s.index == Some(i));
+            s.mix_out = mix_out;
             s.speed = speed;
             s.pace = if held { 1.0 } else { speed * tempo as f32 };
             s.mixing = mixing;
@@ -2821,9 +2826,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if stall_changed {
             (self.events)(Event::Buffering(stalled));
         }
-        if mix_out != mix_out_was {
-            (self.events)(Event::MixOut(mix_out));
-        }
+        self.say_mix_out(mix_out);
         self.say_waits(now, stalled);
         self.say_changes(now, i, ms, other, looped, mixing_was, mixing);
     }
@@ -2870,21 +2873,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.app.playing();
         }
         let switching = self.dip.is_some();
-        let mut mix_out_was = None;
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Instant::now(), |s| {
             s.speed = 1.0;
             s.pace = 1.0;
             s.mixing = false;
             s.mix_from = None;
-            mix_out_was = s.mix_out.take();
+            s.mix_out = None;
             s.switching = switching;
             s.path = Path::Offloaded;
             s.gain_reduction_db = 0.0;
             s.compression_db = 0.0;
         });
-        if mix_out_was.is_some() {
-            (self.events)(Event::MixOut(None));
-        }
+        self.say_mix_out(None);
         self.say_changes(now, i, ms, other, looped, mixing_was, false);
     }
 
@@ -2921,6 +2921,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         s.releases = self.releases;
         more(&mut s);
         was
+    }
+
+    /// Says the mix out shown, if it is not what was said last.
+    fn say_mix_out(&mut self, mix_out: Option<crate::MixSpan>) {
+        if self.told.mix_out != mix_out {
+            self.told.mix_out = mix_out;
+            (self.events)(Event::MixOut(mix_out));
+        }
     }
 
     fn say_song(&mut self, i: usize, looped: bool) {

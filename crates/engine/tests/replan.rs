@@ -41,13 +41,23 @@ struct Rig {
     time: Stepper<Pull>,
     /// The mixes out said by [`Event::MixOut`], in order.
     mix_outs: Arc<Mutex<Vec<Option<MixSpan>>>>,
+    /// Each queued song's length in seconds.
+    secs: Vec<usize>,
     _dir: nori_testdir::TempDir,
 }
 
 impl Rig {
-    /// `ids` queued in order, AutoMix on, all from one album if `one_album`, else each from its own;
-    /// not playing.
+    /// `ids` queued in order, [`SECS`] long each, AutoMix on, all from one album if `one_album`, else each
+    /// from its own; not playing.
     fn new(name: &str, ids: &[&str], one_album: bool) -> Rig {
+        let songs: Vec<(&str, usize)> = ids.iter().map(|id| (*id, SECS)).collect();
+        Rig::of(name, &songs, one_album)
+    }
+
+    /// [`Rig::new`] of `songs`, each id with its length in seconds.
+    fn of(name: &str, songs: &[(&str, usize)], one_album: bool) -> Rig {
+        let ids: Vec<&str> = songs.iter().map(|s| s.0).collect();
+        let secs: Vec<usize> = songs.iter().map(|s| s.1).collect();
         let dir = nori_testdir::TempDir::new(name);
         let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
         let prefs = core.session.settings.current().unwrap();
@@ -61,12 +71,12 @@ impl Rig {
                 album_id: Some(if one_album { "al".into() } else { format!("al-{id}") }),
                 track: k as u32 + 1,
                 disc_number: 1,
-                duration: SECS as u32,
+                duration: secs[k] as u32,
                 suffix: "wav".into(),
                 ..Default::default()
             })
             .collect();
-        let net = Arc::new(Net(ids.iter().enumerate().map(|(k, id)| (id.to_string(), Arc::new(common::wav(44_100, &tone(SECS, k as u32))))).collect()));
+        let net = Arc::new(Net(ids.iter().enumerate().map(|(k, id)| (id.to_string(), Arc::new(common::wav(44_100, &tone(secs[k], k as u32))))).collect()));
         core.session.register(songs);
         // Played from the album's page.
         core.session.set(ids.iter().map(|s| s.to_string()).map(ItemKey::own).collect(), Some(0), false, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, "al")));
@@ -83,14 +93,14 @@ impl Rig {
         };
         let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), tell));
         engine.queue_changed();
-        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), mix_outs, _dir: dir }
+        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), mix_outs, secs, _dir: dir }
     }
 
     /// Stores the analysis of each of `ids`, queued in that order, as if measured before.
     fn measured(self, ids: &[&str]) -> Rig {
         for (k, id) in ids.iter().enumerate() {
-            let mut a = nori_player::automix::analysis::Analyzer::new(44_100, SECS as u64 * 1000);
-            a.feed_interleaved(&tone(SECS, k as u32), 2, |v: i16| v as f32 / 32768.0);
+            let mut a = nori_player::automix::analysis::Analyzer::new(44_100, self.secs[k] as u64 * 1000);
+            a.feed_interleaved(&tone(self.secs[k], k as u32), 2, |v: i16| v as f32 / 32768.0);
             assert!(self.core.analysis_finish(&ItemKey::own(*id), a).unwrap().is_some(), "{id} is measured");
         }
         self
@@ -218,7 +228,7 @@ fn automix_on_before_play_mixes() {
 #[test]
 fn the_status_shows_the_mix_out() {
     for (one_album, mixes) in [(false, true), (true, false)] {
-        let rig = Rig::new("replan-span", &["h1", "h2"], one_album);
+        let rig = Rig::new("replan-span", &["h1", "h2"], one_album).measured(&["h1", "h2"]);
         rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
         let mut spans = Vec::new();
         assert!(rig.until(SECS as u64, |r| {
@@ -300,29 +310,98 @@ fn a_handed_mix_plays_on() {
 }
 
 
-/// A mix planned before its songs are analysed may change once they are: it shows only once its ending
-/// is made. One planned with their analyses shows at once.
+/// The mix out of a song as planned for it, as the status shows it.
+fn planned_span(rig: &Rig, id: &str) -> Option<MixSpan> {
+    let note = rig.core.session.planner.transition_note(&ItemKey::own(id))?;
+    Some(MixSpan { start_ms: note.start_ms, length_ms: note.duration_ms })
+}
+
+/// A mix planned before its songs are analysed waits unshown (a fallback would play meanwhile) and shows
+/// once they are, as planned with them, then stays until the song is gone; one planned with their analyses
+/// shows at once.
 #[test]
-fn a_mix_out_waiting_for_an_analysis_shows_once_made() {
+fn a_mix_out_shows_once_its_songs_are_analysed() {
     for analysed in [true, false] {
         let ids = ["w1", "w2"];
         let rig = Rig::new("replan-waits", &ids, false);
         let rig = if analysed { rig.measured(&ids) } else { rig };
         rig.engine.play_at(0, 0);
-        let mut shown_at = None;
+        let rig = if analysed {
+            rig
+        } else {
+            let mut blank = true;
+            rig.until(3, |r| {
+                r.engine.look();
+                blank &= r.engine.status().mix_out.is_none();
+                false
+            });
+            assert!(blank, "nothing shows while the songs wait to be analysed");
+            let rig = rig.measured(&ids);
+            // As the measurer's news of a stored analysis asks.
+            rig.engine.replan();
+            rig
+        };
+        let (mut shown, mut first_at, mut went) = (Vec::new(), None, false);
         assert!(rig.until(SECS as u64 * 2, |r| {
             let s = r.engine.status();
-            if s.index == Some(0) && s.mix_out.is_some() {
-                shown_at.get_or_insert(s.position_ms);
+            if s.index == Some(0) {
+                match s.mix_out {
+                    Some(m) if shown.last() != Some(&m) => {
+                        shown.push(m);
+                        first_at.get_or_insert(s.position_ms);
+                    }
+                    None if !shown.is_empty() => went = true,
+                    _ => {}
+                }
             }
             s.index == Some(1)
         }), "the second song comes: {:?}", rig.engine.status());
-        let planned = rig.core.session.planner.transition_note(&ItemKey::own("w1")).expect("w1's ending was planned");
-        let at = shown_at.expect("the mix out shows before the song is gone");
-        if analysed {
-            assert!(at < 5_000, "shown {at} ms in");
-        } else {
-            assert!(at > planned.start_ms - 10_000, "shown {at} ms in, the mix at {} ms", planned.start_ms);
-        }
+        assert_eq!(shown, [planned_span(&rig, "w1").expect("w1's ending was planned")], "one mix out, the one made");
+        assert!(!went, "it stays while the song plays");
+        assert!(first_at.unwrap() < 5_000, "shown {first_at:?} ms in");
     }
+}
+
+/// An ending made before its songs are analysed mixes by a fallback, which never shows: it is not the mix
+/// their analyses would plan.
+#[test]
+fn a_fallback_mix_plays_unshown() {
+    let rig = Rig::new("replan-fallback", &["f1", "f2"], false);
+    rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
+    let (mut shown, mut mixed) = (Vec::new(), false);
+    assert!(rig.until(SECS as u64, |r| {
+        let s = r.engine.status();
+        shown.extend(s.mix_out);
+        mixed |= s.mixing;
+        s.index == Some(1) && s.position_ms > 2_000
+    }), "the second song comes: {:?}", rig.engine.status());
+    assert!(mixed, "the fallback mixes");
+    assert!(shown.is_empty(), "{shown:?}");
+    assert!(rig.mix_outs.lock().unwrap().is_empty(), "nothing said");
+}
+
+/// Skipped to a song of another length, the status never shows the mix out of the song before under it:
+/// none from the press until the new song's own is planned, then that.
+#[test]
+fn a_skip_shows_only_the_new_songs_mix_out() {
+    let songs = [("j1", SECS), ("j2", SECS + 15), ("j3", SECS)];
+    let ids = songs.map(|s| s.0);
+    let rig = Rig::of("replan-skip", &songs, false).measured(&ids);
+    rig.engine.play_at(0, 0);
+    assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of j1 shows: {:?}", rig.engine.status());
+    rig.engine.skip_to(1, 0);
+    assert_eq!(rig.engine.status().mix_out, None, "the press takes it away");
+    let mut spans = Vec::new();
+    assert!(rig.until(SECS as u64, |r| {
+        r.engine.look();
+        let s = r.engine.status();
+        if s.index == Some(1) {
+            spans.push(s.mix_out);
+        }
+        s.mix_out.is_some() && s.index == Some(1)
+    }), "the mix out of j2 shows: {:?}", rig.engine.status());
+    let own = planned_span(&rig, "j2");
+    assert_ne!(own, planned_span(&rig, "j1"), "the songs' mixes differ, so a wrong one shows");
+    assert!(spans.iter().all(|s| s.is_none() || *s == own), "{spans:?}, j2's {own:?}");
+    assert_eq!(rig.mix_outs.lock().unwrap().last(), Some(&own), "said as it came");
 }

@@ -71,32 +71,37 @@ enum Either<'a> {
     Feed(&'a FeedShelf),
 }
 
-/// Home's shelves in the order they show: the library's rows (`rows`, across every source) and the
-/// sources' own feed shelves (`feed`) in turns, a row first, the rest of the longer after. A shelf
-/// near-identical to the one shown before it (at least half of the smaller's items in the other) is
-/// left out: a service's feed often holds the library's own shelf again.
+/// Home's shelves in the order they show: the library's rows (`rows`, across every source), each of them,
+/// and the sources' own feed shelves (`feed`) in turns, a row first, the rest of the longer after. A feed
+/// shelf near-identical to a row or to the feed shelf kept before it (at least half of the smaller's items
+/// in the other) is left out, the next one taking its turn: a service's feed often holds the library's own
+/// shelf again. So a row keeps its place as its shelf comes and as the feed changes, while the feed has
+/// shelves enough.
 pub fn home_woven(rows: &[Option<ShelfItems>], feed: &[FeedShelf]) -> Vec<HomePlace> {
-    let mut out = Vec::new();
+    let repeats = |a: &std::collections::HashSet<_>, b: &std::collections::HashSet<_>| {
+        let smaller = a.len().min(b.len());
+        smaller > 0 && a.intersection(b).count() * 2 >= smaller
+    };
+    let row_looks: Vec<_> = rows.iter().map(|r| looks(Either::Row(r))).collect();
+    let mut kept = Vec::new();
     let mut before = std::collections::HashSet::new();
-    let (mut r, mut f) = (0, 0);
-    while r < rows.len() || f < feed.len() {
-        let row_turn = r < rows.len() && (f >= feed.len() || r <= f);
-        let (place, shown) = if row_turn {
-            r += 1;
-            (HomePlace::Row { at: r as u32 - 1 }, looks(Either::Row(&rows[r - 1])))
-        } else {
-            f += 1;
-            (HomePlace::Feed { at: f as u32 - 1 }, looks(Either::Feed(&feed[f - 1])))
-        };
-        let smaller = shown.len().min(before.len());
-        let shared = shown.intersection(&before).count();
-        if smaller > 0 && shared * 2 >= smaller {
+    for (at, shelf) in feed.iter().enumerate() {
+        let shown = looks(Either::Feed(shelf));
+        if repeats(&shown, &before) || row_looks.iter().any(|r| repeats(&shown, r)) {
             continue;
         }
-        out.push(place);
+        kept.push(HomePlace::Feed { at: at as u32 });
         before = shown;
     }
-    out
+    let mut rows = (0..rows.len() as u32).map(|at| HomePlace::Row { at });
+    let mut kept = kept.into_iter();
+    let mut out = Vec::new();
+    loop {
+        match (rows.next(), kept.next()) {
+            (None, None) => return out,
+            (row, shelf) => out.extend(row.into_iter().chain(shelf)),
+        }
+    }
 }
 
 /// [`home_woven`] for a client that holds the shelves as lists.
@@ -328,8 +333,8 @@ mod tests {
         assert!(c.home_kept(sections[1..].to_vec()).unwrap().mixes.is_empty(), "no \"For you\", no mixes");
     }
 
-    /// Rows and feed shelves take turns, a row first; a shelf repeating most of the one before it is left
-    /// out, and a shelf not read yet repeats nothing.
+    /// Rows and feed shelves take turns, a row first; a feed shelf repeating most of a row or of the feed
+    /// shelf before it is left out, and a shelf not read yet repeats nothing.
     #[test]
     fn home_weaves_rows_and_feeds_without_repeating_a_shelf() {
         let album = |name: &str| Album { name: name.into(), artist: "A".into(), ..Default::default() };
@@ -339,9 +344,28 @@ mod tests {
         use HomePlace::{Feed, Row};
         let rows = [row(&["One", "Two"]), None, row(&["Three"])];
         let feed = [shelf(&[], &["two", "one", "Seven"]), shelf(&["Hey"], &[]), shelf(&["Hey", "Jude"], &[])];
-        assert_eq!(home_woven(&rows, &feed), [Row { at: 0 }, Row { at: 1 }, Feed { at: 1 }, Row { at: 2 }, Feed { at: 2 }], "the feed's first repeats row 0; row 1 is not read yet");
+        assert_eq!(home_woven(&rows, &feed), [Row { at: 0 }, Feed { at: 1 }, Row { at: 1 }, Row { at: 2 }], "the feed's first repeats row 0, its last its second");
         assert_eq!(home_woven(&rows, &[]), [Row { at: 0 }, Row { at: 1 }, Row { at: 2 }], "a library's Home");
         assert_eq!(home_woven(&[], &feed), [Feed { at: 0 }, Feed { at: 1 }], "a service's Home, its repeated shelf once");
+    }
+
+    /// A row keeps its place on Home as its shelf comes and repeats a feed shelf, and as the feed changes
+    /// from one session to the next: the feed's next shelf takes the left one's turn.
+    #[test]
+    fn home_rows_keep_their_places() {
+        let album = |name: &str| Album { name: name.into(), artist: "A".into(), ..Default::default() };
+        let row = |names: &[&str]| Some(ShelfItems::Albums { v: names.iter().map(|n| album(n)).collect() });
+        let shelf = |albums: &[&str]| FeedShelf { albums: albums.iter().map(|n| album(n)).collect(), ..Default::default() };
+        let places = |rows: &[Option<ShelfItems>], feed: &[FeedShelf]| -> Vec<usize> {
+            home_woven(rows, feed).iter().enumerate().filter(|(_, p)| matches!(p, HomePlace::Row { .. })).map(|(i, _)| i).collect()
+        };
+        let feed = [shelf(&["F1"]), shelf(&["F2"]), shelf(&["F3"]), shelf(&["F4"])];
+        let reading = [row(&["R0"]), None, row(&["R2"])];
+        let read = [row(&["R0"]), row(&["F2"]), row(&["R2"])];
+        assert_eq!(places(&reading, &feed), [0, 2, 4]);
+        assert_eq!(places(&read, &feed), [0, 2, 4], "the row read repeats a feed shelf");
+        let next_session = [shelf(&["R0"]), shelf(&["G1"]), shelf(&["G2"]), shelf(&["G3"])];
+        assert_eq!(places(&read, &next_session), [0, 2, 4], "another feed, its first the library's own row");
     }
 
     #[test]

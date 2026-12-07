@@ -46,6 +46,9 @@ pub(crate) struct PluginProvider {
     open: Arc<RwLock<SavedServer>>,
     /// Where its account stands, as it last said (asked with its rules).
     account: RwLock<AccountState>,
+    /// Whether it reminds to sign in again, as it last said (asked with its rules): the client asks
+    /// on the UI thread, which never waits behind the plugin's reads.
+    reminds: RwLock<bool>,
     /// The kinds of favorite the account said it has nowhere for, since its rules were last asked.
     unkept: RwLock<Vec<Starrable>>,
     /// The sizes its covers' image server keeps ready, as its manifest says.
@@ -60,7 +63,7 @@ impl PluginProvider {
         let manifest = plugins.running().into_iter().find(|i| i.manifest.id == id).map(|i| i.manifest);
         let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
-        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), unkept: RwLock::default(), cover_sizes, song_link })
+        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link })
     }
 
     /// The plugin as it serves `profile`.
@@ -84,14 +87,18 @@ impl PluginProvider {
         block_on(serves.call(f))
     }
 
-    /// Its rules for `profile`, and where its account stands, asked anew and kept.
-    fn ask_rules(&self, profile: &SavedServer) -> ProfileRules {
+    /// Its rules for `profile`, where its account stands and whether it reminds to sign in, asked anew
+    /// and kept.
+    async fn asked_rules(&self, profile: &SavedServer) -> ProfileRules {
         let p = profile_of(profile);
-        let (said, account) = block_on(self.serving(profile).call(move |s, x| {
-                let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, false)?;
-                Ok((rules, x.nori_plugin_provider().call_account(s)?))
-            }))
-            .unwrap_or((None, None));
+        let serving = self.serving(profile);
+        let asked = serving.call(move |s, x| {
+            let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, false)?;
+            let account = x.nori_plugin_provider().call_account(&mut *s)?;
+            Ok((rules, account, x.nori_plugin_provider().call_reminds(s)?))
+        });
+        let (said, account, reminds) = asked.await.unwrap_or((None, None, false));
+        *self.reminds.write() = reminds;
         *self.account.write() = match account {
             Some(w::AccountState::SignedIn) => AccountState::SignedIn,
             Some(w::AccountState::Ended) => AccountState::Ended,
@@ -103,6 +110,17 @@ impl PluginProvider {
         let rules = ProfileRules { shares: self.song_link.is_some(), ..rules(said) };
         *self.rules.write() = Some((rules.clone(), ahead));
         rules
+    }
+
+    /// [`PluginProvider::asked_rules`], waited for here.
+    fn ask_rules(&self, profile: &SavedServer) -> ProfileRules {
+        block_on(self.asked_rules(profile))
+    }
+
+    /// Its rules for the profile open asked anew, and the core's set to them.
+    async fn rules_again(&self, client: &Client) {
+        let profile = self.open.read().clone();
+        client.core.set_rules(self.asked_rules(&profile).await);
     }
 }
 
@@ -346,6 +364,10 @@ impl Provider for PluginProvider {
         true
     }
 
+    fn artist_pages_list_top_songs(&self) -> bool {
+        true
+    }
+
     fn keeps_favorites(&self, kind: Starrable) -> bool {
         !self.unkept.read().contains(&kind)
     }
@@ -372,7 +394,7 @@ impl Provider for PluginProvider {
                 unkept.push(kind);
             }
         }
-        self.heard(client, said)
+        self.heard(client, said).await
     }
 
     /// The plugin resolves its songs where they open; the bytes are kept by song and bit rate.
@@ -404,7 +426,7 @@ impl Provider for PluginProvider {
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
         let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_sign_in(s, &answer)).await.flatten();
-        self.signed_in(client, said)
+        self.signed_in(client, said).await
     }
 
     async fn start_code(&self, client: &Client) -> NetResult<StartedCode> {
@@ -418,7 +440,7 @@ impl Provider for PluginProvider {
         match self.calls(client).call(move |s, x| x.nori_plugin_provider().call_check_code(s, &c)).await.flatten() {
             Some(w::CodeCheck::Waiting) => CodeCheck::Waiting,
             Some(w::CodeCheck::Expired) => CodeCheck::Expired,
-            Some(w::CodeCheck::Done(said)) => CodeCheck::Done(self.signed_in(client, Some(said))),
+            Some(w::CodeCheck::Done(said)) => CodeCheck::Done(self.signed_in(client, Some(said)).await),
             None => CodeCheck::Done(SignInResult::Refused),
         }
     }
@@ -434,10 +456,11 @@ impl Provider for PluginProvider {
     }
 
     fn reminds_to_sign_in(&self, _client: &Client) -> bool {
-        self.now(|s, x| x.nori_plugin_provider().call_reminds(s)).unwrap_or(false)
+        *self.reminds.read()
     }
 
     fn stop_reminding(&self, _client: &Client) {
+        *self.reminds.write() = false;
         self.serves.read().post(|s, x| x.nori_plugin_provider().call_stop_reminding(s));
     }
 
@@ -447,14 +470,14 @@ impl Provider for PluginProvider {
 
     async fn identities(&self, client: &Client) -> NetResult<Vec<Identity>> {
         let said = self.calls(client).call(|s, x| x.nori_plugin_provider().call_identities(s)).await.ok_or_else(stopped)?;
-        let said = self.heard(client, said)?;
+        let said = self.heard(client, said).await?;
         Ok(said.into_iter().map(|i| Identity { name: i.name, detail: i.detail, picture: i.picture, chosen: i.chosen }).collect())
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
         let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
-        self.heard(client, said)?;
-        client.core.set_rules(self.ask_rules(&self.open.read().clone()));
+        self.heard(client, said).await?;
+        self.rules_again(client).await;
         Ok(())
     }
 }
@@ -482,7 +505,7 @@ impl PluginProvider {
             }
             None => self.calls(client).call(call).await,
         };
-        let said = self.heard(client, said.ok_or_else(stopped)?)?;
+        let said = self.heard(client, said.ok_or_else(stopped)?).await?;
         Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p))))
     }
 
@@ -490,27 +513,26 @@ impl PluginProvider {
     /// anew (the library and likes go while signed out).
     /// What a read or write said; the account asked anew when it was refused, or when it went through
     /// while the session stood ended (the plugin may have taken the session up again).
-    fn heard<T>(&self, client: &Client, said: Result<T, t::Error>) -> NetResult<T> {
+    async fn heard<T>(&self, client: &Client, said: Result<T, t::Error>) -> NetResult<T> {
         let changed = match &said {
             Err(e) => e.kind == t::ErrorKind::Unauthorized,
             Ok(_) => *self.account.read() == AccountState::Ended,
         };
         if changed {
-            client.core.set_rules(self.ask_rules(&self.open.read().clone()));
+            self.rules_again(client).await;
         }
         said.map_err(net_error)
     }
 
     /// How a sign-in went, from what the plugin said; its rules asked anew, since its account may have changed.
-    fn signed_in(&self, client: &Client, said: Option<w::SignInResult>) -> SignInResult {
+    async fn signed_in(&self, client: &Client, said: Option<w::SignInResult>) -> SignInResult {
         let result = match said {
             Some(w::SignInResult::SignedIn(name)) => SignInResult::SignedIn { name },
             Some(w::SignInResult::NoSession) => SignInResult::NoSession,
             Some(w::SignInResult::Unreachable(reason)) => SignInResult::Unreachable { reason },
             Some(w::SignInResult::Refused) | None => SignInResult::Refused,
         };
-        let profile = self.open.read().clone();
-        client.core.set_rules(self.ask_rules(&profile));
+        self.rules_again(client).await;
         result
     }
 }

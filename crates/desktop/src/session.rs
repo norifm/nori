@@ -88,6 +88,8 @@ pub enum Msg {
     SupportMonthly(Result<Option<u32>, String>),
     /// The account's sign-in answered.
     SignedIn(nori_core::providers::SignInResult),
+    /// The account signed out, off the UI thread: a plugin answers behind its other calls.
+    SignedOut,
     /// A scrobbling account for profile `profile` signed in, or why not.
     ScrobblerSignedIn { profile: String, account: Result<nori_core::settings::SavedScrobbler, String> },
     /// The token to allow on a scrobbling service's page, and that page, or why there is none.
@@ -262,7 +264,7 @@ impl Session {
             profile,
             output: nori_host::desktop::Output::Card(own::text(settings, own::DEVICE)),
             volume: own::number(settings, own::VOLUME, 1.0),
-            covers: Some(nori_covers::Config { memory_bytes: 0, ..nori_covers::Config::new(root.data().join("covers")) }),
+            covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
             mpris,
             kind: DeviceKind::Desktop,

@@ -70,6 +70,8 @@ const SEND_TIMEOUT_MS: u32 = 15_000;
 /// How long a send to a nearby device's door waits: one on this network answers at once, and what it
 /// does not take goes through the relay next.
 const DOOR_TIMEOUT_MS: u32 = 3_000;
+/// Commands remembered as taken ([`Inner::taken`]).
+const TAKEN_KEPT: usize = 64;
 
 /// A held poll's own timeout: the hold plus the way there and back.
 const POLL_TIMEOUT_MS: u32 = HOLD_MS + 15_000;
@@ -1013,6 +1015,9 @@ struct Inner {
     handed_at_rev: Option<u64>,
     /// The last command carried out from each controller, as published states say it.
     obeyed: Vec<Obeyed>,
+    /// The latest commands taken, by sender and id: one sent again (its door's answer lost, then sent
+    /// through the relay) is answered without being carried out twice.
+    taken: VecDeque<Obeyed>,
     active: Active,
     /// A task lets the mirrored device's foresights go as they end ([`Remote::end_foresight`]).
     ending_foresight: bool,
@@ -1024,6 +1029,8 @@ struct Inner {
     unsaid: bool,
     /// The last published state's [`DeviceState::seq`].
     seq: u64,
+    /// Starts at the process's instance above 32 bits, so a restarted sender's ids are new to devices
+    /// that took its earlier commands ([`Inner::taken`]).
     next_id: u64,
     refused: HashMap<String, Refusal>,
     door: Option<Door>,
@@ -2033,7 +2040,7 @@ impl Remote {
             ).map_err(|e| crate::alog::info(&format!("remote: could not keep instance: {e}"))).ok()?.parse().ok()
         });
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, inner: Mutex::default(), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), sends: sends.clone(), running: Arc::default() });
+        let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), sends: sends.clone(), running: Arc::default() });
         remote.tasks.spawn(Box::pin(send_all(sends, remote.client.clone(), remote.who())));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
         if remote.client.core.lan_only() {
@@ -2873,7 +2880,25 @@ impl Remote {
                 });
                 Body::Page { id, rev: q.rev, from: turn, entries: q.entries }
             }
-            op => Body::Ack { id, refusal: self.carry_out(&via, &from, id, op).err() },
+            op => {
+                let taken = Obeyed { from: from.clone(), id };
+                let again = {
+                    let mut i = self.inner.lock();
+                    let again = i.taken.contains(&taken);
+                    if !again {
+                        if i.taken.len() == TAKEN_KEPT {
+                            i.taken.pop_front();
+                        }
+                        i.taken.push_back(taken.clone());
+                    }
+                    again
+                };
+                let refusal = if again { None } else { self.carry_out(&via, &from, id, op).err() };
+                if refusal.is_some() {
+                    self.inner.lock().taken.retain(|t| *t != taken);
+                }
+                Body::Ack { id, refusal }
+            }
         };
         self.answer_to(via, from, body);
     }
@@ -3543,6 +3568,43 @@ mod tests {
         net.answers.lock().push_back(Err(FailureKind::Connect));
         crate::transport::block_on(deliver(&client, &who, command(Op::Clock { t1: 1 })));
         assert_eq!(sent(&net), ["http://phone.test/rest/noriRemote.send"]);
+    }
+
+    #[test]
+    fn a_lost_door_reply_does_not_skip_twice() {
+        #[derive(Default)]
+        struct Player(Mutex<Vec<Op>>);
+        impl RemotePlayer for Player {
+            fn apply(&self, op: Op) {
+                self.0.lock().push(op);
+            }
+        }
+
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        let player = Arc::new(Player::default());
+        let remote = Remote::new(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, player.clone(), Arc::new(Quiet), None);
+        remote.obey(Via::Door, "phone".into(), 4, Op::Next, 1);
+        remote.obey(Via::Door, "phone".into(), 5, Op::Pause, 2);
+        remote.obey(Via::Relay, "phone".into(), 4, Op::Next, 3);
+        remote.obey(Via::Relay, "other".into(), 4, Op::Next, 4);
+        assert_eq!(*player.0.lock(), [Op::Next, Op::Pause, Op::Next]);
+    }
+
+    #[test]
+    fn a_restarted_senders_ids_are_new() {
+        let dir = nori_testdir::TempDir::new("remote-ids");
+        let first_id = |used: u64| {
+            let settings = crate::settings_store::Settings::new();
+            settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
+            let core = crate::Core::new(String::new(), "t".into(), Arc::new(nori_queue::Session::new(settings))).unwrap();
+            let client = Client::new(core, Arc::new(crate::client::tests::Fake::default()), Default::default());
+            let remote = Remote::new(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+            let ids: Vec<u64> = (0..used).map(|_| remote.inner.lock().next_id()).collect();
+            remote.clone().stop();
+            ids[0]
+        };
+        let before = first_id(1_000);
+        assert!(first_id(1) > before + 1_000);
     }
 
     /// This device picked again while the queue it asked for is on its way keeps waiting for that

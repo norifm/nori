@@ -8,10 +8,12 @@ use std::sync::{Arc, OnceLock};
 
 use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
+use nori_player::automix::beats::{needs_end, MixEnd};
+use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
 use nori_player::transitions::{engine_plan, pick, whole_song, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
-use nori_player::types::TransitionPlan;
+use nori_player::types::{TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;
 
 use super::mixing::{adopt, refined, Mixing};
@@ -77,6 +79,8 @@ pub struct Planner {
     worker: OnceLock<Mutex<Sender<Finished>>>,
     /// The profile's songs are measured (`ProfileRules::measures`), whether AutoMix is on or not.
     measures: AtomicBool,
+    /// The beat model reads songs' ends: the build has it and it loads.
+    beats_read: AtomicBool,
     /// Told when an analysis is stored or forgotten, or the window moves: what [`Planner::may_measure`] reads.
     pub changed: nori_tasks::Notify,
     /// Where plugins answer for AutoMix; None with none that does.
@@ -85,7 +89,7 @@ pub struct Planner {
 
 impl Planner {
     pub fn new(db: Arc<nori_db::Profile>, read_settings: ReadSettings) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), measures: AtomicBool::new(true), changed: Default::default(), mixing: Mutex::new(None) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -123,6 +127,13 @@ impl Planner {
 
     pub fn measures(&self) -> bool {
         self.measures.load(Ordering::Relaxed)
+    }
+
+    /// Whether the beat model reads songs' ends: false once it can't be had, and a plan stops waiting for it.
+    pub fn set_beats_read(&self, on: bool) {
+        if self.beats_read.swap(on, Ordering::Relaxed) != on {
+            self.analyses_changed();
+        }
     }
 
     pub fn transitions_off(&self) -> bool {
@@ -201,8 +212,7 @@ impl Planner {
                 None => alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title)),
             }
         }
-        let awaits = |song: &Option<nori_player::types::TrackAnalysis>, id: &ItemKey| song.is_none() && self.wants_analysis(id).is_some();
-        let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (awaits(&a, &o.id) || awaits(&b, &n.id)), ..p });
+        let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (self.unread(&a, &o.id, MixEnd::Outro) || self.unread(&b, &n.id, MixEnd::Intro)), ..p });
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
         {
             let mut p = self.state.lock();
@@ -223,6 +233,12 @@ impl Planner {
             )),
         }
         plan
+    }
+
+    /// Whether `end` of song `id` (its analysis `song`) is still to be measured or read by the beat model.
+    fn unread(&self, song: &Option<TrackAnalysis>, id: &ItemKey, end: MixEnd) -> bool {
+        let beats = self.beats_read.load(Ordering::Relaxed) && self.measures() && nori_model::analysable(&id.id);
+        self.wants_analysis(id).is_some() || (beats && song.as_ref().is_some_and(|r| r.analysis_version >= ANALYSIS_VERSION && needs_end(r, end)))
     }
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.
@@ -579,6 +595,41 @@ mod tests {
         assert_eq!(plan.incoming_id, k("b"));
         let note = planner.transition_note(&k("a")).unwrap();
         assert!((40_000..60_000).contains(&note.start_ms), "{note:?}");
+    }
+
+    /// A plan waits while an end it mixes is still to be measured or read by the beat model, and not for a
+    /// model that can't be had.
+    #[test]
+    fn a_plan_awaits_what_is_still_to_be_read() {
+        use nori_player::automix::beats::GRID_CHECKED;
+        use nori_player::automix::synth::Synth;
+        let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
+        let profile = Arc::new(nori_db::Profile::default());
+        profile.set(&db);
+        let planner = Planner::new(profile, Box::new(|| Some(TransitionPrefs { auto_mix: true, ..nori_player::sim::prefs_off() })));
+        planner.transition_window(vec![song("a", 60_000), song("b", 60_000)], false);
+        let awaits = || planner.plan_for(&k("a")).expect("a mix").awaits_analysis;
+        assert!(awaits(), "neither song measured");
+        for id in ["a", "b"] {
+            let s = Synth { secs: 60.0, ..Synth::new(120.0) };
+            let mut analyzer = Analyzer::new(s.rate, 60_000);
+            let pcm = s.render();
+            analyzer.feed(&pcm);
+            planner.finish(Finished { song_id: k(id), analyzer, frames: pcm.len() as u64, rate: s.rate });
+        }
+        planner.set_beats_read(false);
+        assert!(!awaits(), "measured, and no model to wait for");
+        planner.set_beats_read(true);
+        assert!(awaits(), "measured, their ends still for the beat model");
+        let check = |id: &str, f: fn(&mut nori_model::TrackAnalysis)| {
+            let mut row = get(&db.lock(), id).unwrap().unwrap();
+            f(&mut row);
+            super::super::store::put(&db.lock(), &row).unwrap();
+        };
+        check("a", |r| r.outro_grid_source = GRID_CHECKED);
+        assert!(awaits(), "the next song's intro is still to be read");
+        check("b", |r| r.intro_grid_source = GRID_CHECKED);
+        assert!(!awaits(), "the ends mixed are read; the others don't count");
     }
 
     #[test]

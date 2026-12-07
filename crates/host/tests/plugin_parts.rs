@@ -8,6 +8,7 @@ use std::time::Duration;
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
 use nori_core::library::PageShown;
+use nori_core::providers::flow::SignInEvent;
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, Exchange, Network, Transport, TransportError, TransportResponse};
@@ -53,9 +54,9 @@ impl PageShown for Shown {
     }
 }
 
-/// A client of a profile played from the fixture plugin, its database in `dir`, over connections the test
-/// lets go one by one: the URLs asked, and where to let each go.
-fn open(dir: &nori_testdir::TempDir) -> (Arc<Client>, Receiver<String>, Sender<()>) {
+/// A client of profile `name` played from the fixture plugin, its database in `dir`, over connections the
+/// test lets go one by one: the URLs asked, and where to let each go.
+fn open(dir: &nori_testdir::TempDir, name: &str) -> (Arc<Client>, Receiver<String>, Sender<()>) {
     let settings = Settings::new();
     let path = nori_host::db_path(dir.path());
     settings.open(&path).unwrap();
@@ -66,7 +67,7 @@ fn open(dir: &nori_testdir::TempDir) -> (Arc<Client>, Receiver<String>, Sender<(
     plugins.install(&fixture("")).unwrap();
     plugins.turn(FIXTURE.into(), true);
     let kinds = nori_core::providers::Kinds::with_plugins(plugins);
-    let profile = SavedServer { id: "p".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
+    let profile = SavedServer { id: "p".into(), name: name.into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings))).unwrap();
     core.use_kinds(kinds);
     core.configure_profile(profile).unwrap();
@@ -84,7 +85,7 @@ fn titles(v: &[&str]) -> Vec<String> {
 #[test]
 fn a_long_playlist_fills_in_and_its_queue_takes_the_rest() {
     let dir = nori_testdir::TempDir::new("plugin-parts");
-    let (client, requests, go) = open(&dir);
+    let (client, requests, go) = open(&dir, "");
     let (shown, pages) = channel();
     let shown = Arc::new(Shown(Mutex::new(shown)));
     let read = Read::PlaylistById { id: "test-long".into() };
@@ -126,14 +127,14 @@ fn a_long_playlist_shows_its_saved_copy_after_a_restart() {
     let read = Read::PlaylistById { id: "test-long".into() };
     let whole = (titles(&["first", "second", "third"]), false);
     {
-        let (client, _requests, go) = open(&dir);
+        let (client, _requests, go) = open(&dir, "");
         go.send(()).unwrap();
         go.send(()).unwrap();
         let (shown, pages) = channel();
         block_on(client.read_cached(read.clone(), Arc::new(Shown(Mutex::new(shown))))).unwrap();
         assert_eq!(pages.try_iter().last(), Some(whole.clone()));
     }
-    let (client, requests, go) = open(&dir);
+    let (client, requests, go) = open(&dir, "");
     let (shown, pages) = channel();
     let reading = {
         let (client, read, shown) = (client.clone(), read.clone(), Arc::new(Shown(Mutex::new(shown))));
@@ -145,4 +146,25 @@ fn a_long_playlist_shows_its_saved_copy_after_a_restart() {
     go.send(()).unwrap();
     reading.join().unwrap().unwrap();
     assert!(pages.try_iter().next().is_none(), "the same answer: nothing moves");
+}
+
+/// While a long read holds the plugin on the network, whether to offer signing in again (asked as a
+/// profile opens, on the UI thread) answers at once, as the plugin said with its rules.
+#[test]
+fn the_offer_to_sign_in_again_never_waits_behind_a_read() {
+    let dir = nori_testdir::TempDir::new("plugin-reminds");
+    let (client, requests, go) = open(&dir, "ended");
+    let (shown, _pages) = channel();
+    let reading = {
+        let (client, shown) = (client.clone(), Arc::new(Shown(Mutex::new(shown))));
+        std::thread::spawn(move || block_on(client.read_cached(Read::PlaylistById { id: "test-long".into() }, shown)))
+    };
+    assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/second");
+    let (said, due) = channel();
+    let asking = client.clone();
+    std::thread::spawn(move || said.send(asking.sign_in_due(None)).unwrap());
+    assert_eq!(due.recv_timeout(WAIT).expect("answered while the read is held"), Some(SignInEvent::Offer { ended: true }));
+    go.send(()).unwrap();
+    go.send(()).unwrap();
+    reading.join().unwrap().unwrap();
 }

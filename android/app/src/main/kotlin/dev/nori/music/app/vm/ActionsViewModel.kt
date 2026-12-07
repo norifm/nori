@@ -135,6 +135,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     private val picked = Selection<Song> { it.key }
     val selection: StateFlow<List<Song>> = picked.items
     fun toggleSelected(song: Song) { picked.toggle(song) }
+
+    /** Plays [songs] from [index], or shuffled; nothing to play says so. */
+    private fun start(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null) {
+        if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
+        nori.player.play(songs, index, shuffle = shuffle, from = from)
+    }
     fun clearSelection() = picked.clear()
     /** Back while songs are selected lets go of them and goes no further (see [Selection.back]). */
     fun backFromSelection(): Boolean = picked.back()
@@ -166,13 +172,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     // By id: the core has the artist's albums from reading the page, so they need not be handed back.
     /** Artist [artist]'s songs, from the source it comes from. */
     fun playArtist(artist: Artist, shuffle: Boolean = false) = attempt(null) {
-        nori.player.play(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
+        start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
     }
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
     /** An album, playlist, artist or mix [CardMenu] opened on, played or queued whole. */
-    fun play(c: CardItem) = attempt(null) { nori.player.play(songsOf(c), from = originOf(c)) }
+    fun play(c: CardItem) = attempt(null) { start(songsOf(c), from = originOf(c)) }
     fun queue(c: CardItem, next: Boolean) = attempt(null) { songsOf(c).let { if (next) playNext(it) else enqueue(it) } }
     private suspend fun songsOf(c: CardItem): List<Song> = when (c) {
         is CardItem.OfAlbum -> nori.library.albumSongs(c.album.id, c.album.source)
@@ -189,7 +195,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [songs] from [index]; [from] the page they are the list of, if they are one page's (see [tap]). */
     fun play(songs: List<Song>, index: Int = 0, from: PageOrigin? = null) {
-        nori.player.play(songs, index, from = from)
+        start(songs, index, from = from)
     }
 
     /** Spreads artists and albums apart (in the core) unless the user prefers a plain random order. */
@@ -215,14 +221,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)
     private fun add(songs: List<Song>, next: Boolean, done: String) {
+        if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
         if (next) nori.player.playNext(songs) else nori.player.enqueue(songs)
         _messages.trySend(done)
     }
 
     // Each shuffle marks its queue, so its refills go on the same way whatever the autoplay setting says.
-    fun shuffleAll() = attempt(null) { nori.player.play(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
+    fun shuffleAll() = attempt(null) { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
     /** Random albums, each whole and in its own order. */
-    fun shuffleAlbums() = attempt(null) { nori.player.play(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
+    fun shuffleAlbums() = attempt(null) { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
 
     /** An endless-ish mix seeded from one song. */
     /** A radio from the song playing goes on with it: only the songs after it change. */
@@ -278,7 +285,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
         val result = nori.downloads.download(songs, playlist)
-        if (result.accepted > 0 && playlist == null) warmCovers(songs)
         tellDownloadSubmission(result)
     }
 
@@ -296,18 +302,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     private fun analysing(n: Int) {
         _messages.trySend(if (n > 0) say.analysingDownloads(n) else say.nothingToAnalyse)
-    }
-
-    /**
-     * Fetches the artwork of songs being downloaded onto the disk; which covers, at which addresses, is
-     * the core's (`Core::download_cover_urls`). Not decoded: nothing is drawing them now, and hundreds of
-     * them would push the covers on screen out of memory.
-     */
-    private fun warmCovers(songs: List<Song>) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-        logged("warming covers") {
-            val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
-            for (url in nori.core.downloadCoverUrls(songs.mapNotNull { it.coverArt })) loader.warm(url)
-        }
     }
 
     private val _removal = MutableStateFlow<List<ItemKey>?>(null)

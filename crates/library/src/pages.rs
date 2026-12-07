@@ -120,9 +120,9 @@ pub fn release_groups(albums: &[Album]) -> Vec<ReleaseGroup> {
     groups
 }
 
-/// Kotlin's `contains(needle, ignoreCase = true)`, `needle` as chars; allocates nothing.
+/// Whether `hay` contains `needle` (as chars), ignoring case and accents; allocates nothing.
 fn contains_ignoring_case(hay: &str, needle: &[char]) -> bool {
-    let same = |a: char, b: char| a == b || upper(a) == upper(b) || lower(a) == lower(b);
+    let same = |a: char, b: char| a == b || crate::search::fold(a) == crate::search::fold(b) || upper(a) == upper(b) || lower(a) == lower(b);
     let mut rest = hay;
     loop {
         let mut h = rest.chars();
@@ -169,7 +169,7 @@ pub struct IndexView {
     pub show_letters: bool,
 }
 
-/// Find text typed over a list: a row is kept when any of its fields contains it, ignoring case; blank
+/// Find text typed over a list: a row is kept when any of its fields contains it, ignoring case and accents; blank
 /// text keeps every row.
 pub struct Find {
     query: Vec<char>,
@@ -204,7 +204,7 @@ pub fn song_index(songs: Vec<Song>) -> std::sync::Arc<TextIndex> {
 const INDEX_FROM: usize = 3;
 
 /// A list's text held for the page's life, so a filter sends only what was typed. A row (one or more
-/// fields) is kept when any field contains the filter, ignoring case.
+/// fields) is kept when any field contains the filter, ignoring case and accents.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct TextIndex {
     rows: Vec<Vec<String>>,
@@ -485,7 +485,8 @@ pub struct PlaylistDetail {
     /// More of its songs are on their way: the source showed its first pages before the whole. A queue
     /// started from it takes the rest when they come.
     pub filling: bool,
-    /// How many songs it has: those shown, or while it fills, as many as its source says where that is more.
+    /// How many songs it has: those shown, or as many as its source says where that is more (still on
+    /// their way while it fills; YouTube counts songs it no longer plays), so the count holds as it fills.
     pub total: u32,
 }
 
@@ -493,7 +494,7 @@ impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
-        let total = songs.len() as u32;
+        let total = playlist.song_count.max(songs.len() as u32);
         PlaylistDetail { playlist, songs, seconds, queue, filling: false, total }
     }
 }
@@ -546,6 +547,14 @@ mod tests {
 
     fn song(disc: u32) -> Song {
         Song { disc_number: disc, ..Default::default() }
+    }
+
+    /// A playlist counts what its source says when that is more than it lists (YouTube's songs it no
+    /// longer plays), so the count it showed while filling holds once the whole has come.
+    #[test]
+    fn a_playlist_counts_what_its_source_says_where_that_is_more() {
+        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: said, ..Default::default() }, vec![song(1); listed]).total;
+        assert_eq!((count(248, 244), count(0, 3), count(2, 3)), (248, 3, 3));
     }
 
     /// An artist's releases count their songs only when every one says how many it holds: a service's
@@ -639,6 +648,7 @@ mod tests {
         assert!(all.show_letters);
         assert!(!idx.view("b".into()).show_letters, "three letters or fewer");
         assert_eq!(idx.view("BJÖ".into()).rows, [1]);
+        assert_eq!(idx.view("bjo".into()).rows, [1], "a letter without its accent");
         assert_eq!(idx.view("X".into()).rows, [3]);
         assert_eq!(biography("Hello <a href=x>more</a>".into()), "Hello ");
         let info = |bio: &str, mbid: &str| nori_model::model::ArtistInfo {
