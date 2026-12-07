@@ -69,6 +69,42 @@ pub fn keep_log(data: &std::path::Path) {
         nori_core::alog::crash(nori_core::alog::CrashEvent::Panic { location: panic.location(), backtrace: &backtrace });
         before(panic);
     }));
+    #[cfg(all(windows, feature = "desktop"))]
+    native_crash::keep();
+}
+
+/// Windows faults outside Rust (an access violation in a system library) end the process without a panic;
+/// the top-level exception filter records where, then lets Windows Error Reporting go on.
+#[cfg(all(windows, feature = "desktop"))]
+mod native_crash {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+
+    pub(super) fn keep() {
+        // SAFETY: `filter` has the signature Windows calls.
+        unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+    }
+
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: Windows passes valid exception pointers to the filter.
+        let Some(record) = (unsafe { info.as_ref() }).and_then(|i| unsafe { i.ExceptionRecord.as_ref() }) else {
+            return EXCEPTION_CONTINUE_SEARCH;
+        };
+        let address = record.ExceptionAddress;
+        let mut module: HMODULE = std::ptr::null_mut();
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: with FROM_ADDRESS the name argument is an address inside the module looked for.
+        let found = unsafe { GetModuleHandleExW(flags, address as *const u16, &mut module) } != 0;
+        let mut path = [0u16; 260];
+        // SAFETY: `path` holds `path.len()` characters.
+        let len = if found { (unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) }) as usize } else { 0 };
+        let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
+        let name = path.rsplit(['\\', '/']).next().filter(|n| !n.is_empty());
+        let offset = if found { (address as usize).wrapping_sub(module as usize) } else { address as usize };
+        nori_core::alog::crash(nori_core::alog::CrashEvent::NativeException { code: record.ExceptionCode as u32, module: name, offset });
+        EXCEPTION_CONTINUE_SEARCH
+    }
 }
 
 /// This computer's name, as the account's other devices list it (remote control). A browser has none.
@@ -586,6 +622,34 @@ mod tests {
             assert!(!log.contains(private), "{log}");
         }
         assert_eq!(std::fs::read_to_string(legacy).unwrap(), "private-legacy");
+    }
+
+    /// In a process of its own, which the fault ends.
+    #[cfg(all(windows, feature = "desktop"))]
+    #[test]
+    fn a_native_fault_is_kept_in_the_log() {
+        const DATA: &str = "NORI_FAULT_LOG";
+        if let Some(data) = std::env::var_os(DATA) {
+            use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+            super::keep_log(std::path::Path::new(&data));
+            // SAFETY: the write faults on purpose; the error box would wait for a click.
+            unsafe {
+                SetErrorMode(SEM_NOGPFAULTERRORBOX);
+                std::ptr::without_provenance_mut::<u8>(8).write_volatile(1);
+            }
+            return;
+        }
+        let dir = nori_testdir::TempDir::new("host-fault-log");
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_native_fault_is_kept_in_the_log", "--nocapture"])
+            .env(DATA, dir.path())
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        let log = std::fs::read_to_string(dir.join("logs/nori-crash.log")).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy();
+        assert!(log.contains(&format!("Native exception 0xc0000005 at {exe}+0x")), "{log}");
     }
 
     use super::*;

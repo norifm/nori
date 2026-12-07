@@ -188,6 +188,8 @@ pub enum CrashEvent<'a> {
     WindowsThumbnailUpdating,
     WindowsThumbnailUpdated,
     Panic { location: Option<&'a Location<'a>>, backtrace: &'a Backtrace },
+    /// A fault the OS raised (Windows' exception code), at `offset` into the module `module` names.
+    NativeException { code: u32, module: Option<&'a str>, offset: usize },
 }
 
 pub fn crash(event: CrashEvent<'_>) {
@@ -227,6 +229,11 @@ pub fn crash(event: CrashEvent<'_>) {
                     let _ = write!(message, "\nstack frame 0x{address:x}");
                 }
             }
+            journal(JournalKind::Crash, wall_ms(), &message);
+            return;
+        }
+        NativeException { code, module, offset } => {
+            let message = format!("Native exception 0x{code:08x} at {}+0x{offset:x}", module.unwrap_or("an unknown module"));
             journal(JournalKind::Crash, wall_ms(), &message);
             return;
         }
