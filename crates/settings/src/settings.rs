@@ -83,6 +83,20 @@ impl Choice for Option<AutoFillKind> {
     const NAMES: &'static [&'static str] = &["OFF", "SONGS", "ALBUMS"];
 }
 
+/// The order of a playlist list: the playlist order (the core's own), or a column.
+impl Choice for Option<PlaylistColumn> {
+    const ALL: &'static [Self] = &[
+        None,
+        Some(PlaylistColumn::Title),
+        Some(PlaylistColumn::Owner),
+        Some(PlaylistColumn::Songs),
+        Some(PlaylistColumn::Time),
+        Some(PlaylistColumn::Public),
+        Some(PlaylistColumn::Comment),
+    ];
+    const NAMES: &'static [&'static str] = &["PLAYLIST", "TITLE", "OWNER", "SONGS", "TIME", "PUBLIC", "COMMENT"];
+}
+
 impl Choice for EqKind {
     const ALL: &'static [Self] = &[
         EqKind::Peaking,
@@ -1642,11 +1656,12 @@ pub struct StoredPrefs {
     /// The playlist tables' columns, in order; unlisted columns are hidden. Title is always shown.
     #[setting("playlistColumns", Picks, default = PlaylistColumn::FRESH.to_vec(), hidden)]
     pub playlist_columns: Vec<PlaylistColumn>,
-    /// The column every playlist grid is ordered by, and whether it runs from the end.
-    #[setting("playlistSort", PICK, default = PlaylistColumn::Title, hidden)]
-    pub playlist_sort: PlaylistColumn,
-    #[setting("playlistSortDescending", FLAG, default = false, hidden)]
-    pub playlist_sort_descending: bool,
+    /// The column every playlist list is ordered by (none: the playlist order, as the core hands them over),
+    /// and whether it runs from the end.
+    #[setting("playlistOrder", PICK, default = None)]
+    pub playlist_order: Option<PlaylistColumn>,
+    #[setting("playlistOrderDescending", FLAG, default = false)]
+    pub playlist_order_descending: bool,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).
@@ -3876,12 +3891,14 @@ mod tests {
             playlist_columns: vec![Public, playlist],
             album_view: CollectionView::Table,
             playlist_view: CollectionView::List,
-            playlist_sort: PlaylistColumn::Time,
-            playlist_sort_descending: true,
+            playlist_order: Some(PlaylistColumn::Time),
+            playlist_order_descending: true,
             ..StoredPrefs::default()
         };
         assert_eq!(load(&save(&p)), p, "round-trips through the store");
-        assert_eq!((fresh.playlist_sort, fresh.playlist_sort_descending), (PlaylistColumn::Title, false), "from A");
+        assert_eq!((fresh.playlist_order, fresh.playlist_order_descending), (None, false), "the playlist order");
+        let by_name = |value| set_by_name(&StoredPrefs::default(), "playlistOrder", value).map(|c| c.prefs.playlist_order);
+        assert_eq!((by_name("title"), by_name("TIME"), by_name("playlist"), by_name("nope")), (Some(Some(PlaylistColumn::Title)), Some(Some(PlaylistColumn::Time)), Some(None), None));
 
         // Moving, showing and hiding, one table each.
         let albums = vec![album, Genre, Plays];

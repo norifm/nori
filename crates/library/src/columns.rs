@@ -376,9 +376,8 @@ fn playlist_starts_descending(column: PlaylistColumn) -> bool {
     matches!(column, PlaylistColumn::Songs | PlaylistColumn::Time | PlaylistColumn::Public)
 }
 
-/// The heads of a table of songs the client orders itself (`now`; None: the page's own order). Every
-/// column orders them.
-pub fn song_heads(columns: Vec<SongColumn>, now: Option<Order<SongColumn>>) -> Vec<Head<SongColumn>> {
+/// The heads of a table the client orders itself (`now`; None: the list's own order). Every column orders it.
+pub fn order_heads<C: Copy + PartialEq>(columns: Vec<C>, now: Option<Order<C>>) -> Vec<Head<C>> {
     heads(columns, |_| true, now)
 }
 
@@ -387,25 +386,24 @@ pub fn song_clicked(now: Option<Order<SongColumn>>, column: SongColumn) -> Optio
     clicked(now, column, song_starts_descending(column), true)
 }
 
-/// The heads of a table of albums the client orders itself.
-pub fn album_heads(columns: Vec<AlbumColumn>, now: Option<Order<AlbumColumn>>) -> Vec<Head<AlbumColumn>> {
-    heads(columns, |_| true, now)
-}
-
 /// The order after a click on a head of a table of albums: its way, the other, then the list's own order.
 pub fn album_clicked(now: Option<Order<AlbumColumn>>, column: AlbumColumn) -> Option<Order<AlbumColumn>> {
     clicked(now, column, album_starts_descending(column), true)
 }
 
-/// The heads of the playlist table, ordered as `now`.
-pub fn playlist_heads(columns: Vec<PlaylistColumn>, now: Order<PlaylistColumn>) -> Vec<Head<PlaylistColumn>> {
-    heads(columns, |_| true, Some(now))
+/// The order after a click on a head of a table of playlists: its way, the other, then the playlist order.
+pub fn playlist_clicked(now: Option<Order<PlaylistColumn>>, column: PlaylistColumn) -> Option<Order<PlaylistColumn>> {
+    clicked(now, column, playlist_starts_descending(column), true)
 }
 
-/// The order after a click on a head of the playlist table: it is always in some order, so its way, then the
-/// other, and so on.
-pub fn playlist_clicked(now: Order<PlaylistColumn>, column: PlaylistColumn) -> Order<PlaylistColumn> {
-    clicked(Some(now), column, playlist_starts_descending(column), false).unwrap_or(now)
+/// What the playlist order menu offers, in its order: the playlist order, then these columns.
+pub const PLAYLIST_ORDERS: [Option<PlaylistColumn>; 5] =
+    [None, Some(PlaylistColumn::Title), Some(PlaylistColumn::Owner), Some(PlaylistColumn::Songs), Some(PlaylistColumn::Time)];
+
+/// The order after `column` is picked from the playlist order menu: its way, or the other when it already
+/// is the order. The playlist order itself is `None`.
+pub fn playlist_picked(now: Option<Order<PlaylistColumn>>, column: PlaylistColumn) -> Option<Order<PlaylistColumn>> {
+    clicked(now, column, playlist_starts_descending(column), false)
 }
 
 /// What a cell compares by: text without its case, numbers, dates as their text, a flag with the off first.
@@ -453,9 +451,12 @@ pub fn albums_sorted(albums: Vec<Album>, column: AlbumColumn, descending: bool) 
     sorted_by(albums, descending, |a| album_cell(a, column))
 }
 
-/// `playlists` ordered by `column`.
-pub fn playlists_sorted(playlists: Vec<Playlist>, column: PlaylistColumn, descending: bool) -> Vec<Playlist> {
-    sorted_by(playlists, descending, |p| playlist_cell(p, column))
+/// `playlists` ordered by `order`; none leaves them in the playlist order they came in.
+pub fn playlists_sorted(playlists: Vec<Playlist>, order: Option<Order<PlaylistColumn>>) -> Vec<Playlist> {
+    match order {
+        Some(o) => sorted_by(playlists, o.descending, |p| playlist_cell(p, o.column)),
+        None => playlists,
+    }
 }
 
 #[cfg(test)]
@@ -810,21 +811,49 @@ mod tests {
             now = album_clicked(now, column);
             assert_eq!(now, want, "{column:?}");
         }
-        // The playlists are always in an order: the way turns, it never ends.
-        let mut now = Order { column: P::Title, descending: false };
-        for (column, want) in [(P::Title, (P::Title, true)), (P::Title, (P::Title, false)), (P::Songs, (P::Songs, true)), (P::Songs, (P::Songs, false)), (P::Songs, (P::Songs, true)), (P::Comment, (P::Comment, false))] {
+    }
+
+    #[test]
+    fn a_playlist_head_turns_and_ends_in_the_playlist_order() {
+        let mut now = None;
+        for (column, want) in [
+            (P::Title, order(P::Title, false)),
+            (P::Title, order(P::Title, true)),
+            (P::Title, None),
+            (P::Songs, order(P::Songs, true)),
+            (P::Songs, order(P::Songs, false)),
+            (P::Comment, order(P::Comment, false)),
+            (P::Songs, order(P::Songs, true)),
+            (P::Songs, order(P::Songs, false)),
+            (P::Songs, None),
+        ] {
             now = playlist_clicked(now, column);
-            assert_eq!((now.column, now.descending), want, "{column:?}");
+            assert_eq!(now, want, "{column:?}");
+        }
+    }
+
+    #[test]
+    fn the_playlist_order_menu_turns_a_column_and_never_ends_it() {
+        let mut now = None;
+        for (column, want) in [
+            (P::Title, order(P::Title, false)),
+            (P::Title, order(P::Title, true)),
+            (P::Title, order(P::Title, false)),
+            (P::Time, order(P::Time, true)),
+            (P::Time, order(P::Time, false)),
+        ] {
+            now = playlist_picked(now, column);
+            assert_eq!(now, want, "{column:?}");
         }
     }
 
     #[test]
     fn a_head_is_lit_for_the_order_of_its_column() {
-        let lit = lit_of(&song_heads(vec![Title, Plays, Genre], Some(Order { column: Plays, descending: true })));
+        let lit = lit_of(&order_heads(vec![Title, Plays, Genre], Some(Order { column: Plays, descending: true })));
         assert_eq!(lit, [Some((false, false)), Some((true, true)), Some((false, false))], "every column of a local list sorts");
-        let page_own = lit_of(&album_heads(vec![A::Title, A::Songs], None));
+        let page_own = lit_of(&order_heads(vec![A::Title, A::Songs], None));
         assert_eq!(page_own, [Some((false, false)), Some((false, false))], "none is lit in the page's own order");
-        let playlists = lit_of(&playlist_heads(vec![P::Title, P::Public], Order { column: P::Title, descending: true }));
+        let playlists = lit_of(&order_heads(vec![P::Title, P::Public], order(P::Title, true)));
         assert_eq!(playlists, [Some((true, true)), Some((false, false))]);
     }
 
@@ -875,11 +904,14 @@ mod tests {
     fn playlists_sort_by_their_cell() {
         let playlist = |id: &str, owner: Option<&str>, public: bool, songs: u32| Playlist { id: id.into(), owner: owner.map(Into::into), public, song_count: songs, ..Playlist::default() };
         let playlists = vec![playlist("1", Some("sam"), false, 5), playlist("2", None, true, 5), playlist("3", Some("Al"), true, 2)];
-        let by = |column, descending| ids(&playlists_sorted(playlists.clone(), column, descending), |p| &p.id);
+        let by = |column, descending| ids(&playlists_sorted(playlists.clone(), order(column, descending)), |p| &p.id);
         assert_eq!(by(P::Owner, false), ["3", "1", "2"]);
         assert_eq!(by(P::Owner, true), ["1", "3", "2"]);
         assert_eq!(by(P::Public, true), ["2", "3", "1"]);
         assert_eq!(by(P::Songs, false), ["3", "1", "2"], "equal counts keep their order");
         assert_eq!(by(P::Comment, false), ["1", "2", "3"], "none has a comment");
+        assert_eq!(ids(&playlists_sorted(playlists.clone(), None), |p| &p.id), ["1", "2", "3"], "no order leaves them as given");
+        let reversed: Vec<_> = playlists.iter().rev().cloned().collect();
+        assert_eq!(ids(&playlists_sorted(reversed, None), |p| &p.id), ["3", "2", "1"]);
     }
 }

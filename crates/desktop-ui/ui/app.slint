@@ -9259,6 +9259,12 @@ export component AppWindow inherits Window {
     in property <[CollectionRow]> shared-playlist-lines;
     in property <[CollectionRow]> search-playlist-lines;
     in property <[TableColumn]> playlist-columns;
+    // The orders the playlist lists can be in (the first is their own), the way each runs (1 up, -1 down, 0
+    // not the order in use), and the one in use.
+    in property <[string]> playlist-orders;
+    in property <[int]> playlist-order-ways;
+    in property <int> playlist-order;
+    callback playlist-order-chosen(int);
     callback album-sort-chosen(int);
     in property <bool> albums-favorites;
     in property <bool> favorites-offered;
@@ -11323,10 +11329,16 @@ callback add-section-went-back();
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
                         pad: root.page-gutter;
-                        orders: root.view == View.albums ? root.album-sorts : [];
-                        ways: root.album-sort-ways;
-                        order: root.album-sort;
-                        ordered(i) => { root.album-sort-chosen(i); }
+                        orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-orders : [];
+                        ways: root.view == View.playlists ? root.playlist-order-ways : root.album-sort-ways;
+                        order: root.view == View.playlists ? root.playlist-order : root.album-sort;
+                        ordered(i) => {
+                            if root.view == View.playlists {
+                                root.playlist-order-chosen(i);
+                            } else {
+                                root.album-sort-chosen(i);
+                            }
+                        }
                         filter: root.view == View.albums && root.favorites-offered ? L10n.t("Favorites") : "";
                         filtered: root.albums-favorites;
                         filter-toggled => { root.albums-favorites-toggled(); }
@@ -11399,6 +11411,10 @@ callback add-section-went-back();
                             ListBar {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
+                                orders: root.playlist-orders;
+                                ways: root.playlist-order-ways;
+                                order: root.playlist-order;
+                                ordered(i) => { root.playlist-order-chosen(i); }
                                 tool: root.smart-new-offered ? L10n.t("New smart playlist") : "";
                                 note: root.smart-password-note ? L10n.t("Smart playlists need a password sign-in") : "";
                                 tooled => { root.smart-new(); }

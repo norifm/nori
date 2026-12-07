@@ -855,6 +855,11 @@ pub fn album_column(column: nori_core::settings::AlbumColumn) -> &'static str {
     }
 }
 
+/// The playlist lists' own order, as their order menu names it.
+pub fn playlist_order() -> &'static str {
+    tr("Playlist order")
+}
+
 /// A playlist table column's name.
 pub fn playlist_column(column: nori_core::settings::PlaylistColumn) -> &'static str {
     use nori_core::settings::PlaylistColumn;

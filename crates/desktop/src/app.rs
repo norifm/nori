@@ -1800,6 +1800,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
     on!(ui.on_album_arranged, h, |a, shown| a.album_arranged(shown));
     on!(ui.on_playlist_arranged, h, |a, shown| a.playlist_arranged(shown));
+    on!(ui.on_playlist_order_chosen, h, |a, at| a.playlist_order_chosen(at as usize));
     on!(ui.on_albums_favorites_toggled, h, |a| a.toggle_album_favorites());
     on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
     on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
@@ -3359,7 +3360,7 @@ impl App {
         let heads = if self.ui().get_view() == View::Albums {
             columns::served_album_heads(chosen, &columns::Served { sort: self.album_sort, reversed: false })
         } else {
-            columns::album_heads(chosen, self.album_order)
+            columns::order_heads(chosen, self.album_order)
         };
         ModelRc::new(VecModel::from(album_table_columns(heads)))
     }
@@ -3396,20 +3397,20 @@ impl App {
         self.root.app.settings.current().unwrap_or_default().playlist_view
     }
 
-    fn playlist_order(&self) -> columns::Order<PlaylistColumn> {
+    /// The column the playlist lists are ordered by; none is the playlist order, as the core hands them over.
+    fn playlist_order(&self) -> Option<columns::Order<PlaylistColumn>> {
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        columns::Order { column: prefs.playlist_sort, descending: prefs.playlist_sort_descending }
+        prefs.playlist_order.map(|column| columns::Order { column, descending: prefs.playlist_order_descending })
     }
 
     /// `playlists` in the order every playlist list is kept in.
     fn playlists_ordered(&self, playlists: Vec<nori_core::Playlist>) -> Vec<nori_core::Playlist> {
-        let order = self.playlist_order();
-        columns::playlists_sorted(playlists, order.column, order.descending)
+        columns::playlists_sorted(playlists, self.playlist_order())
     }
 
     /// The playlist tables' columns with their heads.
     fn playlist_table(&self) -> ModelRc<TableColumn> {
-        ModelRc::new(VecModel::from(playlist_table_columns(columns::playlist_heads(self.playlist_columns(), self.playlist_order()))))
+        ModelRc::new(VecModel::from(playlist_table_columns(columns::order_heads(self.playlist_columns(), self.playlist_order()))))
     }
 
     /// `playlists` as the lines of a list or a table; none while the lists are cards.
@@ -3422,10 +3423,20 @@ impl App {
         ModelRc::new(VecModel::from(playlists.iter().map(|p| playlist_line(p, &details, &chosen)).collect::<Vec<_>>()))
     }
 
+    /// The playlist tables' columns and the order menu, the order in use marked with the way it runs.
     fn playlist_tables_shown(&self) {
         let ui = self.ui();
         ui.set_playlist_view(arrangement(self.playlist_view()));
         ui.set_playlist_columns(self.playlist_table());
+        let now = self.playlist_order();
+        let words = columns::PLAYLIST_ORDERS.iter().map(|o| SharedString::from(o.map_or_else(words::playlist_order, words::playlist_column)));
+        ui.set_playlist_orders(ModelRc::new(VecModel::from(words.collect::<Vec<_>>())));
+        let way = |o: &Option<PlaylistColumn>| match now {
+            Some(n) if *o == Some(n.column) => if n.descending { -1 } else { 1 },
+            _ => 0,
+        };
+        ui.set_playlist_order_ways(ModelRc::new(VecModel::from(columns::PLAYLIST_ORDERS.iter().map(way).collect::<Vec<i32>>())));
+        ui.set_playlist_order(columns::PLAYLIST_ORDERS.iter().position(|o| *o == now.map(|n| n.column)).unwrap_or(0) as i32);
     }
 
     /// The playlists search found, in the order every playlist list is kept in.
@@ -3456,12 +3467,24 @@ impl App {
     }
 
     /// The playlist table's head at `at` was clicked: every playlist list is ordered by its column, the other
-    /// way on a second click (the core's `playlist_clicked`), kept.
+    /// way on a second click, then the playlist order again.
     fn playlist_head_clicked(&mut self, at: usize) {
         let Some(column) = at.checked_sub(1).and_then(|i| self.playlist_columns().get(i).copied()) else { return };
-        let next = columns::playlist_clicked(self.playlist_order(), column);
-        self.setting("playlistSort", next.column.name());
-        self.setting("playlistSortDescending", if next.descending { "true" } else { "false" });
+        self.playlist_ordered(columns::playlist_clicked(self.playlist_order(), column));
+    }
+
+    /// The playlist order menu's entry at `at` was chosen: the playlist order, or a column, turned when it
+    /// already is the order.
+    fn playlist_order_chosen(&mut self, at: usize) {
+        let Some(&pick) = columns::PLAYLIST_ORDERS.get(at) else { return };
+        let next = pick.and_then(|column| columns::playlist_picked(self.playlist_order(), column));
+        self.playlist_ordered(next);
+    }
+
+    /// Every playlist list is ordered by `order`, kept.
+    fn playlist_ordered(&mut self, order: Option<columns::Order<PlaylistColumn>>) {
+        self.setting("playlistOrder", order.map_or("playlist", |o| o.column.name()));
+        self.setting("playlistOrderDescending", if order.is_some_and(|o| o.descending) { "true" } else { "false" });
     }
 
     /// The album tables' columns, as the view shown draws them.
@@ -7012,7 +7035,7 @@ impl App {
         if name == "albumView" || name.starts_with("albumColumn") {
             self.albums_changed();
         }
-        if name == "playlistView" || name.starts_with("playlistColumn") || name.starts_with("playlistSort") {
+        if name == "playlistView" || name.starts_with("playlistColumn") || name.starts_with("playlistOrder") {
             self.playlists_changed();
         }
         self.pairing_shown();
@@ -8339,7 +8362,7 @@ fn leading_column(page: PageKind) -> TableColumn {
 
 /// The heads of a song table on `page` while its list is in `now` (None: the page's own order).
 fn page_heads(page: PageKind, chosen: &[SongColumn], now: Option<columns::Order<SongColumn>>) -> Vec<columns::Head<SongColumn>> {
-    columns::song_heads(columns::columns_for(page, chosen.to_vec()), now)
+    columns::order_heads(columns::columns_for(page, chosen.to_vec()), now)
 }
 
 /// The table columns `page` shows: its leading slot, then the columns of `heads` (the chosen set without
@@ -9937,7 +9960,7 @@ pub(crate) mod tests {
             assert_eq!(line.details.as_str(), details, "{page:?}");
             assert_eq!(line.cells.iter().map(|c| c.text.to_string()).collect::<Vec<_>>(), cells, "{page:?}");
             assert_eq!(line.cells.iter().map(|c| c.on).collect::<Vec<_>>().last(), Some(&true), "the seal is on");
-            let roles: Vec<ColumnRole> = album_table_columns(columns::album_heads(shown, None)).iter().map(|c| c.role).collect();
+            let roles: Vec<ColumnRole> = album_table_columns(columns::order_heads(shown, None)).iter().map(|c| c.role).collect();
             assert_eq!(roles.len(), line.cells.row_count(), "a cell for every column, the cover's included");
         }
     }
@@ -9956,7 +9979,7 @@ pub(crate) mod tests {
         let chosen = vec![Title, Songs, Year];
         let shown = columns::album_columns_for(PageKind::Songs, chosen.clone());
         let album = an_album();
-        ui.set_album_columns(ModelRc::new(VecModel::from(album_table_columns(columns::album_heads(shown.clone(), None)))));
+        ui.set_album_columns(ModelRc::new(VecModel::from(album_table_columns(columns::order_heads(shown.clone(), None)))));
         ui.set_albums(cards([album_card(&album)].into_iter()));
         ui.set_albums_lines(ModelRc::new(VecModel::from(vec![album_line(&album, &columns::album_row_details(chosen, PageKind::Songs), &shown)])));
         let asked = Rc::new(RefCell::new(Vec::new()));
@@ -9987,7 +10010,7 @@ pub(crate) mod tests {
         assert_eq!(line.details.as_str(), "Bo · 12");
         assert_eq!(line.cells.iter().map(|c| c.text.to_string()).collect::<Vec<_>>(), ["", "Mix", "Bo", "12", ""]);
         assert_eq!(line.cells.iter().map(|c| c.on).collect::<Vec<_>>(), [false, false, false, false, true]);
-        let heads = columns::playlist_heads(chosen, columns::Order { column: Songs, descending: true });
+        let heads = columns::order_heads(chosen, Some(columns::Order { column: Songs, descending: true }));
         let table = playlist_table_columns(heads);
         assert_eq!(table.iter().map(|c| c.role).collect::<Vec<_>>(), [ColumnRole::Cover, ColumnRole::Title, ColumnRole::Text, ColumnRole::Numeric, ColumnRole::Flag]);
         assert_eq!(table.iter().map(|c| (c.lit, c.descending)).collect::<Vec<_>>(), [(false, false), (false, false), (false, false), (true, true), (false, false)]);
@@ -10005,7 +10028,7 @@ pub(crate) mod tests {
         ui.set_view(View::Playlists);
         let chosen = vec![Title, Owner, Songs];
         let playlist = a_playlist();
-        ui.set_playlist_columns(ModelRc::new(VecModel::from(playlist_table_columns(columns::playlist_heads(chosen.clone(), columns::Order { column: Title, descending: false })))));
+        ui.set_playlist_columns(ModelRc::new(VecModel::from(playlist_table_columns(columns::order_heads(chosen.clone(), Some(columns::Order { column: Title, descending: false }))))));
         ui.set_playlists(cards([playlist_card(&playlist)].into_iter()));
         ui.set_playlists_lines(ModelRc::new(VecModel::from(vec![playlist_line(&playlist, &columns::playlist_row_details(chosen.clone()), &chosen)])));
         ui.set_playlist_view(Arrangement::Table);
@@ -13300,6 +13323,41 @@ pub(crate) mod tests {
         assert_eq!(song_order_picked("ARTIST", true, 1), Some(("ARTIST".into(), false)), "and back");
         assert_eq!(song_order_picked("ARTIST", true, 4), Some(("ADDED".into(), false)), "the newest first, as its name says");
         assert_eq!(song_order_picked("TITLE", false, 99), None);
+    }
+
+    /// The Playlists page's bar, with and without shared playlists, offers its order menu: the playlist
+    /// order first, and the entry chosen is sent.
+    #[test]
+    fn the_playlists_bar_orders() {
+        let card = |id: &str| Card { id: id.into(), title: format!("Mix {id}").into(), kind: 2, ..Default::default() };
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_view(View::Playlists);
+        ui.set_playlist_orders(strings(&["Playlist order", "Title", "Owner", "Songs", "Time"]));
+        ui.set_playlist_order_ways(ModelRc::new(VecModel::from(vec![0, 0, 0, 1, 0])));
+        ui.set_playlist_order(3);
+        ui.set_playlists(ModelRc::new(VecModel::from(vec![card("pl-1")])));
+        let did = Rc::new(RefCell::new(Vec::<i32>::new()));
+        let seen = did.clone();
+        ui.on_playlist_order_chosen(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        for shared in [false, true] {
+            if shared {
+                ui.set_shared_playlists(ModelRc::new(VecModel::from(vec![card("pl-2")])));
+            }
+            settled(&ui);
+            assert!(middle(&ui, "Playlist order").is_none() && middle(&ui, "Songs").is_some(), "the chip names the order in use (shared: {shared})");
+            click(&ui, "Songs");
+            let (left, top) = {
+                let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+                let popups = inner.active_popups();
+                let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popups[0].location else { panic!("the menu is in the window") };
+                (at.x, at.y)
+            };
+            // The menu's first line, the playlist order: its 6 px inset, then 32 px lines.
+            press(ui.window(), left + 40.0, top + 6.0 + 16.0, slint::platform::PointerEventButton::Left);
+            settled(&ui);
+            assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), [0], "shared: {shared}");
+        }
     }
 
     /// The Songs tab's bar, as the Albums page's: the order menu sends the order chosen, the Favorites chip
