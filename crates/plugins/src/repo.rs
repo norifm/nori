@@ -251,14 +251,14 @@ impl Plugins {
 
     /// The index at `url`.
     async fn index_at(&self, url: &str) -> Result<Index, RepoProblem> {
-        let failed = |problem, why: &dyn std::fmt::Display| {
-            nori_model::alog::info(&format!("plugin repo {url}: {why}"));
+        let failed = |problem| {
+            nori_model::alog::info(&format!("plugin repo: {problem}"));
             problem
         };
-        let t = self.transport_now().map_err(|e| failed(RepoProblem::Unreachable, &e))?;
-        let r = t.get(url.to_string(), 0).await.map_err(|e| failed(RepoProblem::Unreachable, &e))?;
+        let t = self.transport_now().map_err(|_| failed(RepoProblem::Unreachable))?;
+        let r = t.get(url.to_string(), 0).await.map_err(|_| failed(RepoProblem::Unreachable))?;
         match r.status {
-            200..=299 => nori_plugin_index::parse(&r.body).map_err(|e| failed(RepoProblem::NotARepo, &e)),
+            200..=299 => nori_plugin_index::parse(&r.body).map_err(|_| failed(RepoProblem::NotARepo)),
             status => {
                 let problem = match status {
                     401 | 407 => RepoProblem::Authentication,
@@ -268,7 +268,7 @@ impl Plugins {
                     500..=599 => RepoProblem::Server,
                     _ => RepoProblem::Http,
                 };
-                Err(failed(problem, &nori_net::transport::HttpStatus(status)))
+                Err(failed(problem))
             }
         }
     }

@@ -58,15 +58,15 @@ pub fn db_path(data: &Path) -> String {
 
 pub use nori_core::{net_profile as net, server_config as config};
 
-/// Keeps the log in `data`'s `logs` folder from now on, with what panics, so a problem can be read later
-/// however the app was started.
+/// Saves crash diagnostics under `data` for the desktop and terminal clients.
 pub fn keep_log(data: &std::path::Path) {
-    let offset_min = nori_core::library::local_offset_s(nori_core::db::now_ms() / 1000) / 60;
-    nori_core::alog::alog_persist(data.join("logs").to_string_lossy().into_owned(), offset_min as i32);
+    if !nori_core::alog::start_crash_journal(data.join("logs")) {
+        return;
+    }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        let thread = std::thread::current();
-        nori_core::alog::info(&format!("panicked on {}: {panic}", thread.name().unwrap_or("a thread")));
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        nori_core::alog::crash(nori_core::alog::CrashEvent::Panic { location: panic.location(), backtrace: &backtrace });
         before(panic);
     }));
 }
@@ -561,18 +561,31 @@ mod tests {
         const DATA: &str = "NORI_KEPT_LOG";
         if let Some(data) = std::env::var_os(DATA) {
             super::keep_log(std::path::Path::new(&data));
-            let _ = std::thread::Builder::new().name("nori-doomed".into()).spawn(|| panic!("on purpose")).unwrap().join();
+            nori_core::alog::crash(nori_core::alog::CrashEvent::DesktopStarted);
+            nori_core::alog::info("private.example Authorization: Bearer secret-cookie");
+            let _ = std::thread::Builder::new().name("private-user".into()).spawn(|| panic!("private-file.mp3")).unwrap().join();
+            assert!(!nori_core::alog::alog_journal().contains("private-legacy"));
             return;
         }
         let dir = nori_testdir::TempDir::new("host-kept-log");
+        std::fs::create_dir(dir.join("logs")).unwrap();
+        let legacy = dir.join("logs/nori.log");
+        std::fs::write(&legacy, "private-legacy").unwrap();
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::a_panic_is_kept_in_the_log", "--nocapture"])
             .env(DATA, dir.path())
+            .env("RUST_BACKTRACE", "0")
             .output()
             .unwrap();
-        assert!(run.status.success());
-        let log = std::fs::read_to_string(dir.join("logs/nori.log")).unwrap();
-        assert!(log.contains("panicked on nori-doomed") && log.contains("on purpose"), "{log}");
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let log = std::fs::read_to_string(dir.join("logs/nori-crash.log")).unwrap();
+        assert!(log.contains("Desktop started, nori "), "{log}");
+        assert!(log.lines().any(|line| line.contains("Rust panic at ") && line.contains("lib.rs:")), "{log}");
+        assert!(log.contains("stack frame 0x"), "{log}");
+        for private in ["private.example", "secret-cookie", "private-user", "private-file.mp3"] {
+            assert!(!log.contains(private), "{log}");
+        }
+        assert_eq!(std::fs::read_to_string(legacy).unwrap(), "private-legacy");
     }
 
     use super::*;

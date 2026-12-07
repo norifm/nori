@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a crash or other problem with nori
+body:
+  - type: input
+    id: version
+    attributes:
+      label: nori version and install source
+      placeholder: 1.3.1 from GitHub Releases
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Client and operating system
+      placeholder: Desktop on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Include the steps, what you expected, and whether it happens every time or after restarting nori.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Log excerpt or crash details
+      description: |
+        For a desktop crash, attach nori-crash.log and include the crash time.
+        On Windows, include the faulting module name, exception code, and fault offset if Event Viewer has them.
+        Older builds have nori.log. Share only relevant lines after removing private details.
+        See [how to find the log and crash details](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
+      render: text

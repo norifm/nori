@@ -1,15 +1,18 @@
 //! The core's log: logcat (tag `nori`) on Android, stderr elsewhere. Events only, never per buffer.
 //!
 //! The last [`KEPT`] lines, and any of the last [`KEPT_MS`], are also kept in memory ([`recent`]), since
-//! logcat's shared buffer rotates quickly. After [`alog_persist`], lines are also appended unbuffered to `nori.log`, rotated to
-//! `nori.log.1` past [`JOURNAL_BYTES`], so they survive the process.
+//! logcat's shared buffer rotates quickly. [`alog_persist`] keeps ordinary lines on disk for Android
+//! and iOS. [`start_crash_journal`] keeps typed crash events on disk for the desktop and terminal.
 //!
 //! The statics are global because every thread logs without a handle.
 
+use std::borrow::Cow;
+use std::backtrace::Backtrace;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::panic::Location;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
@@ -30,19 +33,35 @@ const KEPT_MOST: usize = 5_000;
 /// Latest lines, oldest first, with wall clock ms.
 static LINES: Mutex<VecDeque<(i64, String)>> = Mutex::new(VecDeque::new());
 
-/// Size at which `nori.log` is rotated to `nori.log.1`.
+/// Size at which the journal rotates.
 pub(crate) const JOURNAL_BYTES: u64 = 1 << 20;
 
-/// The on-disk log file, once [`alog_persist`] has run.
+/// The on-disk log file.
 struct Journal {
     dir: PathBuf,
     file: File,
     bytes: u64,
     /// Minutes east of UTC, for the lines' local time.
     offset_min: i64,
+    kind: JournalKind,
 }
 
 static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JournalKind {
+    Full,
+    Crash,
+}
+
+impl JournalKind {
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Full => ("nori.log", "nori.log.1"),
+            Self::Crash => ("nori-crash.log", "nori-crash.log.1"),
+        }
+    }
+}
 
 fn wall_ms() -> i64 {
     nori_time::unix_ms()
@@ -66,20 +85,25 @@ pub(crate) fn local_time(ms: i64, offset_min: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:03}", s / 3600, s / 60 % 60, s % 60, of_day % 1000)
 }
 
-fn open_journal(dir: &std::path::Path) -> Option<(File, u64)> {
-    let file = OpenOptions::new().create(true).append(true).open(dir.join("nori.log")).ok()?;
+fn open_journal(path: &Path) -> Option<(File, u64)> {
+    let file = OpenOptions::new().create(true).append(true).open(path).ok()?;
     let bytes = file.metadata().map_or(0, |m| m.len());
     Some((file, bytes))
 }
 
 /// Appends to the journal if any, rotating when full; a journal that cannot rotate stops.
-fn journal(ms: i64, message: &str) {
+fn journal(kind: JournalKind, ms: i64, message: &str) {
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(journal) = j.as_mut() else { return };
+    if journal.kind != kind {
+        return;
+    }
     let line = format!("{} {message}\n", local_time(ms, journal.offset_min));
     if journal.bytes + line.len() as u64 > JOURNAL_BYTES {
-        let rotated = std::fs::rename(journal.dir.join("nori.log"), journal.dir.join("nori.log.1"));
-        match rotated.ok().and_then(|()| open_journal(&journal.dir)) {
+        let (active, previous) = kind.names();
+        let active = journal.dir.join(active);
+        let rotated = std::fs::rename(&active, journal.dir.join(previous));
+        match rotated.ok().and_then(|()| open_journal(&active)) {
             Some((file, bytes)) => (journal.file, journal.bytes) = (file, bytes),
             None => {
                 *j = None;
@@ -94,9 +118,30 @@ fn journal(ms: i64, message: &str) {
 
 /// Records a line in memory and the journal, without writing it to logcat.
 pub fn keep(message: &str) {
+    record(&redact_urls(message));
+}
+
+fn record(message: &str) {
     let ms = wall_ms();
-    journal(ms, message);
+    journal(JournalKind::Full, ms, message);
     push_kept(&mut LINES.lock().unwrap_or_else(|e| e.into_inner()), (ms, message.to_string()));
+}
+
+// Drop the entire URL, including hosts, signed paths, and query parameters.
+fn redact_urls(message: &str) -> Cow<'_, str> {
+    if !message.contains("://") {
+        return Cow::Borrowed(message);
+    }
+    let mut redacted = String::new();
+    for word in message.split_inclusive(char::is_whitespace) {
+        if word.contains("://") {
+            redacted.push_str("[URL removed]");
+            redacted.push_str(&word[word.trim_end_matches(char::is_whitespace).len()..]);
+        } else {
+            redacted.push_str(word);
+        }
+    }
+    Cow::Owned(redacted)
 }
 
 fn push_kept(kept: &mut VecDeque<(i64, String)>, line: (i64, String)) {
@@ -109,11 +154,84 @@ fn push_kept(kept: &mut VecDeque<(i64, String)>, line: (i64, String)) {
 /// Starts appending lines to `dir/nori.log` with local times at `utc_offset_min`. False if it can't open.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn alog_persist(dir: String, utc_offset_min: i32) -> bool {
-    let dir = PathBuf::from(dir);
+    start_journal(PathBuf::from(dir), utc_offset_min.into(), JournalKind::Full)
+}
+
+/// Opens the shareable crash journal. Only typed diagnostic events can go into it.
+pub fn start_crash_journal(dir: PathBuf) -> bool {
+    start_journal(dir, 0, JournalKind::Crash)
+}
+
+fn start_journal(dir: PathBuf, offset_min: i64, kind: JournalKind) -> bool {
     let _ = std::fs::create_dir_all(&dir);
-    let Some((file, bytes)) = open_journal(&dir) else { return false };
-    *JOURNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Journal { dir, file, bytes, offset_min: utc_offset_min as i64 });
+    let Some((file, bytes)) = open_journal(&dir.join(kind.names().0)) else { return false };
+    *JOURNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Journal { dir, file, bytes, offset_min, kind });
     true
+}
+
+/// Crash diagnostics contain only program events, build metadata, and panic locations and addresses.
+pub enum CrashEvent<'a> {
+    DesktopStarted,
+    TerminalStarted,
+    SettingsOpenFailed,
+    RendererStartFailed,
+    WindowStartFailed,
+    EventLoopFailed,
+    AlbumPlayRequested,
+    AlbumPlaybackStarting,
+    RestoringQueue,
+    NoSavedQueue,
+    SavedQueueReadFailed,
+    SavedQueueRestored,
+    WindowsMediaAttaching,
+    WindowsMediaAttached,
+    WindowsThumbnailUpdating,
+    WindowsThumbnailUpdated,
+    Panic { location: Option<&'a Location<'a>>, backtrace: &'a Backtrace },
+}
+
+pub fn crash(event: CrashEvent<'_>) {
+    use CrashEvent::*;
+    let message = match event {
+        DesktopStarted => concat!("Desktop started, nori ", env!("CARGO_PKG_VERSION"), " (UTC)"),
+        TerminalStarted => concat!("Terminal started, nori ", env!("CARGO_PKG_VERSION"), " (UTC)"),
+        SettingsOpenFailed => "Settings could not be opened",
+        RendererStartFailed => "The renderer could not start",
+        WindowStartFailed => "The window could not open",
+        EventLoopFailed => "The window event loop failed",
+        AlbumPlayRequested => "Album playback requested",
+        AlbumPlaybackStarting => "Starting playback from an album",
+        RestoringQueue => "Restoring the queue",
+        NoSavedQueue => "There was no saved queue",
+        SavedQueueReadFailed => "The saved queue could not be read",
+        SavedQueueRestored => "Saved queue restored paused",
+        WindowsMediaAttaching => "Attaching Windows media controls",
+        WindowsMediaAttached => "Windows media controls attached",
+        WindowsThumbnailUpdating => "Updating the Windows media thumbnail",
+        WindowsThumbnailUpdated => "Windows media thumbnail update ended",
+        Panic { location, backtrace } => {
+            use std::fmt::Write as _;
+            let site = location.map(|site| {
+                let file = site.file().replace('\\', "/");
+                let name = if file.starts_with("crates/") { &file } else { file.rsplit('/').next().unwrap_or_default() };
+                format!("{name}:{}:{}", site.line(), site.column())
+            });
+            let mut message = site.map_or_else(|| "Rust panic".to_owned(), |site| format!("Rust panic at {site}"));
+            for line in format!("{backtrace:#}").lines() {
+                let Some((frame, address)) = line.trim_start().split_once(": ") else { continue };
+                if frame.parse::<u32>().is_err() {
+                    continue;
+                }
+                let Some(address) = address.split_whitespace().next().and_then(|addr| addr.strip_prefix("0x")) else { continue };
+                if let Ok(address) = u64::from_str_radix(address, 16) {
+                    let _ = write!(message, "\nstack frame 0x{address:x}");
+                }
+            }
+            journal(JournalKind::Crash, wall_ms(), &message);
+            return;
+        }
+    };
+    journal(JournalKind::Crash, wall_ms(), message);
 }
 
 /// Both journal files' contents, oldest first; empty without a journal. Read under the lock, so no
@@ -121,9 +239,10 @@ pub fn alog_persist(dir: String, utc_offset_min: i32) -> bool {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn alog_journal() -> String {
     let j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(dir) = j.as_ref().map(|j| &j.dir) else { return String::new() };
-    let read = |name: &str| std::fs::read(dir.join(name)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    read("nori.log.1") + &read("nori.log")
+    let Some(j) = j.as_ref() else { return String::new() };
+    let (active, previous) = j.kind.names();
+    let read = |name: &str| std::fs::read(j.dir.join(name)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    read(previous) + &read(active)
 }
 
 /// The in-memory lines, oldest first, with wall clock ms.
@@ -133,11 +252,12 @@ pub fn recent() -> Vec<(i64, String)> {
 
 /// Logs one line at INFO.
 pub fn info(message: &str) {
-    keep(message);
+    let message = redact_urls(message);
+    record(&message);
     #[cfg(target_os = "android")]
     {
         const INFO: std::ffi::c_int = 4;
-        if let Ok(text) = std::ffi::CString::new(message) {
+        if let Ok(text) = std::ffi::CString::new(message.as_bytes()) {
             unsafe { sys::__android_log_write(INFO, c"nori".as_ptr(), text.as_ptr()) };
         }
     }
@@ -185,13 +305,18 @@ mod tests {
         for k in 0..2500 {
             keep(&format!("journal-test {k} {long}"));
         }
+        keep("stream https://user:password@private.example/track?apiKey=secret failed\nproxy socks5h://user:password@private.example:1080");
+        let last = recent().last().unwrap().1.clone();
+        assert_eq!(last, "stream [URL removed] failed\nproxy [URL removed]");
         let all = alog_journal();
+        assert!(all.contains(&last));
+        assert!(!all.contains("private.example"));
         let mine: Vec<usize> = all.lines().filter_map(|l| l.split("journal-test ").nth(1)?.split(' ').next()?.parse().ok()).collect();
         assert_eq!(mine.last(), Some(&2499), "the newest line is there");
         assert!(mine.windows(2).all(|w| w[1] == w[0] + 1), "in order, across the two files");
         assert!(mine.len() > 1000 && !mine.contains(&0), "a full file's worth and more, the oldest gone: {}", mine.len());
         assert!(std::fs::metadata(dir.join("nori.log")).unwrap().len() <= JOURNAL_BYTES);
-        assert!(all.lines().all(|l| l.as_bytes().get(4) == Some(&b'-') && l.as_bytes().get(10) == Some(&b' ')), "each with its time");
+        assert!(all.lines().filter(|l| l.contains("journal-test")).all(|l| l.as_bytes().get(4) == Some(&b'-') && l.as_bytes().get(10) == Some(&b' ')), "each with its time");
 
         // A rotation that cannot rename does not let the file grow.
         let stuck = nori_testdir::TempDir::new("alog-stuck");

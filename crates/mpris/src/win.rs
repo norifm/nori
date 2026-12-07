@@ -123,7 +123,7 @@ mod native {
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Arc;
 
-    use nori_model::alog;
+    use nori_model::alog::{self, CrashEvent};
     use windows::Foundation::{TimeSpan, TypedEventHandler};
     use windows::Media::{
         MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls, SystemMediaTransportControlsButton,
@@ -163,6 +163,7 @@ mod native {
                 return;
             }
             let raw = HWND(hwnd as *mut c_void);
+            alog::crash(CrashEvent::WindowsMediaAttaching);
             // SAFETY: called on the window's STA UI thread; `Box::into_raw` is reclaimed on `WM_NCDESTROY`.
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -186,6 +187,8 @@ mod native {
                 if !SetWindowSubclass(raw, Some(wnd_proc), SUBCLASS_ID, ptr as usize).as_bool() {
                     drop(Box::from_raw(ptr));
                     self.hwnd.store(0, Ordering::SeqCst);
+                } else {
+                    alog::crash(CrashEvent::WindowsMediaAttached);
                 }
             }
         }
@@ -317,6 +320,7 @@ mod native {
                     };
                     // The updater keeps its thumbnail until cleared: it is set once per cover.
                     if !same_art {
+                        alog::crash(CrashEvent::WindowsThumbnailUpdating);
                         let thumb = n.art.as_deref().map(thumbnail_from_bytes).transpose().unwrap_or_else(|e| {
                             alog::info(&format!("media controls: cover thumbnail: {e}"));
                             None
@@ -325,6 +329,7 @@ mod native {
                             alog::info(&format!("media controls: setting the thumbnail: {e}"));
                         }
                         self.last_art = n.art.clone();
+                        alog::crash(CrashEvent::WindowsThumbnailUpdated);
                     }
                     let _ = updater.Update();
                 } else {

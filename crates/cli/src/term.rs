@@ -1,5 +1,5 @@
 //! Terminal setup and teardown (raw mode, alternate screen), restored on exit, error and panic. While the
-//! screen is ours, stderr goes to a log file so log lines cannot corrupt it.
+//! screen is ours, stderr is redirected so log lines cannot corrupt it.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -17,7 +17,7 @@ use ratatui::Terminal;
 pub type Term = Terminal<CrosstermBackend<BufWriter<io::Stdout>>>;
 
 // Globals because the panic hook has no handle to the terminal state.
-/// The original stderr, kept once stderr goes to the log.
+/// The original stderr, kept once stderr is redirected.
 static STDERR: OnceLock<File> = OnceLock::new();
 /// Whether `enter` ran and `leave` has not.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -42,9 +42,14 @@ macro_rules! debug {
 }
 pub(crate) use debug;
 
-/// Redirects stderr to `log` (truncated), keeping the original for panic messages.
+/// Redirects stderr, with a private log file when debugging is on.
 pub fn stderr_to(log: &Path) {
-    let Ok(file) = File::create(log) else { return };
+    let file = if debugging() {
+        File::create(log)
+    } else {
+        File::options().write(true).open(if cfg!(windows) { "NUL" } else { "/dev/null" })
+    };
+    let Ok(file) = file else { return };
     if let Some(original) = redirect_stderr(file) {
         let _ = STDERR.set(original);
     }
@@ -83,7 +88,7 @@ fn redirect_stderr(file: File) -> Option<File> {
 }
 
 /// Writes to the original stderr.
-fn to_terminal(text: &str) {
+pub(crate) fn to_terminal(text: &str) {
     let _ = match STDERR.get() {
         Some(mut original) => original.write_all(text.as_bytes()),
         None => io::stderr().write_all(text.as_bytes()),
@@ -200,4 +205,38 @@ pub fn hook_panics() {
         }
         default(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detailed_log_requires_debugging() {
+        const LOG: &str = "NORI_TEST_STDERR_LOG";
+        const DEBUG: &str = "NORI_TEST_STDERR_DEBUG";
+        const LINE: &str = "a private diagnostic";
+        if let Some(log) = std::env::var_os(LOG) {
+            set_debug(std::env::var_os(DEBUG).is_some());
+            stderr_to(Path::new(&log));
+            io::stderr().write_all(LINE.as_bytes()).unwrap();
+            return;
+        }
+        let data = nori_testdir::TempDir::new("term-stderr");
+        let log = data.join("nori.log");
+        for debug in [false, true] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "term::tests::detailed_log_requires_debugging", "--nocapture"]).env(LOG, &log);
+            if debug {
+                child.env(DEBUG, "1");
+            }
+            let run = child.output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            if debug {
+                assert_eq!(std::fs::read_to_string(&log).unwrap(), LINE);
+            } else {
+                assert!(!log.exists());
+            }
+        }
+    }
 }

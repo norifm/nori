@@ -60,7 +60,7 @@ fn usage() -> ! {
          --install-plugin installs (or updates) a .noriplugin package or plugin folder and turns it on.\n\
          --silent-output plays into nothing at real time and opens no sound card (a device test's peer).\n\
          --no-paint leaves the terminal's own background and text colors; NO_COLOR shows no colors at all.\n\
-         --debug (or NORI_DEBUG=1) writes every event, frame and picture sent to nori.log in the data directory."
+         --debug (or NORI_DEBUG=1) saves detailed diagnostics to a private nori.log in the data directory."
     );
     std::process::exit(2)
 }
@@ -135,12 +135,13 @@ fn run() {
     let opened = held_or_said(folder::terminal(data));
     o.data = opened.data.clone();
     nori_host::keep_log(&o.data);
+    nori_core::alog::crash(nori_core::alog::CrashEvent::TerminalStarted);
     if let Some(e) = &opened.unlocked {
         nori_core::alog::info(&format!("terminal: {} locks no files, so a second app may open on it: {e}", o.data.display()));
     }
     let ran = runner::run(o);
     if let Err(e) = ran {
-        eprintln!("nori: {e}");
+        term::to_terminal(&format!("nori: {e}\n"));
         std::process::exit(1);
     }
 }

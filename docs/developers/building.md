@@ -204,6 +204,13 @@ cargo run -j4 --release -p nori-desktop
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
 
+The desktop and terminal apps write `logs/nori-crash.log` under their data folders. It holds
+predefined events, Rust panic locations and stack addresses, and UTC timestamps. The previous
+file is `nori-crash.log.1`. The desktop sends detailed diagnostic messages to standard error.
+Run the terminal app with `--debug` to save those messages in a private `nori.log`.
+For Windows crash reports, see
+[Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
+
 ## Build the terminal app
 
 ```sh

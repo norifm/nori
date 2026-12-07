@@ -799,9 +799,14 @@ impl Handle {
     /// the queue is empty (the one left by the profile open before, a jam's host's songs, is no queue of
     /// this one's).
     fn restore(&self) {
+        use nori_core::alog::{self, CrashEvent};
+        alog::crash(CrashEvent::RestoringQueue);
         let session = &self.core.session;
-        let Some(q) = self.core.load_queue().ok().filter(|q| !q.songs.is_empty()) else {
+        let saved = self.core.load_queue();
+        let empty = if saved.is_ok() { CrashEvent::NoSavedQueue } else { CrashEvent::SavedQueueReadFailed };
+        let Some(q) = saved.ok().filter(|q| !q.songs.is_empty()) else {
             session.set(Vec::new(), None, false, None);
+            alog::crash(empty);
             return self.engine.queue_changed();
         };
         let ids = q.songs.iter().map(Keyed::key).collect();
@@ -814,6 +819,7 @@ impl Handle {
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
         self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
+        alog::crash(CrashEvent::SavedQueueRestored);
         if !self.offline {
             let (client, hearts) = (self.client.clone(), self.hearts());
             self.run(async move { client.queue_favourites(hearts).await });
@@ -873,6 +879,9 @@ impl Handle {
     /// Plays an album, playlist or artist once its songs are fetched; a radio from the song playing
     /// goes on with it.
     pub fn play_later(&self, what: Fetch, shuffle: bool) {
+        if matches!(what, Fetch::Album(..) | Fetch::DownloadedAlbum(..)) {
+            nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlayRequested);
+        }
         let origin = what.origin();
         let radio = matches!(what, Fetch::Radio(..));
         self.fetched(what, move |me, songs| match songs.is_empty() {
@@ -2022,6 +2031,9 @@ impl Handle {
         }
         if let Some(e) = self.remotes.elsewhere() {
             return e.play(songs, start, shuffle);
+        }
+        if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
+            nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
         let q = &self.core.session;
         q.register(songs.clone());

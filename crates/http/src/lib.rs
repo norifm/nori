@@ -295,14 +295,14 @@ impl Agents {
         let (own, identity_error) = match imported {
             Ok(own) => (own, None),
             Err(detail) => {
-                nori_core::alog::info(&format!("http: {detail}"));
+                nori_core::alog::info("http: could not load the saved client identity");
                 (None, Some(detail))
             }
         };
         let (proxy, proxy_error) = match profile.proxy.as_ref().map(socks5).transpose() {
             Ok(proxy) => (proxy, None),
             Err(detail) => {
-                nori_core::alog::info(&format!("http: {detail}"));
+                nori_core::alog::info("http: could not use the saved proxy");
                 (None, Some(detail))
             }
         };

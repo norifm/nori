@@ -403,7 +403,13 @@ impl Resolving {
         let path = served.split(['?', '#']).next().unwrap_or_default();
         let named = path.ends_with(".m3u8");
         let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, from, cancel) };
-        let body = body.inspect_err(|e| nori_core::alog::info(&format!("{address}: {path} answered {e}")))?;
+        let body = body.inspect_err(|e| {
+            if let OpenError::Status(status) = e {
+                nori_core::alog::info(&format!("a resolved stream returned HTTP {status}"));
+            } else {
+                nori_core::alog::info("a resolved stream could not be opened");
+            }
+        })?;
         if body.start != 0 {
             return Ok(body);
         }
