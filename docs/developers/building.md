@@ -255,7 +255,7 @@ The queued commands are:
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh` | The checks for each commit: clippy and tests of what changed |
+| `tools/check.sh` | The checks for each commit: tests of what changed |
 | `tools/check.sh land` | The checks for a batch of commits, before it is pushed |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
@@ -270,20 +270,20 @@ tests, `tools/test-*.py`, in both checks.
 
 Run `tools/check.sh` with each commit. It runs these:
 
-1. Clippy, with warnings as errors, on every target of the crates the change reaches. This compiles
-   every dependent without linking it.
-2. The tests of the touched crates.
-3. `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`, when the change is in `android/`,
+1. The tests of the touched crates.
+2. `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`, when the change is in `android/`,
    `crates/android/`, `crates/uniffi-bindgen/`, a Kotlin file, the Gradle build, or a Rust file with
    uniffi exports, before or after the change, since the Kotlin bindings are made from those.
 
 Run `tools/check.sh land` once per batch: on master, after the finished branches are rebased onto it,
 before you push. It runs these:
 
-1. The tests of every crate the batch reaches. It does not run clippy again.
-2. When the batch reaches `nori-android`, `android/`, `crates/uniffi-bindgen/` or the Gradle build,
+1. Clippy, with warnings as errors, on every target of the crates the batch reaches. This compiles
+   every dependent without linking it, which is why it runs once per batch and not with each commit.
+2. The tests of every crate the batch reaches.
+3. When the batch reaches `nori-android`, `android/`, `crates/uniffi-bindgen/` or the Gradle build,
    `./gradlew :app:assembleDebug` for the host's emulator ABI.
-3. After that build, the [smoke check](testing.md) against the local server. It installs the APK on an
+4. After that build, the [smoke check](testing.md) against the local server. It installs the APK on an
    attached device from `NORI_E2E_DEVICES` (without it, `ANDROID_SERIAL` or `emulator-5554`). With none
    attached, it prints `SKIPPED the smoke check` and the reason, and the command still succeeds.
 

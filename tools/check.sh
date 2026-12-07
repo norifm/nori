@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The local checks, queued across worktrees (tools/with-resource.py). A change is what differs from where
 # HEAD left origin/master, untracked files included.
-#   tools/check.sh         each commit: clippy of the crates the change reaches, tests of those it touches,
-#                          the Kotlin compile when it touches Kotlin or what Kotlin calls
-#   tools/check.sh land    once per batch, on the rebased master before pushing: tests of every crate the
-#                          batch reaches; when it reaches Android, the debug APK and the smoke check
+#   tools/check.sh         each commit: tests of the crates the change touches, the Kotlin compile when it
+#                          touches Kotlin or what Kotlin calls
+#   tools/check.sh land    once per batch, on the rebased master before pushing: clippy and tests of every
+#                          crate the batch reaches; when it reaches Android, the debug APK and the smoke check
 # Both run the tooling's tests when the change touches its Python.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -57,11 +57,8 @@ case "${1:-}" in
   "")
     read_changes
     tool_tests
-    reached=$(python3 "$here/affected.py" <<< "$changes")
     touched=$(python3 "$here/affected.py" --touched <<< "$changes")
     # shellcheck disable=SC2086 # one word per flag
-    queue build cargo clippy -j4 --all-targets ${reached:---workspace} -- -D warnings
-    # shellcheck disable=SC2086
     nextest --no-tests=pass ${touched:---workspace}
     if grep -qE "$android_files|^crates/android/" <<< "$changes" || ffi_changed; then
       queue build ./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a
@@ -70,6 +67,8 @@ case "${1:-}" in
     read_changes
     tool_tests
     reached=$(python3 "$here/affected.py" <<< "$changes")
+    # shellcheck disable=SC2086 # one word per flag
+    queue build cargo clippy -j4 --all-targets ${reached:---workspace} -- -D warnings
     # shellcheck disable=SC2086
     nextest --no-tests=pass ${reached:---workspace}
     if [ -z "$reached" ] || grep -qE -- '-p nori-android( |$)' <<< "$reached" || grep -qE "$android_files" <<< "$changes"; then

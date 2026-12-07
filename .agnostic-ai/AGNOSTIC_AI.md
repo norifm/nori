@@ -85,10 +85,10 @@ performance come first; the UI speaks nori's own design language, Nori Seasons (
 
 Checks run locally, and CI isn't a gate: nobody waits on it.
 
-- After each commit: `tools/check.sh`. Clippy on the crates the change affects, tests of the crates
-  whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed.
+- After each commit: `tools/check.sh`. Tests of the crates whose files changed, and a Kotlin compile
+  when Kotlin or the FFI surface changed.
 - Once per batch, on `master` after the batch's branches are rebased onto it, before pushing:
-  `tools/check.sh land`. Tests of every affected crate, and the Android debug build plus
+  `tools/check.sh land`. Clippy and tests of every affected crate, and the Android debug build plus
   `tools/smoke.sh` when the batch reaches Android.
 
 Other heavy commands (a workspace cargo run, Gradle, a wasm build) go through the queue,

@@ -24,8 +24,8 @@ Checks run on your machine. CI isn't a gate: nobody waits on it.
 
 | When | Run | It checks |
 |---|---|---|
-| After each commit | `tools/check.sh` | Clippy on the crates the change affects, tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed |
-| Once per batch, on `master` after the batch's branches are rebased onto it, before pushing | `tools/check.sh land` | Tests of every affected crate, and the Android debug build and `tools/smoke.sh` when the batch reaches Android |
+| After each commit | `tools/check.sh` | Tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed |
+| Once per batch, on `master` after the batch's branches are rebased onto it, before pushing | `tools/check.sh land` | Clippy and tests of every affected crate, and the Android debug build and `tools/smoke.sh` when the batch reaches Android |
 
 For a batch that reaches Android, also run the `--only` sections of `tools/audio-e2e.sh` and
 `tools/feature-e2e.sh` that it touches. [Testing](testing.md) names them and explains the emulator they

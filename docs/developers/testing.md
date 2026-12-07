@@ -13,8 +13,8 @@ Run the tiers that match your change:
 
 | Tier | Covers | Command | When to run |
 | --- | --- | --- | --- |
-| Commit check | Clippy on the crates a change affects, tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed | `tools/check.sh` | After each commit |
-| Land check | Tests of every affected crate, and the Android debug build and smoke check when the batch reaches Android | `tools/check.sh land` | Once per batch, on `master` after the batch's branches are rebased onto it, before pushing |
+| Commit check | Tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed | `tools/check.sh` | After each commit |
+| Land check | Clippy and tests of every affected crate, and the Android debug build and smoke check when the batch reaches Android | `tools/check.sh land` | Once per batch, on `master` after the batch's branches are rebased onto it, before pushing |
 | Kotlin unit tests | The Kotlin logic, with no device | `./gradlew :core:testDebugUnitTest :app:testDebugUnitTest` | Kotlin changes |
 | Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | Part of the land check |
 | Touched sections | The device sections a change touches | `tools/audio-e2e.sh --only …`, `tools/feature-e2e.sh --only …` | Once per batch that reaches Android |
