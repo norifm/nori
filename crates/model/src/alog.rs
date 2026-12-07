@@ -93,6 +93,13 @@ fn open_journal(path: &Path) -> Option<(File, u64)> {
     Some((file, bytes))
 }
 
+/// Moves `active` to `previous` and opens a fresh `active`, closing `file` first so Windows allows the rename.
+fn rotate(file: File, active: &Path, previous: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Option<(File, u64)> {
+    #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
+    drop(file);
+    rename(active, previous).ok().and_then(|()| open_journal(active))
+}
+
 /// Appends to the journal if any, rotating when full; a journal that cannot rotate stops.
 fn journal(kind: JournalKind, ms: i64, message: &str) {
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -102,17 +109,15 @@ fn journal(kind: JournalKind, ms: i64, message: &str) {
     }
     let line = format!("{} {message}\n", local_time(ms, journal.offset_min));
     if journal.bytes + line.len() as u64 > JOURNAL_BYTES {
+        let Journal { dir, file, offset_min, kind, .. } = j.take().expect("matched");
         let (active, previous) = kind.names();
-        let active = journal.dir.join(active);
-        let rotated = std::fs::rename(&active, journal.dir.join(previous));
-        match rotated.ok().and_then(|()| open_journal(&active)) {
-            Some((file, bytes)) => (journal.file, journal.bytes) = (file, bytes),
-            None => {
-                *j = None;
-                return;
-            }
-        }
+        let active = dir.join(active);
+        let Some((file, bytes)) = rotate(file, &active, &dir.join(previous), |from, to| std::fs::rename(from, to)) else {
+            return;
+        };
+        *j = Some(Journal { dir, file, bytes, offset_min, kind });
     }
+    let Some(journal) = j.as_mut() else { return };
     if journal.file.write_all(line.as_bytes()).is_ok() {
         journal.bytes += line.len() as u64;
     }
@@ -357,6 +362,25 @@ mod tests {
         assert_eq!(local_time(0, 0), "1970-01-01 00:00:00.000");
         assert_eq!(local_time(951_782_400_000, 0), "2000-02-29 00:00:00.000");
         assert_eq!(local_time(0, -60), "1969-12-31 23:00:00.000");
+    }
+
+    /// Rotation closes the active log file before renaming it, so Windows does not refuse the rename.
+    #[test]
+    fn rotation_closes_the_log_before_renaming_it() {
+        let dir = nori_testdir::TempDir::new("alog-close-before-rename");
+        let active = dir.join("nori-crash.log");
+        let previous = dir.join("nori-crash.log.1");
+        let (file, _) = open_journal(&active).unwrap();
+        file.try_lock().unwrap();
+        let rotated = rotate(file, &active, &previous, |from, to| {
+            {
+                let probe = OpenOptions::new().write(true).open(from).unwrap();
+                assert!(probe.try_lock().is_ok(), "the active log handle must be closed before rename");
+            }
+            std::fs::rename(from, to)
+        });
+        assert!(rotated.is_some());
+        assert!(previous.exists());
     }
 
 }

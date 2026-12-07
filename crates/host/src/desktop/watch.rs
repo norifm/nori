@@ -200,6 +200,9 @@ mod tests {
                 std::fs::write(&log, runs).unwrap();
                 let crash_until: u32 = std::env::var(CRASH_FIRST).unwrap().parse().unwrap();
                 if run < crash_until {
+                    if run == 0 {
+                        panic!("on purpose");
+                    }
                     std::process::abort();
                 }
                 std::process::exit(7);

@@ -61,10 +61,11 @@ pub use nori_core::{net_profile as net, server_config as config};
 /// Saves crash diagnostics under `data` for the desktop and terminal clients, and starts the steps a
 /// crash makes the next run skip ([`nori_core::recovery`]).
 pub fn keep_log(data: &std::path::Path) {
-    if !nori_core::alog::start_crash_journal(data.join("logs")) {
+    let journaled = nori_core::alog::start_crash_journal(data.join("logs"));
+    nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
+    if !journaled {
         return;
     }
-    nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
     #[cfg(feature = "desktop")]
     if let Some(times) = std::num::NonZeroU32::new(desktop::watch::restarts()) {
         nori_core::alog::crash(nori_core::alog::CrashEvent::Restarted(times.get()));
@@ -628,6 +629,26 @@ mod tests {
             assert!(!log.contains(private), "{log}");
         }
         assert_eq!(std::fs::read_to_string(legacy).unwrap(), "private-legacy");
+    }
+
+    /// In a process of its own: recovery marks are process-wide.
+    #[test]
+    fn recovery_starts_even_when_the_log_cannot_open() {
+        const DATA: &str = "NORI_NO_LOG_RECOVERY";
+        if let Some(data) = std::env::var_os(DATA) {
+            super::keep_log(std::path::Path::new(&data));
+            assert!(nori_core::recovery::skips(nori_core::recovery::Step::RestoreQueue));
+            return;
+        }
+        let dir = nori_testdir::TempDir::new("host-no-log-recovery");
+        std::fs::write(dir.join("logs"), "blocking the logs directory").unwrap();
+        std::fs::write(dir.join("recovery"), format!("version {}\ncrashed \nrunning restore-queue\n", env!("CARGO_PKG_VERSION"))).unwrap();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::recovery_starts_even_when_the_log_cannot_open", "--nocapture"])
+            .env(DATA, dir.path())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     }
 
     /// In a process of its own, which the fault ends.

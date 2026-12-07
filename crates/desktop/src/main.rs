@@ -43,13 +43,22 @@ fn main() -> Result<(), String> {
     }
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
     nori_host::desktop::watch::restart_on_crash();
-    let ran = std::panic::catch_unwind(run);
-    // A panic out of the app before its window took events (those are contained there) is a crash too.
+    finish(run)
+}
+
+/// Runs `body`; on macOS a panic starts the process again in place, elsewhere it unwinds so the
+/// watcher sees the panic exit code (101).
+fn finish(body: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
-    if ran.is_err() {
-        nori_host::desktop::watch::restart_now();
+    {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        if ran.is_err() {
+            nori_host::desktop::watch::restart_now();
+        }
+        return ran.unwrap_or_else(|_| Err("nori stopped at a panic".into()));
     }
-    ran.unwrap_or_else(|_| Err("nori stopped at a panic".into()))
+    #[cfg(not(all(not(feature = "test-control"), target_os = "macos")))]
+    body()
 }
 
 fn run() -> Result<(), String> {
@@ -127,4 +136,13 @@ fn run() -> Result<(), String> {
     #[cfg(all(feature = "test-control", unix))]
     let _control = control_socket.map(|path| control::start(path, ui.as_weak())).transpose()?;
     ui.run().inspect_err(|_| alog::crash(CrashEvent::EventLoopFailed)).map_err(|e| format!("the event loop: {e}"))
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    /// A panic out of `run` unwinds out of `main` so the watcher sees exit code 101, not 1.
+    #[test]
+    fn a_startup_panic_unwinds_for_the_watcher() {
+        assert!(std::panic::catch_unwind(|| super::finish(|| panic!("boom"))).is_err());
+    }
 }
