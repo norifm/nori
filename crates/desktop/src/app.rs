@@ -38,7 +38,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, CaptionBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -670,8 +670,6 @@ pub struct App {
     /// The player pill and the top pill: windows of their own, laid over the blurred page.
     player: Option<PlayerBar>,
     top: Option<TopBar>,
-    /// The window's own minimize, maximize and close, where the system draws none.
-    caption: Option<CaptionBar>,
     /// Cover id whose wash is the window backdrop.
     backdrop: Option<String>,
     /// The paper that wash and the mixes' cards were dyed on.
@@ -869,27 +867,6 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) ->
         m.set_inspector(i);
         m.invoke_player_changed();
     }));
-    Some(bar)
-}
-
-/// The window's buttons where the system gives the window no title bar: none on macOS, whose traffic lights
-/// stay.
-fn caption(compositor: &Compositor) -> Option<CaptionBar> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    let bar = CaptionBar::new().map_err(|e| nori_core::alog::info(&format!("no window buttons: {e}"))).ok()?;
-    words::bind(bar.global::<crate::L10n>());
-    let c = compositor.clone();
-    bar.on_minimize_window(move || c.minimize_window());
-    let c = compositor.clone();
-    bar.on_zoom_window(move || c.zoom_window());
-    let c = compositor.clone();
-    bar.on_close_window(move || c.close_window());
-    let weak = bar.as_weak();
-    compositor.on_maximized(move |on| {
-        if let Some(bar) = weak.upgrade() { bar.set_window_maximized(on); }
-    });
     Some(bar)
 }
 
@@ -1130,7 +1107,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             ui: ui.as_weak(),
             top: top(ui),
             player: player(ui, art_cb(&art)),
-            caption: caption(&compositor),
             me,
             compositor,
             tx,
@@ -1278,7 +1254,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         ui.set_lyric_backing_pieces_side(ModelRc::from(a.backing_pieces[0].clone()));
         ui.set_lyric_backing_pieces_full(ModelRc::from(a.backing_pieces[1].clone()));
         if let (Some(top), Some(player)) = (&a.top, &a.player) {
-            a.compositor.roles(ui.window(), top.window(), player.window(), a.caption.as_ref().map(|c| c.window()));
+            a.compositor.roles(ui.window(), top.window(), player.window());
             let compositor = a.compositor.clone();
             top.on_typing(move |on| compositor.set_typing(on));
             let weak = top.as_weak();
@@ -2661,9 +2637,6 @@ impl App {
         }
         if let Some(t) = &self.top {
             look.paint(t);
-        }
-        if let Some(c) = &self.caption {
-            look.paint(c);
         }
         self.compositor.set_page_colour(look.page());
     }
@@ -6165,9 +6138,6 @@ impl App {
         }
         if let Some(p) = &self.player {
             p.set_room(player.1);
-        }
-        if let Some(c) = &self.caption {
-            c.set_beside_pill(shown && self.top.is_some());
         }
     }
 
