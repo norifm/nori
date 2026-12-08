@@ -1453,6 +1453,12 @@ mod tests {
         }
     }
 
+    /// Slint's platform is set once per process, and `cargo test` runs every test in one.
+    fn testing_platform() {
+        let options = i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() };
+        let _ = slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(options)));
+    }
+
     fn tick(ms: u64) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
         slint::platform::update_timers_and_animations();
@@ -1461,7 +1467,7 @@ mod tests {
     #[test]
     fn a_touchpad_gesture_moves_from_its_first_motion() {
         use winit::event::TouchPhase::*;
-        i_slint_backend_testing::init_integration_test_with_mock_time();
+        testing_platform();
         use slint::ComponentHandle;
         let ui = GlideWindow::new().unwrap();
         ui.show().unwrap();
@@ -1475,7 +1481,7 @@ mod tests {
     #[test]
     fn fingers_on_the_pad_stop_a_glide() {
         use winit::event::TouchPhase::*;
-        i_slint_backend_testing::init_integration_test_with_mock_time();
+        testing_platform();
         use slint::ComponentHandle;
         let ui = GlideWindow::new().unwrap();
         ui.show().unwrap();
@@ -1522,7 +1528,7 @@ mod tests {
                 flick := Flickable { content-height: 1000px; Rectangle { height: 1000px; } }
             }
         }
-        i_slint_backend_testing::init_integration_test_with_mock_time();
+        testing_platform();
         use slint::ComponentHandle;
         let ui = ScrollWindow::new().unwrap();
         ui.show().unwrap();
