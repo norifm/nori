@@ -25,20 +25,16 @@ jobs:
       - uses: ./.github/actions/android-toolchain
         with:
           targets: x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: android-debug
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: android-debug
       - name: Start the debug build and unit tests
         run: |
           mkfifo "$RUNNER_TEMP/nori-android-build.status"
           (
             result=0
             tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 || result=$?
-            printf '%s\n' "$result" > "$RUNNER_TEMP/nori-android-build.status"
+            printf '%s\n' "$result" | tee "$RUNNER_TEMP/nori-android-build.result" > "$RUNNER_TEMP/nori-android-build.status"
           ) > "$RUNNER_TEMP/nori-android-build.log" 2>&1 &
       - run: sudo chmod a+rw /dev/kvm
       # The songs are the seed script's and this ffmpeg build's.
@@ -68,7 +64,12 @@ jobs:
             adb install android/app/build/outputs/apk/debug/app-debug.apk
             tools/android-startup.sh
             tools/feature-e2e.sh --only search
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      # A device check that fails leaves the build's cache worth keeping.
+      - id: build
+        if: ${{ !cancelled() }}
+        run: echo "result=$(cat "$RUNNER_TEMP/nori-android-build.result" 2>/dev/null)" >> "$GITHUB_OUTPUT"
+      - if: ${{ !cancelled() && steps.build.outputs.result == '0' }}
+        uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:

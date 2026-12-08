@@ -217,10 +217,9 @@ jobs:
           rustup default stable
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./release-tooling/.github/actions/cargo-cache
         with:
-          shared-key: workspace-test
-          save-if: false
+          name: workspace-test
       - run: tools/with-resource.py build cargo test -j4 --workspace
   release:
     name: Assemble release

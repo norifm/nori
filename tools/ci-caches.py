@@ -2,9 +2,10 @@
 """Deletes the GitHub Actions caches no job restores any more, so the repository stays under its 10 GB
 and GitHub never evicts a cache a job still needs.
 
-On master, a cache is kept only while it is its family's newest: a new Cargo.lock, Rust or package list
-saves another, and the one before is never restored again. A branch's caches are deleted a day after
-they were last used. Gradle and npm keep their own.
+On master, a cache is kept only while it is its family's newest: a new commit, Cargo.lock, Rust or
+package list saves another, and the one before is never restored again. A master cache no job restored
+for a week goes too (a job that changed its key leaves its old family behind). A branch's caches are
+deleted a day after they were last used. Gradle and npm keep their own.
 
   tools/ci-caches.py [--dry-run]     needs gh, signed in with actions:write
 """
@@ -17,13 +18,15 @@ MASTER = "refs/heads/master"
 # Caches their own actions look after.
 OWN = ("gradle-", "node-cache-")
 BRANCH_UNUSED = timedelta(days=1)
+MASTER_UNUSED = timedelta(days=7)
 
 
 def family(key):
     """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
-    environment's hash and the lockfiles' hash; the apt, ipod, dev-music, and fixtures actions end with a hash."""
+    environment and lockfile hashes. cargo-cache ends with the Rust version hash and commit.
+    The apt, ipod, dev-music, and fixtures actions end with one hash."""
     parts = key.split("-")
-    if key.startswith("v0-rust-"):
+    if key.startswith(("v0-rust-", "cargo-")):
         return "-".join(parts[:-2])
     if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-1])
@@ -42,7 +45,8 @@ def stale(caches, now):
             if now - datetime.fromisoformat(c["lastAccessedAt"]) > BRANCH_UNUSED:
                 gone.append(c)
             continue
-        if c["ref"] != MASTER and now - datetime.fromisoformat(c["lastAccessedAt"]) > BRANCH_UNUSED:
+        unused = now - datetime.fromisoformat(c["lastAccessedAt"])
+        if unused > (MASTER_UNUSED if c["ref"] == MASTER else BRANCH_UNUSED):
             gone.append(c)
             continue
         f = family(c["key"])

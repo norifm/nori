@@ -1,0 +1,36 @@
+name: Cargo cache
+description: Restores target/, Cargo's downloads and the sources' mtimes (tools/ci-mtime.py) from the newest cache master saved for this job and Rust version. cargo-cache-save saves them again.
+inputs:
+  name:
+    description: The job's cache; jobs with the same name share it.
+    required: true
+runs:
+  using: composite
+  steps:
+    # rust-cache's key holds only the toolchain and Cargo.lock, and an existing key is never saved again, so
+    # every run rebuilt the workspace crates changed since that key was made. This one is saved per commit.
+    - id: key
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        prefix="cargo-$NAME-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "NORI_CARGO_CACHE_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
+        {
+          echo 'NORI_CARGO_CACHE_PATHS<<EOF'
+          printf '%s\n' target '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db' '~/.cache/nori-ci-mtimes'
+          echo EOF
+        } >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.NORI_CARGO_CACHE_PATHS }}
+        key: ${{ env.NORI_CARGO_CACHE_KEY }}
+        restore-keys: ${{ steps.key.outputs.prefix }}-
+    - shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
+      run: |
+        "$(command -v python3 || command -v python)" "$SCRIPT" restore "$HOME/.cache/nori-ci-mtimes/state.json"
+        # A fingerprint newer than this was written by this job's build.
+        echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"

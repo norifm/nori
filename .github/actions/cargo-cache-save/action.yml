@@ -1,0 +1,23 @@
+name: Save the Cargo cache
+description: On master and candidate branches, saves what cargo-cache restored, with the sources' mtimes, when this job compiled anything.
+runs:
+  using: composite
+  steps:
+    - id: built
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
+      run: |
+        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
+        # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
+        if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
+          echo "Nothing was compiled; the cache stays as it was."
+          exit 0
+        fi
+        "$(command -v python3 || command -v python)" "$SCRIPT" save "$HOME/.cache/nori-ci-mtimes/state.json"
+        echo save=true >> "$GITHUB_OUTPUT"
+    - if: steps.built.outputs.save == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.NORI_CARGO_CACHE_PATHS }}
+        key: ${{ env.NORI_CARGO_CACHE_KEY }}

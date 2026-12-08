@@ -652,13 +652,17 @@ older SDK and look.
 
 ### Caches
 
-The workflows cache Rust dependencies and workspace crates (`Swatinem/rust-cache` with
-`cache-workspace-crates: true`, one key per job and platform), Gradle and npm. `tools/ci-mtime.py`
-records tracked file git blob SHAs and mtimes beside each cache so unchanged workspace crates stay
-fresh across checkouts while any changed file rebuilds. Only master (and `candidate/*`) saves caches
-(including `rust-fixtures`, `plugin-fixture`, `dev-music` and `ipod`), and every branch reads them, so
-branch pushes do not evict caches from GitHub's 10 GB. The release link (fat LTO) is never cached.
-`caches.yml` deletes a replaced cache, and a branch's caches a day after their last use.
+The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo's downloads. Each
+job takes the latest available cache for its platform and Rust version. When the job compiles anything,
+`cargo-cache-save` saves the result under the commit SHA. The release test job reads the same cache.
+
+`tools/ci-mtime.py` records the Git blob IDs and timestamps of tracked files alongside the cache.
+It restores timestamps for unchanged files so Cargo can reuse their build outputs.
+
+The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
+the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
+`caches.yml` removes replaced caches, master caches unused for a week, and branch caches unused
+for a day.
 
 The `rust` job builds and tests every workspace crate except `nori-desktop` and `nori-desktop-ui`,
 which build and test in parallel in the `desktop` job whenever a change reaches `nori-desktop`. Both

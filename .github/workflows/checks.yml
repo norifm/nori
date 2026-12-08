@@ -126,13 +126,9 @@ jobs:
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
       # Shared with the release workflow's tests, which only read it.
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          shared-key: workspace-test
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: workspace-test
       # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
       - id: producers
         run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -156,7 +152,7 @@ jobs:
           TMPDIR: /dev/shm
         run: cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
       - run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -181,13 +177,9 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup target add wasm32-wasip2
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: desktop-test
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: desktop-test
       - id: rustc
         run: echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
@@ -203,7 +195,7 @@ jobs:
       - env:
           TMPDIR: /dev/shm
         run: cargo nextest run -p nori-desktop --no-tests=pass
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -225,16 +217,12 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: clippy
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: clippy
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy -j4 --workspace --all-targets -- -D warnings
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - uses: ./.github/actions/cargo-cache-save
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them, and a plugin's
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
   windows:
@@ -249,19 +237,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: windows-media
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: py=$(command -v python3 || command -v python); "$py" tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: windows-media
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # Unified build avoids compiling the windows crate twice with different feature sets.
       - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
-      - run: py=$(command -v python3 || command -v python); "$py" tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - uses: ./.github/actions/cargo-cache-save
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -270,13 +254,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/web-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: web
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
+          name: web
       # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
       - env:
           CARGO_PROFILE_WEB_LTO: 'off'
@@ -287,7 +267,7 @@ jobs:
         run: |
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets --no-default-features -- -D warnings
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
+      - uses: ./.github/actions/cargo-cache-save
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
