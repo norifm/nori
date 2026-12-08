@@ -68,6 +68,9 @@ the commit form above.
 The description names every issue the pull request settles, one per line: `Closes #12` or `Fixes #34`,
 and `Refs #56` for an issue it only helps. GitHub then links and closes them.
 
+A new pull request starts from the template in `.github/pull_request_template.md`: what changes, the
+issues, the clients it reaches, screenshots and the checks you ran.
+
 ## Docs
 
 The docs for a change go in one of three places:
