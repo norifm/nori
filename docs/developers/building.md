@@ -374,10 +374,11 @@ each other's binaries nor wait on one Cargo lock.
 
 The worktrees share these caches:
 
-- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Its
-  key holds the directory a crate is built in, so another worktree misses on workspace crates and on
-  every crate that includes code generated in `OUT_DIR`. It never caches tests, binaries, build scripts,
-  proc-macros or links.
+- sccache keeps compiled libraries, including incremental builds of workspace crates, up to 30 GB
+  (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Queued builds register worktree roots with sccache
+  0.20.1 or later so the same crate can reuse cached output across worktrees. For a direct Cargo
+  command in a fresh worktree, run `python3 tools/sccache_roots.py` first. Code that reads its
+  manifest directory at compile time keeps a separate cache entry for each worktree.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.

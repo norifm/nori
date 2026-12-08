@@ -9,3 +9,8 @@ jobs = 4
 # Read when the sccache server starts (it stops after 10 idle minutes).
 [env]
 SCCACHE_CACHE_SIZE = "30G"
+# Workspace crates are cached too, and with every worktree's root stripped from their keys
+# (tools/sccache_roots.py), a new worktree reuses them. A crate that reads its own directory with env!
+# keeps a key per worktree.
+SCCACHE_ALLOW_INCREMENTAL = "cache"
+SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS = "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"

@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from incremental import clean_worktree
+import sccache_roots
 
 
 def main():
@@ -61,6 +62,12 @@ def main():
             print(f"waiting for nori resource: {resource}", file=sys.stderr, flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
+    root = Path(__file__).resolve().parent.parent
+    if "build" in resources and "build" not in inherited:
+        try:
+            sccache_roots.share(root)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"sccache roots: {error}", file=sys.stderr)
     env = dict(os.environ, NORI_HELD_RESOURCES=",".join(sorted(inherited | set(resources))))
     child = subprocess.Popen(sys.argv[2:], env=env, start_new_session=True)
 
@@ -75,7 +82,7 @@ def main():
     code = child.wait()
     if "build" in resources and "build" not in inherited:
         try:
-            clean_worktree(Path(__file__).resolve().parent.parent)
+            clean_worktree(root)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"incremental cleanup: {error}", file=sys.stderr)
     for lock in locks:
