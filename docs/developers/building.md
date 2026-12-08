@@ -571,8 +571,9 @@ python3 tools/flatpak.py --lint                           # run desktop-file-val
 python3 tools/flatpak.py --lint --offline                 # same, without fetching unreleased screenshot URLs
 ```
 
-The guided `tools/release.sh` syncs the metainfo and regenerates `cargo-sources.json` for a stable
-release. The release workflow builds the commit it is given and can't change it, so its first job
+Nothing needs running by hand: `tools/changelog.py --release` and `--retitle` sync the metainfo, and
+`tools/check.sh changed` regenerates both files when a change touches `CHANGELOG.md` or `Cargo.lock`
+(commit what it names). The release workflow builds the commit it is given and can't change it, so its first job
 (`tools/release.sh --check-notes`) stops a stable release whose Flatpak files don't match
 `CHANGELOG.md` and `Cargo.lock`. Once a stable release is tagged, `tools/release.sh --publish` runs
 `--stamp` on master and pushes it, so the manifest there always builds the latest release.

@@ -92,6 +92,13 @@ def main():
     base = subprocess.check_output(["git", "merge-base", "origin/master", "HEAD"], text=True).strip()
     changes = git_paths("diff", "--name-only", "--no-renames", base)
     changes += git_paths("ls-files", "--others", "--exclude-standard")
+    if {"CHANGELOG.md", "Cargo.lock"} & set(changes):
+        # The Flatpak's release list and offline sources are made from these; a release checks they match.
+        subprocess.check_call([sys.executable, "tools/flatpak.py", "--sync-metainfo", "--generate-sources"],
+                              stdout=subprocess.DEVNULL)
+        stale = git_paths("diff", "--name-only", "--", "packaging/linux", "packaging/flatpak")
+        if stale:
+            print("Regenerated from CHANGELOG.md and Cargo.lock, commit them too: " + " ".join(stale), flush=True)
     selected = affected(changes, packages, users)
     # Keep the desktop's dependencies on the workspace feature set.
     build = ["--workspace"]

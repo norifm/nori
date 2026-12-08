@@ -26,8 +26,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import flatpak
+
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
+
+
+def write_dated(text: str) -> None:
+    """Write CHANGELOG.md and the Flatpak's release list, which is made from its dated sections."""
+    CHANGELOG.write_text(text)
+    flatpak.sync_metainfo(CHANGELOG, flatpak.METAINFO)
 
 # Conventional type -> the heading it belongs under. Order is the order sections
 # are printed in: what a reader most wants first.
@@ -213,7 +221,7 @@ def release(version: str) -> None:
             out.append((f"## [{version}] - {today}\n", "\n" + body + "\n\n"))
         else:
             out.append((heading, content))
-    CHANGELOG.write_text("".join(h + c for h, c in out))
+    write_dated("".join(h + c for h, c in out))
 
 
 def retitle(old: str, new: str) -> bool:
@@ -225,7 +233,7 @@ def retitle(old: str, new: str) -> bool:
             heading, found = f"## [{new}] - {today}\n", True
         out.append((heading, content))
     if found:
-        CHANGELOG.write_text("".join(h + c for h, c in out))
+        write_dated("".join(h + c for h, c in out))
     return found
 
 
