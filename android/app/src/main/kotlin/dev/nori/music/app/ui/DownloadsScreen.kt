@@ -295,9 +295,11 @@ fun DownloadsScreen(actions: ActionsViewModel) {
         LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.section + LocalChromeInset.current)) {
             // Every section's rows come from this one call, so a row moving between sections is the same
             // row: its second line cross-fades rather than being drawn anew.
+            var firstSection = true
             fun LazyListScope.section(key: String, title: String, songs: List<Song>, section: DownloadPhase, action: (@Composable RowScope.() -> Unit)? = null) {
                 if (songs.isEmpty()) return
-                item(key = "h-$key", contentType = "header") { SectionHeader(title, itemMotion(), action = action) }
+                val first = firstSection.also { firstSection = false }
+                item(key = "h-$key", contentType = "header") { SectionHeader(title, itemMotion(), action = action, first = first) }
                 itemsIndexed(songs, key = { _, song -> song.rowKey }, contentType = { _, _ -> "download" }) { i, song ->
                     // A saved song still being processed is listed with the downloading ones and says what it waits for.
                     val phase = LocalDownloadMarks.current?.marks?.value?.get(song.key)?.phase?.takeIf { section == DownloadPhase.DOWNLOADING && it.processing } ?: section

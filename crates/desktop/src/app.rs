@@ -11583,16 +11583,16 @@ pub(crate) mod tests {
         v
     }
 
-    /// Tiles stand two to a column, songs four, the columns as wide as the page allows them at each width.
+    /// Tiles stand two to a column, songs three, the columns as wide as the page allows them at each width.
     #[test]
     fn home_tiles_and_songs_stand_in_columns() {
         i_slint_backend_testing::init_no_event_loop();
         // The width, then the first column's left edge, an item's width and height, the next column's left
         // edge and how far an item is below the one before.
         let cases = [
-            (ShelfShape::Tiles, 1280.0, (40.0, 291.0, 64.0, 343.0, 76.0)),
-            (ShelfShape::Tiles, 760.0, (32.0, 342.0, 64.0, 386.0, 76.0)),
-            (ShelfShape::Tiles, 1728.0, (144.0, 278.0, 64.0, 434.0, 76.0)),
+            (ShelfShape::Tiles, 1280.0, (40.0, 291.0, 60.0, 343.0, 72.0)),
+            (ShelfShape::Tiles, 760.0, (32.0, 342.0, 60.0, 386.0, 72.0)),
+            (ShelfShape::Tiles, 1728.0, (144.0, 278.0, 60.0, 434.0, 72.0)),
             (ShelfShape::Songs, 1280.0, (40.0, 385.0, 56.0, 447.0, 56.0)),
             (ShelfShape::Songs, 760.0, (32.0, 337.0, 56.0, 391.0, 56.0)),
             (ShelfShape::Songs, 1728.0, (144.0, 344.0, 56.0, 509.0, 56.0)),
@@ -11600,7 +11600,7 @@ pub(crate) mod tests {
         for (shape, width, want) in cases {
             let (ui, _) = home_section(width, shape, Some(20));
             let v = items(&ui, shape);
-            let rows = if shape == ShelfShape::Songs { 4 } else { 2 };
+            let rows = if shape == ShelfShape::Songs { 3 } else { 2 };
             let got = (v[0].0, v[0].2, v[0].3, v[rows].0, v[1].1 - v[0].1);
             assert_eq!(got, want, "{shape:?} at {width} px");
             assert!(v[..rows].iter().all(|i| i.0 == v[0].0), "{shape:?} at {width} px: a column's items line up");

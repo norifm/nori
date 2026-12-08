@@ -103,11 +103,11 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                     // Clear all is a word in the header's line, not a button as tall as a row.
                     SectionHeader(say.recentSearches, action = {
                         Text(say.clearAll, Modifier.clip(PillShape).clickable(onClick = vm::clearHistory).padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
-                    })
+                    }, first = true)
                 }
                 itemsIndexed(ui.history, key = { _, q -> "q-$q" }) { i, q -> RecentSearch(q, i == 0, { vm.setQuery(q) }, { vm.forgetSearch(q) }, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
                 if (browse.genres.isNotEmpty()) {
-                    item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }) }
+                    item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }, first = ui.history.isEmpty()) }
                     items(browse.genres.chunked(2), key = { "g-" + it.first().name }) { pair ->
                         Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
                             pair.forEach { g -> GenreCard(g, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
@@ -144,33 +144,35 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         val list = rememberLazyListState()
         val found = rememberSealed(r.songs, actions)
         androidx.compose.runtime.LaunchedEffect(ui.query, ui.scope, ui.kind) { list.requestScrollToItem(0) }
-        LazyColumn(Modifier.pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current)) {
+        LazyColumn(Modifier.pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
             if (picked == dev.nori.music.ffi.library.SearchKind.SONGS) {
                 items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
                 return@LazyColumn
             }
             fun items(kind: dev.nori.music.ffi.library.SearchKind) = layout.sections.firstOrNull { it.kind == kind }?.items.orEmpty().map { it.toInt() }
-            layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult); TopResultCard(t, r, vm, actions, play) } }
+            var firstResult = true
+            fun claimFirst(): Boolean = firstResult.also { firstResult = false }
+            layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult, first = claimFirst()); TopResultCard(t, r, vm, actions, play) } }
             val songs = items(dev.nori.music.ffi.library.SearchKind.SONGS)
-            if (songs.isNotEmpty()) item(key = "songs") { SectionTitle(say.songs) }
+            if (songs.isNotEmpty()) item(key = "songs") { SectionTitle(say.songs, first = claimFirst()) }
             items(songs.map { found[it] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
             val albums = items(dev.nori.music.ffi.library.SearchKind.ALBUMS).map { r.albums[it] }
             if (albums.isNotEmpty()) item(key = "albums") {
-                SectionTitle(say.albums)
+                SectionTitle(say.albums, first = claimFirst())
                 LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.album(a.id, a) }, itemMotion()) }
+                    items(albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { vm.remember(); nav.album(a.id, a) }, itemMotion()) }
                 }
             }
             val artists = items(dev.nori.music.ffi.library.SearchKind.ARTISTS).map { r.artists[it] }
             if (artists.isNotEmpty()) item(key = "artists") {
-                SectionTitle(say.artists)
+                SectionTitle(say.artists, first = claimFirst())
                 LazyRow(Modifier.bleedsToEdges(), rememberShelfState(artists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(artists, key = { it.rowKey }) { a -> FoundArtist(a, vm, 96.dp, itemMotion()) }
                 }
             }
             val playlists = items(dev.nori.music.ffi.library.SearchKind.PLAYLISTS).map { r.playlists[it] }
             if (playlists.isNotEmpty()) item(key = "playlists") {
-                SectionTitle(say.playlists)
+                SectionTitle(say.playlists, first = claimFirst())
                 LazyRow(Modifier.bleedsToEdges(), rememberShelfState(playlists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(playlists, key = { it.rowKey }) { p -> FoundPlaylist(p, vm, itemMotion().width(120.dp)) }
                 }

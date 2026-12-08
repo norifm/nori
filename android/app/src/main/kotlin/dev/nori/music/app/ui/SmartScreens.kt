@@ -120,9 +120,9 @@ private fun MixArt(card: MixCard, size: androidx.compose.ui.unit.Dp) {
 
 private val MIX_COVERS_FADE = FadeTimes(inMs = stage.fadeMs.toFloat(), outMs = stage.fadeMs.toFloat(), under = true)
 
-private val MIX_CARD_WIDTH = 150.dp
+private val MIX_CARD_WIDTH = 142.dp
 private val ART_FADE = androidx.compose.ui.graphics.Brush.verticalGradient(0.45f to androidx.compose.ui.graphics.Color.Black, 1f to androidx.compose.ui.graphics.Color.Transparent)
-private val MIX_CARD_HEIGHT = 186.dp
+private val MIX_CARD_HEIGHT = 166.dp
 
 /**
  * A mix on Home: a portrait card on the season's paper dyed with the mix's colour, its art a square on

@@ -2409,9 +2409,11 @@ component CardView inherits Moving {
     property <bool> on-play;
     property <bool> hovered: touch.has-hover || root.on-play;
     width: root.side;
-    height: root.tile ? 64px : root.side + 46px;
+    height: root.tile ? 60px : root.side + 46px;
     // The tile's corners are its artwork's and the inset round it.
     border-radius: root.tile ? 10px : 0;
+    border-width: root.tile ? 1px : 0;
+    border-color: Theme.hairline;
     background: !root.tile ? transparent : root.hovered ? Theme.raised : Theme.panel;
     animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     Art {
@@ -2430,7 +2432,7 @@ component CardView inherits Moving {
     }
     Text {
         x: root.words-x;
-        y: root.tile ? 13px : root.side + 8px;
+        y: root.tile ? 11px : root.side + 8px;
         width: root.words-w;
         text: root.card.title;
         color: Theme.text;
@@ -2450,7 +2452,7 @@ component CardView inherits Moving {
     }
     if root.card.remote: Icon {
         x: root.round ? (root.width - min(root.words-w, sub-line.preferred-width) - 18px) / 2 : root.words-x;
-        y: root.tile ? 33px : root.side + 27px;
+        y: root.tile ? 31px : root.side + 27px;
         glyph: Icons.cloud-download;
         colour: Theme.dim;
         width: 14px;
@@ -2458,7 +2460,7 @@ component CardView inherits Moving {
     }
     sub-line := Link {
         x: root.words-x + (root.card.remote && !root.round ? 18px : 0);
-        y: root.tile ? 32px : root.side + 26px;
+        y: root.tile ? 30px : root.side + 26px;
         width: root.words-w - (root.card.remote && !root.round ? 18px : 0);
         text: root.card.sub;
         artist: root.card.sub-artist;
@@ -3123,8 +3125,8 @@ component ShelfView inherits VerticalLayout {
     in property <length> below: 46px;
     out property <length> gap: root.shape == ShelfShape.tiles ? 12px : 22px;
     // The items in a column, and how far one is below the one before.
-    out property <int> rows: root.shape == ShelfShape.tiles ? 2 : root.shape == ShelfShape.songs ? 4 : 1;
-    out property <length> drop: root.shape == ShelfShape.tiles ? 76px : 56px;
+    out property <int> rows: root.shape == ShelfShape.tiles ? 2 : root.shape == ShelfShape.songs ? 3 : 1;
+    out property <length> drop: root.shape == ShelfShape.tiles ? 72px : 56px;
     // The room it keeps at each side of the page.
     in property <length> pad: 32px;
     // A column's narrowest: a tile still shows a name beside its artwork, a song its title and artist.
@@ -3133,7 +3135,7 @@ component ShelfView inherits VerticalLayout {
     out property <length> side: (self.width - root.pad * 2 - (root.columns - 1) * root.gap) / root.columns;
     out property <length> step: root.side + root.gap;
     // The columns' height: a card with its words, or its items.
-    out property <length> band: root.shape == ShelfShape.cards ? root.side + root.below : root.shape == ShelfShape.tiles ? root.drop + 64px : root.rows * root.drop;
+    out property <length> band: root.shape == ShelfShape.cards ? root.side + root.below : root.shape == ShelfShape.tiles ? root.drop + 60px : root.rows * root.drop;
     property <int> lines: ceil(root.count / root.rows);
     out property <int> first: max(0, floor(-flick.content-x / root.step) - 1);
     out property <int> visible-count: max(0, min(root.lines - root.first, ceil(root.seen / root.step) + 2));
@@ -3206,25 +3208,25 @@ component ShelfView inherits VerticalLayout {
                     if root.shape != ShelfShape.cards: Rectangle {
                         for r in root.rows: Rectangle {
                             y: r * root.drop;
-                            height: root.shape == ShelfShape.tiles ? 64px : root.drop;
+                            height: root.shape == ShelfShape.tiles ? 60px : root.drop;
                             border-radius: 10px;
                             background: root.shape == ShelfShape.tiles ? Theme.panel : transparent;
                             SketchPlate {
                                 x: root.shape == ShelfShape.tiles ? 6px : 0;
                                 y: (parent.height - self.height) / 2;
                                 width: self.height;
-                                height: root.shape == ShelfShape.tiles ? 52px : 44px;
+                                height: root.shape == ShelfShape.tiles ? 48px : 44px;
                                 border-radius: 4px;
                             }
                             SketchPlate {
-                                x: root.shape == ShelfShape.tiles ? 70px : 56px;
+                                x: root.shape == ShelfShape.tiles ? 66px : 56px;
                                 y: parent.height / 2 - 12px;
                                 width: (root.side - self.x) * 0.55;
                                 height: 9px;
                                 border-radius: 4.5px;
                             }
                             SketchPlate {
-                                x: root.shape == ShelfShape.tiles ? 70px : 56px;
+                                x: root.shape == ShelfShape.tiles ? 66px : 56px;
                                 y: parent.height / 2 + 4px;
                                 width: (root.side - self.x) * 0.35;
                                 height: 9px;

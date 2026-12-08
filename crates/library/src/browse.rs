@@ -1217,7 +1217,7 @@ mod tests {
         for (rows, shapes) in cases {
             assert_eq!(home_shapes(rows.to_vec()), shapes, "{rows:?}");
         }
-        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Cards, Tiles, Cards, Cards, Cards, Cards, Songs], "a new install's Home");
+        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Tiles, Cards, Songs, Cards, Cards, Cards, Cards], "a new install's Home");
 
         // Pins edit.
         assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);

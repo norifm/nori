@@ -500,13 +500,13 @@ impl HomeRow {
     /// What a new install shows, in order. `Pinned` is not offered any more: it stays only where an
     /// install already shows it.
     pub const FRESH: &'static [HomeRow] = &[
-        HomeRow::Random,
         HomeRow::Recent,
         HomeRow::Newest,
+        HomeRow::TopSongs,
         HomeRow::Playlists,
+        HomeRow::Random,
         HomeRow::Starred,
         HomeRow::Frequent,
-        HomeRow::TopSongs,
     ];
 
     /// Every row a stored list may name.

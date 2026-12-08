@@ -160,7 +160,7 @@ private fun SketchPart(part: Sketch) {
         }
         is Sketch.Shelf -> Column {
             // A section header's room, its title a bar.
-            LineBar(type.titleLarge, 0.36f, Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.section, bottom = 12.dp))
+            LineBar(type.titleLarge, 0.36f, Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.section, bottom = 10.dp))
             // Its cards run past the page's edge, as a shelf's do.
             Row(Modifier.fillMaxWidth().clipToBounds().wrapContentWidth(Alignment.Start, unbounded = true).padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 repeat(6) { i -> Card(part.art, Modifier.width(PRINT), i) }

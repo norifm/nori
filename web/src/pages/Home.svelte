@@ -100,6 +100,10 @@
     display: grid;
     min-width: 0;
   }
+  /* First row sits closer under the page title so the heading stays anchored to its shelf. */
+  :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
+    padding-top: 12px;
+  }
   /* The desktop's Home: the first row 22 px under the title (36 under the card to carry on). */
   @media (min-width: 720px) {
     :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {

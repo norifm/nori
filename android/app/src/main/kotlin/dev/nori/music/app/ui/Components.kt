@@ -857,7 +857,7 @@ fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, mo
 }
 
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier, onMore: (() -> Unit)? = null, compact: Boolean = false) = SectionHeader(text, modifier, onMore, compact = compact)
+fun SectionTitle(text: String, modifier: Modifier = Modifier, onMore: (() -> Unit)? = null, compact: Boolean = false, first: Boolean = false) = SectionHeader(text, modifier, onMore, compact = compact, first = first)
 
 /**
  * Content that was not on the page at first (the songs under a hero hint) fades in once, as one block, where

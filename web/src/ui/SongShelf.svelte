@@ -14,7 +14,7 @@
 
   let { songs }: { songs: Song[] } = $props();
   /** Songs a column holds, as the desktop's shelf. */
-  const ROWS = 4;
+  const ROWS = 3;
   const columns = $derived(Array.from({ length: Math.ceil(songs.length / ROWS) }, (_, c) => songs.slice(c * ROWS, c * ROWS + ROWS).map((_, r) => c * ROWS + r)));
   const play = (i: number) => void player.play(songs, i);
 </script>

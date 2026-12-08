@@ -112,7 +112,7 @@ object Space {
     val gutter = 20.dp
     val tight = 8.dp
     val row = 12.dp
-    val section = 26.dp
+    val section = 20.dp
     /** How far the title block of the player, album and artist pages rises into the sleeve's melt. */
     val titleRise = 34.dp
 }
@@ -479,11 +479,13 @@ fun SectionHeader(
     action: @Composable (RowScope.() -> Unit)? = null,
     /** Closer to the rows it heads: a disc's name inside one list. */
     compact: Boolean = false,
+    /** First section under a page title or search bar: tighter top gap so the header stays anchored. */
+    first: Boolean = false,
 ) {
     Row(
         modifier.fillMaxWidth()
             .then(if (onMore != null) Modifier.clickable(onClick = onMore) else Modifier)
-            .padding(start = Space.gutter, end = if (action != null) Space.tight else Space.gutter, top = if (compact) 12.dp else Space.section, bottom = if (compact) 2.dp else 12.dp),
+            .padding(start = Space.gutter, end = if (action != null) Space.tight else Space.gutter, top = if (compact || first) 12.dp else Space.section, bottom = if (compact) 2.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -702,7 +704,7 @@ private fun Modifier.fadesUnderTitle(page: Color, scrolled: () -> Float) = drawW
 @Composable
 fun LargeTitle(text: String, modifier: Modifier = Modifier, trailing: @Composable (RowScope.() -> Unit)? = null) {
     Row(
-        modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 8.dp, bottom = 2.dp),
+        modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
