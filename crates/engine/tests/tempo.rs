@@ -5,18 +5,15 @@
 use nori_player::key::ItemKey;
 use crate::common;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use common::card::{Card, Pull};
+use common::planned::{Planned, WavFiles};
 use common::{Stepper, Virtual};
-use nori_engine::{Config, Engine, Library, Located, SharedQueue, Source};
-use nori_player::automix::analysis::Analyzer;
+use nori_engine::{Config, Engine, SharedQueue};
 use nori_player::automix::plan;
-use nori_player::engine::{Host, Plan};
-use nori_player::pipeline::App;
+use nori_player::engine::Plan;
 use nori_player::sim;
-use nori_player::transitions::WindowSong;
 use nori_player::types::AutoMixSettings;
 
 const HZ: f64 = 1000.0;
@@ -26,39 +23,9 @@ fn wav(rate: u32, secs: f64) -> Vec<u8> {
     common::wav(rate, &common::sine(rate, HZ, secs, 8000.0))
 }
 
-/// `a` at 44.1 kHz (it opens the output), `b` and `c` at 48 kHz, as files in a temporary directory.
-struct Songs(Vec<(String, PathBuf, i64)>, #[allow(dead_code)] nori_testdir::TempDir);
-
-impl Songs {
-    fn new() -> Songs {
-        let dir = nori_testdir::TempDir::new("tempo");
-        let songs = [("a", 44_100, 15.0), ("b", 48_000, 30.0), ("c", 48_000, 30.0)];
-        Songs(
-            songs
-                .iter()
-                .map(|&(id, rate, secs)| {
-                    let path = dir.join(format!("{id}.wav"));
-                    std::fs::write(&path, wav(rate, secs)).unwrap();
-                    (id.to_string(), path, (secs * 1000.0) as i64)
-                })
-                .collect(),
-            dir,
-        )
-    }
-}
-
-impl Library for Songs {
-    fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
-        let id = id_key.id.as_str();
-        let (_, path, ms) = self.0.iter().find(|s| s.0 == id).cloned().ok_or("no such song")?;
-        Ok(Located { source: Source::File(vec![path]), hint: Some("wav".into()), duration_ms: Some(ms), estimated: false, from_second: None })
-    }
-
-    fn about(&self, id_key: &ItemKey) -> WindowSong {
-        let id = id_key.id.as_str();
-        let ms = self.0.iter().find(|s| s.0 == id).map_or(0, |s| s.2);
-        WindowSong { id: ItemKey::own(id), title: id.into(), duration_ms: ms, ..Default::default() }
-    }
+/// `a` at 44.1 kHz (it opens the output), `b` and `c` at 48 kHz.
+fn songs() -> WavFiles {
+    WavFiles::new("tempo", [("a", 44_100, 15.0), ("b", 48_000, 30.0), ("c", 48_000, 30.0)].map(|(id, rate, secs)| (id, wav(rate, secs), secs)))
 }
 
 /// A 3 s mix out of `a` at 8 s into `b` played 4 % fast (pitch not kept), ramped back over a second.
@@ -67,48 +34,6 @@ fn beat_matched() -> Plan {
     let mut t = plan::plan(None, None, 15_000, 30_000, &s);
     (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms) = (8_000, 0, 1.04, false, 1_000);
     Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false }
-}
-
-/// The simulated app, planning [`beat_matched`] out of `a`.
-struct Planned(sim::App);
-
-impl Host for Planned {
-    fn plan_for(&mut self, id_key: &ItemKey, _seq: u64) -> Option<Plan> {
-        let id = id_key.id.as_str();
-        (id == "a").then(beat_matched)
-    }
-    fn wants_analysis(&mut self, id_key: &ItemKey) -> Option<u64> {
-        let id = id_key.id.as_str();
-        self.0.wants_analysis(&ItemKey::own(id))
-    }
-    fn analysed(&mut self, id_key: &ItemKey, a: Analyzer, channels: usize, frames: u64, rate: u32) {
-        let id = id_key.id.as_str();
-        self.0.analysed(&ItemKey::own(id), a, channels, frames, rate)
-    }
-    fn log(&mut self, message: &str) {
-        self.0.log(message)
-    }
-    fn now_ms(&self) -> i64 {
-        self.0.now_ms()
-    }
-}
-
-impl App for Planned {
-    fn clock(&mut self, now_ms: i64) {
-        self.0.clock(now_ms)
-    }
-    fn auto_mix(&self) -> bool {
-        true
-    }
-    fn window<S: nori_player::pipeline::Songs>(&mut self, songs: &S, ids: &[ItemKey], seqs: &[u64], shuffling: bool) {
-        self.0.window(songs, ids, seqs, shuffling)
-    }
-    fn transitions_off(&mut self, off: bool) {
-        self.0.transitions_off(off)
-    }
-    fn gain(&mut self, list: &nori_player::playlist::Playlist, index: usize) -> f32 {
-        self.0.gain(list, index)
-    }
 }
 
 struct Rig {
@@ -126,7 +51,7 @@ impl Rig {
         let clock = Virtual::default();
         let mut app = sim::App::new();
         app.prefs = sim::prefs_off();
-        let engine = common::Running(Engine::start_on(Songs::new(), Planned(app), queue, Box::new(card.clone()), None, Config::default(), clock.clone(), |_| {}));
+        let engine = common::Running(Engine::start_on(songs(), Planned(app, beat_matched), queue, Box::new(card.clone()), None, Config::default(), clock.clone(), |_| {}));
         engine.queue_changed();
         engine.play_at(0, 0);
         let rig = Rig { engine, time: Stepper::new(clock, card.pull.clone()), card };

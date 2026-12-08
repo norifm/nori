@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod card;
+pub mod planned;
 pub mod reference;
 
 use std::sync::Arc;
