@@ -70,6 +70,21 @@
   </screenshots>
 
   <releases>
+    <release version="1.3.2" date="2026-12-08">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.2</url>
+      <description>
+        <ul>
+          <li>256 and 320 kbps Opus stream and download qualities (#230)</li>
+          <li>Seasons take traditional Japanese palettes</li>
+          <li>Search finds playlists across the library and sources</li>
+          <li>Downloads filter by albums, artists, songs and playlists</li>
+          <li>Artists, playlists and the library sort by last listened (#227)</li>
+          <li>The desktop draws its own title bar on Windows and Linux (#224)</li>
+          <li>The apps start again after a crash, skip what crashed them and fall back to slower drawing</li>
+          <li>Home has tighter spacing; song lists have new columns and row order</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.1" date="2026-12-07">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.1</url>
       <description>
@@ -198,21 +213,6 @@
           <li>A paused phone on mobile data stays listed and answers at once</li>
           <li>Lyrics follow the music through a pause instead of jumping back</li>
           <li>A song started part way no longer reads its cover first</li>
-        </ul>
-      </description>
-    </release>
-    <release version="0.9.3" date="2026-11-16">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.3</url>
-      <description>
-        <ul>
-          <li>A service takes a profile for each account</li>
-          <li>A profile whose plugin can't run shows as unavailable</li>
-          <li>YouTube Music and SoundCloud playlists can be made and changed (#158)</li>
-          <li>The queue can be added to a playlist</li>
-          <li>A setting plays the queue when a Bluetooth device connects</li>
-          <li>nori runs on Android TV: a remote's D-pad moves through it, and the player and tabs sit in a dock below the page (refs #160)</li>
-          <li>The desktop and terminal clients come for Windows (refs #160)</li>
-          <li>An APK for 32-bit ARM phones and TV boxes (refs #160)</li>
         </ul>
       </description>
     </release>
