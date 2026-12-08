@@ -269,35 +269,23 @@ fn playhead_and_fade_tick() {
 }
 
 #[test]
-fn mp3_decoding() {
+fn decoding_does_not_allocate() {
     use crate::decode::{Codec, Decoder};
-    let file = std::fs::read(format!("{}/testdata/tone440.mp3", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
-    let frames = crate::sim::mp3_frames(&file);
-    let mut d = Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap();
-    for f in &frames[..4] {
-        d.decode_lent(f).unwrap();
-    }
-    let n = allocations(|| {
-        for f in &frames[4..] {
-            d.decode_lent(f).unwrap();
-        }
-    });
-    assert_eq!(n, 0);
-}
-
-#[test]
-fn opus_decoding() {
-    use crate::decode::{Codec, Decoder};
-    let file = std::fs::read(format!("{}/testdata/tone440.opus", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
-    let (setup, packets) = crate::sim::ogg_opus(&file);
-    let mut d = Decoder::new(Codec::Opus, 48_000, 2, Some(&setup), false).unwrap();
-    for p in &packets[..4] {
-        d.decode_lent(p).unwrap();
-    }
-    let n = allocations(|| {
-        for p in &packets[4..] {
+    let file = |name: &str| std::fs::read(format!("{}/testdata/{name}", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
+    let (setup, opus) = crate::sim::ogg_opus(&file("tone440.opus"));
+    let cases = [
+        (Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap(), crate::sim::mp3_frames(&file("tone440.mp3")).into_iter().map(<[u8]>::to_vec).collect()),
+        (Decoder::new(Codec::Opus, 48_000, 2, Some(&setup), false).unwrap(), opus),
+    ];
+    for (mut d, packets) in cases {
+        for p in &packets[..4] {
             d.decode_lent(p).unwrap();
         }
-    });
-    assert_eq!(n, 0);
+        let n = allocations(|| {
+            for p in &packets[4..] {
+                d.decode_lent(p).unwrap();
+            }
+        });
+        assert_eq!(n, 0, "{:?}", d.codec());
+    }
 }

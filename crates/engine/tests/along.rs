@@ -870,19 +870,15 @@ fn in_step(jam: &mut Jam, settle_ms: u64, ms: u64, mean_ms: f64, worst_ms: f64) 
     }
 }
 
+/// At the host's own speed and sped up; each card's stretch moves what it plays by up to a pitch period
+/// either way.
 #[test]
 fn guests_play_in_step_through_skewed_clocks() {
     let a = song(60.0, 1, None);
-    let mut jam = Jam::joined(&[("a", &a)], None, Settings::default(), &two_ways(), 0);
-    in_step(&mut jam, 2_000, 20_000, 2.5, 5.0);
-}
-
-#[test]
-fn guests_play_at_the_host_speed() {
-    let a = song(60.0, 1, None);
-    let mut jam = Jam::joined(&[("a", &a)], None, Settings { speed: 1.25, ..Settings::default() }, &two_ways(), 0);
-    // Each card's stretch moves what it plays by up to a pitch period either way.
-    in_step(&mut jam, 2_000, 20_000, 3.5, 15.0);
+    for (speed, mean_ms, worst_ms) in [(1.0, 2.5, 5.0), (1.25, 3.5, 15.0)] {
+        let mut jam = Jam::joined(&[("a", &a)], None, Settings { speed, ..Settings::default() }, &two_ways(), 0);
+        in_step(&mut jam, 2_000, 20_000, mean_ms, worst_ms);
+    }
 }
 
 #[test]

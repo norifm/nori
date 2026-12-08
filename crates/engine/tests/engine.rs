@@ -1528,43 +1528,35 @@ fn new_queue_says_only_its_first_song() {
     }
 }
 
-/// A song chosen during a pause fade is the one play brings.
 #[test]
-fn song_chosen_during_pause_fade_plays() {
+fn a_new_song_plays_during_a_pause_fade() {
     let a = vec![8000i16; RATE as usize * 2 * 20];
     let b = vec![-8000i16; RATE as usize * 2 * 20];
-    let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings { fade_ms: 400, ..Settings::default() });
-    rig.engine.play_at(0, 0);
-    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
-    rig.engine.pause();
-    rig.engine.go_to(1, 0);
-    rig.engine.play();
-    let at = rig.heard.lock().len();
-    rig.run(3_000);
-    let heard = rig.heard.lock().clone();
-    assert_eq!(rig.engine.status().index, Some(1), "{:?}", rig.events.lock());
-    assert_eq!(*heard.last().unwrap(), -8000, "b is heard, not a again");
-    assert!(heard.len() > at + RATE as usize * 2, "and it plays");
-}
-
-/// A song played during a pause fade plays, fading in, and the pause it cut short stops nothing.
-#[test]
-fn song_played_during_pause_fade_plays() {
-    let a = vec![8000i16; RATE as usize * 2 * 20];
-    let b = vec![-8000i16; RATE as usize * 2 * 20];
-    let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings { fade_ms: 400, ..Settings::default() });
-    rig.engine.play_at(0, 0);
-    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
-    rig.engine.pause();
-    rig.run(100);
-    rig.engine.play_at(1, 0);
-    let at = rig.heard.lock().len();
-    rig.run(3_000);
-    let heard = rig.heard.lock().clone();
-    assert_eq!(rig.engine.status().state, State::Playing, "{:?}", rig.events.lock());
-    assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. })), "{:?}", rig.events.lock());
-    assert_eq!(*heard.last().unwrap(), -8000, "b is heard at its level");
-    assert!(heard.len() > at + RATE as usize * 2 * 2, "and it plays on");
+    let choose_then_play: fn(&Engine) = |e| {
+        e.go_to(1, 0);
+        e.play();
+    };
+    let play_directly: fn(&Engine) = |e| { e.play_at(1, 0); };
+    let actions = [
+        ("choose then play", 0, 1, choose_then_play),
+        ("play directly", 100, 2, play_directly),
+    ];
+    for (action, delay, heard_seconds, play) in actions {
+        let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings { fade_ms: 400, ..Settings::default() });
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+        rig.engine.pause();
+        rig.run(delay);
+        play(&rig.engine);
+        let at = rig.heard.lock().len();
+        rig.run(3_000);
+        let state = rig.engine.status();
+        assert_eq!((state.index, state.state), (Some(1), State::Playing), "{action}: {:?}", rig.events.lock());
+        assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. })), "{action}: {:?}", rig.events.lock());
+        let heard = rig.heard.lock();
+        assert_eq!(heard.last(), Some(&-8000), "{action}: b is heard at its level");
+        assert!(heard.len() > at + RATE as usize * 2 * heard_seconds, "{action}: it plays on");
+    }
 }
 
 /// A seek into bytes not yet fetched says it waits, holds the place it was sent to while nothing is
@@ -3657,43 +3649,27 @@ fn seek_near_the_end_through_the_fade() {
 }
 
 #[test]
-fn seek_into_distant_mix_plays_on() {
-    let (a, b) = (music(40.0, 60), music(40.0, 61));
-    let live = Live::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, ..prefs_off() });
-    {
-        let mut app = live.0.lock();
-        app.analyses.insert("a".into(), measured("a", 120.0, 40_000));
-        app.analyses.insert("b".into(), measured("b", 120.0, 40_000));
+fn a_seek_before_or_into_a_mix_still_mixes() {
+    // The mix starts at 26.25 s and b is read once a is 10 s from the end.
+    for (seek, seed, inside_mix) in [(25_250, 62, false), (27_000, 60, true)] {
+        let (a, b) = (music(40.0, seed), music(40.0, seed + 1));
+        let live = Live::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, ..prefs_off() });
+        for id in ["a", "b"] {
+            live.0.lock().analyses.insert(id.into(), measured(id, 120.0, 40_000));
+        }
+        let rig = playing(&[("a", &a), ("b", &b)], live.clone(), Settings { auto_mix: true, ..Settings::default() });
+        let before = rig.heard.lock().len();
+        rig.engine.seek(seek);
+        assert!(rig.wait_for(30, Rig::ended), "{seek}: {:?} {:?}", rig.engine.status(), live.0.lock().log);
+        let log = live.0.lock().log.clone();
+        assert!(log.iter().any(|l| l.contains("mixing: the next track arrived")), "{seek}: {log:?}");
+        if inside_mix {
+            assert!(log.iter().any(|l| l.contains("late hold")), "{seek}: {log:?}");
+        } else {
+            assert!(!log.iter().any(|l| l.contains("no runway")), "{seek}: {log:?}");
+            heard_from(&rig, before, &a, seek, RATE as usize / 2).unwrap();
+        }
     }
-    let rig = playing(&[("a", &a), ("b", &b)], live.clone(), Settings { auto_mix: true, ..Settings::default() });
-    // Mix 26.25-38.25 s; b is read once a is 10 s from its end. Regression: from 27 s everything was
-    // held and the player waited in silence for a clock that never moved.
-    rig.engine.seek(27_000);
-    assert!(rig.wait_for(30, Rig::ended), "{:?} {:?}", rig.engine.status(), live.0.lock().log);
-    let log = live.0.lock().log.clone();
-    assert!(log.iter().any(|l| l.contains("late hold")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("mixing: the next track arrived")), "{log:?}");
-}
-
-#[test]
-fn seek_just_before_mix_still_mixes() {
-    let (a, b) = (music(40.0, 62), music(40.0, 63));
-    let live = Live::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, ..prefs_off() });
-    {
-        let mut app = live.0.lock();
-        app.analyses.insert("a".into(), measured("a", 120.0, 40_000));
-        app.analyses.insert("b".into(), measured("b", 120.0, 40_000));
-    }
-    let rig = playing(&[("a", &a), ("b", &b)], live.clone(), Settings { auto_mix: true, ..Settings::default() });
-    // Mix starts at 26.25 s; seek ~1 s before it (within DRY_US = 1.5 s).
-    let before = rig.heard.lock().len();
-    rig.engine.seek(25_250);
-    assert!(rig.wait_for(30, Rig::ended), "{:?} {:?}", rig.engine.status(), live.0.lock().log);
-    let log = live.0.lock().log.clone();
-    assert!(log.iter().any(|l| l.contains("mixing: the next track arrived")), "{log:?}");
-    assert!(!log.iter().any(|l| l.contains("no runway")), "{log:?}");
-    // The second of `a` before the mix start was heard before entering the mix.
-    heard_from(&rig, before, &a, 25_250, RATE as usize / 2).unwrap();
 }
 
 #[test]
