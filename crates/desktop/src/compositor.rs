@@ -13,6 +13,8 @@ use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gl;
+#[cfg(target_os = "linux")]
+mod hold;
 #[cfg(not(target_os = "linux"))]
 mod wgpu_draw;
 #[cfg(target_os = "windows")]
@@ -353,7 +355,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default() };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] holds: None };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -768,6 +770,9 @@ struct Runner {
     /// The window edge under the pointer, which a press resizes from (where nori draws the title bar).
     edge: Option<winit::window::ResizeDirection>,
     modifiers: winit::keyboard::ModifiersState,
+    /// Touchpad holds, on Wayland where the compositor offers them.
+    #[cfg(target_os = "linux")]
+    holds: Option<hold::Holds>,
 }
 
 impl Runner {
@@ -862,6 +867,34 @@ impl Runner {
     fn animating(&self) -> bool {
         self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.shown(r)) && (l.window.has_active_animations() || l.dirty.get()))
     }
+}
+
+/// How far a wheel notch scrolls a window `height` logical pixels high: GTK's step on Linux, the page to
+/// the power 2/3 (about 90 for a window 850 high), so nori moves as the desktop's other apps do; 60 elsewhere.
+fn notch_step(height: f32) -> f32 {
+    if cfg!(target_os = "linux") { height.max(1.0).powf(2.0 / 3.0) } else { 60.0 }
+}
+
+/// The least time between frames on Linux. Wayland's frame callbacks pace drawing (winit waits for one
+/// before each redraw), so none is added there: an interval of its own drops every frame that comes a
+/// little early, and at startup the monitor is unknown and its refresh rate with it. On X11, the
+/// monitor's refresh, else 60 Hz.
+#[cfg(target_os = "linux")]
+fn frame_interval(wayland: bool, refresh_millihertz: Option<u32>) -> Duration {
+    if wayland {
+        return Duration::ZERO;
+    }
+    let refresh = refresh_millihertz.filter(|rate| *rate > 0).unwrap_or(60_000);
+    Duration::from_secs_f64(1000.0 / refresh as f64)
+}
+
+/// A wheel event as Slint takes it: a gesture's start with motion is the start, then the motion, as
+/// Slint keeps none of a start's.
+fn wheel_steps(dx: f32, dy: f32, phase: winit::event::TouchPhase) -> impl Iterator<Item = (f32, f32, winit::event::TouchPhase)> {
+    use winit::event::TouchPhase::{Moved, Started};
+    let split = phase == Started && (dx, dy) != (0.0, 0.0);
+    let start = split.then_some((0.0, 0.0, Started));
+    start.into_iter().chain(std::iter::once((dx, dy, if split { Moved } else { phase })))
 }
 
 fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event::TouchPhase) -> WindowEvent {
@@ -1014,9 +1047,16 @@ impl ApplicationHandler<Wake> for Runner {
         }
         #[cfg(target_os = "linux")]
         {
-            let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).filter(|rate| *rate > 0).unwrap_or(60_000);
-            self.shared.frames.borrow_mut().interval = Duration::from_secs_f64(1000.0 / refresh as f64);
+            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            let wayland = match window.display_handle().map(|h| h.as_raw()) {
+                Ok(RawDisplayHandle::Wayland(w)) => Some(w.display),
+                _ => None,
+            };
+            let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+            self.shared.frames.borrow_mut().interval = frame_interval(wayland.is_some(), refresh);
             *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
+            // SAFETY: winit's connection, open while the event loop runs; `exiting` drops the holds first.
+            self.holds = wayland.and_then(|d| unsafe { hold::Holds::new(d.as_ptr()) });
         }
         let size = window.inner_size();
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
@@ -1029,6 +1069,8 @@ impl ApplicationHandler<Wake> for Runner {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.shared.clipboard.borrow_mut().take();
+        #[cfg(target_os = "linux")]
+        self.holds.take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();
@@ -1150,10 +1192,15 @@ impl ApplicationHandler<Wake> for Runner {
             E::MouseWheel { delta, phase, .. } => {
                 let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor()) as f32;
                 let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * 60.0, y * 60.0),
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        let step = notch_step(self.shared.size.get().height as f32 / scale);
+                        (x * step, y * step)
+                    }
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
                 };
-                self.pointer(|position| wheel_event(position, dx, dy, phase));
+                for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
+                    self.pointer(|position| wheel_event(position, dx, dy, phase));
+                }
             }
             E::ModifiersChanged(m) => self.modifiers = m.state(),
             E::KeyboardInput { event, .. } => self.key(&event),
@@ -1192,6 +1239,11 @@ impl ApplicationHandler<Wake> for Runner {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if self.holds.as_mut().is_some_and(|h| h.began()) {
+            // Fingers on the pad: a scroll still gliding stops where it is.
+            self.pointer(|position| wheel_event(position, 0.0, 0.0, winit::event::TouchPhase::Started));
+        }
         slint::platform::update_timers_and_animations();
         self.shared.menu.poll();
         if self.animating() {
@@ -1385,6 +1437,80 @@ mod tests {
         assert!(frames.begin(now));
         frames.in_flight = true;
         assert!(!frames.drawn(), "none asked for, none drawn");
+    }
+
+    slint::slint! {
+        export component GlideWindow inherits Window {
+            width: 100px; height: 100px;
+            out property <length> scroll-y: flick.content-y;
+            flick := Flickable { content-height: 100000px; Rectangle { height: 100000px; } }
+        }
+    }
+
+    fn touchpad(ui: &GlideWindow, dx: f32, dy: f32, phase: winit::event::TouchPhase) {
+        for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
+            ui.window().dispatch_event(wheel_event(LogicalPosition::new(50.0, 50.0), dx, dy, phase));
+        }
+    }
+
+    fn tick(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn a_touchpad_gesture_moves_from_its_first_motion() {
+        use winit::event::TouchPhase::*;
+        i_slint_backend_testing::init_integration_test_with_mock_time();
+        use slint::ComponentHandle;
+        let ui = GlideWindow::new().unwrap();
+        ui.show().unwrap();
+        touchpad(&ui, 0.0, -30.0, Started);
+        assert_eq!(ui.get_scroll_y(), -30.0);
+        tick(8);
+        touchpad(&ui, 0.0, -30.0, Moved);
+        assert_eq!(ui.get_scroll_y(), -60.0, "fingers move the list at once, no animation behind them");
+    }
+
+    #[test]
+    fn fingers_on_the_pad_stop_a_glide() {
+        use winit::event::TouchPhase::*;
+        i_slint_backend_testing::init_integration_test_with_mock_time();
+        use slint::ComponentHandle;
+        let ui = GlideWindow::new().unwrap();
+        ui.show().unwrap();
+        touchpad(&ui, 0.0, -40.0, Started);
+        for _ in 0..5 {
+            tick(8);
+            touchpad(&ui, 0.0, -40.0, Moved);
+        }
+        tick(8);
+        touchpad(&ui, 0.0, 0.0, Ended);
+        tick(50);
+        let gliding = ui.get_scroll_y();
+        tick(50);
+        assert!(ui.get_scroll_y() < gliding, "a fling glides on");
+        // A hold (hold.rs) is a gesture's start with no motion.
+        touchpad(&ui, 0.0, 0.0, Started);
+        let held = ui.get_scroll_y();
+        tick(500);
+        assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_paces_frames_by_its_callbacks() {
+        assert_eq!(frame_interval(true, None), Duration::ZERO);
+        assert_eq!(frame_interval(true, Some(60_000)), Duration::ZERO);
+        assert_eq!(frame_interval(false, Some(120_000)), Duration::from_secs_f64(1.0 / 120.0));
+        assert_eq!(frame_interval(false, None), Duration::from_secs_f64(1.0 / 60.0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_notch_scrolls_as_gtk_does() {
+        assert!((notch_step(1000.0) - 100.0).abs() < 0.01);
+        assert!(notch_step(400.0) < notch_step(1000.0));
     }
 
     #[test]

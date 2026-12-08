@@ -5099,6 +5099,8 @@ dependencies = [
  "skia-safe",
  "slint",
  "smithay-clipboard",
+ "wayland-client",
+ "wayland-protocols",
  "wgpu",
  "windows-sys 0.52.0",
  "winit",
