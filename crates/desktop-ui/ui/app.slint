@@ -3467,7 +3467,7 @@ global SongLines {
         if kind == 1 { return Icons.compact-disc; }
         if kind == 2 { return Icons.user; }
         if kind == 3 { return Icons.download; }
-        if kind == 4 { return Icons.antenna-signal; }
+        if kind == 4 { return Icons.sparks; }
         if kind == 5 { return Icons.playlist-play; }
         if kind == 6 { return Icons.playlist; }
         if kind == 7 { return Icons.plus-circle; }
@@ -12261,7 +12261,7 @@ export component AppWindow inherits Window {
                                                 }
                                                 for a in root.page-acts: IconButton {
                                                     y: (parent.height - self.height) / 2;
-                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : Icons.download;
+                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
                                                     quiet: true;
                                                     size: 44px;
                                                     icon: 24px;
@@ -12316,7 +12316,7 @@ export component AppWindow inherits Window {
                                         }
                                         for a in root.page-acts: IconButton {
                                             y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : Icons.download;
+                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
                                             quiet: true;
                                             size: 44px;
                                             icon: 24px;

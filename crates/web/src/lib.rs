@@ -1238,16 +1238,17 @@ impl Nori {
     }
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
-    /// (`Album`, `Artist`, `Playlist`) with `songs` songs. A browser keeps no downloads.
-    pub fn page_actions(&self, kind: String, songs: u32) -> Result<String, JsValue> {
-        use nori_core::menus::{page_actions, PageKind};
+    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id. A browser keeps no downloads.
+    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>) -> Result<String, JsValue> {
+        use nori_core::menus::{artist_mix_offered, page_actions, PageKind};
         let kind = match kind.as_str() {
             "Album" => PageKind::Album,
             "Artist" => PageKind::Artist,
             "Playlist" => PageKind::Playlist,
             _ => return Err(error(format!("no page {kind}"))),
         };
-        Ok(Value::from(page_actions(kind, songs, 0, false).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
+        let mix = artist.is_some_and(|id| artist_mix_offered(&self.rules(), &id));
+        Ok(Value::from(page_actions(kind, songs, 0, false, mix).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
     /// The core's motion (`stage::stage`): `{ quickLoadMs, sheenMs, moveMs, moveEase, fadeMs, fadeOutMs,

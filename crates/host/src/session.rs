@@ -892,7 +892,7 @@ impl Handle {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlayRequested);
         }
         let origin = what.origin();
-        let radio = matches!(what, Fetch::Radio(..));
+        let radio = matches!(what, Fetch::Radio(..) | Fetch::ArtistRadio(..));
         self.fetched(what, move |me, songs| match songs.is_empty() {
             false if radio => me.play_radio(songs),
             false => me.play(songs, 0, shuffle, Some(origin)),

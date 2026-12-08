@@ -5366,7 +5366,8 @@ impl App {
         }
         let songs = page.songs().unwrap_or_default();
         let missing = self.page_missing();
-        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, self.rules.downloads)
+        let mix = matches!(page, Page::Artist { id, .. } if nori_core::menus::artist_mix_offered(&self.rules, id));
+        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, self.rules.downloads, mix)
     }
 
     /// How many of the page's songs are not downloaded.
@@ -5403,6 +5404,11 @@ impl App {
             }
             PageAction::Download { act: DownloadAct::All } | PageAction::DownloadEverything => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
             PageAction::AddToQueue => self.cmds.extend(fetch.map(|f| Cmd::EnqueueFetch(f, false))),
+            PageAction::InstantMix => {
+                if let Some(Fetch::Artist(id, source)) = fetch {
+                    self.cmds.push(Cmd::PlayFetch(Fetch::ArtistRadio(id, source), false));
+                }
+            }
             PageAction::Refresh => {
                 if let Some(Page::Mix { id, .. }) = self.page() {
                     self.cmds.push(Cmd::RedrawMix(id.clone()));

@@ -391,6 +391,8 @@ pub enum Fetch {
     Artist(String, Option<String>),
     /// The radio of a song.
     Radio(String, Option<String>),
+    /// The instant mix of an artist.
+    ArtistRadio(String, Option<String>),
     /// One of the core's mixes (or the favourites), as its page lists it.
     Mix(String),
     /// A genre's songs, by its name.
@@ -412,7 +414,7 @@ impl Fetch {
                 crate::PlaylistAt::Device => None,
             }),
             Fetch::Artist(id, source) => PageOrigin::of(OriginKind::Artist, id.as_str(), source.clone()),
-            Fetch::Radio(id, _) => PageOrigin::new(OriginKind::Songs, id.as_str()),
+            Fetch::Radio(id, _) | Fetch::ArtistRadio(id, _) => PageOrigin::new(OriginKind::Songs, id.as_str()),
             Fetch::Mix(id) => PageOrigin::new(OriginKind::Mix, id.as_str()),
             Fetch::Genre(name) => PageOrigin::new(OriginKind::Genre, name.as_str()),
             Fetch::Decade(_) => PageOrigin::new(OriginKind::Songs, ""),
@@ -430,6 +432,7 @@ impl Fetch {
             Fetch::Artist(id, source) => client.clone().artist_songs_in(source, id).await?,
             Fetch::Mix(id) => client.mix_songs(id).await?,
             Fetch::Radio(id, source) => client.clone().radio_in(source, id).await?,
+            Fetch::ArtistRadio(id, source) => client.clone().artist_radio_in(source, id).await?,
             Fetch::Genre(name) => client.genre_songs(name).await?,
             Fetch::Decade(start) => client.core().decade_songs(start)?,
         })

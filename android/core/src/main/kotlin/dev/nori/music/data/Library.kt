@@ -259,6 +259,9 @@ class Library(
     /** A radio from one song: it, then what the server finds similar, or random songs of its genre. */
     suspend fun radio(song: Song): List<Song> = withContext(Dispatchers.IO) { lifted { client.radioIn(song.source, song.id) } }
 
+    /** An instant mix from an artist: what the server finds similar, then picks around the artist's songs. */
+    suspend fun artistRadio(artist: Artist): List<Song> = withContext(Dispatchers.IO) { lifted { client.artistRadioIn(artist.source, artist.id) } }
+
     /** Every album of an artist (a provider's left out), in order, as one list of songs. */
     /** What an artist, album or playlist plays, from the profile's source it comes from (null: its own; the core's `*_songs_in`). */
     suspend fun artistSongs(artistId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.artistSongsIn(source, artistId) } }

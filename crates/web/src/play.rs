@@ -415,6 +415,17 @@ impl Nori {
         Ok(n)
     }
 
+    /// Plays artist `id`'s instant mix, from `source`: the songs played (0: the server had none).
+    pub async fn artist_radio(&self, id: String, source: Option<String>) -> Result<usize, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let songs = client.artist_radio_in(source, id).await.map_err(net_error)?;
+        let n = songs.len();
+        if n > 0 {
+            self.with(|h| h.play_radio(songs));
+        }
+        Ok(n)
+    }
+
     /// Plays album, playlist or artist (`kind`) `id` whole, shuffled with `shuffle`: the songs played (0: none).
     pub async fn play_whole(&self, kind: String, id: String, shuffle: bool, source: Option<String>, mixed: Option<bool>) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;

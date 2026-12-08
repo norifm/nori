@@ -372,6 +372,7 @@ enum Say {
     static var downloads: String { L("Downloads") }
     static var saveAsPlaylist: String { L("Save as playlist") }
     static var newMix: String { L("New mix") }
+    static var instantMix: String { L("Instant mix") }
     static var downloadEverything: String { L("Download everything") }
     /// A page's download glyph by its act: all, the missing ones, or removal.
     static func downloadEntry(_ act: Int, _ n: Int) -> String {
@@ -825,7 +826,7 @@ enum Say {
             return LF("Go to %@", name)
         case 9: return L("Add to library")
         case 10: return L("Sleep timer")
-        case 11: return L("Instant mix")
+        case 11: return instantMix
         case 13: return item["on"] as? Bool ?? true ? L("Exclude from mixes") : L("Include in mixes")
         case 14: return L("Share link")
         default: return detailsTitle

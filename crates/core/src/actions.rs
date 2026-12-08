@@ -73,6 +73,15 @@ impl Core {
         let song = c.prepare_cached(&sql).ok()?.query_row(rusqlite::params![crate::db::ItemKind::Song, id], |r| crate::db::items::song(r, 0)).optional().ok()?;
         song
     }
+
+    /// Artist `artist_id`'s most played song in the local index.
+    fn most_played_of_artist(&self, artist_id: &str) -> Option<Song> {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        let sql = format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 AND artist_id=?2 ORDER BY coalesce(i.play_count, 0) DESC, i.id LIMIT 1", crate::db::items::SONG);
+        let song = c.prepare_cached(&sql).ok()?.query_row(rusqlite::params![crate::db::ItemKind::Song, artist_id], |r| crate::db::items::song(r, 0)).optional().ok()?;
+        song
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -101,6 +110,27 @@ impl Client {
         }
         let random = self.songs(Read::RandomSongs { size: RADIO, genre: seed.genre.clone() }).await?;
         Ok(radio_queue(seed.clone(), random, &excluded).unwrap_or_else(|| vec![seed]))
+    }
+
+    /// An instant mix from artist `id`: the server's songs similar to the artist in its order, then what the
+    /// index and history pick around the artist's most played song while there is room. The picks alone when
+    /// the server has none or can't be asked; nothing when neither has any.
+    pub async fn artist_radio(&self, id: String) -> NetResult<Vec<Song>> {
+        let picks = match self.core.most_played_of_artist(&id) {
+            Some(seed) => self.core.mix_instant(seed.id, RADIO as u32, seed_now())?,
+            None => Vec::new(),
+        };
+        let similar = match self.songs(Read::SimilarSongs { id, count: RADIO }).await {
+            Ok(similar) => similar,
+            Err(_) if !picks.is_empty() => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let excluded = self.core.mix_excluded_songs()?;
+        let mut songs = similar.into_iter().chain(picks).filter(|s| !s.is_provider() && !excluded.contains(&s.key()));
+        Ok(match songs.next() {
+            Some(first) => radio_queue(first.clone(), songs, &excluded).unwrap_or_else(|| vec![first]),
+            None => Vec::new(),
+        })
     }
 
     /// The library songs of `albums` in order, skipping provider and unreadable albums.
@@ -193,6 +223,35 @@ pub(crate) mod tests {
             let random = fake.asked().iter().any(|u| u.contains("getRandomSongs") && u.contains("genre=Jazz"));
             assert_eq!(random, seed == "lone", "{case}: random songs of the seed's genre only when neither has any");
         }
+    }
+
+    #[test]
+    fn an_artists_instant_mix_is_the_servers_similar_songs_then_its_picks() {
+        // The artist "ar" has "hit" (most played) and "deep" indexed; "near" is like them.
+        let cases: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
+            ("the server has some", vec![songs_json("similarSongs2", &["s1", "hit", "ext-deezer-song-1", "left-out", "s2"])], vec!["s1", "hit", "s2", "near", "deep"]),
+            ("the server has none", vec![songs_json("similarSongs2", &[])], vec!["hit", "near", "deep"]),
+            ("the server can't be asked", vec![], vec!["hit", "near", "deep"]),
+        ];
+        for (case, answers, want) in cases {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let near = |id: &str, artist: &str, plays: u32| Song { id: id.into(), artist_id: Some(artist.into()), genre: Some("Jazz".into()), year: 1960, play_count: plays, ..Default::default() };
+            db::index(&mut c.core.db.lock(), &[], &[], &[near("deep", "ar", 1), near("hit", "ar", 9), near("near", "other", 0), near("left-out", "other", 0)]).unwrap();
+            c.core.mix_excluded_set(ItemKey::own("left-out"), true).unwrap();
+            for a in &answers {
+                fake.answer(a);
+            }
+            let mut got: Vec<String> = block(c.artist_radio("ar".into())).unwrap().into_iter().map(|s| s.id).collect();
+            // The picks after the server's come shuffled; the server's keep its order.
+            let server = want.iter().take_while(|w| **w != "near" && **w != "deep").count().min(got.len());
+            got[server..].sort();
+            let mut want: Vec<String> = want.into_iter().map(String::from).collect();
+            want[server..].sort();
+            assert_eq!(got, want, "{case}");
+            assert!(fake.asked().is_empty() || fake.asked()[0].contains("getSimilarSongs2") && fake.asked()[0].contains("id=ar"), "{case}: {:?}", fake.asked());
+        }
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        assert!(block(c.artist_radio("nobody".into())).is_err(), "no picks and no server: the server's error");
     }
 
     #[test]

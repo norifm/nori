@@ -2986,11 +2986,13 @@ impl App {
     /// The list head's glyphs for the page's songs (the core's `page_actions`), how many are not downloaded
     /// read once, and its Shuffle and Play.
     fn page_actions(&mut self, kind: PageKind) {
-        use nori_core::menus::{page_actions, DownloadAct, PageAction, SongDownload};
+        use nori_core::menus::{artist_mix_offered, page_actions, DownloadAct, PageAction, SongDownload};
         let Some(s) = &self.session else { return };
         let ids: Vec<nori_core::ItemKey> = self.page_songs.iter().map(nori_core::Keyed::key).collect();
         let missing = s.download_states(&ids).iter().filter(|d| **d != SongDownload::Done).count();
-        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, s.rules().downloads)
+        let rules = s.rules();
+        let mix = matches!(&self.page_fetch, Some(Fetch::Artist(id, _)) if artist_mix_offered(&rules, id));
+        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, rules.downloads, mix)
             .into_iter()
             .filter_map(|a| match a {
                 PageAction::Download { act: DownloadAct::All } => Some(0),
@@ -2999,6 +3001,7 @@ impl App {
                 PageAction::DownloadEverything => Some(3),
                 PageAction::AddToQueue => Some(4),
                 PageAction::Refresh => Some(5),
+                PageAction::InstantMix => Some(6),
                 PageAction::Edit => None,
             })
             .collect();
@@ -3023,6 +3026,11 @@ impl App {
             4 if matches!(fetch, Fetch::Artist(..)) => self.on_session(|s| s.enqueue_later(fetch, false)),
             4 => self.enqueue_page(),
             5 => self.redraw_mix(),
+            6 => {
+                if let Fetch::Artist(id, source) = fetch {
+                    self.on_session(|s| s.play_later(Fetch::ArtistRadio(id, source), false));
+                }
+            }
             _ => {}
         }
         if act != 5 {

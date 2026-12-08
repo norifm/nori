@@ -847,6 +847,11 @@ impl Client {
         Ok(songs_of_source(self.in_source(&source)?.radio(id).await?, &source))
     }
 
+    /// The instant mix of artist `id` of `source`, from that source, each song saying its source.
+    pub async fn artist_radio_in(self: Arc<Self>, source: Option<String>, id: String) -> NetResult<Vec<crate::Song>> {
+        Ok(songs_of_source(self.in_source(&source)?.artist_radio(id).await?, &source))
+    }
+
     /// Playlist `id`'s page where it is kept, for a screen ([`Client::read_each_playlist`]).
     pub async fn read_playlist(self: Arc<Self>, id: String, at: PlaylistAt, shown: Arc<dyn crate::library::PageShown>) -> NetResult<()> {
         self.read_each_playlist(id, at, |p| shown.show(p)).await

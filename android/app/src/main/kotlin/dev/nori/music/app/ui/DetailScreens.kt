@@ -110,10 +110,12 @@ internal fun PageActionGlyphs(
     kind: PageKind, songs: List<Song>, done: Set<dev.nori.music.ffi.model.ItemKey>, actions: ActionsViewModel, artist: Artist? = null,
     playlistId: String? = null, own: (PageAction) -> (() -> Unit)? = { null },
 ) {
-    val downloads = LocalRules.current.downloads
+    val rules = LocalRules.current
+    val downloads = rules.downloads
     val missing = remember(songs, done) { songs.filterNot { it.key in done } }
-    val offered = remember(kind, songs.size, missing.size, downloads) {
-        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), downloads)
+    val mix = remember(rules, artist?.id) { artist != null && dev.nori.music.ffi.library.artistMixOffered(rules, artist.id) }
+    val offered = remember(kind, songs.size, missing.size, downloads, mix) {
+        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), downloads, mix)
     }
     for (a in offered) when (a) {
         is PageAction.Download -> GlyphButton(
@@ -124,6 +126,7 @@ internal fun PageActionGlyphs(
         PageAction.AddToQueue -> GlyphButton(Iconoir.Playlist, say.addToQueue, quiet = true) {
             if (artist != null) actions.queueArtist(artist) else actions.enqueue(songs)
         }
+        PageAction.InstantMix -> GlyphButton(Iconoir.Sparks, say.instantMix, quiet = true) { artist?.let { actions.startArtistRadio(it) } }
         PageAction.Refresh -> own(a)?.let { GlyphButton(Iconoir.Refresh, say.newMix, quiet = true, onClick = it) }
         PageAction.Edit -> own(a)?.let { GlyphButton(Iconoir.EditPencil, say.edit, onClick = it) }
     }

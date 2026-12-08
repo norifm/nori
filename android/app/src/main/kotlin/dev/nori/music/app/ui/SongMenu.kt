@@ -127,7 +127,6 @@ fun SongMenu(
                 dev.nori.music.ffi.library.SongAction.RemoveDownload -> SheetGlyph(Iconoir.Trash, labels[n], quiet = true) { actions.undownload(listOf(song)); onDismiss() }
                 dev.nori.music.ffi.library.SongAction.StopDownload -> SheetGlyph(Iconoir.Xmark, labels[n], quiet = true) { actions.cancelDownloads(listOf(song)); onDismiss() }
                 dev.nori.music.ffi.library.SongAction.Download -> SheetGlyph(Iconoir.Download, labels[n], quiet = true) { actions.download(listOf(song)); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.Radio -> SheetGlyph(Iconoir.AntennaSignal, labels[n], quiet = true) { actions.startRadio(song); onDismiss() }
                 else -> SheetGlyph(Iconoir.ShareIos, labels[n], quiet = true) { actions.share(song.key); onDismiss() }
             }
             @Composable fun line(n: Int, divider: Boolean) = when (val a = items[n].action) {
@@ -138,6 +137,7 @@ fun SongMenu(
                 is dev.nori.music.ffi.library.SongAction.ExcludeFromMixes -> Item(labels[n], Iconoir.Prohibition, divider = divider) { actions.excludeFromMixes(song, a.on); excluded = a.on }
                 dev.nori.music.ffi.library.SongAction.Lyrics -> Item(labels[n], Iconoir.QuoteMessage, enabled = items[n].enabled, divider = divider) { stage = MenuStage.LYRICS }
                 dev.nori.music.ffi.library.SongAction.SleepTimer -> Item(labels[n], Iconoir.HalfMoon, divider = divider) { stage = MenuStage.SLEEP }
+                dev.nori.music.ffi.library.SongAction.Radio -> Item(labels[n], Iconoir.Sparks, divider = divider) { actions.startRadio(song); onDismiss() }
                 else -> Item(labels[n], Iconoir.FolderPlus, divider = divider) { actions.addToLibrary(song.key, isAlbum = false); onDismiss() }
             }
             val names = at(dev.nori.music.ffi.library.SongMenuPlace.NAMES).map { items[it].action }

@@ -400,10 +400,10 @@ class PageController: TablePage {
     }
 
     /// The list head's glyphs, the core's (`nori_ios_page_actions`): download, add to the queue, a mix's
-    /// new draw.
+    /// new draw, an artist's instant mix.
     private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
         let refreshable: Int32 = head["refreshable"] as? Bool == true ? 1 : 0
-        guard let lines = takenJSON(nori_ios_page_actions(list, kind, refreshable)) as? [[String: Int]] else { return [] }
+        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, refreshable, $0) }) as? [[String: Int]] else { return [] }
         let (kind, arg, list) = (self.kind, self.arg, self.list)
         return lines.compactMap { line -> UIView? in
             let b: GlyphButton
@@ -434,6 +434,9 @@ class PageController: TablePage {
                         DispatchQueue.main.async { self?.reload() }
                     }
                 }
+            case 5:
+                b = GlyphButton(Glyph.draw(Iconoir.sparks, 24), Say.instantMix, quiet: true)
+                b.addAction { arg.withCString { nori_ios_play_artist_mix($0) } }
             default:
                 return nil
             }

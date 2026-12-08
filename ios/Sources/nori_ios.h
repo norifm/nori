@@ -346,9 +346,10 @@ int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// [{p, a}]}, times in ms; p 0 head, 1 shelf, 2 grid, 3 rows; a 0 square, 1 round, 2 number, 3 words alone.
 /// Null for a page with no sketch.
 char *nori_ios_sketch(int32_t kind);
-/// A page's list head (page kind as NORI_PAGE_*; `refreshable` a mix drawn again), JSON to free: [{a, act, n}],
-/// a 0 download (act and n as the entries), 1 everything by the artist, 2 add to queue, 3 new mix, 4 edit.
-char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t refreshable);
+/// A page's list head (page kind as NORI_PAGE_*; `refreshable` a mix drawn again; `id` the page's ref), JSON to
+/// free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by the artist, 2 add to queue,
+/// 3 new mix, 4 edit, 5 the artist's instant mix.
+char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t refreshable, const char *id);
 /// Forgets what this iPod played; 1 when it did.
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
@@ -370,6 +371,8 @@ void nori_ios_queue_offer_done(int32_t take);
 
 /// Album (8), artist (9) or playlist (10) by id, fetched first.
 void nori_ios_play_collection(int32_t kind, const char *id, int32_t shuffle);
+/// An artist's instant mix (its ref), fetched first.
+void nori_ios_play_artist_mix(const char *id);
 void nori_ios_enqueue_collection(int32_t kind, const char *id, int32_t next);
 /// A collection card's download entries and playlist editability. Blocks.
 char *nori_ios_collection_menu(int32_t kind, const char *id);

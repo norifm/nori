@@ -151,6 +151,11 @@ class Player {
     return this.command("radio", [song.key], true, W.mixEmpty);
   }
 
+  /** An instant mix from artist `id`, in `kept`'s source. */
+  artistRadio(id: string, kept: Kept) {
+    return this.command("artist_radio", [id, kept.source ?? null], true, W.mixEmpty);
+  }
+
   /** An album, a playlist, or everything an artist has in the library. */
   playWhole(kind: Whole, id: string, shuffle: boolean, kept: Kept) {
     return this.command("play_whole", [kind, id, shuffle, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);

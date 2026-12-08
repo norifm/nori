@@ -144,7 +144,7 @@ function item(a: MenuAction, s: Song): Item | null {
     case "Lyrics":
       return { label: W.lyricsTimingMenu, icon: "quote-message", run: () => (ui.lyricsInfo = true) };
     case "Radio":
-      return { label: W.radio, icon: "antenna-signal", run: () => player.radio(s) };
+      return { label: W.radio, icon: "sparks", run: () => player.radio(s) };
     case "SleepTimer":
       return { label: W.sleepTimer, icon: "half-moon", run: sleepMenu };
     default:

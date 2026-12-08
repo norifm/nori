@@ -20,6 +20,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - Home has tighter spacing; song lists have new columns and row order
 - The storage bar takes the season's colors
 - A plugin can put a scale on a menu row, such as a song's rating
+- Instant mix starts from an artist's page, and is a line of the song menu (#198)
 
 ### Fixed
 

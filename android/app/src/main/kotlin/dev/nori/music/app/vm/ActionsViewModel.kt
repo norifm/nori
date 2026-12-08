@@ -278,6 +278,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** A radio from the song playing goes on with it: only the songs after it change. */
     fun startRadio(song: Song) = attempt(null) { nori.library.radio(song).let { if (guest) start(it) else nori.player.keepPlaying(it, 0) } }
 
+    /** An artist's instant mix, played from its start; an artist with none says so. */
+    fun startArtistRadio(artist: Artist) = attempt(null) { start(nori.library.artistRadio(artist)) }
+
     /**
      * octo-fiesta downloads a provider item into the library when it is starred: a song on its own, an album
      * or playlist in full, on the server, without streaming it to the phone.

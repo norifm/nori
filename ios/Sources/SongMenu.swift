@@ -129,7 +129,7 @@ enum SongMenu {
         case 8: parts = Iconoir.user
         case 9: parts = Iconoir.folderPlus
         case 10: parts = Iconoir.halfMoon
-        case 11: parts = Iconoir.antennaSignal
+        case 11: parts = Iconoir.sparks
         case 13: parts = Iconoir.prohibition
         case 14: parts = Iconoir.shareIos
         default: parts = Iconoir.infoCircle

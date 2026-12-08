@@ -2616,19 +2616,22 @@ fn the_menu_lists_what_the_core_offers() {
         .collect();
     assert_eq!(lines[..core.len()], core[..], "the core's lines, in its order");
     assert_eq!(lines[core.len()], MenuLine::More);
-    assert!(folded.contains(&MenuLine::Act(MenuAct::Song(SongAction::Radio))) && !folded.contains(&MenuLine::Act(MenuAct::Song(SongAction::Details))), "{folded:?}");
+    assert!(lines.contains(&MenuLine::Act(MenuAct::Song(SongAction::Radio))) && folded.contains(&MenuLine::Act(MenuAct::Song(SongAction::ExcludeFromMixes { on: true }))), "{folded:?}");
     assert_eq!(lines[core.len() + 1], MenuLine::Heading("Record".into()), "then the page's");
     let s = draw(&mut a, 120, 40);
     dump("menu", &s);
-    assert!(s.contains("Add to favorites") && !s.contains("Go to album") && s.contains("Go to artist") && s.contains("More") && !s.contains("Instant mix") && !s.contains("Remove downloads") && s.contains("Download"), "{s}");
+    assert!(s.contains("Add to favorites") && !s.contains("Go to album") && s.contains("Go to artist") && s.contains("More") && s.contains("Instant mix") && !s.contains("Remove downloads") && s.contains("Download"), "{s}");
     // More unfolds in its place; a line does its thing and closes the menu.
     let more = core.len();
     if let Some(Overlay::Menu { sel, .. }) = &mut a.overlay {
         sel.at = more;
     }
     key(&mut a, KeyCode::Enter);
-    assert!(draw(&mut a, 120, 40).contains("Instant mix"));
+    assert!(draw(&mut a, 120, 40).contains("Exclude from mixes"));
     a.cmds.clear();
+    if let Some(Overlay::Menu { sel, lines, .. }) = &mut a.overlay {
+        sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::Song(SongAction::Radio))).unwrap();
+    }
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none());
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::Radio(id, _), false)) if id == "1"), "{:?}", a.cmds);
@@ -5328,4 +5331,18 @@ fn screens_in_spanish() {
     left.sort();
     left.dedup();
     assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
+}
+
+#[test]
+fn an_artists_page_offers_its_instant_mix() {
+    use nori_core::menus::PageAction;
+    let mut a = app();
+    a.rules = nori_core::browse::profile_rules(false);
+    a.open_artist("ar-1".into(), None);
+    let d = nori_core::ArtistDetail::new(Artist { id: "ar-1".into(), name: "Studio".into(), ..Default::default() }, vec![], vec![song("1", "One", 200)]);
+    a.handle(Msg::Data(Req::Artist("ar-1".into(), None), Ok(Data::Artist(Box::new(d)))));
+    draw(&mut a, 160, 40);
+    let mix = hit_rect(&a, Hit::Button(Button::Page(PageAction::InstantMix)));
+    click(&mut a, mix.x, mix.y);
+    assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::ArtistRadio(id, None), false)) if id == "ar-1"), "{:?}", a.cmds);
 }

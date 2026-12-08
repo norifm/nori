@@ -118,11 +118,10 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
     if shares && !song.is_provider() {
         add(SongAction::Share, true, true);
     }
-    let own = account && !song.is_provider();
-    if radio || own {
-        add(SongAction::Radio, true, true);
+    if mix_offered(radio, account, song.is_provider()) {
+        add(SongAction::Radio, false, true);
     }
-    if own {
+    if account && !song.is_provider() {
         add(SongAction::ExcludeFromMixes { on: !excluded }, true, true);
     }
     if player {
@@ -138,8 +137,8 @@ fn place_of(action: &SongAction) -> SongMenuPlace {
     match action {
         Favourite { .. } | Details => SongMenuPlace::Title,
         GoToAlbum { .. } | GoToArtist { .. } => SongMenuPlace::Names,
-        RemoveDownload | StopDownload | Download | Share | Radio => SongMenuPlace::Glyphs,
-        PlayNext | AddToQueue | AddToPlaylist | AddToLibrary | ExcludeFromMixes { .. } | Lyrics | SleepTimer => SongMenuPlace::Line,
+        RemoveDownload | StopDownload | Download | Share => SongMenuPlace::Glyphs,
+        PlayNext | AddToQueue | AddToPlaylist | AddToLibrary | Radio | ExcludeFromMixes { .. } | Lyrics | SleepTimer => SongMenuPlace::Line,
     }
 }
 
@@ -349,10 +348,25 @@ pub enum PageKind {
     Smart,
 }
 
+/// Whether an instant mix can start from a song or artist: where the profile has radio
+/// ([`crate::browse::ProfileRules::radio`]), or from the account's own (`account`, not a `provider`'s), whose
+/// server is asked for similar songs.
+fn mix_offered(radio: bool, account: bool, provider: bool) -> bool {
+    radio || (account && !provider)
+}
+
+/// Whether artist `artist_id`'s page offers its instant mix ([`PageAction::InstantMix`]).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_mix_offered(rules: &crate::browse::ProfileRules, artist_id: &str) -> bool {
+    mix_offered(rules.radio, rules.account, is_provider_id(artist_id))
+}
+
 /// Something a page's head can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PageAction {
+    /// An instant mix from the artist: the server's similar songs, then nori's picks.
+    InstantMix,
     /// The page's songs, as [`download_entry`] words it.
     Download { act: DownloadAct },
     /// Everything by the artist.
@@ -366,10 +380,11 @@ pub enum PageAction {
 
 /// The actions a page's head offers, in order, for `songs` songs of which `missing` are not downloaded:
 /// what acts on its songs (nothing for a page with none, though an artist's are not counted), then the
-/// page's own. Downloads are offered where the profile keeps them ([`crate::browse::ProfileRules::downloads`]).
+/// page's own. Downloads are offered where the profile keeps them ([`crate::browse::ProfileRules::downloads`]);
+/// an artist's instant mix where `mix` ([`artist_mix_offered`]).
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -> Vec<PageAction> {
-    let mut out = Vec::with_capacity(3);
+pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, mix: bool) -> Vec<PageAction> {
+    let mut out = Vec::with_capacity(4);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
         PageKind::Smart | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } => {}
@@ -379,6 +394,9 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
             out.push(PageAction::DownloadEverything);
         }
         out.push(PageAction::AddToQueue);
+        if mix {
+            out.push(PageAction::InstantMix);
+        }
     } else if songs > 0 {
         if downloads {
             out.push(PageAction::Download { act: download_entry(songs, missing) });
@@ -624,30 +642,46 @@ mod tests {
     }
 
     #[test]
+    fn an_artists_mix_needs_radio_or_its_own_account() {
+        use crate::browse::ProfileRules;
+        let rules = |radio, account| ProfileRules { radio, account, ..ProfileRules::default() };
+        let cases = [
+            (rules(true, false), "ext-deezer-artist-1", true),
+            (rules(false, true), "ar1", true),
+            (rules(false, true), "ext-deezer-artist-1", false),
+            (rules(false, false), "ar1", false),
+        ];
+        for (rules, id, offered) in cases {
+            assert_eq!(artist_mix_offered(&rules, id), offered, "{id} radio {} account {}", rules.radio, rules.account);
+        }
+    }
+
+    #[test]
     fn page_heads() {
         use DownloadAct::{All, Missing, Remove};
         use PageAction::*;
         let mix = |refreshable| PageKind::Mix { refreshable };
-        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none).
+        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none), instant mix.
         let cases = [
-            (PageKind::Album, 8, 8, true, vec![Download { act: All }, AddToQueue]),
-            (PageKind::Album, 8, 3, true, vec![Download { act: Missing }, AddToQueue]),
-            (PageKind::Album, 8, 0, true, vec![Download { act: Remove }, AddToQueue]),
-            (PageKind::Album, 8, 8, false, vec![AddToQueue]),
-            (PageKind::Album, 0, 0, true, vec![]),
-            (PageKind::Artist, 0, 0, true, vec![DownloadEverything, AddToQueue]),
-            (PageKind::Artist, 0, 0, false, vec![AddToQueue]),
-            (PageKind::Playlist, 12, 12, true, vec![Download { act: All }, AddToQueue]),
-            (PageKind::Playlist, 12, 12, false, vec![AddToQueue]),
-            (PageKind::Playlist, 0, 0, true, vec![]),
-            (mix(true), 50, 50, true, vec![Refresh, Download { act: All }, AddToQueue]),
-            (mix(false), 50, 0, true, vec![Download { act: Remove }, AddToQueue]),
-            (mix(true), 0, 0, false, vec![Refresh]),
-            (PageKind::Smart, 30, 30, false, vec![AddToQueue, Edit]),
-            (PageKind::Smart, 0, 0, true, vec![Edit]),
+            (PageKind::Album, 8, 8, true, true, vec![Download { act: All }, AddToQueue]),
+            (PageKind::Album, 8, 3, true, false, vec![Download { act: Missing }, AddToQueue]),
+            (PageKind::Album, 8, 0, true, false, vec![Download { act: Remove }, AddToQueue]),
+            (PageKind::Album, 8, 8, false, false, vec![AddToQueue]),
+            (PageKind::Album, 0, 0, true, false, vec![]),
+            (PageKind::Artist, 0, 0, true, true, vec![DownloadEverything, AddToQueue, InstantMix]),
+            (PageKind::Artist, 0, 0, true, false, vec![DownloadEverything, AddToQueue]),
+            (PageKind::Artist, 0, 0, false, true, vec![AddToQueue, InstantMix]),
+            (PageKind::Playlist, 12, 12, true, true, vec![Download { act: All }, AddToQueue]),
+            (PageKind::Playlist, 12, 12, false, false, vec![AddToQueue]),
+            (PageKind::Playlist, 0, 0, true, false, vec![]),
+            (mix(true), 50, 50, true, true, vec![Refresh, Download { act: All }, AddToQueue]),
+            (mix(false), 50, 0, true, false, vec![Download { act: Remove }, AddToQueue]),
+            (mix(true), 0, 0, false, false, vec![Refresh]),
+            (PageKind::Smart, 30, 30, false, true, vec![AddToQueue, Edit]),
+            (PageKind::Smart, 0, 0, true, false, vec![Edit]),
         ];
-        for (kind, songs, missing, downloads, want) in cases {
-            assert_eq!(page_actions(kind, songs, missing, downloads), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}");
+        for (kind, songs, missing, downloads, mix, want) in cases {
+            assert_eq!(page_actions(kind, songs, missing, downloads, mix), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}, mix {mix}");
         }
     }
 
@@ -725,7 +759,7 @@ mod tests {
     #[test]
     fn radio_without_an_account() {
         let menu = actions(&song_menu(Song::default(), false, false, SongDownload::None, false, false, false, false, false, false, false, true, false, None));
-        assert!(menu.contains(&(SongAction::Radio, true)));
+        assert!(menu.contains(&(SongAction::Radio, false)));
         assert!(!menu.contains(&(SongAction::Share, true)));
     }
 
@@ -770,7 +804,7 @@ mod tests {
             [
                 (Favourite { on: true }, false), (PlayNext, false), (AddToQueue, false), (AddToPlaylist, false),
                 (GoToAlbum { id: "al".into() }, false), (GoToArtist { id: "ar".into(), name: "Björk".into(), named: false }, false), (Download, false),
-                (Share, true), (Radio, true), (ExcludeFromMixes { on: true }, true), (Details, true),
+                (Share, true), (Radio, false), (ExcludeFromMixes { on: true }, true), (Details, true),
             ]
         );
 
@@ -788,7 +822,7 @@ mod tests {
                 (Favourite { on: false }, false), (PlayNext, false), (AddToQueue, false), (AddToPlaylist, false),
                 (GoToArtist { id: "a".into(), name: "A".into(), named: true }, false), (GoToArtist { id: "b".into(), name: "B".into(), named: true }, false),
                 (AddToLibrary, false), (StopDownload, false),
-                (Radio, true), (Lyrics, true), (SleepTimer, true), (Details, true),
+                (Radio, false), (Lyrics, true), (SleepTimer, true), (Details, true),
             ]
         );
         let done = song_menu(Song::default(), false, false, SongDownload::Done, false, false, true, true, true, true, true, true, false, None);
@@ -805,8 +839,8 @@ mod tests {
         use SongAction::*;
         assert_eq!(of(Title), [Favourite { on: true }, Details]);
         assert_eq!(of(Names), [GoToAlbum { id: "al".into() }, GoToArtist { id: "ar".into(), name: "A".into(), named: false }]);
-        assert_eq!(of(Glyphs), [Download, Share, Radio]);
-        assert_eq!(of(Line), [PlayNext, AddToQueue, AddToPlaylist, ExcludeFromMixes { on: true }, Lyrics, SleepTimer]);
+        assert_eq!(of(Glyphs), [Download, Share]);
+        assert_eq!(of(Line), [PlayNext, AddToQueue, AddToPlaylist, Radio, ExcludeFromMixes { on: true }, Lyrics, SleepTimer]);
     }
 
     #[test]

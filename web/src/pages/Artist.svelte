@@ -36,7 +36,7 @@
       // After the page: a provider answers both from one read of the artist. A page without it is still the page.
       const of = itemKey(asked.id, asked);
       void read<About>({ kind: "artistAbout", ...asked }).then((a) => of === artistKey && (aboutRead = { ...a, of }), () => {});
-      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Artist", d.songs.length)) as string[] };
+      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Artist", d.songs.length, asked.id)) as string[] };
     },
   );
   const data = $derived(page.data);

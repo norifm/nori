@@ -1713,11 +1713,15 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
 
 /// What a page's list head offers for list `list` (`menus::page_actions`), as JSON to free: `[{a, act, n}]`,
 /// `a` 0 download (`act` as [`entries_of`] codes it, `n` the songs it takes), 1 download everything by the
-/// artist, 2 add to the queue, 3 a new draw of the mix, 4 edit. `kind` as in [`nori_ios_read`];
-/// `refreshable`: a mix that can be drawn again.
+/// artist, 2 add to the queue, 3 a new draw of the mix, 4 edit, 5 the artist's instant mix. `kind` as in
+/// [`nori_ios_read`]; `refreshable`: a mix that can be drawn again; `id`: the page's item `ref`.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8.
 #[no_mangle]
-pub extern "C" fn nori_ios_page_actions(list: u64, kind: i32, refreshable: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, refreshable: i32, id: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
+        let artist = (kind == PAGE_ARTIST).then(|| ItemRef::taken(&c_text(id)).id);
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
@@ -1732,15 +1736,17 @@ pub extern "C" fn nori_ios_page_actions(list: u64, kind: i32, refreshable: i32) 
             let states = download_states(s, &songs);
             let missing = states.iter().filter(|(here, _)| !here).count();
             let done = states.iter().filter(|(_, done)| *done).count();
-            owned(&Value::from(head_actions(kind, songs.len(), missing, done, s.rules().downloads)))
+            let rules = s.rules();
+            let mix = artist.is_some_and(|id| nori_core::menus::artist_mix_offered(&rules, &id));
+            owned(&Value::from(head_actions(kind, songs.len(), missing, done, rules.downloads, mix)))
         })
         .unwrap_or(std::ptr::null_mut())
     })
 }
 
 /// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded and `done` downloaded.
-fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downloads: bool) -> Vec<Value> {
-    page_actions(kind, songs as u32, missing as u32, downloads)
+fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downloads: bool, mix: bool) -> Vec<Value> {
+    page_actions(kind, songs as u32, missing as u32, downloads, mix)
         .into_iter()
         .map(|a| match a {
             PageAction::Download { act } => {
@@ -1755,6 +1761,7 @@ fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downl
             PageAction::AddToQueue => json!({ "a": 2 }),
             PageAction::Refresh => json!({ "a": 3 }),
             PageAction::Edit => json!({ "a": 4 }),
+            PageAction::InstantMix => json!({ "a": 5 }),
         })
         .collect()
 }
@@ -1859,6 +1866,18 @@ pub unsafe extern "C" fn nori_ios_play_collection(kind: i32, id: *const c_char, 
     nori_core::door::door(|| {
         let Some(what) = fetch(kind, c_text(id)) else { return };
         with_session(|s| s.play_later(what, shuffle != 0));
+    })
+}
+
+/// Plays artist `id`'s instant mix (its item `ref`), once fetched.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_play_artist_mix(id: *const c_char) {
+    nori_core::door::door(|| {
+        let it = ItemRef::taken(&c_text(id));
+        with_session(|s| s.play_later(Fetch::ArtistRadio(it.id, it.source), false));
     })
 }
 
@@ -2861,11 +2880,12 @@ mod tests {
 
     #[test]
     fn a_pages_head_offers_its_glyphs_with_what_each_takes() {
-        let lines = head_actions(PageKind::Album, 8, 3, 5, true);
+        let lines = head_actions(PageKind::Album, 8, 3, 5, true, false);
         assert_eq!(lines, [json!({ "a": 0, "act": 1, "n": 3 }), json!({ "a": 2 })]);
-        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 4, true);
+        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 4, true, false);
         assert_eq!(mix, [json!({ "a": 3 }), json!({ "a": 0, "act": 2, "n": 4 }), json!({ "a": 2 })]);
-        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false), [json!({ "a": 2 })]);
+        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false, false), [json!({ "a": 2 })]);
+        assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, false, true), [json!({ "a": 2 }), json!({ "a": 5 })]);
     }
 
     #[test]

@@ -1742,6 +1742,7 @@ pub fn page_action(a: nori_core::menus::PageAction, missing: usize) -> String {
         PageAction::Download { act: DownloadAct::Remove } => tr("Remove downloads").into(),
         PageAction::DownloadEverything => tr("Download everything").into(),
         PageAction::AddToQueue => tr("Add to queue").into(),
+        PageAction::InstantMix => tr("Instant mix").into(),
         PageAction::Refresh => tr("New mix").into(),
         PageAction::Edit => tr("Edit").into(),
     }
