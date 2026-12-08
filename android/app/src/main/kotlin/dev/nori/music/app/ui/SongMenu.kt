@@ -282,7 +282,7 @@ internal val KeepUpwardDrags = object : androidx.compose.ui.input.nestedscroll.N
 @Composable
 private fun SheetHead(cover: String?, title: String, line: String, round: Boolean = false, trailing: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, more: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = SHEET_INSET, end = SHEET_GLYPH_END, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Cover(cover, 44.dp, radius = if (round) 22.dp else 6.dp)
+        Cover(cover, 44.dp, radius = if (round) 22.dp else Radius.cover)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -411,7 +411,7 @@ private fun PlaylistChoiceRow(c: dev.nori.music.ffi.library.PlaylistChoice, aske
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = 6.dp, mark = c.playlist.source)
+            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = Radius.cover, mark = c.playlist.source)
             Column(Modifier.weight(1f).padding(horizontal = GROUP_INSET)) {
                 Text(c.playlist.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 // One that takes only its own source's songs says so; a tap says why it took none.

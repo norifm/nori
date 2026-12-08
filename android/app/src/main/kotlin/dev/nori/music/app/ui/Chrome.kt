@@ -299,7 +299,7 @@ private val BAR_OFF = 6.dp
 /** The mini player's cover and the room round it: the outline's corners are the cover's, that much further out. */
 private val MINI_COVER = 40.dp
 private val MINI_PAD = 8.dp
-internal val MINI_COVER_CORNER = 10.dp
+internal val MINI_COVER_CORNER = Radius.cover
 private val MINI_ROW = MINI_COVER + MINI_PAD * 2
 private val CHROME_CORNER = MINI_COVER_CORNER + MINI_PAD
 /** Keeps the floating pill wider than the page while its cover lands on [Space.gutter]. */

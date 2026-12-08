@@ -155,9 +155,9 @@
     border-radius: 25px;
     overflow: hidden;
   }
-  /* The mini player's cover is 10 px round and 8 px in: the outline is 18 px round. */
+  /* The mini player's cover is 8 px round and 8 px in: the outline is 16 px round. */
   .dock.playing {
-    border-radius: 18px;
+    border-radius: 16px;
   }
   hr {
     margin: 0;

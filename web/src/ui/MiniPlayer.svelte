@@ -16,7 +16,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div class="mini" id="mini" role="button" tabindex="0" aria-label={W.nowPlayingBar} onclick={() => (ui.full = true)}>
-  <div class="art"><Cover src={s.cover} radius="10px" /></div>
+  <div class="art"><Cover src={s.cover} /></div>
   <div class="text">
     <span class="title clip">{s.title}</span>
     <span class="line clip">{s.artist}</span>

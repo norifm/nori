@@ -274,7 +274,7 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
 @Composable
 private fun Request(p: Pending, coverUrl: String?, decides: Boolean, ink: ColorProducer, quiet: ColorProducer, vm: RemoteViewModel) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(coverUrl, 44.dp, radius = 6.dp)
+        Cover(coverUrl, 44.dp, radius = Radius.cover)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             LookText(p.song.title, ink, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             LookText(

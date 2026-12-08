@@ -28,7 +28,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => play(i) }))}>
             <button onclick={() => play(i)}>
-              <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
+              <span class="art"><Cover src={s.cover} mark={sources.mark(s)} /><Icon name="play-solid" /></span>
               <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
               <span class="len">{W.time(s.duration * 1000)}</span>
             </button>
@@ -56,7 +56,7 @@
     align-items: center;
     gap: 12px;
     padding: 6px;
-    border-radius: 10px;
+    border-radius: 14px;
     text-align: left;
   }
   button:hover {

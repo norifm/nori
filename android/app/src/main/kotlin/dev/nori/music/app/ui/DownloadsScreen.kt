@@ -377,7 +377,7 @@ private fun DownloadRow(
                 .padding(start = Space.gutter, end = 6.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Cover(coverUrl, 46.dp, radius = 6.dp)
+            Cover(coverUrl, 46.dp, radius = Radius.cover)
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
                 // The second line says what went wrong when something did, what a saved song is still

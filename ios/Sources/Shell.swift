@@ -210,7 +210,7 @@ final class BottomChrome: UIView {
         divider.frame = CGRect(x: 0, y: mini.frame.maxY, width: w, height: hairlineWidth)
         tabs.frame = CGRect(x: 0, y: mini.frame.maxY, width: w, height: BottomChrome.tabsHeight)
         // A pill alone; with the mini player, the cover's corner and its inset.
-        layer.cornerRadius = mini.isHidden ? bounds.height / 2 : 18
+        layer.cornerRadius = mini.isHidden ? bounds.height / 2 : 16
     }
 }
 
@@ -297,7 +297,7 @@ final class MiniPlayer: UIView {
         let text = UIStackView(arrangedSubviews: [title, artist])
         text.axis = .vertical
         text.spacing = 1
-        cover.layer.cornerRadius = 10
+        cover.layer.cornerRadius = Radius.cover
         play.tintColor = Theme.label
         play.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         jam.addTarget(self, action: #selector(jamTapped), for: .touchUpInside)

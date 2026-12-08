@@ -2403,27 +2403,27 @@ component CardView inherits Moving {
     callback open;
     callback play;
     // The artwork's side, and where the words start.
-    property <length> cover: root.tile ? root.height - 12px : root.side;
-    property <length> words-x: root.tile ? root.cover + 18px : 0;
+    property <length> cover: root.tile ? root.height - 16px : root.side;
+    property <length> words-x: root.tile ? root.cover + 20px : 0;
     property <length> words-w: root.tile ? root.width - root.words-x - (root.playable ? 54px : 12px) : root.side;
     property <bool> on-play;
     property <bool> hovered: touch.has-hover || root.on-play;
     width: root.side;
     height: root.tile ? 60px : root.side + 46px;
     // The tile's corners are its artwork's and the inset round it.
-    border-radius: root.tile ? 10px : 0;
+    border-radius: root.tile ? 16px : 0;
     border-width: root.tile ? 1px : 0;
     border-color: Theme.hairline;
     background: !root.tile ? transparent : root.hovered ? Theme.raised : Theme.panel;
     animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     Art {
-        x: root.tile ? 6px : 0;
-        y: root.tile ? 6px : 0;
+        x: root.tile ? 8px : 0;
+        y: root.tile ? 8px : 0;
         width: root.cover;
         height: root.cover;
         source: root.picture;
         mark-source: root.card.source;
-        border-radius: root.round ? self.width / 2 : root.tile ? 4px : 12px;
+        border-radius: root.round ? self.width / 2 : root.tile ? 8px : 12px;
         Rectangle {
             border-radius: parent.border-radius;
             background: touch.has-hover && !root.tile ? Theme.ground.with-alpha(0.25) : transparent;
@@ -3209,24 +3209,24 @@ component ShelfView inherits VerticalLayout {
                         for r in root.rows: Rectangle {
                             y: r * root.drop;
                             height: root.shape == ShelfShape.tiles ? 60px : root.drop;
-                            border-radius: 10px;
+                            border-radius: root.shape == ShelfShape.tiles ? 16px : 14px;
                             background: root.shape == ShelfShape.tiles ? Theme.panel : transparent;
                             SketchPlate {
-                                x: root.shape == ShelfShape.tiles ? 6px : 0;
+                                x: root.shape == ShelfShape.tiles ? 8px : 0;
                                 y: (parent.height - self.height) / 2;
                                 width: self.height;
-                                height: root.shape == ShelfShape.tiles ? 48px : 44px;
-                                border-radius: 4px;
+                                height: 44px;
+                                border-radius: 8px;
                             }
                             SketchPlate {
-                                x: root.shape == ShelfShape.tiles ? 66px : 56px;
+                                x: root.shape == ShelfShape.tiles ? 64px : 56px;
                                 y: parent.height / 2 - 12px;
                                 width: (root.side - self.x) * 0.55;
                                 height: 9px;
                                 border-radius: 4.5px;
                             }
                             SketchPlate {
-                                x: root.shape == ShelfShape.tiles ? 66px : 56px;
+                                x: root.shape == ShelfShape.tiles ? 64px : 56px;
                                 y: parent.height / 2 + 4px;
                                 width: (root.side - self.x) * 0.35;
                                 height: 9px;
@@ -3855,7 +3855,7 @@ component ShelfSong inherits Moving {
     Rectangle {
         x: -6px;
         width: root.width + 12px;
-        border-radius: 10px;
+        border-radius: 14px;
         background: touch.has-hover ? Theme.hover : transparent;
         animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     }
@@ -3877,7 +3877,7 @@ component ShelfSong inherits Moving {
         y: 6px;
         width: 44px;
         height: 44px;
-        border-radius: 4px;
+        border-radius: 8px;
         source: root.picture;
         Rectangle {
             border-radius: parent.border-radius;
