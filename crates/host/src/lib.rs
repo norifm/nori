@@ -23,6 +23,8 @@ mod destination;
 pub mod session;
 pub mod support;
 mod sleep;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod sync;
 mod tuning;
 
 use std::path::Path;
@@ -381,6 +383,16 @@ pub fn forget_profile(data: &Path, id: &str, settings: &Settings) -> Result<(), 
     let names = nori_core::transfers::profile_download_names(&db, id).map_err(|e| format!("the database: {e}"))?;
     nori_engine::Store::remove_downloads(&music_dir(data), settings, &names).map_err(|e| format!("the downloads: {e}"))?;
     nori_core::transfers::profile_forget(&db, id).map_err(|e| format!("the database: {e}"))
+}
+
+/// [`forget_profile`] on a thread of its own, its failure logged.
+pub fn forget_profile_later(data: &Path, id: String, settings: Arc<Settings>) {
+    let data = data.to_path_buf();
+    spawn("nori-forget", move || {
+        if let Err(e) = forget_profile(&data, &id, &settings) {
+            nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
+        }
+    });
 }
 
 /// Runs `f` on a named thread.

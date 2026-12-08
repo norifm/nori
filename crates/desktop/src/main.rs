@@ -22,6 +22,7 @@ mod lyrics;
 mod macos_widgets;
 mod menu;
 mod motion;
+mod pairing;
 mod session;
 mod settings;
 mod setup;
@@ -169,7 +170,7 @@ fn run() -> Result<(), String> {
         app::serve_launches(&_app, held, shower);
     }
     #[cfg(all(feature = "test-control", unix))]
-    let _control = control_socket.map(|path| control::start(path, ui.as_weak())).transpose()?;
+    let _control = control_socket.map(|path| control::start(path, ui.as_weak(), _app.borrow().sync.clone())).transpose()?;
     watch::running(pinger);
     ui.run().inspect_err(|_| alog::crash(CrashEvent::EventLoopFailed)).map_err(|e| format!("the event loop: {e}"))
 }

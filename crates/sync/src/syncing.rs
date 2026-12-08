@@ -1,0 +1,1701 @@
+//! A device's life with its sync server, for every client: the paired device's session in its group's
+//! room, pairing a new device on either side, and when the device is connected (presence.rs). The client
+//! hands in its WebSockets ([`Sockets`]), what its sockets hear, whether nori is open and playing, and
+//! the audio's wake-ups; it gets back what sync did ([`SyncClient`]). Profiles sync brings are kept in
+//! the settings at once, as a form keeps them, and the client is told what to open again.
+//!
+//! Nothing runs on a device that is not paired, or has sync off: no executor, no socket, no timer. While
+//! it runs, one task sleeps until the next thing due: a reconnect, a keep-alive on a computer or a phone
+//! in the foreground, a paused phone letting go. Music playing with the screen off arms none of them.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use futures_util::future::{select, Either};
+use nori_settings::settings::{SavedServer, StoredPrefs};
+use nori_settings::settings_store::Settings;
+use nori_tasks::{Notify, Tasks};
+
+use crate::book::MergeOffer;
+use crate::group::{paired, ResetNotice, Seen};
+use crate::link::{Ended, Link, RoomState, SocketId, Sockets};
+use crate::pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused};
+use crate::room::{Direct, DIRECT};
+use crate::presence::{Pings, Presence, Reach};
+use crate::profile::{Here, NeededPlugin, SignInCheck};
+use crate::jam::{JamHeard, JamRoom};
+use crate::keys::RoomName;
+use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
+use crate::room::{Heard, Refusal, Relay, RoomKind};
+use crate::session::{Elsewhere, Open, Outcome, RemoteHeard, Session, SyncEvent};
+
+/// What a client does with what sync brings. Calls come on any thread, never while sync holds its
+/// state, so they may call back.
+#[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
+pub trait SyncClient: Send + Sync {
+    /// The profiles this device plays, whose sign-ins it lets go, and its installed plugins.
+    fn here(&self) -> Here;
+    /// Sync changed the saved profiles, which the settings now keep: the plugins they need may have
+    /// changed too ([`Syncing::needed_plugins`]).
+    fn profiles(&self, synced: ProfilesSynced);
+    fn event(&self, event: SyncEvent);
+    /// [`Syncing::state`], [`Syncing::pairing`] or [`Syncing::devices`] changed (a device came, went, or
+    /// came online or left).
+    fn changed(&self);
+}
+
+/// Remote control of the profile open on this device (the core's remote), in its group's room. Calls
+/// come on any thread, in order, never while sync holds its state, so they may call back.
+pub trait RemoteRoom: Send + Sync {
+    /// Where the device stands in its group's room for the profile.
+    fn in_room(&self, now: InRoom);
+    /// [`Syncing::lan_secret`] changed for the profile.
+    fn keyed(&self);
+    /// The profiles changed here: the group's devices reached directly hear of it
+    /// ([`Syncing::direct_hello`]).
+    fn changed(&self);
+    /// Device `device` (its group id) with the same synced profile open said `message`.
+    fn heard(&self, device: String, message: serde_json::Value);
+    /// Device `device` left the room.
+    fn left(&self, device: String);
+    /// A device of the group opened another profile for remote control, or none: those with this
+    /// profile and another open ([`Syncing::remote_elsewhere`]) may have changed.
+    fn elsewhere(&self);
+}
+
+/// Where a device stands in its group's room, as remote control is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InRoom {
+    /// In the room afresh: what was heard there before is gone.
+    Entered,
+    /// Still in it, but the profile's sync identity changed (two profiles found to be one): the
+    /// devices heard stay, and they hear this one again once they changed too.
+    Renamed,
+    /// Out of it: what was heard there is gone.
+    Left,
+}
+
+/// The time requests a device sends when it enters its group room for remote control: the shortest
+/// answer gives the server's clock (each request is a billed message).
+const TIME_ASKS: usize = 3;
+
+/// The remote attached, the profile it is for, and what it was last told.
+struct Attached {
+    /// The profile's id on this device.
+    local: String,
+    room: Arc<dyn RemoteRoom>,
+    /// Who the remote says it is, for the group's devices with another profile open.
+    card: serde_json::Value,
+    /// The profile's sync identity and the group room it is in, while the room is open.
+    in_room: Option<(String, RoomName)>,
+    /// The sync identity it was in the room with before it left: its last word still goes as it.
+    left_as: Option<String>,
+    lan_secret: Option<String>,
+}
+
+/// What remote control is told.
+enum ToRemote {
+    InRoom(InRoom),
+    Keyed,
+    Changed,
+    Heard { device: String, message: serde_json::Value },
+    Left { device: String },
+    Elsewhere,
+}
+
+/// What a change sync brought means for the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfilesSynced {
+    /// Profiles removed here: their rows in the database go, as on removing one by hand.
+    pub removed: Vec<String>,
+    pub active: ActiveProfile,
+}
+
+/// What became of the profile in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ActiveProfile {
+    Same,
+    /// Changed: its connection reads it again.
+    Edited,
+    /// Another one is in use now, or none (the one in use was removed, or the first one came).
+    Switched,
+}
+
+/// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
+/// first one left is.
+fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredPrefs, ProfilesSynced) {
+    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)).map(|s| s.id.clone()).collect();
+    let kept = servers.iter().any(|s| s.id == prefs.active_server_id);
+    let active_server_id = if kept { prefs.active_server_id.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
+    let after = StoredPrefs { servers, active_server_id, ..prefs.clone() };
+    let active = match (prefs.active_server(), after.active_server()) {
+        (Some(b), Some(a)) if b.id == a.id && b == a => ActiveProfile::Same,
+        (Some(b), Some(a)) if b.id == a.id => ActiveProfile::Edited,
+        (None, None) => ActiveProfile::Same,
+        _ => ActiveProfile::Switched,
+    };
+    (after, ProfilesSynced { removed, active })
+}
+
+/// Where this device's sync stands, for a client to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SyncState {
+    /// Sync is off or the device is not paired: nothing runs.
+    Idle,
+    Connecting,
+    Connected,
+    /// The connection dropped or could not be made; tries again at `retry_ms` (Unix ms).
+    Offline { retry_ms: i64 },
+    /// The server refused; tries again at `retry_ms` (Unix ms).
+    Refused { refused: Refusal, retry_ms: i64 },
+    /// Refused until nori starts again: a protocol version the server does not speak, or a bug.
+    Stopped { refused: Refusal },
+    /// Let go: paused in the background for a while. It connects again when nori is opened or plays.
+    Resting,
+}
+
+/// Where pairing stands, for its screen.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PairingView {
+    /// No pairing.
+    Idle,
+    /// Reaching the server.
+    Starting,
+    /// The new device shows this code; `link` is also the QR code's text.
+    Code { link: String },
+    /// Ask the user on the new device: "Join `name`'s devices?", with the three words to compare;
+    /// [`Syncing::pair_join`] follows a yes.
+    Join { name: String, words: Vec<String> },
+    /// Ask the user this on the device with the profiles; [`Syncing::pair_confirm`] follows a yes.
+    Confirm { confirmation: Confirmation },
+    /// This side said yes; waiting for the user of the other device, `name`.
+    Waiting { name: String, side: PairSide },
+    /// The new device is in the group.
+    Paired,
+    /// The key went to the new device.
+    Sent,
+    Refused { reason: PairingRefused },
+}
+
+/// Which side of a pairing a pairing screen takes: the new device shows its code, the device with the
+/// profiles takes another's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PairSide {
+    Show,
+    Take,
+}
+
+/// The side a pairing screen opens on while sync shows `view`, on a device `paired` or not with `profiles`
+/// saved profiles: a pairing under way is taken up on its side; a device in a group with profiles to give
+/// takes a code; any other shows its own.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn pair_side(view: PairingView, paired: bool, profiles: u32) -> PairSide {
+    match view {
+        PairingView::Code { .. } | PairingView::Join { .. } => PairSide::Show,
+        PairingView::Confirm { .. } => PairSide::Take,
+        PairingView::Waiting { side, .. } => side,
+        _ if paired && profiles > 0 => PairSide::Take,
+        _ => PairSide::Show,
+    }
+}
+
+/// The paired device's session and its connection.
+struct Paired {
+    session: Session,
+    link: Link,
+    /// Let go while paused in the background.
+    resting: bool,
+}
+
+/// A pairing under way and its connection to the meeting's server, if any.
+enum Pair {
+    /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
+    /// through its pairing door, whose next answer `outbox` waits for.
+    Joining { joining: Joining, link: Option<Link>, outbox: Vec<Vec<u8>> },
+    /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
+    /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
+    /// server while sync is on, and through its pairing door when sync is off or the server is out of
+    /// reach.
+    Admitting { admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
+}
+
+/// How the device with the profiles reaches the new device.
+enum Via {
+    Server(Link),
+    /// Through the pairing door, at `doors`, of the device the nearby list found as `service`. `asking`
+    /// while a request is out; `poll_at` (the executor's clock) asks again while waiting for the new
+    /// device's user.
+    Nearby { service: String, doors: Vec<String>, asking: bool, poll_at: Option<i64> },
+}
+
+/// How often the device with the profiles asks a nearby new device's door whether its user said yes.
+const NEARBY_POLL_US: i64 = 1_000_000;
+
+impl Pair {
+    fn link(&self) -> Option<&Link> {
+        match self {
+            Pair::Joining { link, .. } => link.as_ref(),
+            Pair::Admitting { via: Via::Server(l), .. } => Some(l),
+            Pair::Admitting { .. } => None,
+        }
+    }
+}
+
+/// The jam this device hosts or is a guest in, and its connection to the jam's server.
+struct InJam {
+    link: Link,
+    room: RoomName,
+    jam: Arc<dyn JamRoom>,
+    /// The host's device keeps its connection while paused in the background, for as long as a phone
+    /// holds it, with keep-alives of its own.
+    hosting: bool,
+    /// Let go while paused in the background.
+    resting: bool,
+    /// The jam was told it is in the room.
+    entered: bool,
+}
+
+/// Sync while it runs.
+struct Running {
+    tasks: Arc<dyn Tasks>,
+    /// Unix µs less the executor's clock.
+    unix_offset: i64,
+    paired: Option<Paired>,
+    pair: Option<Pair>,
+    jam: Option<InJam>,
+    /// Tells the timer task to end.
+    stop: Arc<AtomicBool>,
+}
+
+impl Running {
+    fn links(&self) -> impl Iterator<Item = &Link> {
+        self.paired.iter().map(|p| &p.link).chain(self.pair.iter().filter_map(Pair::link)).chain(self.jam.iter().map(|j| &j.link))
+    }
+}
+
+struct Inner {
+    presence: Presence,
+    running: Option<Running>,
+    pairing: PairingView,
+    remote: Option<Attached>,
+    /// The server's clock less the executor's (µs), from the answer that came back fastest since the
+    /// group room last opened: (the way there and back, the offset).
+    clock: Option<(i64, i64)>,
+    nearby: NearbyState,
+}
+
+/// The nearby way a code travels (nearby.rs), as this device takes part in it.
+#[derive(Default)]
+struct NearbyState {
+    /// The code announced.
+    announced: Option<String>,
+    /// This device's pairing door is open: while it joins a group.
+    door: bool,
+    /// A pairing screen is open here.
+    looking: bool,
+    /// The waiting devices found, with their pairing doors.
+    found: Vec<(NearbyDevice, Vec<String>)>,
+    /// The jam this device hosts, shown to people nearby: its host's name and invite.
+    jam: Option<(String, String)>,
+    jam_announced: Option<NearbyAnnouncement>,
+    /// Join a Jam is open here.
+    jams_looking: bool,
+    jams: Vec<NearbyJam>,
+}
+
+/// The platform's mDNS and the pairing doors.
+#[derive(Clone)]
+struct Lan {
+    mdns: Arc<dyn Nearby>,
+    doors: Arc<dyn Doors>,
+}
+
+/// What a client shows of sync: when it differs, the client hears that sync changed.
+#[derive(PartialEq)]
+struct Shown {
+    state: SyncState,
+    pairing: PairingView,
+    /// The group's devices, and which are online.
+    devices: Vec<(String, bool)>,
+    /// The devices waiting nearby.
+    nearby: Vec<NearbyDevice>,
+    jams: Vec<NearbyJam>,
+}
+
+/// What to tell the client once the state is let go.
+enum Tell {
+    Profiles(ProfilesSynced),
+    Event(SyncEvent),
+    Changed,
+    Remote(Arc<dyn RemoteRoom>, ToRemote),
+    Jam(Arc<dyn JamRoom>, JamHeard),
+    /// Opens this device's pairing door, or closes it.
+    PairDoor(Lan, bool),
+    /// Announces this device's code with its pairing door, or withdraws it.
+    ShowCode(Lan, Option<String>),
+    Announce(Lan, NearbyService, Option<NearbyAnnouncement>),
+    Browse(Lan, NearbyService, bool),
+    /// Pairing's messages to the waiting device found nearby as `service`, at its doors.
+    NearbySend(Lan, String, Vec<String>, Vec<Vec<u8>>),
+}
+
+/// A device's sync. See the module.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct Syncing {
+    settings: Arc<Settings>,
+    sockets: Arc<dyn Sockets>,
+    client: Arc<dyn SyncClient>,
+    /// Makes the executor sync runs on, when it starts.
+    executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>,
+    inner: Mutex<Inner>,
+    /// The platform's mDNS and the pairing doors; none where there is no local network (a browser).
+    nearby_hook: Mutex<Option<Lan>>,
+    /// This device's pairing door, open while it joins a group: its port, and the guard that keeps it.
+    pair_door: Mutex<Option<(u16, Box<dyn Send>)>>,
+    /// Socket ids, unique across the links.
+    sockets_made: Arc<AtomicU64>,
+    /// Wakes the timer task: what it waits for may have changed.
+    wake: Arc<Notify>,
+    /// The saved profiles changed: the group hears of it at the next turn.
+    profiles_changed: AtomicBool,
+    /// When a keep-alive is due while they ride on the audio's wake-ups (executor clock); i64::MAX when
+    /// they do not.
+    woken_ping_at: AtomicI64,
+    /// A jam is attached: it hears the audio's wakes ([`JamHeard::Woke`]).
+    jam_wakes: AtomicBool,
+    me: Weak<Syncing>,
+}
+
+impl Syncing {
+    /// [`Syncing::nearby_with`] over `doors`.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    fn nearby_over(&self, mdns: Arc<dyn Nearby>, doors: Arc<dyn Doors>) {
+        *self.nearby_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lan { mdns, doors });
+        self.with(|_, _, _| {});
+    }
+
+    /// A device nearby that took this device's code, through this device's pairing door, said `payloads`;
+    /// what to answer it.
+    fn pair_direct(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let mut tells = Vec::new();
+        let answer = self.with(|s, inner, now| {
+            let Inner { presence, running, pairing, .. } = inner;
+            let Some(running) = running.as_mut() else { return Vec::new() };
+            let at = Duration::from_micros(now.max(0) as u64);
+            let mut answer = Vec::new();
+            for payload in payloads {
+                let Some(Pair::Joining { joining, link, outbox }) = running.pair.as_mut() else { break };
+                answer.append(outbox);
+                let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, payload };
+                let step = joining.heard(&direct, heard, at);
+                answer.extend(direct.answer());
+                if let Some(step) = step {
+                    s.join_step(running, presence, pairing, step, now, &mut tells);
+                }
+            }
+            if let Some(Pair::Joining { outbox, .. }) = running.pair.as_mut() {
+                answer.append(outbox);
+            }
+            answer
+        });
+        self.tell(tells);
+        answer
+    }
+
+    fn nearby_reached(&self, service: String, payloads: Option<Vec<Vec<u8>>>) {
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let Inner { presence, running, pairing, .. } = inner;
+            let Some(running) = running.as_mut() else { return };
+            let servers = s.servers();
+            let Some(Pair::Admitting { via: Via::Nearby { service: theirs, doors, asking, .. }, .. }) = running.pair.as_mut() else { return };
+            if *theirs != service {
+                return;
+            }
+            *asking = false;
+            let doors = doors.clone();
+            let Some(payloads) = payloads else {
+                return s.admit_step(running, presence, pairing, AdmitStep::Refused(PairingRefused::Gone), now, &mut tells);
+            };
+            for payload in payloads {
+                let Some(Pair::Admitting { admitting, .. }) = running.pair.as_mut() else { return };
+                let direct = Direct::new(None);
+                let own = running.paired.as_ref().map(|p| &p.session);
+                let step = admitting.heard(&direct, Heard::Message { room: admitting.meeting().clone(), from: DIRECT, payload }, own, &servers);
+                let said = direct.answer();
+                if let (false, Some(hook)) = (said.is_empty(), s.nearby_hook()) {
+                    tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
+                    if let Some(Pair::Admitting { via: Via::Nearby { asking, .. }, .. }) = running.pair.as_mut() {
+                        *asking = true;
+                    }
+                }
+                if let Some(step) = step {
+                    s.admit_step(running, presence, pairing, step, now, &mut tells);
+                }
+            }
+            // Until the new device's user said yes, its door is asked again.
+            if let Some(Pair::Admitting { admitting, via: Via::Nearby { asking: false, poll_at, .. }, .. }) = running.pair.as_mut() {
+                *poll_at = (!admitting.accepted()).then_some(now + NEARBY_POLL_US);
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// Sync for a device of `reach` over `settings`: it starts now if the device is paired and sync is
+    /// on, otherwise when that changes ([`Syncing::settings_changed`]) or pairing starts. `executor`
+    /// makes the executor it then runs on.
+    pub fn new(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, reach: Reach, executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>) -> Arc<Syncing> {
+        let syncing = Arc::new_cyclic(|me| Syncing {
+            settings,
+            sockets,
+            client,
+            executor,
+            nearby_hook: Mutex::default(),
+            pair_door: Mutex::default(),
+            inner: Mutex::new(Inner { presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
+            sockets_made: Arc::default(),
+            wake: Arc::default(),
+            profiles_changed: AtomicBool::new(false),
+            woken_ping_at: AtomicI64::new(i64::MAX),
+            jam_wakes: AtomicBool::new(false),
+            me: me.clone(),
+        });
+        // The client is told nothing yet: it has no sync to read until this returns.
+        if syncing.sync_on() && paired(&syncing.settings) {
+            syncing.start(&mut syncing.inner());
+        }
+        syncing
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sync_on(&self) -> bool {
+        self.settings.with_prefs(|p| p.sync).unwrap_or(false)
+    }
+
+    /// The executor's clock while sync runs, the device's otherwise (the same clock natively).
+    fn now(inner: &Inner) -> i64 {
+        inner.running.as_ref().map_or_else(nori_time::device_us, |r| r.tasks.now_us())
+    }
+
+    /// Runs `f` over the state, then catches up with what the links heard and tells the client what
+    /// came of it.
+    fn with<R>(&self, f: impl FnOnce(&Syncing, &mut Inner, i64) -> R) -> R {
+        let mut inner = self.inner();
+        let now = Syncing::now(&inner);
+        let shown = self.shown(&inner, now);
+        for link in inner.running.iter().flat_map(Running::links) {
+            link.at(now);
+        }
+        let due = self.next_due(&inner);
+        let r = f(self, &mut inner, now);
+        let mut tells = Vec::new();
+        // `f` may have started sync on an executor of its own.
+        let now = Syncing::now(&inner);
+        self.pump(&mut inner, now, &mut tells);
+        let sync_on = self.sync_on();
+        if inner.running.as_ref().is_some_and(|r| r.pair.is_none() && r.jam.is_none() && (r.paired.is_none() || !sync_on)) {
+            self.stop(&mut inner);
+        }
+        Syncing::tell_remote(&mut inner, &mut tells);
+        self.tell_nearby(&mut inner, &mut tells);
+        if self.shown(&inner, now) != shown {
+            tells.push(Tell::Changed);
+        }
+        self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
+        self.jam_wakes.store(inner.running.as_ref().is_some_and(|r| r.jam.is_some()), Ordering::Relaxed);
+        let woke = self.next_due(&inner) != due;
+        drop(inner);
+        if woke {
+            self.wake.notify();
+        }
+        self.tell(tells);
+        r
+    }
+
+    /// Starts sync on an executor of its own, whose clock it reads from then on.
+    fn start(&self, inner: &mut Inner) {
+        let tasks = (self.executor)();
+        let now = tasks.now_us();
+        let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, jam: None, stop: Arc::default() };
+        let (me, wake, stop) = (self.me.clone(), self.wake.clone(), running.stop.clone());
+        tasks.spawn(Box::pin(timers(me, tasks.clone(), wake, stop)));
+        let me = self.me.clone();
+        self.settings.watch_profiles(Some(Arc::new(move || {
+            if let Some(s) = me.upgrade() {
+                s.profiles_changed.store(true, Ordering::Relaxed);
+                s.wake.notify();
+            }
+        })));
+        inner.running = Some(running);
+        self.open_session(inner, now);
+    }
+
+    /// Closes every connection; the executor ends with its task. A pairing under way ends as refused.
+    fn stop(&self, inner: &mut Inner) {
+        self.settings.watch_profiles(None);
+        let Some(r) = inner.running.take() else { return };
+        r.links().for_each(Link::leave_all);
+        r.stop.store(true, Ordering::Relaxed);
+        // The timer task may wait for nothing but a wake: it ends, and its executor with it.
+        self.wake.notify();
+        if r.pair.is_some() {
+            inner.pairing = PairingView::Refused { reason: PairingRefused::SyncOff };
+        }
+    }
+
+    /// The session the settings keep, connected if the device holds its connection now.
+    fn open_session(&self, inner: &mut Inner, now: i64) {
+        let Some(running) = inner.running.as_mut() else { return };
+        let Some(session) = Session::open(self.settings.clone()) else { return };
+        running.paired = Some(self.paired(session, running, &inner.presence, now));
+    }
+
+    fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64) -> Paired {
+        let link = Link::new(session.server().to_string(), self.sockets.clone(), self.sockets_made.clone(), now, now + running.unix_offset);
+        // A pairing nearby runs with sync off: the group it makes connects once sync is on.
+        let resting = !presence.wants(now) || !self.sync_on();
+        if !resting {
+            session.connect(&link);
+        }
+        Paired { session, link, resting }
+    }
+
+    /// The next moment the timer task acts at, on the executor's clock.
+    fn next_due(&self, inner: &Inner) -> Option<i64> {
+        let r = inner.running.as_ref()?;
+        let p = &inner.presence;
+        let pings = p.pings() == Pings::Timer;
+        let link_due = |l: &Link| [l.due_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
+        let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), p.let_go_at()].into_iter().flatten().min());
+        let pair = r.pair.as_ref().and_then(|pair| match pair {
+            Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
+            pair => link_due(pair.link()?),
+        });
+        let jam = r.jam.as_ref().filter(|j| !j.resting).and_then(|j| {
+            let ping = jam_pings(p, j).then(|| j.link.ping_at()).flatten();
+            [j.link.due_at(), ping, p.let_go_at()].into_iter().flatten().min()
+        });
+        [session, pair, jam].into_iter().flatten().min()
+    }
+
+    fn woken_ping(&self, inner: &Inner) -> i64 {
+        if inner.presence.pings() != Pings::Woken {
+            return i64::MAX;
+        }
+        let Some(r) = inner.running.as_ref() else { return i64::MAX };
+        let paired = r.paired.as_ref().filter(|p| !p.resting).map(|p| &p.link);
+        let jam = r.jam.as_ref().filter(|j| !j.resting).map(|j| &j.link);
+        paired.into_iter().chain(jam).filter_map(Link::ping_at).min().unwrap_or(i64::MAX)
+    }
+
+    /// What is due now: connecting again, keep-alives on a timer, letting go, telling the group of
+    /// profiles changed here.
+    fn tick(&self) {
+        let profiles = self.profiles_changed.swap(false, Ordering::Relaxed);
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let Some(running) = inner.running.as_mut() else { return };
+            let p = &inner.presence;
+            for link in running.links() {
+                link.tick();
+            }
+            for link in running.paired.iter().map(|p| &p.link).chain(running.pair.iter().filter_map(Pair::link)) {
+                if p.pings() == Pings::Timer {
+                    link.keep_alive();
+                }
+            }
+            if let Some(j) = running.jam.as_mut().filter(|j| !j.resting) {
+                if jam_pings(p, j) {
+                    j.link.keep_alive();
+                }
+                if !p.wants(now) {
+                    j.link.leave_all();
+                    j.resting = true;
+                }
+            }
+            let unix_ms = (now + running.unix_offset) / 1000;
+            if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, asking, poll_at }, .. }), Some(hook)) = (running.pair.as_mut(), s.nearby_hook()) {
+                if poll_at.is_some_and(|at| at <= now) && !*asking {
+                    (*asking, *poll_at) = (true, None);
+                    tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), Vec::new()));
+                }
+            }
+            if let Some(paired) = running.paired.as_mut() {
+                if !paired.resting && !p.wants(now) {
+                    paired.link.leave_all();
+                    paired.resting = true;
+                }
+                if profiles {
+                    let servers = s.servers();
+                    let here = s.client.here();
+                    tells.extend(paired.session.changed(&paired.link, &servers, &here, unix_ms).into_iter().map(Tell::Event));
+                    tells.extend(inner.remote.as_ref().map(|a| Tell::Remote(a.room.clone(), ToRemote::Changed)));
+                }
+            }
+        });
+        self.tell(tells);
+    }
+
+    fn servers(&self) -> Vec<SavedServer> {
+        self.settings.with_prefs(|p| p.servers.clone()).unwrap_or_default()
+    }
+
+    /// Keeps `servers` in the settings, as sync left them, and tells the client.
+    fn keep(&self, servers: Vec<SavedServer>, tells: &mut Vec<Tell>) {
+        let mut told = None;
+        self.settings.change(|p| {
+            let (after, synced) = synced(p, servers);
+            told = Some(synced);
+            after
+        });
+        tells.extend(told.map(Tell::Profiles));
+    }
+
+    fn outcome(&self, out: Outcome, tells: &mut Vec<Tell>) {
+        if let Some(servers) = out.servers {
+            self.keep(servers, tells);
+        }
+        if let Some(local) = out.switch {
+            self.open(local, tells);
+        }
+        tells.extend(out.events.into_iter().map(Tell::Event));
+    }
+
+    /// Opens profile `local` here, as a device of the group asked: the client opens the profile in use
+    /// again, as when sync changed it.
+    fn open(&self, local: String, tells: &mut Vec<Tell>) {
+        let mut switched = false;
+        self.settings.change(|p| {
+            switched = p.active_server_id != local && p.servers.iter().any(|s| s.id == local);
+            if switched { StoredPrefs { active_server_id: local.clone(), ..p.clone() } } else { p.clone() }
+        });
+        if switched {
+            tells.push(Tell::Profiles(ProfilesSynced { removed: Vec::new(), active: ActiveProfile::Switched }));
+        }
+    }
+
+    /// Hands remote control what the group room said for the profile it is in the room for.
+    fn remote_heard(remote: Option<&Attached>, heard: Vec<RemoteHeard>, tells: &mut Vec<Tell>) {
+        let Some((a, (ours, _))) = remote.and_then(|a| Some((a, a.in_room.as_ref()?))) else { return };
+        for h in heard {
+            let told = match h {
+                RemoteHeard::Said { profile, device, message } if profile == *ours => ToRemote::Heard { device, message },
+                RemoteHeard::Said { .. } => continue,
+                RemoteHeard::Left { device } => ToRemote::Left { device },
+                RemoteHeard::Opened => ToRemote::Elsewhere,
+            };
+            tells.push(Tell::Remote(a.room.clone(), told));
+        }
+    }
+
+    /// Tells remote control where it stands when that changed: in the group room for its profile's
+    /// sync identity or no longer, and the LAN key. Entering, it learns the server's clock.
+    fn tell_remote(inner: &mut Inner, tells: &mut Vec<Tell>) {
+        if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+            let open = inner.remote.as_ref().and_then(|a| Some(Open { profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
+            let in_room = !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open);
+            p.session.opened(&p.link, open, in_room);
+        }
+        let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
+        let open = paired.filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open));
+        if open.is_none() {
+            inner.clock = None;
+        }
+        let Some(a) = inner.remote.as_mut() else { return };
+        let in_room = open.and_then(|p| Some((p.session.sync_id(&a.local)?.to_string(), p.session.room())));
+        let lan_secret = paired.and_then(|p| Some(p.session.key().lan_secret(p.session.sync_id(&a.local)?)));
+        let now = match (&a.in_room, &in_room) {
+            (None, Some(_)) => Some(InRoom::Entered),
+            (Some((_, was)), Some((_, room))) if was != room => Some(InRoom::Entered),
+            (Some((was, _)), Some((id, _))) if was != id => Some(InRoom::Renamed),
+            (Some(_), None) => Some(InRoom::Left),
+            _ => None,
+        };
+        if let Some(now) = now {
+            if let (Some(p), InRoom::Entered, None) = (open, now, inner.clock) {
+                (0..TIME_ASKS).for_each(|_| p.link.ask_time(&p.session.room()));
+            }
+            tells.push(Tell::Remote(a.room.clone(), ToRemote::InRoom(now)));
+            a.left_as = if now == InRoom::Left { a.in_room.take().map(|(id, _)| id) } else { None };
+            a.in_room = in_room;
+        }
+        if lan_secret != a.lan_secret {
+            a.lan_secret = lan_secret;
+            tells.push(Tell::Remote(a.room.clone(), ToRemote::Keyed));
+        }
+    }
+
+    /// Announces this device's code while its pairing screen shows one, and the jam it hosts while it is
+    /// shown to people nearby; withdraws each otherwise.
+    fn tell_nearby(&self, inner: &mut Inner, tells: &mut Vec<Tell>) {
+        let Some(hook) = self.nearby_hook() else { return };
+        let wanted = match &inner.pairing {
+            PairingView::Code { link } => Some(link.clone()),
+            _ => None,
+        };
+        let joining = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { .. }));
+        let n = &mut inner.nearby;
+        if joining && !n.door {
+            n.door = true;
+            tells.push(Tell::PairDoor(hook.clone(), true));
+        }
+        if wanted != n.announced {
+            n.announced = wanted.clone();
+            tells.push(Tell::ShowCode(hook.clone(), wanted));
+        }
+        if !joining && n.door {
+            n.door = false;
+            tells.push(Tell::PairDoor(hook.clone(), false));
+        }
+        let jam = n.jam.as_ref().map(|(host, link)| nearby::jam_announcement(host, link));
+        if jam != n.jam_announced {
+            n.jam_announced = jam.clone();
+            tells.push(Tell::Announce(hook, NearbyService::Jam, jam));
+        }
+    }
+
+    /// Hands the session and the pairing what their links heard, until nothing more comes.
+    fn pump(&self, inner: &mut Inner, now: i64, tells: &mut Vec<Tell>) {
+        let Inner { presence, running, pairing, remote, clock, .. } = inner;
+        let Some(running) = running.as_mut() else { return };
+        let unix_ms = (now + running.unix_offset) / 1000;
+        let mut here = None;
+        loop {
+            let mut any = false;
+            if let Some(paired) = running.paired.as_mut() {
+                for h in paired.link.heard() {
+                    any = true;
+                    if let Heard::Time { room, ms, rtt_us } = &h {
+                        if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
+                            *clock = Some((*rtt_us, ms * 1000 - now));
+                        }
+                        continue;
+                    }
+                    let here = here.get_or_insert_with(|| self.client.here());
+                    let mut out = paired.session.heard(&paired.link, h, &self.servers(), here, unix_ms);
+                    Syncing::remote_heard(remote.as_ref(), std::mem::take(&mut out.remote), tells);
+                    self.outcome(out, tells);
+                }
+                // A phone paused in the background lets go of a connection that dropped.
+                let dropped = matches!(paired.link.room(&paired.session.room()), Some(RoomState::Waiting { .. }));
+                if !paired.resting && dropped && !presence.reconnects() {
+                    paired.link.leave_all();
+                    paired.resting = true;
+                }
+            }
+            let heard = running.pair.as_ref().and_then(Pair::link).map(Link::heard).unwrap_or_default();
+            for h in heard {
+                any = true;
+                self.pairing_heard(running, presence, pairing, h, now, tells);
+            }
+            if let Some(j) = running.jam.as_mut() {
+                for h in j.link.heard() {
+                    any = true;
+                    if let Some(told) = jam_heard(h, now) {
+                        j.entered |= matches!(told, JamHeard::Entered { .. });
+                        tells.push(Tell::Jam(j.jam.clone(), told));
+                    }
+                }
+                if j.entered && (j.resting || j.link.room(&j.room) != Some(RoomState::Open)) {
+                    j.entered = false;
+                    let refused = match j.link.room(&j.room) {
+                        Some(RoomState::Waiting { refused, .. }) => refused,
+                        Some(RoomState::Stopped(refused)) => Some(refused),
+                        _ => None,
+                    };
+                    tells.push(Tell::Jam(j.jam.clone(), JamHeard::Out { refused }));
+                }
+                if !j.resting && !presence.reconnects() && matches!(j.link.room(&j.room), Some(RoomState::Waiting { .. })) {
+                    j.link.leave_all();
+                    j.resting = true;
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        self.nearby_instead(running, tells);
+        // A server out of reach still lets devices nearby pair: the code shows by this device's clock.
+        if let Some(Pair::Joining { joining, link: Some(link), .. }) = running.pair.as_mut() {
+            if matches!(link.room(joining.meeting()), Some(RoomState::Waiting { .. } | RoomState::Stopped(_))) {
+                if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
+                    self.join_step(running, presence, pairing, step, now, tells);
+                }
+            }
+        }
+    }
+
+    /// What a client shows of sync.
+    fn shown(&self, inner: &Inner, now: i64) -> Shown {
+        let devices = inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
+        Shown { state: self.state_of(inner, now), pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: inner.nearby.jams.clone() }
+    }
+
+    fn nearby_of(&self, inner: &Inner) -> Vec<NearbyDevice> {
+        inner.nearby.found.iter().map(|(d, _)| d.clone()).collect()
+    }
+
+    /// Opens this device's pairing door (`open`), answering with [`Syncing::pair_direct`], or closes it.
+    fn pair_door(&self, lan: &Lan, open: bool) {
+        let mut door = self.pair_door.lock().unwrap_or_else(|e| e.into_inner());
+        *door = None;
+        if open {
+            let me = self.me.clone();
+            *door = lan.doors.open(Box::new(move |said| me.upgrade().map(|me| me.pair_direct(said)).unwrap_or_default()));
+        }
+    }
+
+    /// Announces `code` with this device's pairing door, or withdraws it. Without a door the code is
+    /// still listed: a device that takes it meets this one on the server.
+    fn show_code(&self, lan: &Lan, code: Option<String>) {
+        let port = self.pair_door.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(port, _)| *port);
+        lan.mdns.announce(NearbyService::Pairing, code.map(|code| nearby::announcement(&code, port)));
+    }
+
+    /// One thing the pairing's link heard.
+    fn pairing_heard(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, heard: Heard, now: i64, tells: &mut Vec<Tell>) {
+        let servers = self.servers();
+        let Running { paired, pair, .. } = &mut *running;
+        match pair.as_mut() {
+            Some(Pair::Joining { joining, link: Some(link), .. }) => {
+                if let Some(step) = joining.heard(link, heard, Duration::from_micros(now.max(0) as u64)) {
+                    self.join_step(running, presence, view, step, now, tells);
+                }
+            }
+            Some(Pair::Admitting { admitting, via: Via::Server(link), nearby, .. }) => {
+                // A refusal before the meeting began sends a device found nearby to its door instead.
+                if nearby.is_some() && admitting.checking() && matches!(heard, Heard::Refused { .. }) {
+                    return;
+                }
+                if let Some(step) = admitting.heard(link, heard, paired.as_ref().map(|p| &p.session), &servers) {
+                    self.admit_step(running, presence, view, step, now, tells);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a step of pairing on the new device came to.
+    fn join_step(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, step: JoinStep, now: i64, tells: &mut Vec<Tell>) {
+        match step {
+            JoinStep::Code { link } => *view = PairingView::Code { link },
+            JoinStep::Confirm { name, words } => *view = PairingView::Join { name, words },
+            JoinStep::Paired(welcomed) => {
+                if let Some(link) = running.pair.take().and_then(|p| match p {
+                    Pair::Joining { link, .. } => link,
+                    Pair::Admitting { .. } => None,
+                }) {
+                    link.leave_all();
+                }
+                let (servers, here, unix_ms) = (self.servers(), self.client.here(), (now + running.unix_offset) / 1000);
+                let (session, changed) = match running.paired.take() {
+                    Some(Paired { session, link, .. }) => welcomed.join(Some((session, &link)), self.settings.clone(), &servers, &here, unix_ms),
+                    None => welcomed.join(None, self.settings.clone(), &servers, &here, unix_ms),
+                };
+                if let Some(servers) = changed {
+                    self.keep(servers, tells);
+                }
+                running.paired = Some(self.paired(session, running, presence, now));
+                *view = PairingView::Paired;
+            }
+            JoinStep::Refused(reason) => {
+                *view = PairingView::Refused { reason };
+                if !matches!(reason, PairingRefused::Tampered | PairingRefused::Spent) {
+                    running.pair.take().iter().filter_map(Pair::link).for_each(Link::leave_all);
+                }
+            }
+        }
+    }
+
+    /// What a step of pairing on the device with the profiles came to.
+    fn admit_step(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, step: AdmitStep, now: i64, tells: &mut Vec<Tell>) {
+        match step {
+            AdmitStep::Confirm(confirmation) => *view = PairingView::Confirm { confirmation },
+            AdmitStep::Accepted => self.admit(running, presence, view, now, tells),
+            AdmitStep::Sent => *view = PairingView::Sent,
+            AdmitStep::Refused(reason) => {
+                *view = PairingView::Refused { reason };
+                if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) {
+                    link.leave_all();
+                }
+            }
+        }
+    }
+
+    /// Sends the key once both users said yes; the client hears that the new device was paired, once:
+    /// its arrival in the group's room is no news here.
+    fn admit(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, now: i64, tells: &mut Vec<Tell>) {
+        let unix_ms = (now + running.unix_offset) / 1000;
+        let hook = self.nearby_hook();
+        let Some(Pair::Admitting { admitting, via, approved: Some(keep_copy), .. }) = running.pair.as_mut() else { return };
+        if !admitting.accepted() {
+            *view = PairingView::Waiting { name: admitting.name().to_string(), side: PairSide::Take };
+            return;
+        }
+        let new = admitting.name().to_string();
+        let direct = Direct::new(None);
+        let relay: &dyn Relay = match via {
+            Via::Server(link) => link,
+            Via::Nearby { .. } => &direct,
+        };
+        let step = match running.paired.as_mut() {
+            Some(own) => admitting.admit(relay, &mut own.session, &self.servers(), &self.client.here(), unix_ms),
+            None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), &self.servers(), &self.client.here(), unix_ms) {
+                Ok(session) => {
+                    running.paired = Some(self.paired(session, running, presence, now));
+                    Some(AdmitStep::Sent)
+                }
+                Err(reason) => Some(AdmitStep::Refused(reason)),
+            },
+        };
+        if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, .. }, .. }), Some(hook)) = (running.pair.as_ref(), hook) {
+            let said = direct.answer();
+            if !said.is_empty() {
+                tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
+            }
+        }
+        match step {
+            Some(AdmitStep::Refused(reason)) => *view = PairingView::Refused { reason },
+            Some(_) => {
+                tells.push(Tell::Event(SyncEvent::NewDevice { name: new }));
+                *view = PairingView::Sent;
+            }
+            None => return,
+        }
+        running.pair = None;
+    }
+
+    /// Meets the new device found nearby as `service` through its pairing door at `doors`.
+    fn meet_directly(&self, admitting: &mut Admitting, (service, doors): (String, Vec<String>), tells: &mut Vec<Tell>) -> Via {
+        let direct = Direct::new(None);
+        admitting.meet_directly(&direct);
+        tells.extend(self.nearby_hook().map(|hook| Tell::NearbySend(hook, service.clone(), doors.clone(), direct.answer())));
+        Via::Nearby { service, doors, asking: true, poll_at: None }
+    }
+
+    /// A new device picked from the nearby list is met through its LAN door once the server refused or
+    /// could not be reached before the meeting began.
+    fn nearby_instead(&self, running: &mut Running, tells: &mut Vec<Tell>) {
+        let Some(Pair::Admitting { admitting, via: via @ Via::Server(_), nearby: Some(found), .. }) = running.pair.as_mut() else { return };
+        let Via::Server(link) = &*via else { return };
+        let unreached = matches!(link.room(admitting.meeting()), Some(RoomState::Waiting { .. } | RoomState::Stopped(_)));
+        if !admitting.checking() || !unreached {
+            return;
+        }
+        link.leave_all();
+        *via = self.meet_directly(admitting, found.clone(), tells);
+    }
+
+    /// The platform's mDNS and the pairing doors, if it has them.
+    fn nearby_hook(&self) -> Option<Lan> {
+        self.nearby_hook.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn state_of(&self, inner: &Inner, now: i64) -> SyncState {
+        let Some((running, paired)) = inner.running.as_ref().and_then(|r| Some((r, r.paired.as_ref()?))) else { return SyncState::Idle };
+        if paired.resting {
+            return SyncState::Resting;
+        }
+        match paired.link.room(&paired.session.room()) {
+            Some(RoomState::Open) => SyncState::Connected,
+            Some(RoomState::Waiting { until, refused }) => {
+                let retry_ms = (until.max(now) + running.unix_offset) / 1000;
+                match refused {
+                    Some(refused) => SyncState::Refused { refused, retry_ms },
+                    None => SyncState::Offline { retry_ms },
+                }
+            }
+            Some(RoomState::Stopped(refused)) => SyncState::Stopped { refused },
+            Some(RoomState::Opening) | None => SyncState::Connecting,
+        }
+    }
+
+    /// The Unix time in ms while sync runs.
+    fn unix_ms(inner: &Inner, now: i64) -> i64 {
+        inner.running.as_ref().map_or_else(nori_time::unix_ms, |r| (now + r.unix_offset) / 1000)
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+impl Syncing {
+    /// Sync for a native client, on a thread of its own made only when sync starts.
+    pub fn native(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, reach: Reach) -> Arc<Syncing> {
+        Syncing::new(settings, sockets, client, reach, Box::new(|| Arc::new(nori_tasks::Native::new("nori-sync").expect("a thread for sync")) as Arc<dyn Tasks>))
+    }
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::export]
+impl Syncing {
+    /// A phone's sync (Android).
+    #[uniffi::constructor]
+    pub fn on_phone(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>) -> Arc<Syncing> {
+        Syncing::native(settings, sockets, client, Reach::Phone)
+    }
+}
+
+/// The calls a client makes.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Syncing {
+    /// The sync and sync server settings, or whether the device is paired, may have changed: sync starts
+    /// or stops to match. Off closes every connection and forgets nothing.
+    pub fn settings_changed(&self) {
+        self.with(|s, inner, _| {
+            let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.pair.is_some()));
+            let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
+            match (wanted, inner.running.is_some()) {
+                (true, false) => s.start(inner),
+                (false, true) if !jam => s.stop(inner),
+                (false, true) => {
+                    // The jam stays; only sync stops.
+                    let r = inner.running.as_mut().expect("running");
+                    r.paired.take().iter().for_each(|p| p.link.leave_all());
+                    r.pair.take().iter().filter_map(Pair::link).for_each(Link::leave_all);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// A frame from socket `id`.
+    pub fn frame(&self, id: SocketId, frame: Vec<u8>) {
+        self.with(|_, inner, _| inner.running.iter().flat_map(Running::links).for_each(|l| l.frame(id, &frame)));
+    }
+
+    /// Socket `id` ended.
+    pub fn ended(&self, id: SocketId, how: Ended) {
+        self.with(|_, inner, _| inner.running.iter().flat_map(Running::links).for_each(|l| l.ended(id, how.clone())));
+    }
+
+    /// nori is on screen, or no longer.
+    pub fn foreground(&self, on: bool) {
+        self.with(|s, inner, now| {
+            inner.presence.foreground(on, now);
+            s.come_back(inner, now);
+        });
+    }
+
+    /// nori plays, or no longer.
+    pub fn playing(&self, on: bool) {
+        self.with(|s, inner, now| {
+            inner.presence.playing(on, now);
+            s.come_back(inner, now);
+        });
+    }
+
+    /// The audio woke the device: a keep-alive goes out if one is due while they ride on these wakes.
+    /// Cheap when none is due, as it is called on every wake of the audio.
+    pub fn woke(&self) {
+        let at = self.woken_ping_at.load(Ordering::Relaxed);
+        if at == i64::MAX && !self.jam_wakes.load(Ordering::Relaxed) {
+            return;
+        }
+        let jam = self.with(|_, inner, now| {
+            if now >= at {
+                inner.running.iter().flat_map(|r| r.paired.as_ref()).for_each(|p| p.link.keep_alive());
+                inner.running.iter().flat_map(|r| r.jam.as_ref()).for_each(|j| j.link.keep_alive());
+            }
+            inner.running.as_ref().and_then(|r| r.jam.as_ref()).map(|j| j.jam.clone())
+        });
+        if let Some(jam) = jam {
+            jam.heard(JamHeard::Woke);
+        }
+    }
+
+    pub fn state(&self) -> SyncState {
+        let inner = self.inner();
+        self.state_of(&inner, Syncing::now(&inner))
+    }
+
+    /// The group's other devices, with when each was last seen; none while not paired.
+    pub fn devices(&self) -> Vec<Seen> {
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices()).unwrap_or_default()
+    }
+
+    /// Whether the group keeps an encrypted copy on the server.
+    pub fn keeps_copy(&self) -> bool {
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).is_some_and(|p| p.session.keeps_copy())
+    }
+
+    /// Turns the group's kept copy on or off; off deletes it from the server.
+    pub fn keep_copy(&self, on: bool) {
+        let mut tells = Vec::new();
+        self.with(|_, inner, _| {
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                tells.extend(p.session.keep_copy(&p.link, on).into_iter().map(Tell::Event));
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// What Reset pairing does, for its confirmation; None while not paired.
+    pub fn reset_notice(&self) -> Option<ResetNotice> {
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.reset_notice())
+    }
+
+    /// Reset pairing: this device leaves its group for one of its own, with a new key.
+    pub fn reset(&self) {
+        self.with(|_, inner, _| {
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                p.session.reset(&p.link);
+            }
+        });
+    }
+
+    /// Whether saved profile `local` syncs: removing it removes it from every paired device.
+    pub fn synced(&self, local: String) -> bool {
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).is_some_and(|p| p.session.synced(&local))
+    }
+
+    /// Sync this profile off for `local`; with `elsewhere`, it is removed from the other devices too.
+    /// The client then keeps the profile's `sync_off`.
+    pub fn sync_off(&self, local: String, elsewhere: bool) {
+        let mut tells = Vec::new();
+        self.with(|_, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                tells.extend(p.session.sync_off(&p.link, &local, elsewhere, unix_ms).into_iter().map(Tell::Event));
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// Profiles that may be one, for the user to merge.
+    pub fn offers(&self) -> Vec<MergeOffer> {
+        let servers = self.servers();
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.offers(&servers)).unwrap_or_default()
+    }
+
+    /// Makes the two profiles of `offer` one on every device: the one in use stays, else the first.
+    pub fn merge(&self, offer: MergeOffer) {
+        let active = self.settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
+        let (keep, drop) = offer.kept(&active);
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                let out = p.session.merge(&p.link, keep, drop, &s.servers(), unix_ms);
+                s.outcome(out, &mut tells);
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// Profiles `a` and `b` are not one: they are offered for merging no more.
+    pub fn keep_apart(&self, a: String, b: String) {
+        self.with(|_, inner, _| {
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                p.session.keep_apart(&a, &b);
+            }
+        });
+    }
+
+    /// A sign-in here to `account`, called `name` by its provider, for profile `local`: accepted only
+    /// for the account the profile syncs with.
+    pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
+        let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+            Some(p) => p.session.signed_in(&p.link, &local, account, name),
+            None => (SignInCheck::Accepted, Vec::new()),
+        });
+        self.tell(events.into_iter().map(Tell::Event).collect());
+        check
+    }
+
+    /// Takes the side of synced profile `id` that a [`SyncEvent::Conflict`] or
+    /// [`SyncEvent::RemovedWhileChanged`] set aside, in place of what is here.
+    pub fn use_other(&self, id: String) {
+        let here = self.client.here();
+        let mut tells = Vec::new();
+        self.with(|s, inner, _| {
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                let out = p.session.use_other(&p.link, &id, &s.servers(), &here);
+                s.outcome(out, &mut tells);
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// The plugins the synced profiles play from that this device runs plugins for and lacks: Install
+    /// brings them all, each from its repo.
+    pub fn needed_plugins(&self) -> Vec<NeededPlugin> {
+        let here = self.client.here();
+        let inner = self.inner();
+        inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.needed(&here)).unwrap_or_default()
+    }
+
+    pub fn pairing(&self) -> PairingView {
+        self.inner().pairing.clone()
+    }
+
+    /// Shows a code on this device, `name`, to pair it into a group on the sync server the settings
+    /// name, and to devices nearby; with sync off, to devices nearby only. It leaves the group it is in
+    /// once paired.
+    pub fn pair_show(&self, name: String) {
+        self.pair_begin(true, |s, running, now| {
+            let server = s.settings.with_prefs(|p| p.sync_server.clone()).flatten().unwrap_or_else(|| crate::NORI_SERVER.into());
+            let link = s.sync_on().then(|| Link::new(server.clone(), s.sockets.clone(), s.sockets_made.clone(), now, now + running.unix_offset));
+            let plays = s.client.here().plays;
+            let previous = running.paired.as_ref().map(|p| &p.session);
+            let at = Duration::from_micros(now.max(0) as u64);
+            let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, plays, previous, at, (now + running.unix_offset) / 1000);
+            Some(Pair::Joining { joining, link, outbox: Vec::new() })
+        });
+        // Without the server the code shows at once.
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let Inner { presence, running, pairing, .. } = inner;
+            let Some(running) = running.as_mut() else { return };
+            if let Some(Pair::Joining { joining, link: None, .. }) = running.pair.as_mut() {
+                if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
+                    s.join_step(running, presence, pairing, step, now, &mut tells);
+                }
+            }
+        });
+        self.tell(tells);
+    }
+
+    /// The user said yes on the new device: "Join `name`'s devices?".
+    pub fn pair_join(&self) {
+        self.with(|_, inner, _| {
+            let PairingView::Join { name, .. } = &inner.pairing else { return };
+            let name = name.clone();
+            let Some(Pair::Joining { joining, link, outbox }) = inner.running.as_mut().and_then(|r| r.pair.as_mut()) else { return };
+            let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+            if joining.accept(&direct) {
+                outbox.extend(direct.answer());
+                inner.pairing = PairingView::Waiting { name, side: PairSide::Show };
+            }
+        });
+    }
+
+    /// Takes a code another device shows on this device, `name`: scanned, pasted, or from a nearby
+    /// device, which is met through its LAN door. A code that does not read is refused at once; otherwise
+    /// [`Syncing::pairing`] comes to what to confirm.
+    pub fn pair_take(&self, text: String, came: Came, name: String) -> Option<PairingRefused> {
+        let mut refused = None;
+        let service = (came == Came::Nearby).then(|| self.inner().nearby.found.iter().find(|(d, _)| d.link == text).map(|(d, doors)| (d.service.clone(), doors.clone()))).flatten().filter(|_| self.nearby_hook().is_some());
+        let direct = service.is_some() && !self.sync_on();
+        let mut tells = Vec::new();
+        self.pair_begin(direct, |s, running, now| {
+            let own = running.paired.as_ref().map(|p| &p.session);
+            let mut admitting = match Admitting::read(&text, name, own) {
+                Ok(a) => a,
+                Err(r) => {
+                    refused = Some(r);
+                    return None;
+                }
+            };
+            let via = match service.clone().filter(|_| direct) {
+                Some(service) => s.meet_directly(&mut admitting, service, &mut tells),
+                None => {
+                    let link = Link::new(admitting.server().to_string(), s.sockets.clone(), s.sockets_made.clone(), now, now + running.unix_offset);
+                    admitting.check(&link);
+                    Via::Server(link)
+                }
+            };
+            Some(Pair::Admitting { admitting, via, approved: None, nearby: service })
+        });
+        if let Some(reason) = refused {
+            self.with(|_, inner, _| inner.pairing = PairingView::Refused { reason });
+        }
+        self.tell(tells);
+        refused
+    }
+
+    /// The user confirmed on the device with the profiles; `keep_copy` is the answer to the first
+    /// pairing's question. The key goes once the new device's user said yes too.
+    pub fn pair_confirm(&self, keep_copy: bool) {
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let Inner { presence, running, pairing, .. } = inner;
+            let Some(running) = running.as_mut() else { return };
+            let Some(Pair::Admitting { approved, .. }) = running.pair.as_mut() else { return };
+            *approved = Some(keep_copy);
+            s.admit(running, presence, pairing, now, &mut tells);
+        });
+        self.tell(tells);
+    }
+
+    /// Where the nearby way of pairing and nearby jams reach the local network: the platform's mDNS; the
+    /// pairing doors are nori-remote's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn nearby_with(&self, mdns: Arc<dyn Nearby>) {
+        self.nearby_over(mdns, Arc::new(nearby::LanDoors));
+    }
+
+    /// A pairing screen opened here (`on`) or closed: while open, it lists the devices nearby that wait to
+    /// be paired ([`Syncing::nearby`]).
+    pub fn pair_look(&self, on: bool) {
+        let mut tells = Vec::new();
+        let hook = self.nearby_hook();
+        self.with(|_, inner, _| {
+            let n = &mut inner.nearby;
+            if n.looking == on {
+                return;
+            }
+            n.looking = on;
+            if !on {
+                n.found.clear();
+            }
+            tells.extend(hook.map(|hook| Tell::Browse(hook, NearbyService::Pairing, on)));
+        });
+        self.tell(tells);
+    }
+
+    /// Join a Jam opened here (`on`) or closed: while open, it lists the jams shown to people nearby
+    /// ([`Syncing::nearby_jams`]).
+    pub fn jam_look(&self, on: bool) {
+        let mut tells = Vec::new();
+        let hook = self.nearby_hook();
+        self.with(|_, inner, _| {
+            let n = &mut inner.nearby;
+            if n.jams_looking == on {
+                return;
+            }
+            n.jams_looking = on;
+            if !on {
+                n.jams.clear();
+            }
+            tells.extend(hook.map(|hook| Tell::Browse(hook, NearbyService::Jam, on)));
+        });
+        self.tell(tells);
+    }
+
+    /// The platform's mDNS found `name`, a `service`, with TXT `txt`, resolved to addresses `hosts` and
+    /// `port`.
+    pub fn nearby_found(&self, service: NearbyService, name: String, txt: Vec<NearbyTxt>, hosts: Vec<String>, port: u16) {
+        self.with(|_, inner, _| {
+            let n = &mut inner.nearby;
+            match service {
+                NearbyService::Pairing => {
+                    let Some((link, device)) = nearby::code(&txt).and_then(|link| Some((link.clone(), crate::pairing::code_name(&link)?))).filter(|_| n.looking) else { return };
+                    n.found.retain(|(d, _)| d.service != name);
+                    n.found.push((NearbyDevice { service: name, name: device, link }, nearby::doors(&hosts, port)));
+                }
+                NearbyService::Jam => {
+                    let Some(jam) = nearby::jam(name.clone(), &txt).filter(|_| n.jams_looking) else { return };
+                    n.jams.retain(|j| j.service != name);
+                    n.jams.push(jam);
+                }
+            }
+        });
+    }
+
+    /// The platform's mDNS saw `name`, a `service`, go.
+    pub fn nearby_lost(&self, service: NearbyService, name: String) {
+        self.with(|_, inner, _| match service {
+            NearbyService::Pairing => inner.nearby.found.retain(|(d, _)| d.service != name),
+            NearbyService::Jam => inner.nearby.jams.retain(|j| j.service != name),
+        });
+    }
+
+    /// The devices waiting to be paired that a pairing screen lists, by name: take one with
+    /// [`Syncing::pair_take`], came [`Came::Nearby`].
+    pub fn nearby(&self) -> Vec<NearbyDevice> {
+        self.nearby_of(&self.inner())
+    }
+
+    /// The jams shown to people nearby that Join a Jam lists.
+    pub fn nearby_jams(&self) -> Vec<NearbyJam> {
+        self.inner().nearby.jams.clone()
+    }
+
+    /// Stops the pairing under way, or forgets how the last one ended.
+    pub fn pair_cancel(&self) {
+        self.with(|_, inner, _| {
+            if let Some(link) = inner.running.as_mut().and_then(|r| r.pair.take()).as_ref().and_then(Pair::link) {
+                link.leave_all();
+            }
+            inner.pairing = PairingView::Idle;
+        });
+    }
+}
+
+/// Remote control's side of the group room, for the core.
+impl Syncing {
+    /// Shows the jam this device hosts to people nearby, as hosted by `host` with invite `link`, or stops
+    /// (None): announced while shown, wherever this device has a local network.
+    pub fn jam_nearby(&self, shown: Option<(String, String)>) {
+        self.with(|_, inner, _| inner.nearby.jam = shown);
+    }
+
+    /// Attaches `room`, the remote of profile `local` (its id here), which says it is `card`: while the
+    /// device is in its group room and the profile syncs, it hears what the group's devices with that
+    /// profile open say, and what it says reaches them. The group's devices with another profile open
+    /// list it with `card`. Replaces the one attached before.
+    pub fn remote_open(&self, local: String, room: Arc<dyn RemoteRoom>, card: serde_json::Value) {
+        self.with(|_, inner, _| inner.remote = Some(Attached { local, room, card, in_room: None, left_as: None, lan_secret: None }));
+    }
+
+    /// Detaches the remote attached, if it is `room`.
+    pub fn remote_close(&self, room: &Arc<dyn RemoteRoom>) {
+        self.with(|_, inner, _| {
+            if inner.remote.as_ref().is_some_and(|a| Arc::ptr_eq(&a.room, room)) {
+                inner.remote = None;
+            }
+        });
+    }
+
+    /// The group's devices in the room that play profile `local` (its id here) but have another one
+    /// open for remote control, with who their remote control says it is.
+    pub fn remote_elsewhere(&self, local: &str) -> Vec<Elsewhere> {
+        let kind = self.settings.with_prefs(|p| p.servers.iter().find(|s| s.id == local).map(|s| s.kind.clone())).flatten();
+        let inner = self.inner();
+        let Some((p, kind)) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).zip(kind) else { return Vec::new() };
+        p.session.sync_id(local).map(|id| p.session.elsewhere(id, &kind)).unwrap_or_default()
+    }
+
+    /// Asks device `device` (its group id) to open profile `local` (its id here) for remote control;
+    /// false when the profile does not sync or the device is not in the room.
+    pub fn remote_switch(&self, local: &str, device: &str) -> bool {
+        self.with(|_, inner, _| {
+            let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting) else { return false };
+            p.session.sync_id(local).is_some_and(|id| p.session.switch(&p.link, device, id))
+        })
+    }
+
+    /// Says remote control's `message` for profile `local` (its id here) to device `to` (its group id),
+    /// or to every device with the same profile open; false when it cannot go: not in the room, the
+    /// profile does not sync, or `to` is not there. It goes whether a remote is attached or not, so a
+    /// remote's last word goes after it was detached, and after the profile stopped syncing, as the
+    /// identity it was in the room with.
+    pub fn remote_say(&self, local: &str, to: Option<String>, message: serde_json::Value) -> bool {
+        self.with(|_, inner, _| {
+            let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else { return false };
+            let left_as = inner.remote.as_ref().filter(|a| a.local == local).and_then(|a| a.left_as.clone());
+            let Some(profile) = p.session.sync_id(local).map(str::to_string).or(left_as) else { return false };
+            p.session.remote_say(&p.link, to.as_deref(), &profile, message)
+        })
+    }
+
+    /// The sync server's clock less the clock this device's executors read, µs, once the server told it
+    /// in the room remote control is in.
+    pub fn server_clock(&self) -> Option<i64> {
+        self.inner().clock.map(|(_, offset)| offset)
+    }
+
+    /// What the group's devices with profile `local` open sign their requests to each other's LAN doors
+    /// with and announce them by; None while not paired or the profile does not sync.
+    pub fn lan_secret(&self, local: &str) -> Option<String> {
+        let inner = self.inner();
+        inner.remote.as_ref().filter(|a| a.local == local)?.lan_secret.clone()
+    }
+
+    /// What this device says first to a device of its group it reaches on the network, through that
+    /// device's LAN door; None while not paired.
+    pub fn direct_hello(&self) -> Option<Vec<u8>> {
+        let here = self.client.here();
+        let inner = self.inner();
+        Some(inner.running.as_ref()?.paired.as_ref()?.session.direct_hello(&here))
+    }
+
+    /// What a device of the group reached on the network said ([`Syncing::direct_hello`] and what
+    /// followed it); what to say back to it. Profile sync takes it as it takes what comes through the
+    /// server, so the group's devices on one network sync without the server too.
+    pub fn direct_heard(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let (servers, here) = (self.servers(), self.client.here());
+        let mut tells = Vec::new();
+        let answer = self.with(|s, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
+            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return Vec::new() };
+            let (out, answer) = p.session.direct(&p.link, payloads, &servers, &here, unix_ms);
+            s.outcome(out, &mut tells);
+            answer
+        });
+        self.tell(tells);
+        answer
+    }
+
+    /// This device's id in its group; None while not paired.
+    pub fn device(&self) -> Option<String> {
+        let inner = self.inner();
+        Some(inner.running.as_ref()?.paired.as_ref()?.session.group().device.clone())
+    }
+}
+
+impl Syncing {
+    /// Enters jam room `room` on sync server `server` for `jam`, which hears what is said there, sync
+    /// starting for it if it does not run, paired or not. `hosting`: this device hosts it, and holds its
+    /// connection paused in the background as long as a phone holds one, with keep-alives about once a
+    /// minute. Replaces the jam entered before.
+    pub fn jam_open(&self, server: String, room: RoomName, hosting: bool, jam: Arc<dyn JamRoom>) {
+        self.with(|s, inner, _| {
+            if inner.running.is_none() {
+                s.start(inner);
+            }
+            let now = Syncing::now(inner);
+            let resting = !inner.presence.wants(now);
+            let running = inner.running.as_mut().expect("started");
+            if let Some(old) = running.jam.take() {
+                old.link.leave_all();
+            }
+            let link = Link::new(server, s.sockets.clone(), s.sockets_made.clone(), now, now + running.unix_offset);
+            if !resting {
+                link.join(&room, RoomKind::Jam);
+            }
+            running.jam = Some(InJam { link, room, jam, hosting, resting, entered: false });
+        });
+    }
+
+    /// Says `payload` (sealed) in the jam's room, to member `to` or everyone else; false when it cannot go:
+    /// not in the room now.
+    pub fn jam_say(&self, to: Option<u32>, payload: Vec<u8>) -> bool {
+        self.with(|_, inner, _| {
+            let Some(j) = inner.running.as_ref().and_then(|r| r.jam.as_ref()).filter(|j| !j.resting && j.link.room(&j.room) == Some(RoomState::Open)) else { return false };
+            let to = to.map_or(crate::room::To::Everyone, |m| crate::room::To::Member(crate::room::Member(m)));
+            j.link.send(&j.room, to, payload);
+            true
+        })
+    }
+
+    /// Asks the sync server's clock in the jam's room; the jam hears it as [`JamHeard::Clock`].
+    pub fn jam_time(&self) {
+        self.with(|_, inner, _| {
+            if let Some(j) = inner.running.as_ref().and_then(|r| r.jam.as_ref()).filter(|j| !j.resting) {
+                j.link.ask_time(&j.room);
+            }
+        });
+    }
+
+    /// Leaves the jam's room, if it is `jam`'s.
+    pub fn jam_close(&self, jam: &Arc<dyn JamRoom>) {
+        self.with(|_, inner, _| {
+            let Some(r) = inner.running.as_mut() else { return };
+            if r.jam.as_ref().is_some_and(|j| Arc::ptr_eq(&j.jam, jam)) {
+                r.jam.take().iter().for_each(|j| j.link.leave_all());
+            }
+        });
+    }
+
+    /// Starts a pairing that `begin` sets up, sync starting for it if it does not run; with sync off,
+    /// only one that needs no server (`nearby`).
+    fn pair_begin(&self, nearby: bool, begin: impl FnOnce(&Syncing, &Running, i64) -> Option<Pair>) {
+        self.with(|s, inner, _| {
+            if !s.sync_on() && !nearby {
+                inner.pairing = PairingView::Refused { reason: PairingRefused::SyncOff };
+                return;
+            }
+            if inner.running.is_none() {
+                s.start(inner);
+            }
+            let now = Syncing::now(inner);
+            let running = inner.running.as_mut().expect("started");
+            if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) {
+                link.leave_all();
+            }
+            running.pair = begin(s, running, now);
+            if running.pair.is_some() {
+                inner.pairing = PairingView::Starting;
+            }
+        });
+    }
+
+    /// The device holds its connection again if it let go and wants it now.
+    fn come_back(&self, inner: &mut Inner, now: i64) {
+        // A jam needs the server, not sync: it comes back with sync off too.
+        let wants = inner.presence.wants(now);
+        let sync_on = self.sync_on();
+        if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()).filter(|p| p.resting && wants && sync_on) {
+            p.resting = false;
+            p.session.connect(&p.link);
+        }
+        if let Some(j) = inner.running.as_mut().and_then(|r| r.jam.as_mut()).filter(|j| j.resting && wants) {
+            j.resting = false;
+            j.link.join(&j.room, RoomKind::Jam);
+        }
+    }
+
+    fn tell(&self, tells: Vec<Tell>) {
+        for t in tells {
+            match t {
+                Tell::Profiles(p) => self.client.profiles(p),
+                Tell::Event(e) => self.client.event(e),
+                Tell::Changed => self.client.changed(),
+                Tell::PairDoor(lan, open) => self.pair_door(&lan, open),
+                Tell::ShowCode(lan, code) => self.show_code(&lan, code),
+                Tell::Announce(lan, service, what) => lan.mdns.announce(service, what),
+                Tell::Browse(lan, service, on) => lan.mdns.browse(service, on),
+                Tell::NearbySend(lan, service, doors, said) => {
+                    let me = self.me.clone();
+                    lan.doors.send(doors, said, Box::new(move |answer| {
+                        if let Some(me) = me.upgrade() {
+                            me.nearby_reached(service, answer);
+                        }
+                    }));
+                }
+                Tell::Remote(room, ToRemote::InRoom(now)) => room.in_room(now),
+                Tell::Remote(room, ToRemote::Keyed) => room.keyed(),
+                Tell::Remote(room, ToRemote::Changed) => room.changed(),
+                Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
+                Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
+                Tell::Remote(room, ToRemote::Elsewhere) => room.elsewhere(),
+                Tell::Jam(jam, heard) => jam.heard(heard),
+            }
+        }
+    }
+}
+
+/// Whether a jam's connection sends keep-alives of its own now: whenever a group's would, and on the
+/// host's phone paused in the background too, while it holds the connection.
+fn jam_pings(p: &Presence, j: &InJam) -> bool {
+    p.pings() == Pings::Timer || (j.hosting && p.pings() == Pings::None)
+}
+
+/// What a jam's room said, as the jam hears it; None for what is not the jam's (a kept copy).
+fn jam_heard(heard: Heard, now: i64) -> Option<JamHeard> {
+    Some(match heard {
+        Heard::Joined { me, members, .. } => JamHeard::Entered { me: me.0, members: members.into_iter().map(|m| m.0).collect() },
+        Heard::Arrived { member, .. } => JamHeard::Arrived { member: member.0 },
+        Heard::Left { member, .. } => JamHeard::Left { member: member.0 },
+        Heard::Message { from, payload, .. } => JamHeard::Said { from: from.0, payload },
+        Heard::Time { ms, rtt_us, .. } => JamHeard::Clock { offset_us: ms * 1000 - now, rtt_us },
+        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
+    })
+}
+
+/// The timer task: sleeps until the next thing due, or until something changes what that is.
+async fn timers(me: Weak<Syncing>, tasks: Arc<dyn Tasks>, wake: Arc<Notify>, stop: Arc<AtomicBool>) {
+    loop {
+        let woken = wake.notified();
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(s) = me.upgrade() else { return };
+        let due = s.next_due(&s.inner());
+        let profiles = s.profiles_changed.load(Ordering::Relaxed);
+        drop(s);
+        let now = tasks.now_us();
+        match due {
+            _ if profiles => {}
+            Some(at) if at <= now => {}
+            Some(at) => {
+                let sleep = tasks.sleep(nori_time::Duration::from_micros((at - now) as u64));
+                if let Either::Right(_) = select(sleep, std::pin::pin!(woken)).await {
+                    continue;
+                }
+            }
+            None => {
+                woken.await;
+                continue;
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(s) = me.upgrade() else { return };
+        s.tick();
+    }
+}
+
+#[cfg(test)]
+mod tests;

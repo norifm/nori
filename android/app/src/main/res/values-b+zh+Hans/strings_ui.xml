@@ -971,16 +971,17 @@
     <string name="jam_asked_by">%1$s 点的歌</string>
     <string name="jam_added_by">由 %1$s 添加</string>
     <string name="jam_failed">无法开始 Jam。</string>
-    <string name="jam_relay_missing">服务器不支持 Jam 中继。请在服务器前部署 octo-fiesta 以使用中继 Jam。</string>
     <string name="jam_invalid_invite">此 Jam 邀请链接无效。</string>
     <string name="jam_native_required">请在 nori 应用中打开此局域网 Jam。</string>
-    <string name="jam_invalid_reply">Jam 中继返回了无效响应。</string>
     <string name="plugin_menu_unavailable">插件不可用。</string>
     <string name="plugin_menu_failed">插件无法完成此操作。</string>
     <string name="jam_join_failed">无法加入 Jam</string>
     <string name="jam_own">这是你自己的 Jam</string>
     <string name="jam_invite_ended">此 Jam 已结束</string>
-    <string name="jam_starting">正在开始 Jam…</string>
+    <string name="jam_join">加入 Jam…</string>
+    <string name="jam_join_title">加入 Jam</string>
+    <string name="jam_join_action">加入</string>
+    <string name="jam_joining">正在加入…</string>
     <string name="search_is_the_way_in">这里不保存内容：搜索歌曲、专辑和艺人来播放。</string>
     <string name="home_closed_to_guests">主持人的服务器尚未向访客共享音乐库。搜索仍可使用。</string>
     <string name="jam_leave">离开</string>
@@ -992,7 +993,6 @@
     <string name="jam_playing_here">正在此处播放</string>
     <string name="jam_paused_here">此处已暂停 · Jam 仍在播放</string>
     <string name="jam_along_host_off">主持人目前不允许访客同步收听。你仍可点歌。</string>
-    <string name="jam_along_server_off">此服务器不允许访客同步收听。你仍可点歌。</string>
     <string name="jam_along_refused">主持人的歌曲无法在此设备播放：它在其他网络中。你仍可点歌。</string>
     <string name="jam_let_listen">允许访客同步收听</string>
     <string name="jam_let_listen_line">他们在自己的手机上听音乐，与你同步</string>
@@ -1001,8 +1001,6 @@
     <string name="jam_asked">已向主持人点播“%1$s”</string>
     <string name="jam_asked_mark">已点播</string>
     <string name="jam_too_many">你的待播点歌已达 Jam 上限</string>
-    <string name="jam_unsupported">你的服务器尚不支持 Jam。需要在其前部署支持 nori 的 octo-fiesta。</string>
-    <string name="devices_nearby_only">此网络中的设备会显示在这里。要从任何地方连接它们，你的服务器需要支持 nori 的 octo-fiesta。</string>
     <string name="continue_label">继续</string>
     <string name="resume">继续</string>
     <string name="offer_place">%1$s · %2$d/%3$d</string>
@@ -1127,4 +1125,14 @@
     <string name="plugins_stopped_crashed">已关闭：nori 在其运行时停止</string>
     <string name="plugins_stopped_this_start">在 nori 下次启动前关闭</string>
     <string name="plugins_restart">重新启动</string>
+    <string name="sync_this_device">此设备</string>
+    <string name="sync_pair">配对设备</string>
+    <string name="sync_reset_confirm">重置</string>
+    <string name="sync_online">在线</string>
+    <string name="sync_section_devices">设备</string>
+    <string name="sync_server_placeholder">nori 官方</string>
+    <string name="sync_restore">还原</string>
+    <string name="sync_copy_link">复制链接</string>
+    <string name="sync_join_action">加入</string>
+    <string name="sync_pair_action">配对</string>
 </resources>

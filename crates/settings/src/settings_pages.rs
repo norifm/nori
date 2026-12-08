@@ -117,6 +117,8 @@ pub enum SettingsLink {
     HomeRows,
     LyricsSources,
     Downloads,
+    /// Your devices: this device's group, pairing and the sync server.
+    YourDevices,
 }
 
 /// What a row's button does.
@@ -500,7 +502,7 @@ impl Page<'_> {
         }
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
         out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("updateImports")]));
-        let mut devices = vec![self.setting("remoteControl")];
+        let mut devices = vec![row(RowItem::Link { to: SettingsLink::YourDevices }), self.setting("remoteControl")];
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
         }
@@ -764,6 +766,17 @@ mod tests {
     }
 
     #[test]
+    fn every_client_reaches_your_devices_from_other_devices() {
+        let d = StoredPrefs::default();
+        let s = state(&d, Output::default(), &model());
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+            let library = page(SettingsPage::Library, client, &d, &s, &facts());
+            let devices = library.iter().find(|s| s.id == SectionId::Devices).expect("Other devices");
+            assert_eq!(devices.rows[0].item, RowItem::Link { to: SettingsLink::YourDevices }, "{client:?}");
+        }
+    }
+
+    #[test]
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
         let s = state(&d, Output::default());
@@ -800,7 +813,7 @@ mod tests {
             RowItem::Link { to } => Some(to),
             _ => None,
         }).collect();
-        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows], "the equalizer and the Home rows are the web's pages within Settings");
+        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows, SettingsLink::YourDevices], "the equalizer, the Home rows and Your devices are the web's pages within Settings");
         let actions: Vec<_> = rows.iter().filter_map(|r| match r.item {
             RowItem::Action { action } => Some(action),
             _ => None,

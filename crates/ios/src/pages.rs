@@ -2769,12 +2769,13 @@ pub extern "C" fn nori_ios_music_folders() -> *mut c_char {
 }
 
 /// The first run's questions: the iPod touch has no mobile data, so none about it.
+/// The first run's steps: pairing last while the iPod is in no group.
 fn setup_steps() -> Vec<SetupStep> {
-    nori_core::setup::setup_steps(false)
+    nori_core::setup::setup_steps(false, !crate::sync::paired())
 }
 
 /// The first run's questions as JSON to free, in order: `[{step, answers, settings}]`, each by its name in the
-/// core (`Listening`, `Online`, `Look`; `Albums`, `Blended`, ...); `settings` the switches a page of Settings'
+/// core (`Listening`, `Online`, `Look`, `Pair`; `Albums`, `Blended`, ...); `settings` the switches a page of Settings'
 /// own rows holds, by name (the online lookups).
 #[no_mangle]
 pub extern "C" fn nori_ios_setup() -> *mut c_char {

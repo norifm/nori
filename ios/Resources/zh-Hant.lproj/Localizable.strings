@@ -5,12 +5,9 @@
 "%1$@ Some of it was lost: %2$@." = "%1$@部分資料已遺失：%2$@。";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@需要 %@，耗電較多，最好在充電時進行。否則會在播放時逐首分析。";
-"%@ didn't answer in time." = "%@ 未及時回應。";
 "%@ ended the jam" = "%@ 結束了 Jam";
 "%@ is on %@, so it takes only songs from there" = "%@ 位於 %@，因此只接受來自那裡的歌曲";
 "%@ left" = "剩餘 %@";
-"%@ turned the code down. Paste the one it shows now." = "%@ 拒絕了此配對碼。請貼上它現在顯示的配對碼。";
-"%@ uses an incompatible version of nori. Update both devices." = "%@ 使用不相容的 nori 版本。請更新兩部裝置。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
 "%@’s Jam" = "%@ 的 Jam";
 "%d:%02d" = "%d:%02d";
@@ -99,7 +96,6 @@
 "Both sides" = "雙側";
 "British Pound" = "英鎊";
 "Built in" = "內建";
-"Can't reach %@. Is it on this network, with remote control on?" = "無法連線到 %@。它是否在此網路中並已開啟遙控？";
 "Canadian Dollar" = "加幣";
 "Cancel" = "取消";
 "Card and receipts" = "卡片與收據";
@@ -121,9 +117,7 @@
 "Continue on %@" = "在 %@ 上繼續";
 "Copy M3U" = "複製 M3U";
 "Copy link" = "複製連結";
-"Copy my code" = "複製我的配對碼";
 "Copy songs to nori in Finder or iTunes: they show up here." = "在 Finder 或 iTunes 中將歌曲複製到 nori，它們會顯示在這裡。";
-"Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network." = "將此 iPod 的配對碼複製到另一部裝置，或在此貼上其配對連結。已配對裝置可在此網路中互相播放和控制。";
 "Could not access the database." = "無法存取資料庫。";
 "Could not access the local database." = "無法存取本機資料庫。";
 "Could not add to the playlist" = "無法加入播放清單";
@@ -249,7 +243,6 @@
 "Include remote songs" = "包含遠端歌曲";
 "Instant mix" = "即時合輯";
 "Invite link" = "邀請連結";
-"It stops controlling this iPod, and this iPod it. Pair again to undo." = "它將不再控制此 iPod，此 iPod 也不再控制它。重新配對即可復原。";
 "Its downloads stay on this iPod until you add it again." = "其下載會保留在此 iPod 上，直到你再次新增。";
 "Its link no longer shows this playlist" = "其連結已不再顯示此播放清單";
 "Its password" = "憑證密碼";
@@ -362,6 +355,7 @@
 "Offline index: %@" = "離線索引：%@";
 "On" = "開啟";
 "One per line, as Name: value." = "每行一個，格式為「名稱: 值」。";
+"Online" = "線上";
 "Online extras" = "線上附加功能";
 "Only SOCKS5 proxies work here." = "此處僅支援 SOCKS5 Proxy。";
 "Open in browser" = "在瀏覽器中開啟";
@@ -373,9 +367,6 @@
 "Output: %@" = "輸出：%@";
 "Pair" = "配對";
 "Pair a device" = "配對裝置";
-"Paired with %@" = "已與 %@ 配對";
-"Paired · %@" = "已配對 · %@";
-"Pairing…" = "正在配對…";
 "Parametric" = "參數";
 "Password" = "密碼";
 "Paste the invite link the host sent you." = "貼上主持人傳給你的邀請連結。";
@@ -417,6 +408,7 @@
 "Recently played" = "最近播放";
 "Refresh list" = "重新整理清單";
 "Refresh the offline index" = "重新整理離線索引";
+"Refuse" = "拒絕";
 "Remixes" = "混音版";
 "Remote control" = "遙控";
 "Remote control and jams" = "遙控和 Jam";
@@ -437,6 +429,8 @@
 "Replace certificate" = "更換憑證";
 "Replaces user and password. OpenSubsonic servers only." = "取代使用者名稱和密碼。僅限 OpenSubsonic 伺服器。";
 "ReplayGain" = "ReplayGain";
+"Reset" = "重設";
+"Restore" = "還原";
 "Resume" = "繼續";
 "Rewind" = "回顧";
 "Right only" = "僅右側";
@@ -520,8 +514,6 @@
 "That device said no." = "該裝置拒絕了。";
 "That is no longer there." = "它已不在了。";
 "That is not a jam invite. Paste the whole link the host sent you." = "這不是 Jam 邀請。請貼上主持人傳給你的完整連結。";
-"That is not a pairing link. Copy the whole link from the other device." = "這不是配對連結。請從另一部裝置複製完整連結。";
-"That is this iPod's own code." = "這是此 iPod 自己的配對碼。";
 "That picture is too large" = "圖片太大";
 "That's your own jam" = "這是你自己的 Jam";
 "The audio output could not play." = "音訊輸出無法播放。";
@@ -532,12 +524,10 @@
 "The host doesn't let guests listen along right now. You can still ask for songs." = "主持人目前不允許訪客同步收聽。你仍可點歌。";
 "The host's songs don't play on this device: it's on another network. You can still ask for songs." = "主持人的歌曲無法在此裝置播放：它在其他網路中。你仍可點歌。";
 "The jam ended" = "Jam 已結束";
-"The jam host returned an invalid reply." = "Jam 主持人傳回了無效回應。";
 "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm." = "金鑰和共用密鑰來自 last.fm/api/account/create。之後在 Last.fm 上允許 nori。";
 "The license text could not be read." = "無法讀取授權文字。";
 "The network request failed." = "網路請求失敗。";
 "The offline index stopped" = "離線索引已停止";
-"The other device" = "另一部裝置";
 "The password doesn’t open this certificate." = "密碼無法開啟此憑證。";
 "The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address." = "密碼只用於登入一次，僅保留工作階段。位址：Libre.fm 留空；其他 GNU FM 伺服器：填其 API 位址。";
 "The picture couldn’t be saved" = "無法儲存圖片";
@@ -575,10 +565,7 @@
 "This jam has ended" = "此 Jam 已結束";
 "This playlist is read-only for your account." = "此播放清單對你的帳戶唯讀。";
 "This profile" = "此設定檔";
-"This profile doesn't pair: devices signed in to one server find each other." = "此設定檔無需配對：登入同一伺服器的裝置會自動互相發現。";
 "This profile’s plugin isn’t installed here." = "此設定檔的外掛未在此安裝。";
-"This server does not support the nori jam relay." = "此伺服器不支援 nori Jam 中繼。";
-"This server doesn't let guests listen along. You can still ask for songs." = "此伺服器不允許訪客同步收聽。你仍可點歌。";
 "This server is set to Wi-Fi only." = "此伺服器設為僅限 Wi-Fi。";
 "This song could not be found." = "找不到這首歌。";
 "This song could not be played." = "無法播放這首歌。";
@@ -644,7 +631,6 @@
 "album %@ dB" = "專輯 %@ dB";
 "albums" = "專輯";
 "artists" = "藝人";
-"can’t reach it" = "無法連線";
 "changes not yet sent" = "尚未傳送的變更";
 "day streak" = "連續天數";
 "device" = "裝置";
@@ -652,7 +638,6 @@
 "downloads" = "下載";
 "favorites" = "收藏";
 "https://music.example.com" = "https://music.example.com";
-"nearby" = "附近";
 "no one yet" = "還沒有人";
 "nori can't save its data on this device; changes last until it closes." = "nori 無法在此裝置上儲存資料；變更在關閉前有效。";
 "nori can’t read that picture" = "nori 無法讀取該圖片";
@@ -660,9 +645,7 @@
 "nori is and always will be free." = "nori 現在免費，將來也永遠免費。";
 "nori is free software" = "nori 是自由軟體";
 "nori’s data is being repaired. Try again in a moment." = "正在修復 nori 的資料。請稍後再試。";
-"not nearby · seen %lld days ago" = "不在附近 · %lld 天前出現過";
-"not nearby · seen today" = "不在附近 · 今天出現過";
-"not nearby · seen yesterday" = "不在附近 · 昨天出現過";
+"nori’s own" = "nori 官方";
 "peak %@" = "峰值 %@";
 "play history" = "播放紀錄";
 "playlists" = "播放清單";
@@ -675,7 +658,6 @@
 "songs" = "歌曲";
 "songs excluded from mixes" = "從合輯中排除的歌曲";
 "sound profiles" = "音效設定檔";
-"the other device" = "另一部裝置";
 "the queue" = "播放佇列";
 "this" = "此";
 "this %@ device" = "此 %@ 裝置";

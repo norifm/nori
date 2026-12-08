@@ -5,12 +5,9 @@
 "%1$@ Some of it was lost: %2$@." = "%1$@部分数据已丢失：%2$@。";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@需要 %@，耗电较多，最好在充电时进行。否则会在播放时逐首分析。";
-"%@ didn't answer in time." = "%@ 未及时响应。";
 "%@ ended the jam" = "%@ 结束了 Jam";
 "%@ is on %@, so it takes only songs from there" = "%@ 位于 %@，因此只接受来自那里的歌曲";
 "%@ left" = "剩余 %@";
-"%@ turned the code down. Paste the one it shows now." = "%@ 拒绝了此配对码。请粘贴它现在显示的配对码。";
-"%@ uses an incompatible version of nori. Update both devices." = "%@ 使用不兼容的 nori 版本。请更新两台设备。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
 "%@’s Jam" = "%@ 的 Jam";
 "%d:%02d" = "%d:%02d";
@@ -99,7 +96,6 @@
 "Both sides" = "双侧";
 "British Pound" = "英镑";
 "Built in" = "内置";
-"Can't reach %@. Is it on this network, with remote control on?" = "无法连接 %@。它是否在此网络中并已开启遥控？";
 "Canadian Dollar" = "加元";
 "Cancel" = "取消";
 "Card and receipts" = "银行卡和收据";
@@ -121,9 +117,7 @@
 "Continue on %@" = "在 %@ 上继续";
 "Copy M3U" = "复制 M3U";
 "Copy link" = "复制链接";
-"Copy my code" = "复制我的配对码";
 "Copy songs to nori in Finder or iTunes: they show up here." = "在“访达”或 iTunes 中将歌曲复制到 nori，它们会显示在这里。";
-"Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network." = "将此 iPod 的配对码复制到另一台设备，或在此粘贴其配对链接。已配对设备可在此网络中互相播放和控制。";
 "Could not access the database." = "无法访问数据库。";
 "Could not access the local database." = "无法访问本地数据库。";
 "Could not add to the playlist" = "无法添加到歌单";
@@ -249,7 +243,6 @@
 "Include remote songs" = "包括远程歌曲";
 "Instant mix" = "即时合辑";
 "Invite link" = "邀请链接";
-"It stops controlling this iPod, and this iPod it. Pair again to undo." = "它将不再控制此 iPod，此 iPod 也不再控制它。重新配对即可撤销。";
 "Its downloads stay on this iPod until you add it again." = "其下载会保留在此 iPod 上，直到你再次添加。";
 "Its link no longer shows this playlist" = "其链接已不再显示此歌单";
 "Its password" = "证书密码";
@@ -362,6 +355,7 @@
 "Offline index: %@" = "离线索引：%@";
 "On" = "开启";
 "One per line, as Name: value." = "每行一个，格式为“名称: 值”。";
+"Online" = "在线";
 "Online extras" = "在线附加功能";
 "Only SOCKS5 proxies work here." = "此处仅支持 SOCKS5 代理。";
 "Open in browser" = "在浏览器中打开";
@@ -373,9 +367,6 @@
 "Output: %@" = "输出：%@";
 "Pair" = "配对";
 "Pair a device" = "配对设备";
-"Paired with %@" = "已与 %@ 配对";
-"Paired · %@" = "已配对 · %@";
-"Pairing…" = "正在配对…";
 "Parametric" = "参数";
 "Password" = "密码";
 "Paste the invite link the host sent you." = "粘贴主持人发给你的邀请链接。";
@@ -417,6 +408,7 @@
 "Recently played" = "最近播放";
 "Refresh list" = "刷新列表";
 "Refresh the offline index" = "刷新离线索引";
+"Refuse" = "拒绝";
 "Remixes" = "混音版";
 "Remote control" = "遥控";
 "Remote control and jams" = "遥控和 Jam";
@@ -437,6 +429,8 @@
 "Replace certificate" = "更换证书";
 "Replaces user and password. OpenSubsonic servers only." = "代替用户名和密码。仅限 OpenSubsonic 服务器。";
 "ReplayGain" = "ReplayGain";
+"Reset" = "重置";
+"Restore" = "还原";
 "Resume" = "继续";
 "Rewind" = "回顾";
 "Right only" = "仅右侧";
@@ -520,8 +514,6 @@
 "That device said no." = "该设备拒绝了。";
 "That is no longer there." = "它已不在了。";
 "That is not a jam invite. Paste the whole link the host sent you." = "这不是 Jam 邀请。请粘贴主持人发给你的完整链接。";
-"That is not a pairing link. Copy the whole link from the other device." = "这不是配对链接。请从另一台设备复制完整链接。";
-"That is this iPod's own code." = "这是此 iPod 自己的配对码。";
 "That picture is too large" = "图片太大";
 "That's your own jam" = "这是你自己的 Jam";
 "The audio output could not play." = "音频输出无法播放。";
@@ -532,12 +524,10 @@
 "The host doesn't let guests listen along right now. You can still ask for songs." = "主持人目前不允许访客同步收听。你仍可点歌。";
 "The host's songs don't play on this device: it's on another network. You can still ask for songs." = "主持人的歌曲无法在此设备播放：它在其他网络中。你仍可点歌。";
 "The jam ended" = "Jam 已结束";
-"The jam host returned an invalid reply." = "Jam 主持人返回了无效响应。";
 "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm." = "密钥和共享密钥来自 last.fm/api/account/create。之后在 Last.fm 上允许 nori。";
 "The license text could not be read." = "无法读取许可证文本。";
 "The network request failed." = "网络请求失败。";
 "The offline index stopped" = "离线索引已停止";
-"The other device" = "另一台设备";
 "The password doesn’t open this certificate." = "密码无法打开此证书。";
 "The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address." = "密码只用于登录一次，仅保留会话。地址：Libre.fm 留空；其他 GNU FM 服务器：填其 API 地址。";
 "The picture couldn’t be saved" = "无法保存图片";
@@ -575,10 +565,7 @@
 "This jam has ended" = "此 Jam 已结束";
 "This playlist is read-only for your account." = "此歌单对你的账户只读。";
 "This profile" = "此档案";
-"This profile doesn't pair: devices signed in to one server find each other." = "此档案无需配对：登录同一服务器的设备会自动互相发现。";
 "This profile’s plugin isn’t installed here." = "此档案的插件未在此安装。";
-"This server does not support the nori jam relay." = "此服务器不支持 nori Jam 中继。";
-"This server doesn't let guests listen along. You can still ask for songs." = "此服务器不允许访客同步收听。你仍可点歌。";
 "This server is set to Wi-Fi only." = "此服务器设为仅 Wi-Fi。";
 "This song could not be found." = "找不到这首歌。";
 "This song could not be played." = "无法播放这首歌。";
@@ -644,7 +631,6 @@
 "album %@ dB" = "专辑 %@ dB";
 "albums" = "专辑";
 "artists" = "艺人";
-"can’t reach it" = "无法连接";
 "changes not yet sent" = "尚未发送的更改";
 "day streak" = "连续天数";
 "device" = "设备";
@@ -652,7 +638,6 @@
 "downloads" = "下载";
 "favorites" = "收藏";
 "https://music.example.com" = "https://music.example.com";
-"nearby" = "附近";
 "no one yet" = "还没有人";
 "nori can't save its data on this device; changes last until it closes." = "nori 无法在此设备上保存数据；更改在关闭前有效。";
 "nori can’t read that picture" = "nori 无法读取该图片";
@@ -660,9 +645,7 @@
 "nori is and always will be free." = "nori 现在免费，将来也永远免费。";
 "nori is free software" = "nori 是自由软件";
 "nori’s data is being repaired. Try again in a moment." = "正在修复 nori 的数据。请稍后重试。";
-"not nearby · seen %lld days ago" = "不在附近 · %lld 天前出现过";
-"not nearby · seen today" = "不在附近 · 今天出现过";
-"not nearby · seen yesterday" = "不在附近 · 昨天出现过";
+"nori’s own" = "nori 官方";
 "peak %@" = "峰值 %@";
 "play history" = "播放历史";
 "playlists" = "歌单";
@@ -675,7 +658,6 @@
 "songs" = "歌曲";
 "songs excluded from mixes" = "从合辑中排除的歌曲";
 "sound profiles" = "音效配置";
-"the other device" = "另一台设备";
 "the queue" = "播放队列";
 "this" = "此";
 "this %@ device" = "此 %@ 设备";

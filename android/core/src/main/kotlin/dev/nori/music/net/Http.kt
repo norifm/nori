@@ -194,6 +194,12 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     }
 
     /**
+     * The sync server's WebSockets: the one pool, none of a profile's TLS options (the sync server is no
+     * profile's server), and no read timeout, as a socket waits for news.
+     */
+    val sockets: OkHttpClient by lazy { build(null) { Hosts(null) }.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+
+    /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken
      * for every signal-strength change for as long as the process lives; this costs one binder call.
      */

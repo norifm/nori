@@ -56,6 +56,7 @@
     equalizer: () => import("../pages/Equalizer.svelte"),
     "home-rows": () => import("../pages/HomeRows.svelte"),
     support: () => import("../pages/Support.svelte"),
+    devices: () => import("../pages/Devices.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");
   const keysSheet = () => import("./KeysSheet.svelte");
@@ -229,6 +230,7 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
+    pointer-events: none;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -236,5 +238,6 @@
   .toast button {
     font-weight: 600;
     font-size: 15px;
+    pointer-events: auto;
   }
 </style>

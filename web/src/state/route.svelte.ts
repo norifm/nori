@@ -36,7 +36,7 @@ class Route {
   /** The Library hub section last shown, reopened when clicking the Library tab. */
   librarySection = $state("");
   /** The tab the page sits under on a phone. */
-  tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" ? "settings" : this.from);
+  tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" || this.from === "devices" ? "settings" : this.from);
 
   read() {
     const [, top = "", a = "", b = "", c = ""] = location.hash.replace(/^#\/?/, "/").split("/");

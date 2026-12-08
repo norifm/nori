@@ -22,12 +22,10 @@ final class OutputPicker {
 
 /// The player's output button, as Android's sheet and in the song menu's look: this iPod and the account's
 /// other devices with nori, each with what it plays, the one playing ticked; then the iPod's own outputs
-/// (the system's picker), joining someone's jam, then the devices paired with this iPod (a tap picks one that
-/// answers, its × forgets it after asking) and pairing another. A tap on a device moves the music there. Open, the other devices are
-/// followed.
+/// (the system's picker) and joining someone's jam. A tap on a device moves the music there. Open, the
+/// other devices are followed.
 final class DevicesSheet: Sheet {
     private let outputs = OutputPicker()
-    private var pairing: String?
 
     init() { super.init(Say.playOn) }
     required init?(coder: NSCoder) { fatalError() }
@@ -53,8 +51,6 @@ final class DevicesSheet: Sheet {
     @objc private func read() {
         let d = takenJSON(nori_ios_remote_devices()) as? [String: Any] ?? [:]
         let devices = d["devices"] as? [[String: Any]] ?? []
-        pairing = taken(nori_ios_pairing())
-        let paired = takenJSON(nori_ios_paired()) as? [[String: Any]] ?? []
         refill {
             add(Say.thisIPod, glyph: Glyph.device(0, 20), checked: d["here"] as? Bool ?? true) { "".withCString { nori_ios_remote_pick($0) } }
             for device in devices {
@@ -69,61 +65,56 @@ final class DevicesSheet: Sheet {
             add(Say.joinJam, glyph: Glyph.jam, more: true, stays: true) { [weak self] in
                 if let self { JamJoin.ask(from: self) }
             }
-            if pairing != nil {
-                for device in paired {
-                    let (id, name) = (device["id"] as? String ?? "", device["name"] as? String ?? "")
-                    let reach = device["reach"] as? Int ?? 2
-                    let seen = Say.seen(reach: reach, days: device["days"] as? Int ?? 0)
-                    // Picked as a device above while it answers; the × forgets it.
-                    add(name, subtitle: Say.paired(seen), glyph: Glyph.device(device["kind"] as? Int ?? 0, 20), checked: device["active"] as? Bool == true,
-                        enabled: reach == 0, more: true, remove: (Say.forgetDevice(name), { [weak self] in self?.forget(id, name) })) {
-                        id.withCString { nori_ios_remote_pick($0) }
-                    }
-                }
-                add(Say.pairDevice, glyph: Glyph.draw(Iconoir.plus, 20), more: true, stays: true) { [weak self] in self?.pair() }
-            }
         }
     }
 
-    /// This iPod's code to copy to the other device, or the other's pasted here; NORI_REPORT_PAIRED says
-    /// how pairing went.
-    private func pair() {
-        guard let code = pairing else { return }
-        let ask = UIAlertController(title: Say.pairDevice, message: Say.pairHow, preferredStyle: .alert)
-        ask.addTextField { $0.placeholder = "nori://pair…"; $0.keyboardType = .URL; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
-        ask.addAction(UIAlertAction(title: Say.pairCopy, style: .default) { _ in
-            UIPasteboard.general.string = code
-            Toast.show(Say.linkCopied)
-        })
-        ask.addAction(UIAlertAction(title: Say.pairAccept, style: .default) { [weak ask] _ in
-            let link = ask?.textFields?.first?.text ?? ""
-            switch link.withCString({ nori_ios_pair($0) }) {
-            case NORI_PAIR_STARTED: Toast.show(Say.pairing)
-            case NORI_PAIR_NOT_A_CODE: Toast.show(Say.pairFailed(NORI_PAIR_FAILED_NOT_A_CODE, name: ""))
-            case NORI_PAIR_FAILED: Toast.show(Say.failed)
-            default: break
-            }
-        })
-        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
-        present(ask, animated: true)
+}
+
+/// Join a Jam, as Android's: the jams shown to people nearby (looked for while it is open), then a pasted
+/// invite link.
+final class JoinJamSheet: Sheet {
+    init() { super.init(Say.joinJam) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(read), name: .noriSync, object: nil)
+        read()
     }
 
-    /// Forgets paired device `id`, asked first.
-    private func forget(_ id: String, _ name: String) {
-        let ask = UIAlertController(title: Say.forgetDevice(name), message: Say.forgetHow, preferredStyle: .alert)
-        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
-        ask.addAction(UIAlertAction(title: Say.forget, style: .destructive) { [weak self] _ in
-            id.withCString { nori_ios_forget($0) }
-            self?.read()
-        })
-        present(ask, animated: true)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        nori_ios_sync_jam_look(1)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        nori_ios_sync_jam_look(0)
+    }
+
+    @objc private func read() {
+        let jams = SyncView.read().nearbyJams
+        refill {
+            for jam in jams {
+                let link = jam["link"] as? String ?? ""
+                add(Say.nearbyJam(jam["host"] as? String ?? ""), glyph: Glyph.draw(Iconoir.antennaSignal, 20)) { JamJoin.join(link) }
+            }
+            add(Say.pasteInviteLink, glyph: Glyph.jam, stays: true) { [weak self] in
+                if let self { JamJoin.paste(from: self) }
+            }
+        }
     }
 }
 
 /// Joining someone's jam with the invite link its host sent: the guest profile opens once joined
 /// (`Core`'s report 20).
 enum JamJoin {
+    /// Join a Jam: the jams nearby, or a pasted link.
     static func ask(from host: UIViewController) {
+        JoinJamSheet().show(from: host)
+    }
+
+    static func paste(from host: UIViewController) {
         let ask = UIAlertController(title: Say.joinJam, message: Say.joinJamHow, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
@@ -154,24 +145,56 @@ enum JamJoin {
     }
 }
 
-/// Remote control's mDNS through the system's Bonjour: this iPod's door announced while remote control
-/// is on, the account's other doors looked for while "Play on" is open. The library asks from its own
-/// threads; NetService runs on the main run loop.
+/// mDNS through the system's Bonjour, for one service type: remote control's doors (announced while
+/// remote control is on, looked for while "Play on" is open), devices waiting to be paired (announced
+/// while this iPod's pairing code shows, looked for while a pairing screen is open) and jams shown to
+/// people nearby (looked for while Join a Jam is open). The library asks from its own threads; NetService
+/// runs on the main run loop.
 final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
-    static let shared = Bonjour()
-    private static let type = "_nori._tcp."
+    /// What a resolved service is handed on with: its name, IPv4 addresses (JSON), port and TXT (JSON).
+    typealias Found = (String, String, UInt16, String) -> Void
+
+    static let remote = Bonjour(type: "_nori._tcp.", found: { name, hosts, port, txt in
+        name.withCString { n in hosts.withCString { h in txt.withCString { nori_ios_lan_found(n, h, port, $0) } } }
+    }, lost: { name in name.withCString { nori_ios_lan_lost($0) } })
+    static let pairing = nearby(0, type: "_nori-pair._tcp.")
+    static let jams = nearby(1, type: "_nori-jam._tcp.")
+
+    /// The core's nearby `service` (0 pairing, 1 jams), as `nori_ios_sync_on_nearby` names it.
+    private static func nearby(_ service: Int32, type: String) -> Bonjour {
+        Bonjour(type: type, found: { name, hosts, port, txt in
+            name.withCString { n in hosts.withCString { h in txt.withCString { nori_ios_sync_nearby_found(service, n, h, port, $0) } } }
+        }, lost: { name in name.withCString { nori_ios_sync_nearby_lost(service, $0) } })
+    }
+
+    private let type: String
+    private let found: Found
+    private let lost: (String) -> Void
     private var announced: NetService?
     private var browser: NetServiceBrowser?
     /// Found and being resolved or resolved, by name: kept so their answers arrive.
-    private var found: [String: NetService] = [:]
+    private var resolving: [String: NetService] = [:]
 
-    func start() {
+    private init(type: String, found: @escaping Found, lost: @escaping (String) -> Void) {
+        self.type = type
+        self.found = found
+        self.lost = lost
+    }
+
+    static func start() {
         nori_ios_on_bonjour({ name, port, txt in
             let name = name.map { String(cString: $0) }
             let txt = txt.map { String(cString: $0) } ?? "{}"
-            DispatchQueue.main.async { Bonjour.shared.announce(name, port, txt) }
+            DispatchQueue.main.async { Bonjour.remote.announce(name, port, txt) }
         }, { on in
-            DispatchQueue.main.async { Bonjour.shared.browse(on != 0) }
+            DispatchQueue.main.async { Bonjour.remote.browse(on != 0) }
+        })
+        nori_ios_sync_on_nearby({ service, name, port, txt in
+            let name = name.map { String(cString: $0) }
+            let txt = txt.map { String(cString: $0) } ?? "{}"
+            DispatchQueue.main.async { (service == 0 ? Bonjour.pairing : Bonjour.jams).announce(name, port, txt) }
+        }, { service, on in
+            DispatchQueue.main.async { (service == 0 ? Bonjour.pairing : Bonjour.jams).browse(on != 0) }
         })
     }
 
@@ -179,7 +202,7 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
         announced?.stop()
         announced = nil
         guard let name else { return }
-        let service = NetService(domain: "local.", type: Bonjour.type, name: name, port: Int32(port))
+        let service = NetService(domain: "local.", type: type, name: name, port: Int32(port))
         let fields = (try? JSONSerialization.jsonObject(with: Data(txt.utf8))) as? [String: String] ?? [:]
         service.setTXTRecord(NetService.data(fromTXTRecord: fields.mapValues { Data($0.utf8) }))
         service.publish()
@@ -189,24 +212,24 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
     private func browse(_ on: Bool) {
         browser?.stop()
         browser = nil
-        found.values.forEach { $0.stop() }
-        found = [:]
+        resolving.values.forEach { $0.stop() }
+        resolving = [:]
         guard on else { return }
         let b = NetServiceBrowser()
         b.delegate = self
-        b.searchForServices(ofType: Bonjour.type, inDomain: "local.")
+        b.searchForServices(ofType: type, inDomain: "local.")
         browser = b
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        found[service.name] = service
+        resolving[service.name] = service
         service.delegate = self
         service.resolve(withTimeout: 5)
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
-        found[service.name] = nil
-        service.name.withCString { nori_ios_lan_lost($0) }
+        resolving[service.name] = nil
+        lost(service.name)
     }
 
     /// Every IPv4 address it resolved to goes to the core, which tries those on this iPod's network first.
@@ -216,10 +239,7 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
         let text = { (object: Any) in (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } }
         let fields = NetService.dictionary(fromTXTRecord: sender.txtRecordData() ?? Data())
             .compactMapValues { String(data: $0, encoding: .utf8) }
-        let (json, addresses) = (text(fields) ?? "{}", text(hosts) ?? "[]")
-        sender.name.withCString { name in
-            addresses.withCString { h in json.withCString { nori_ios_lan_found(name, h, UInt16(sender.port), $0) } }
-        }
+        found(sender.name, text(hosts) ?? "[]", UInt16(sender.port), text(fields) ?? "{}")
     }
 
     /// An IPv4 socket address as text.

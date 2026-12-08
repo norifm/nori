@@ -1,9 +1,11 @@
 // Screenshots of the web client at a desktop's and a phone's width, in Day, Night and Midnight and two
 // seasons: Home, Library, an album, an artist, search, the player bar, the full player with lyrics and
-// with the queue, the side sheet, the devices and a jam, Settings and Appearance. The theme is put back after. Against a server with the relay (for the jam):
+// with the queue, the side sheet, the devices and a jam, Settings and Appearance. The theme is put back after.
+// The jam meets on the sync server at SYNC_SERVER_ADDRESS (tools/sync-check.sh starts one); without it the
+// devices show no jam:
 //
-//   python3 web/serve.py --port 8081 --server http://localhost:5274
-//   node web/check/shots.mjs http://localhost:8081/ <directory>
+//   python3 web/serve.py --port 8081 --server http://localhost:4533
+//   node web/check/shots.mjs http://localhost:8081/ <directory> [SYNC_SERVER_ADDRESS]
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
@@ -12,6 +14,7 @@ import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8081/";
 const out = process.argv[3] ?? "shots";
+const server = process.argv[4];
 fs.mkdirSync(out, { recursive: true });
 const browser = await puppeteer.launch({
   executablePath: chrome(),
@@ -54,6 +57,7 @@ await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?
 await page.click("#bar [data-pane=lyrics]");
 await page.waitForFunction(() => window.nori.lyrics, { timeout: 30000 });
 await page.click("#bar [data-pane=lyrics]");
+if (server) await ask("sync_server", server);
 await ask("jam_open").catch(() => {});
 await wait(1500);
 
