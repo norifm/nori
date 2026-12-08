@@ -51,10 +51,16 @@ impl Provider for Subsonic {
     }
 
     /// Pings the address, else the second one; a server without token auth is signed in to with legacy
-    /// auth, which the profile then keeps.
+    /// auth, which the profile then keeps. A key given without a user keeps the user the server says
+    /// it is: what tells the account's own playlists from others'.
     async fn check(&self, transport: Arc<dyn Transport>, p: SavedServer) -> NetResult<SavedServer> {
-        let legacy = login_check(transport, crate::server_config(&p), p.alt_url.clone()).await?;
-        Ok(SavedServer { legacy_auth: legacy || p.legacy_auth, ..p })
+        let config = crate::server_config(&p);
+        let legacy = login_check(transport.clone(), config.clone(), p.alt_url.clone()).await?;
+        let user = match p.user.trim().is_empty() {
+            true => server::key_owner(&*transport, &config, &p.alt_url).await.unwrap_or_default(),
+            false => p.user.clone(),
+        };
+        Ok(SavedServer { legacy_auth: legacy || p.legacy_auth, user, ..p })
     }
 
     fn rules(&self, _: &SavedServer, guest: bool) -> ProfileRules {

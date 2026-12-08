@@ -158,11 +158,11 @@ pub struct SplitPlaylists {
 
 /// Whether `playlist` belongs to another account, given the signed-in `user` of the source it comes
 /// from (`None` or empty when that source names no user). nori's own mixed playlists, playlists with
-/// no owner, and playlists owned by `user` (case-insensitively, including read-only smart playlists)
-/// are the user's own.
+/// no owner, those the source says the account may change, and playlists owned by `user`
+/// (case-insensitively, including read-only smart playlists) are the user's own.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_is_shared(playlist: &Playlist, user: Option<String>) -> bool {
-    if playlist.mixed {
+    if playlist.mixed || playlist.read_only == Some(false) {
         return false;
     }
     let Some(owner) = playlist.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) else {
@@ -1278,29 +1278,30 @@ mod tests {
 
     #[test]
     fn playlists_split_by_owner() {
-        let p = |id: &str, owner: Option<&str>, read_only: bool, mixed: bool| Playlist {
+        let p = |id: &str, owner: Option<&str>, read_only: Option<bool>, mixed: bool| Playlist {
             id: id.into(),
             name: id.into(),
             owner: owner.map(String::from),
-            read_only: Some(read_only),
+            read_only,
             mixed,
             ..Default::default()
         };
         let list = vec![
-            p("own", Some("Alice"), false, false),
-            p("smart", Some("alice"), true, false),
-            p("no-owner", None, false, false),
-            p("blank-owner", Some("  "), false, false),
-            p("mixed", Some("bob"), false, true),
-            p("theirs-1", Some("bob"), false, false),
-            p("theirs-2", Some("carol"), true, false),
+            p("own", Some("Alice"), None, false),
+            p("smart", Some("alice"), Some(true), false),
+            p("no-owner", None, None, false),
+            p("blank-owner", Some("  "), None, false),
+            p("mixed", Some("bob"), None, true),
+            p("theirs-1", Some("bob"), None, false),
+            p("theirs-2", Some("carol"), Some(true), false),
+            p("writable", Some("Alice"), Some(false), false),
         ];
         let s = split_playlists(list.clone(), |p| playlist_is_shared(p, Some("alice".into())));
-        assert_eq!(s.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["own", "smart", "no-owner", "blank-owner", "mixed"]);
+        assert_eq!(s.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["own", "smart", "no-owner", "blank-owner", "mixed", "writable"]);
         assert_eq!(s.shared.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["theirs-1", "theirs-2"]);
-        // A source with no username keeps unowned and mixed playlists as own, and treats named owners as shared.
+        // A source with no username: unowned, mixed and those the source lets the account change are own.
         let anon = split_playlists(list, |p| playlist_is_shared(p, None));
-        assert_eq!(anon.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["no-owner", "blank-owner", "mixed"]);
+        assert_eq!(anon.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["no-owner", "blank-owner", "mixed", "writable"]);
         assert_eq!(anon.shared.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["own", "smart", "theirs-1", "theirs-2"]);
     }
 

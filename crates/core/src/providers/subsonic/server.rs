@@ -110,6 +110,21 @@ pub async fn login_check(transport: std::sync::Arc<dyn Transport>, config: Serve
     }
 }
 
+/// The account an API key signs in as (OpenSubsonic `tokenInfo`), asked at the address, else `alt_url`;
+/// None without a key, for a guest's, or when the server doesn't say.
+pub(crate) async fn key_owner(transport: &dyn Transport, config: &ServerConfig, alt_url: &str) -> Option<String> {
+    let key = config.api_key.as_deref().unwrap_or_default();
+    if key.is_empty() || nori_remote::is_guest_key(key) {
+        return None;
+    }
+    let server = config.server();
+    let ask = |server: api::Server| async move { wire::key_owner(&transport::get(transport, server.url("tokenInfo", &[]), 0).await.ok()?).ok().flatten() };
+    match ask(server.clone()).await {
+        None if !blank(alt_url) => ask(server.rebased(alt_url)).await,
+        owner => owner,
+    }
+}
+
 async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url: &str) -> NetResult<()> {
     let server = config.server();
     let first = ping(transport, &server, 0).await;
@@ -768,6 +783,21 @@ mod tests {
             fake.fail(FailureKind::Connect);
             assert!(matches!(block(login_check(fake.clone(), ServerConfig { url: "http://lan".into(), ..Default::default() }, "https://wan".into())), Err(NetError::Http { status: code }) if code == status));
         }
+    }
+
+    #[test]
+    fn a_key_without_a_user_keeps_the_name_the_server_gives_it() {
+        use crate::providers::Provider;
+        let fake = Arc::new(Fake::default());
+        let keyed = crate::settings::SavedServer { url: "http://nd".into(), api_key: "k".into(), ..Default::default() };
+        fake.answer(OK);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"ana"}}}"#);
+        assert_eq!(block(super::super::Subsonic.check(fake.clone(), keyed.clone())).unwrap().user, "ana");
+        assert!(fake.asked()[1].starts_with("http://nd/rest/tokenInfo"), "{:?}", fake.asked());
+        // A server without tokenInfo still signs in, naming no one.
+        fake.answer(OK);
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"unknown endpoint"}}}"#);
+        assert_eq!(block(super::super::Subsonic.check(fake.clone(), keyed)).unwrap().user, "");
     }
 
     #[test]

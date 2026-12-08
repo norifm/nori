@@ -298,6 +298,12 @@ pub(crate) struct Response {
     music_folders: Option<Folders>,
     indexes: Option<Artists>,
     directory: Option<DirectoryWire>,
+    token_info: Option<TokenInfo>,
+}
+
+#[derive(Deserialize)]
+struct TokenInfo {
+    username: String,
 }
 
 #[derive(Deserialize)]
@@ -328,6 +334,11 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
         return Err(CoreError::Api { code: e.code, reason: e.reason() });
     }
     Ok(r)
+}
+
+/// Whose API key a `tokenInfo` answer says it is.
+pub(crate) fn key_owner(body: &[u8]) -> Result<Option<String>> {
+    Ok(parse(body)?.token_info.map(|t| t.username).filter(|u| !u.trim().is_empty()))
 }
 
 impl Response {
