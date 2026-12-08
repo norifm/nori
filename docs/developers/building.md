@@ -669,5 +669,6 @@ which build and test in parallel in the `desktop` job whenever a change reaches 
 keep their workspace build set fixed so dependency features match the cache master saved, while `rust`
 runs only the affected crates' tests (`tools/affected.py --tests`).
 
-The Android job builds the debug APK and runs unit tests while the emulator starts. The device checks
-begin after the build passes.
+The Android job builds the debug APK, runs unit tests, and prepares the search fixtures before
+starting the emulator. This keeps compilation and fixture generation from competing with Android
+during boot.
