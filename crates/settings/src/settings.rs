@@ -814,7 +814,7 @@ pub struct SavedQuality {
 }
 
 /// The stream qualities offered, the original file first.
-const QUALITIES: &[&str] = &["0:", "320:mp3", "192:opus", "128:opus", "96:opus", "64:opus"];
+const QUALITIES: &[&str] = &["0:", "320:mp3", "320:opus", "256:opus", "192:opus", "128:opus", "96:opus", "64:opus"];
 
 /// Every setting. Each field's `#[setting(...)]` line declares its key, codec, default, name, client
 /// spec and effect bits (see nori-settings-derive).
