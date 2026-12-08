@@ -10,7 +10,7 @@ use nori_time::{Duration, Instant};
 
 use parking_lot::{Mutex, MutexGuard};
 
-use super::{pair_key, query, verified, ROOM};
+use super::{query, verified, ROOM};
 use crate::wire::{Answer, Body, DeviceState, Event, HostPage, HostRead, HostSource, Member, Outgoing, Room, HOLD_MS};
 
 /// Connections a door serves at once; later ones are closed unread. Held polls from a few controllers and jam guests fit.
@@ -25,37 +25,8 @@ const KEPT_EVENTS: usize = 64;
 /// What a door does with a command that came through it: (the sending device's id, the body).
 pub type Handler = Box<dyn Fn(&str, Body) + Send + Sync>;
 
-/// Who may control this device through its door.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Access {
-    /// The account's devices, all signing with its proof.
-    Account(String),
-    /// Devices paired one by one, each signing with its own key: (device id, key). A device showing
-    /// this one's code pairs with `invite`.
-    Paired { invite: String, keys: Vec<(String, String)> },
-}
-
-impl Access {
-    /// Whether device `dev` signed `target` as this access admits at `now_ms`.
-    fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], now_ms: i64) -> bool {
-        match self {
-            Access::Account(secret) => verified(secret, method, target, body, now_ms),
-            Access::Paired { keys, .. } => keys.iter().any(|(id, key)| id == dev && verified(key, method, target, body, now_ms)),
-        }
-    }
-}
-
-/// A pairing made or ended at the door, for the device to keep.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PairChange {
-    /// Device `id` paired with this one's code; it signs with `key`.
-    Paired { id: String, name: String, kind: crate::wire::DeviceKind, key: String },
-    /// Device `id` forgot this one.
-    Forgot { id: String },
-}
-
-/// What a door does with a [`PairChange`].
-pub type Pairs = Box<dyn Fn(PairChange) + Send + Sync>;
+/// What a door does with profile sync's sealed messages from one of my devices: what to answer.
+pub type Carry = Box<dyn Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>> + Send + Sync>;
 
 /// What a jam's guest asks of its host's provider through the door.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +64,8 @@ struct Inside {
     /// The polls held now, by hold number; the next change rings and drops them.
     holds: HashMap<u64, Hold>,
     holds_opened: u64,
+    /// My devices holding a poll here now, with how many each holds.
+    holding: HashMap<String, usize>,
 }
 
 /// A held poll's bell, with its [`Tasks::waiting`] guard.
@@ -112,14 +85,14 @@ fn ring_hold((bell, waiting): Hold) {
 }
 
 struct Shared {
-    access: Mutex<Access>,
-    pairing: Mutex<Vec<Arc<(String, String)>>>,
-    pairs: Pairs,
+    /// What my devices with the profile open sign with: the key the group gives it.
+    secret: Mutex<String>,
     closed: AtomicBool,
     /// Connections being served, at most [`MAX_CONNECTIONS`].
     live: AtomicUsize,
     inside: Mutex<Inside>,
     handler: Handler,
+    carry: Mutex<Option<Arc<Carry>>>,
     jam: Mutex<Option<LanJam>>,
     /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it), the wall
     /// clock requests are signed by, and the deadlines of the door's threads.
@@ -127,31 +100,9 @@ struct Shared {
 }
 
 impl Shared {
-    fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], poll: bool) -> bool {
-        let access = self.access.lock();
-        access.admits(dev, method, target, body, self.tasks.unix_ms())
-            || poll && matches!(*access, Access::Paired { .. }) && self.pairing.lock().iter().any(|pair| {
-                let (id, key) = pair.as_ref();
-                id == dev && verified(key, method, target, body, self.tasks.unix_ms())
-            })
-    }
-
     /// Whether `target` was signed with `secret` within the signature's window of now.
     fn signed_with(&self, secret: &str, method: &str, target: &str, body: &[u8]) -> bool {
         verified(secret, method, target, body, self.tasks.unix_ms())
-    }
-}
-
-/// The device whose code was scanned can poll while its pairing response is on the way.
-pub struct Pairing {
-    shared: Arc<Shared>,
-    pair: Arc<(String, String)>,
-}
-
-impl Drop for Pairing {
-    fn drop(&mut self) {
-        self.shared.pairing.lock().retain(|p| !Arc::ptr_eq(p, &self.pair));
-        self.shared.inside.lock().ring();
     }
 }
 
@@ -172,27 +123,22 @@ pub struct Door {
 }
 
 impl Door {
-    /// Listens on every interface, on a port the system picks; stamps time exchanges, checks signatures
-    /// and keeps its threads' deadlines on `tasks`' clocks.
-    pub fn open(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
+    /// Listens on every interface, on a port the system picks, admitting the devices that sign with
+    /// `secret`; stamps time exchanges, checks signatures and keeps its threads' deadlines on `tasks'`
+    /// clocks.
+    pub fn open(me: Member, secret: String, handler: Handler, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
+        let shared = Arc::new(Shared { secret: Mutex::new(secret), closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0, holding: HashMap::new() }), handler, carry: Mutex::new(None), jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, shared })
     }
 
-    /// Who may control this device from now on; a jam's credentials stay as they are.
-    pub fn set_access(&self, access: Access) {
-        *self.shared.access.lock() = access;
+    /// The key that may control this device from now on; a jam's credentials stay as they are.
+    pub fn set_secret(&self, secret: String) {
+        *self.shared.secret.lock() = secret;
         self.change(|_| {});
-    }
-
-    pub fn pairing(&self, id: String, key: String) -> Pairing {
-        let pair = Arc::new((id, key));
-        self.shared.pairing.lock().push(pair.clone());
-        Pairing { shared: self.shared.clone(), pair }
     }
 
     /// Opens a room whose invite and member credentials cannot control paired devices; its members'
@@ -220,6 +166,18 @@ impl Door {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Where profile sync's messages from my devices go; None refuses them.
+    pub fn carry(&self, carry: Option<Carry>) {
+        *self.shared.carry.lock() = carry.map(Arc::new);
+    }
+
+    /// My devices holding a poll at this door now: what this device says next reaches them through it,
+    /// as the poll answers with it. A device between two polls asks with what it last heard, so it
+    /// misses nothing.
+    pub fn polling(&self) -> Vec<String> {
+        self.shared.inside.lock().holding.keys().cloned().collect()
     }
 
     fn change(&self, f: impl FnOnce(&mut Inside)) {
@@ -378,7 +336,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         let secret = super::member_secret(&jam.invite, nonce);
         if jam.revoked.contains(&secret) { return Some(("401 Unauthorized", "{}".into())); }
         if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", "{}".into())); }
-        let id = super::account_tag("guest", &secret);
+        let id = super::tag("guest", &secret);
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
         jam.members.push((secret.clone(), Member { id, name, kind: crate::wire::DeviceKind::Guest, state: None }));
         let changed = jam.changed.clone();
@@ -387,12 +345,8 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         changed(members);
         return Some(("200 OK", "{}".into()));
     }
-    if path == "/rest/noriRemote.pair" && method == "POST" {
-        return Some(pair(s, target, body));
-    }
     let dev = query(target, "dev");
-    let poll = path == "/rest/noriRemote.poll" && method == "GET";
-    let owner = dev.is_some_and(|dev| s.admits(dev, method, target, body, poll));
+    let owner = dev.is_some() && s.signed_with(&s.secret.lock(), method, target, body);
     let guest = if owner { None } else {
         let jam = s.jam.lock();
         let member = jam.as_ref().and_then(|j| j.members.iter().find(|(key, _)| s.signed_with(key, method, target, body))).map(|(_, m)| m.id.clone());
@@ -405,10 +359,11 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let hold = query(target, "hold") == Some("1");
             let mut i = s.inside.lock();
             if let (Some(since), true) = (since, hold) {
-                hold_poll(s, &mut i, conn, since)?;
+                let mine = guest.is_none().then(|| dev.clone());
+                hold_poll(s, &mut i, conn, since, mine)?;
             }
-            // A device forgotten or a revoked membership can wake a held poll.
-            if guest.is_none() && !s.admits(&dev, method, target, body, poll) {
+            // A new key or a revoked membership can wake a held poll.
+            if guest.is_none() && !s.signed_with(&s.secret.lock(), method, target, body) {
                 return Some(("401 Unauthorized", "{}".into()));
             }
             let events = i
@@ -427,16 +382,6 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             } else { (ROOM, vec![i.me.clone()]) };
             let a = Answer { seq: i.seq, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
             Some(("200 OK", serde_json::to_string(&a).unwrap_or_default()))
-        }
-        "/rest/noriRemote.unpair" if guest.is_none() && method == "POST" => {
-            let forgot = match &mut *s.access.lock() {
-                Access::Paired { keys, .. } => keys.iter().position(|(id, _)| *id == dev).map(|at| keys.remove(at)).is_some(),
-                Access::Account(_) => false,
-            };
-            if forgot {
-                (s.pairs)(PairChange::Forgot { id: dev });
-            }
-            Some(("200 OK", "{}".into()))
         }
         "/rest/noriRemote.leave" if guest.is_some() => {
             let mut jams = s.jam.lock();
@@ -466,6 +411,10 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let seq = s.inside.lock().seq;
             Some(("200 OK", format!(r#"{{"seq":{seq}}}"#)))
         }
+        "/rest/noriRemote.sync" if guest.is_none() && method == "POST" => {
+            let (Ok(said), Some(carry)) = (serde_json::from_slice::<Vec<Vec<u8>>>(body), s.carry.lock().clone()) else { return Some(("400 Bad Request", "{}".into())) };
+            Some(("200 OK", serde_json::to_string(&carry(said)).unwrap_or_default()))
+        }
         "/rest/noriRemote.read" if guest.is_some() && method == "POST" => {
             let Ok(read) = serde_json::from_slice::<HostRead>(body) else { return Some(("400 Bad Request", "{}".into())) };
             Some(asked(s, Ask::Read(read)))
@@ -477,26 +426,6 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         }
         _ => Some(("404 Not Found", "{}".into())),
     }
-}
-
-/// The answer to a device pairing with this one's code: it is signed with the invite and sends itself
-/// (a [`Member`]) and a nonce the key is made from; this device answers with itself.
-fn pair(s: &Shared, target: &str, body: &[u8]) -> (&'static str, String) {
-    let me = Member { state: None, ..s.inside.lock().me.clone() };
-    let mut access = s.access.lock();
-    let Access::Paired { invite, keys } = &mut *access else { return ("404 Not Found", "{}".into()) };
-    if !s.signed_with(invite, "POST", target, body) {
-        return ("401 Unauthorized", "{}".into());
-    }
-    let nonce = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
-    let device = serde_json::from_slice::<Member>(body).ok().filter(|d| !d.id.is_empty() && d.id != me.id);
-    let (Some(nonce), Some(device)) = (nonce, device) else { return ("400 Bad Request", "{}".into()) };
-    let key = pair_key(invite, nonce);
-    keys.retain(|(id, _)| *id != device.id);
-    keys.push((device.id.clone(), key.clone()));
-    drop(access);
-    (s.pairs)(PairChange::Paired { id: device.id, name: device.name, kind: device.kind, key });
-    ("200 OK", serde_json::to_string(&me).unwrap_or_default())
 }
 
 /// The jam's answer to a guest's `ask`, as the door sends it.
@@ -512,12 +441,16 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
 }
 
 /// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass on
-/// its tasks' clock or the controller speaks again; None when it hung up. The hold's thread ends it at
-/// its time itself, whatever the tasks' executor is doing.
-fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
+/// its tasks' clock or the controller speaks again, `dev` (one of my devices) counted as holding it
+/// meanwhile; None when it hung up. The hold's thread ends it at its time itself, whatever the tasks'
+/// executor is doing.
+fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64, dev: Option<String>) -> Option<()> {
     // Checked and held under one lock, so a change or close after this rings the hold.
     if i.seq > since || s.closed.load(Ordering::Acquire) {
         return Some(());
+    }
+    if let Some(dev) = &dev {
+        *i.holding.entry(dev.clone()).or_default() += 1;
     }
     let Ok((bell, ear)) = alarm() else { return Some(()) };
     let hold = i.holds_opened;
@@ -540,6 +473,14 @@ fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, sinc
         woke = MutexGuard::unlocked(i, || wait(conn, &ear, until));
     }
     i.holds.remove(&hold);
+    if let Some(dev) = &dev {
+        if let Some(n) = i.holding.get_mut(dev) {
+            *n -= 1;
+            if *n == 0 {
+                i.holding.remove(dev);
+            }
+        }
+    }
     // Cancelled while the door's lock is held, so it cannot ring a later hold.
     drop(deadline);
     (woke != Woke::HungUp).then_some(())
@@ -655,14 +596,10 @@ mod tests {
         }
     }
 
-    fn opened_with(me: Member, access: Access, handler: Handler, pairs: Pairs) -> Opened {
+    fn opened(me: Member, secret: &str, handler: Handler) -> Opened {
         let sim = clock();
-        let door = Door::open(me, access, handler, pairs, sim.clone()).unwrap();
+        let door = Door::open(me, secret.into(), handler, sim.clone()).unwrap();
         Opened { door, _requests: sim.busy(), sim }
-    }
-
-    fn opened(me: Member, access: Access, handler: Handler) -> Opened {
-        opened_with(me, access, handler, Box::new(|_| {}))
     }
 
     /// Waits until `ready`, which another thread makes so.
@@ -713,8 +650,31 @@ mod tests {
     }
 
     #[test]
+    fn my_devices_carry_profile_sync_and_are_known_as_polling() {
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _| {}));
+        let said = serde_json::to_string(&vec![vec![1u8, 2]]).unwrap();
+        assert_eq!(request(door.port(), "pw", "POST", "/rest/noriRemote.sync?dev=phone", &said).0, 400, "nothing carries it yet");
+        door.carry(Some(Box::new(|said| said.into_iter().map(|mut m| { m.reverse(); m }).collect())));
+        assert_eq!(request(door.port(), "pw", "POST", "/rest/noriRemote.sync?dev=phone", &said), (200, "[[2,1]]".into()));
+        assert_eq!(request(door.port(), "other", "POST", "/rest/noriRemote.sync?dev=phone", &said).0, 401, "another group's key");
+        assert_eq!(request(door.port(), "pw", "GET", "/rest/noriRemote.poll?dev=phone", "").0, 200);
+        assert!(door.polling().is_empty(), "a poll answered at once holds nothing");
+        let (port, seq) = (door.port(), door.shared.inside.lock().seq);
+        let held = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={seq}&hold=1"), "").0);
+        let until = Instant::now() + Duration::from_secs(5);
+        while door.polling().is_empty() {
+            assert!(Instant::now() < until, "the poll is held");
+            std::thread::yield_now();
+        }
+        assert_eq!(door.polling(), ["phone"]);
+        door.publish(DeviceState { playing: true, ..Default::default() });
+        assert_eq!(held.join().unwrap(), 200);
+        assert!(door.polling().is_empty(), "answered, it holds no poll");
+    }
+
+    #[test]
     fn connections_past_the_cap_are_closed_at_once() {
-        let door = opened(Member { id: "host".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}));
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "pw", Box::new(|_, _| {}));
         // Every place taken by a poll held until the door changes, each the door's outside work.
         let target = signed("pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", u64::MAX), b"", WALL_MS);
         let polls: Vec<_> = (0..MAX_CONNECTIONS)
@@ -736,7 +696,7 @@ mod tests {
     #[test]
     fn held_polls_recheck_access() {
         for guest in [false, true] {
-            let door = opened(Member { id: "host".into(), ..Default::default() }, Access::Account("paired-secret".into()), Box::new(|_, _| {}));
+            let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _| {}));
             let secret = if guest {
                 door.open_jam("invite-secret".into(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(|_| Err(Unanswered::Failed)));
                 let nonce = "a".repeat(64);
@@ -749,7 +709,7 @@ mod tests {
             let port = door.port();
             let polled = std::thread::spawn(move || request(port, &secret, "GET", &format!("/rest/noriRemote.poll?dev=own&since={}&hold=1", first.seq), ""));
             held(&door, 1);
-            if guest { door.kick(&first.you); } else { door.set_access(Access::Account("new-paired-secret".into())); }
+            if guest { door.kick(&first.you); } else { door.set_secret("new-paired-secret".into()); }
             assert_eq!(polled.join().unwrap().0, 401, "held poll is revoked, guest={guest}");
         }
     }
@@ -757,7 +717,7 @@ mod tests {
     #[test]
     fn failing_accepts_wait_and_end_with_the_door() {
         let sim = clock();
-        let door = Door::open(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone()).unwrap();
+        let door = Door::open(Member::default(), "pw".into(), Box::new(|_, _| {}), sim.clone()).unwrap();
         let shared = door.shared.clone();
         let tries = Arc::new(AtomicUsize::new(0));
         let counted = tries.clone();
@@ -782,7 +742,7 @@ mod tests {
 
     #[test]
     fn a_held_poll_ends_at_the_next_change() {
-        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}));
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _| {}));
         let port = door.port();
         // A cursor past the door's own: no change reaches it.
         let (answered, answer) = std::sync::mpsc::channel();
@@ -800,7 +760,7 @@ mod tests {
     #[test]
     fn a_held_poll_ends_when_its_time_passes() {
         let sim = clock();
-        let door = Door::open(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone()).unwrap();
+        let door = Door::open(Member { id: "desk".into(), ..Default::default() }, "pw".into(), Box::new(|_, _| {}), sim.clone()).unwrap();
         let (port, request_work) = (door.port(), sim.busy());
         let (answered, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -818,7 +778,7 @@ mod tests {
     /// own time.
     #[test]
     fn a_held_poll_ends_at_its_time_while_the_executor_is_blocked() {
-        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}));
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _| {}));
         let (started, blocking) = std::sync::mpsc::channel();
         let (unblock, blocked) = std::sync::mpsc::channel::<()>();
         door.sim.spawn(Box::pin(async move {
@@ -840,7 +800,7 @@ mod tests {
     /// A connection whose serving panics gives its place back: the cap's places are not used up.
     #[test]
     fn a_connection_that_panics_gives_its_place_back() {
-        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| panic!("the handler fails")));
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _| panic!("the handler fails")));
         let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         let target = signed("pw", "POST", "/rest/noriRemote.send?dev=phone", send.as_bytes(), WALL_MS);
         for _ in 0..MAX_CONNECTIONS {
@@ -860,7 +820,7 @@ mod tests {
         let jam_commands = Arc::new(Mutex::new(Vec::new()));
         let members = Arc::new(Mutex::new(Vec::new()));
         let got = device_commands.clone();
-        let door = opened(Member { id: "host".into(), ..Default::default() }, Access::Account("paired-secret".into()), Box::new(move |from, body| got.lock().push((from.to_owned(), body))));
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(move |from, body| got.lock().push((from.to_owned(), body))));
         let got = jam_commands.clone();
         let listed = members.clone();
         door.open_jam("invite-secret".into(), Box::new(move |from, body| got.lock().push((from.to_owned(), body))), Box::new(move |m| *listed.lock() = m), Box::new(|_| Err(Unanswered::Failed)));
@@ -881,7 +841,7 @@ mod tests {
         assert_eq!(request(door.port(), &secret, "POST", "/rest/noriRemote.send?dev=host", &command).0, 200);
         assert!(device_commands.lock().is_empty(), "guests only reach the jam permission boundary");
         assert_eq!(jam_commands.lock()[0].0, answer.you);
-        door.set_access(Access::Account("new-paired-secret".into()));
+        door.set_secret("new-paired-secret".into());
         assert_eq!(request(door.port(), "paired-secret", "GET", "/rest/noriRemote.poll?dev=own", "").0, 401);
         assert_eq!(request(door.port(), &secret, "GET", "/rest/noriRemote.poll?dev=guest", "").0, 200, "pair rotation preserves the separate jam");
         door.kick(&answer.you);
@@ -897,7 +857,7 @@ mod tests {
     fn only_jam_members_ask_the_hosts_provider() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let heard = asked.clone();
-        let door = opened(Member { id: "host".into(), ..Default::default() }, Access::Account("paired-secret".into()), Box::new(|_, _| {}));
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _| {}));
         let source = HostSource { url: "https://cdn.example/a".into(), parts: Some(crate::wire::SourceParts { len: 9, most: 4 }) };
         let told = source.clone();
         door.open_jam("invite-secret".into(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(move |ask| {
@@ -930,62 +890,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_pair_can_only_poll() {
-        let access = Access::Paired { invite: "invite".into(), keys: Vec::new() };
-        let door = opened(Member::default(), access, Box::new(|_, _| panic!("a command got through")));
-        let key = "pair-key";
-        let poll = |dev| request(door.port(), key, "GET", &format!("/rest/noriRemote.poll?dev={dev}"), "").0;
-        let pairing = door.pairing("phone".into(), key.into());
-        assert_eq!((poll("phone"), poll("tablet")), (200, 401));
-        assert_eq!(request(door.port(), key, "POST", "/rest/noriRemote.send?dev=phone", "{}").0, 401);
-        drop(pairing);
-        assert_eq!(poll("phone"), 401);
-    }
-
-    #[test]
-    fn a_code_pairs_each_device_with_its_own_key() {
-        let changes = Arc::new(Mutex::new(Vec::new()));
-        let heard = changes.clone();
-        let invite = "c".repeat(64);
-        let me = Member { id: "desk".into(), name: "Desk".into(), state: Some(DeviceState::default()), ..Default::default() };
-        let door = opened_with(me, Access::Paired { invite: invite.clone(), keys: Vec::new() }, Box::new(|_, _| {}), Box::new(move |c| heard.lock().push(c)));
-        let port = door.port();
-        let paired = |id: &str, nonce: &str| {
-            let device = Member { id: id.into(), name: id.to_uppercase(), kind: crate::wire::DeviceKind::Phone, state: None };
-            let (status, answer) = request(port, &invite, "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), &serde_json::to_string(&device).unwrap());
-            assert_eq!(status, 200, "{id} pairs");
-            let key = pair_key(&invite, nonce);
-            assert!(!answer.contains(&key), "the key is made on both devices, never sent");
-            assert_eq!(serde_json::from_str::<Member>(&answer).unwrap(), Member { id: "desk".into(), name: "Desk".into(), ..Default::default() });
-            assert_eq!(changes.lock().last(), Some(&PairChange::Paired { id: device.id, name: device.name, kind: device.kind, key: key.clone() }));
-            key
-        };
-        let nonce = "1".repeat(64);
-        let phone = Member { id: "phone".into(), ..Default::default() };
-        assert_eq!(request(port, "wrong", "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), &serde_json::to_string(&phone).unwrap()).0, 401, "only with the code");
-        assert_eq!(request(port, &invite, "POST", "/rest/noriRemote.pair?nonce=short", &serde_json::to_string(&phone).unwrap()).0, 400);
-        let phone = paired("phone", &nonce);
-        let tablet = paired("tablet", &"2".repeat(64));
-        let poll = |key: &str, dev: &str| request(port, key, "GET", &format!("/rest/noriRemote.poll?dev={dev}"), "").0;
-        assert_eq!((poll(&phone, "phone"), poll(&tablet, "tablet")), (200, 200));
-        assert_eq!(poll(&phone, "tablet"), 401, "a key is its own device's");
-        assert_eq!(poll(&invite, "phone"), 401, "the code itself controls nothing");
-        assert_eq!(request(port, &phone, "POST", "/rest/noriRemote.unpair?dev=phone", "").0, 200);
-        assert_eq!(changes.lock().last(), Some(&PairChange::Forgot { id: "phone".into() }));
-        assert_eq!((poll(&phone, "phone"), poll(&tablet, "tablet")), (401, 200), "only the device that forgot this one is gone");
-        door.set_access(Access::Paired { invite: invite.clone(), keys: Vec::new() });
-        assert_eq!(poll(&tablet, "tablet"), 401, "forgotten here");
-        door.set_access(Access::Account("pw".into()));
-        let device = serde_json::to_string(&Member { id: "other".into(), ..Default::default() }).unwrap();
-        assert_eq!(request(port, &invite, "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), &device).0, 404, "an account's devices do not pair");
-    }
-
-    #[test]
     fn a_door_takes_commands_and_answers_polls() {
         let got = Arc::new(Mutex::new(Vec::new()));
         let g = got.clone();
         let me = Member { id: "desk".into(), name: "Desk".into(), ..Default::default() };
-        let door = opened(me, Access::Account("pw".into()), Box::new(move |from, body| g.lock().push((from.to_string(), body))));
+        let door = opened(me, "pw", Box::new(move |from, body| g.lock().push((from.to_string(), body))));
         door.publish(DeviceState { playing: true, rev: 3, ..Default::default() });
         door.reply("tablet", Body::Ack { id: 9, refusal: None });
 

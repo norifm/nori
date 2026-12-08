@@ -341,5 +341,10 @@ host_peer() { # host_peer <tmux session> <data dir> <client args...>
   rm -rf "$data/logs"
   tmux new-session -d -s "$session" -x 160 -y 45 "$(printf '%q ' "$cli" --silent-output --data "$data" "$@")"
 }
+# nori-cli built for its --sync mode, a headless pairing peer that opens no sound card; prints its path.
+sync_cli() {
+  python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli >/dev/null || return 1
+  printf '%s\n' "$here/../target/debug/nori-cli"
+}
 # The peer in <data dir> opened its session on the silent output, as its log says.
 peer_silent() { grep -rqs 'output: silent, no sound card' "$1/logs"; }

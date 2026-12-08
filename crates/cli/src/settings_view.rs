@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use nori_plugins::{AssetLine, AssetState, Category, ControlledDevice, Offer, OfferState, Offers, PluginCard, PluginRow, ReadmeBlock, Repo, RowKind, Value};
 
-use crate::app::{Cmd, Overlay, PluginCmd, Sel, SoundToolCmd, Target, View};
+use crate::app::{Cmd, Overlay, PluginCmd, Sel, SoundToolCmd, SyncCmd, Target, View};
 use crate::art::Day;
 
 /// A group of the page: the terminal's own, one of the core's pages, the plugins, About, or the way to the
@@ -35,9 +35,11 @@ pub enum Opened {
     View(View),
     /// A terminal-only switch (never `Switch::Setting`).
     Own(Switch),
-    /// One of the plugin pages.
+    /// One of the plugin pages, or Your devices.
     Plugins(PluginPage),
     Login,
+    /// The Pair a device sheet.
+    Pair,
 }
 
 /// What a toggle row switches: a core setting by name, or a terminal-only switch.
@@ -52,6 +54,11 @@ pub enum Switch {
     Transparent,
     /// A plugin's switch row.
     Plugin { plugin: String, row: String },
+    /// Whether the group keeps an encrypted copy on the sync server.
+    KeepCopy,
+    /// Sync this profile, for saved profile `id`; `asks`, the profile's name where turning it off asks
+    /// about the other devices (it syncs).
+    SyncProfile { id: String, asks: Option<String> },
     /// A plugin itself, on its page.
     Turn(String),
     /// Keeps a plugin at its version: no automatic updates.
@@ -144,6 +151,16 @@ pub enum Act {
     CheckUpdate,
     /// The Support page.
     Support,
+    /// The Pair a device sheet.
+    PairDevice,
+    /// Asks before Reset pairing.
+    ResetPairing,
+    /// Installs the plugins synced profiles need.
+    InstallNeeded,
+    /// Makes two profiles one on every device.
+    Merge(nori_core::sync::MergeOffer),
+    /// The two profiles are not one.
+    KeepApart(nori_core::sync::MergeOffer),
 }
 
 pub use nori_host::session::Chore;
@@ -399,6 +416,8 @@ pub struct Own {
     /// The plugin whose package is on its way for its install sheet, or whose install is: no other
     /// version is got meanwhile.
     pub getting: Option<String>,
+    /// Pairing and profile sync, as the runner last read them.
+    pub sync: crate::pairing::SyncShown,
 }
 
 impl Own {
@@ -419,11 +438,12 @@ impl Own {
     }
 }
 
-/// A page Settings opens over its groups: one under Plugins, or Home's rows under Appearance.
+/// A page Settings opens over its groups: Your devices, one under Plugins, or Home's rows under Appearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginPage {
     /// Which rows Home shows, in what order.
     HomeRows,
+    YourDevices,
     Browser,
     Repos,
     /// A plugin's page, installed or only offered, by its id.
@@ -463,6 +483,7 @@ impl SettingsView {
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
                 Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
+                Some((PluginPage::YourDevices, _)) => vec![Page { title: text::YOUR_DEVICES.into(), summary: String::new(), sections: your_devices(prefs, &self.own.sync) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
                 Some((PluginPage::Plugin(id), _)) => vec![plugin_page(&self.own, id)],
@@ -640,6 +661,7 @@ impl SettingsView {
             (_, Some(Row::Flags { .. })) => h::FLAGS_ROW,
             (_, Some(Row::Server { name: Some(_), fold: Fold::Open | Fold::Shut, .. })) => h::GROUP_ROW,
             (_, Some(Row::Server { name: Some(_), .. })) => h::PROFILE_ROW,
+            (Some((PluginPage::YourDevices, _)), _) => h::YOUR_DEVICES,
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
             (Some((PluginPage::Device(_) | PluginPage::Sub { .. }, _)), _) => h::DEVICE_PAGE,
@@ -712,16 +734,21 @@ impl SettingsView {
 
     /// Asks before removing plugin `c`.
     fn remove_sheet(c: &PluginCard) -> Overlay {
-        Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
+        Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))), other: None }
     }
 
     /// d on a plugin, a repo the user added, or a profile or a group that may be changed: asks before
-    /// removing it. A group's members stay profiles of their own.
+    /// removing it. A group's members stay profiles of their own; a profile that syncs goes from every
+    /// paired device.
     pub fn remove_key(&self) -> Option<Overlay> {
-        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd) };
+        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd), other: None };
         match self.selected() {
             Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
-            Some(Row::Server { id, label, name: Some(_), .. }) => Some(ask(label, tr("What nori keeps for it on this computer goes with it.").into(), Cmd::RemoveProfile(id.clone()))),
+            Some(Row::Server { id, label, name: Some(_), .. }) => {
+                let synced = self.own.sync.paired && self.own.sync.synced.contains(id);
+                let note = if synced { text::REMOVED_EVERYWHERE } else { tr("What nori keeps for it on this computer goes with it.") };
+                Some(ask(label, note.into(), Cmd::RemoveProfile(id.clone())))
+            }
             _ => self.plugin_here().map(Self::remove_sheet),
         }
     }
@@ -854,8 +881,13 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
                 continue;
             }
             let identities = identity_row(&r, p, f, &own.kinds);
-            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
+            let sync = sync_row(&r, p, f, own);
+            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, own).into_iter().collect()));
             rows.extend(identities);
+            rows.extend(sync);
+        }
+        if sec.id == SectionId::Accounts {
+            rows.extend(own.sync.offers.iter().flat_map(|o| merge_rows(o, p, &own.kinds)));
         }
         sections.push(section(section_title(sec.id), rows));
     }
@@ -879,6 +911,76 @@ pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::brow
             s
         })
         .collect()
+}
+
+/// Under a profile that may be changed here, Sync this profile; None for any other row.
+fn sync_row(r: &settings_pages::SettingsRow, p: &StoredPrefs, f: &Facts, own: &Own) -> Option<Row> {
+    let RowItem::Server { index } = r.item else { return None };
+    let sv = p.servers.get(index as usize).filter(|_| f.rules.settings.contains(&SettingsPart::ServerOptions))?;
+    let syncs = own.sync.paired && own.sync.synced.contains(&sv.id);
+    let asks = syncs.then(|| profile_label(sv, &own.kinds));
+    Some(Row::Toggle { switch: Switch::SyncProfile { id: sv.id.clone(), asks }, title: format!("  {}", text::SYNC_THIS_PROFILE), detail: String::new(), on: !sv.sync_off, enabled: true })
+}
+
+/// A saved profile's name as its row shows it.
+fn profile_label(sv: &nori_core::settings::SavedServer, kinds: &Kinds) -> String {
+    Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| text::provider_of(kinds, &sv.kind).name)
+}
+
+/// Two profiles here that may be one: both named, with Merge, then Keep both.
+fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -> Vec<Row> {
+    let label = |id: &str| p.servers.iter().find(|s| s.id == id).map(|s| profile_label(s, kinds));
+    let (Some(a), Some(b)) = (label(&o.a), label(&o.b)) else { return Vec::new() };
+    vec![
+        Row::Action { title: text::MERGE_TITLE.into(), detail: format!("{a} · {b}"), button: text::MERGE.into(), enabled: true, action: Act::Merge(o.clone()) },
+        Row::Button { title: text::KEEP_BOTH.into(), action: Act::KeepApart(o.clone()) },
+    ]
+}
+
+/// Settings › Your devices: this computer and the group's others with when each was last seen, Pair a
+/// device and Reset pairing, the plugins synced profiles need with Install, then the sync server and the
+/// kept copy.
+fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
+    let mut devices = Vec::new();
+    if s.paired {
+        let state = text::sync_state(s.state, s.offset_s);
+        let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+        devices.push(info(&s.name, line));
+        devices.extend(s.devices.iter().map(|d| info(&d.name, text::last_seen(d, s.now_ms))));
+    } else {
+        devices.push(info(if s.not_restored { text::PAIRING_NOT_RESTORED } else { text::NOT_PAIRED }, String::new()));
+    }
+    devices.push(Row::Action { title: text::PAIR_A_DEVICE.into(), detail: String::new(), button: text::PAIR.into(), enabled: p.sync, action: Act::PairDevice });
+    if s.paired {
+        devices.push(Row::Action { title: text::RESET_PAIRING.into(), detail: String::new(), button: text::RESET.into(), enabled: true, action: Act::ResetPairing });
+    }
+    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { text::INSTALLED_FROM_FILE.into() } else { String::new() })).collect();
+    match (s.installing, s.needed.iter().any(|(_, from_file)| !from_file)) {
+        (true, _) => needed.push(info(text::installing(), String::new())),
+        (false, true) => needed.push(Row::Button { title: text::install().into(), action: Act::InstallNeeded }),
+        (false, false) => {}
+    }
+    let mut server = sync_server_rows(p);
+    if p.sync && s.paired {
+        server.push(Row::Toggle { switch: Switch::KeepCopy, title: text::KEEP_COPY.into(), detail: text::KEEP_COPY_DETAIL.into(), on: s.keeps_copy, enabled: true });
+    }
+    [section(text::DEVICES, devices), section(text::PLUGINS_NEEDED, needed), section(text::SYNC_SERVER, server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
+}
+
+/// Use a sync server, and while it is on the server's address.
+fn sync_server_rows(p: &StoredPrefs) -> Vec<Row> {
+    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::USE_SYNC_SERVER.into(), detail: String::new(), on: p.sync, enabled: true }];
+    if p.sync {
+        let address = p.sync_server.clone().unwrap_or_default();
+        let shown = if address.is_empty() { text::NORIS_OWN.to_string() } else { address.clone() };
+        rows.push(Row::Text { title: text::SYNC_ADDRESS.into(), shown, secret: false, target: Target::SyncServer(address) });
+    }
+    rows
+}
+
+/// The first run's pairing page: the sync server's switch and address, under Advanced.
+pub fn setup_pair(p: &StoredPrefs) -> Vec<Section> {
+    vec![section(text::ADVANCED, sync_server_rows(p))]
 }
 
 /// The terminal's own group.
@@ -1139,6 +1241,13 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         Row::Toggle { switch: Switch::Turn(plugin), on, .. } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(plugin, !on))]),
         Row::Toggle { switch: Switch::Hold(plugin), on, .. } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Hold(plugin, !on))]),
         Row::Toggle { switch: Switch::AllOff, on, .. } => Opened::Cmds(all_off(on)),
+        Row::Toggle { switch: Switch::KeepCopy, on, .. } => Opened::Cmds(vec![Cmd::Sync(SyncCmd::KeepCopy(!on))]),
+        Row::Toggle { switch: Switch::SyncProfile { id, asks: Some(name) }, on: true, .. } => {
+            let (title, note) = text::stop_syncing(&name);
+            let sync_off = |elsewhere| Box::new(Cmd::Sync(SyncCmd::Profile { id: id.clone(), on: false, elsewhere }));
+            Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: text::REMOVE_THERE.into(), cmd: sync_off(true), other: Some((text::KEEP_THERE.into(), sync_off(false))) })
+        }
+        Row::Toggle { switch: Switch::SyncProfile { id, .. }, on, .. } => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Profile { id, on: !on, elsewhere: false })]),
         Row::Toggle { switch, .. } => Opened::Own(switch),
         Row::Choice { target, title, options, shown, enabled: true, .. } => {
             let at = options.iter().position(|o| o.0 == shown).unwrap_or(0);
@@ -1160,10 +1269,16 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::GetPlugin { offer, version } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Get(offer, version))]),
             Act::AddRepo => Opened::Overlay(Overlay::AddRepo { text: String::new(), problem: None, busy: false }),
             Act::AllowMobileAssets(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::AllowMobileAssets(id))]),
-            Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
+            Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { other: None, scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
+            Act::PairDevice => Opened::Pair,
+            Act::ResetPairing => Opened::Cmds(vec![Cmd::Sync(SyncCmd::AskReset)]),
+            Act::InstallNeeded => Opened::Cmds(vec![Cmd::Sync(SyncCmd::InstallNeeded)]),
+            Act::Merge(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Merge(o))]),
+            Act::KeepApart(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::KeepApart(o))]),
         },
+        Row::Text { title, target: Target::SyncServer(address), .. } => Opened::Overlay(Overlay::Input { title, text: address.clone(), secret: false, target: Target::SyncServer(address) }),
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
         Row::Text { title, secret, target, .. } => Opened::Overlay(Overlay::Input { title, text: String::new(), secret, target }),
         Row::Plugin { id, .. } | Row::Offer { id, .. } => Opened::Plugins(PluginPage::Plugin(id)),
@@ -1216,6 +1331,10 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
                 Switch::Turn(plugin) => vec![Cmd::Plugin(PluginCmd::Turn(plugin, up))],
                 Switch::Hold(plugin) => vec![Cmd::Plugin(PluginCmd::Hold(plugin, up))],
                 Switch::AllOff => all_off(!up),
+                Switch::KeepCopy => vec![Cmd::Sync(SyncCmd::KeepCopy(up))],
+                // Turning off a profile that syncs asks first: enter.
+                Switch::SyncProfile { asks: Some(_), .. } if !up => Vec::new(),
+                Switch::SyncProfile { id, .. } => vec![Cmd::Sync(SyncCmd::Profile { id, on: up, elsewhere: false })],
                 Switch::Mouse => vec![Cmd::Mouse(up)],
                 Switch::Images => vec![Cmd::Images(up)],
                 Switch::Transparent => vec![Cmd::Paint(!up)],
@@ -1583,7 +1702,8 @@ fn counted(n: u32, one: &str, many: &str) -> String {
 }
 
 /// The terminal's row for one of the core's, or None for one it does not draw.
-fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: &Kinds) -> Option<Row> {
+fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own) -> Option<Row> {
+    let kinds = &*own.kinds;
     let indent = if r.depth > 0 { "  " } else { "" };
     let enabled = r.enabled;
     Some(match r.item {
@@ -1619,6 +1739,10 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
+        }
+        RowItem::Link { to: SettingsLink::YourDevices } => {
+            let sync = &own.sync;
+            Row::Link { title: text::YOUR_DEVICES.into(), status: text::your_devices_count(sync.paired, sync.devices.len()), action: Act::Page(PluginPage::YourDevices) }
         }
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action } => {

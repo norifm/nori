@@ -14,7 +14,7 @@ use parking_lot::{Mutex, RwLock};
 
 pub use nori_local::{DevicePlaylist, Files, FoundFile, MediaSource, MusicPlace};
 
-use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, Stream};
+use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy, Stream};
 use crate::browse::{LibrarySection, ProfileRules, SettingsPart};
 use crate::cache_policy::Read;
 use crate::client::{Client, NetResult, Write};
@@ -164,7 +164,7 @@ impl Provider for Local {
             MusicPlace::Folders => vec![field(FormField::Name, false), field(FormField::Folders, false)],
             MusicPlace::Device => vec![field(FormField::Name, false)],
         };
-        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     /// Nothing to fill: a profile that names no folders reads the platform's own.

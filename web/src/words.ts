@@ -137,7 +137,7 @@ export const W = localized({
   setupSkip: "Skip",
   setupStart: "Start listening",
   /** A question's title, by the core's `SetupStep`. */
-  setupSteps: { Listening: "Between songs", Look: "Make it yours" } as Record<string, string>,
+  setupSteps: { Listening: "Between songs", Look: "Make it yours", Pair: "Pair a device" } as Record<string, string>,
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],
@@ -395,6 +395,9 @@ export const W = localized({
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   profilesUnsaved: "Could not save the profiles.",
+  removeProfileEverywhere: "It’s removed from all your devices, with what nori keeps for it.",
+  /** A plugin's profile, synced to a browser, which runs no plugins. */
+  profileUnavailable: "Unavailable: its plugin can’t run here",
   scrobbling: "Scrobbling",
   newGroup: "New group",
   newGroupAbout: "Several profiles as one library",
@@ -833,4 +836,101 @@ export const W = localized({
   openAlbumInNavidrome: "Open album in Navidrome",
   openArtistInNavidrome: "Open artist in Navidrome",
   openPlaylistInNavidrome: "Open playlist in Navidrome",
+
+  // Your devices and pairing (Settings › Library › Other devices › Your devices), as Android's sync_*.
+  yourDevices: "Your devices",
+  /** Settings' line to Your devices: whether this device is paired, and with how many. */
+  yourDevicesCount: (paired: boolean, others: number) => (paired ? tp("sync_devices", others + 1, "%d device", "%d devices") : t("Not paired")),
+  syncThisDevice: "This device",
+  syncNotPaired: "This device isn’t paired with another.",
+  syncPair: "Pair a device",
+  syncReset: "Reset pairing",
+  syncResetTitle: "Reset pairing?",
+  syncResetText: (lost: string[]) => t("Your other devices keep their data and stop syncing with this one.") + (lost.length ? "\n\n" + tf("A lost device keeps the sign-ins it had. Change the passwords of %1$s.", lost.join(", ")) : ""),
+  syncResetConfirm: "Reset",
+  syncSeen: (lastMs: number, online: boolean, now: number) => {
+    if (online) return t("Online");
+    const m = Math.floor(Math.max(0, now - lastMs) / 60000);
+    if (m < 1) return t("Seen just now");
+    if (m < 60) return tp("sync_seen_minutes", m, "Seen %d minute ago", "Seen %d minutes ago");
+    if (m < 24 * 60) return tp("sync_seen_hours", Math.floor(m / 60), "Seen %d hour ago", "Seen %d hours ago");
+    if (m < 48 * 60) return t("Seen yesterday");
+    return tp("sync_seen_days", Math.floor(m / (24 * 60)), "Seen %d day ago", "Seen %d days ago");
+  },
+  syncSectionDevices: "Devices",
+  syncSectionServer: "Sync server",
+  syncOn: "Use a sync server",
+  syncServer: "Sync server address",
+  syncServerOwn: "nori’s own",
+  syncKeepCopy: "Keep an encrypted copy",
+  syncKeepCopyDetail: "Only your devices can read it.",
+  /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
+  syncState: (state: string, refused?: string, retryMs?: number) => {
+    const at = retryMs ? new Date(retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+    switch (state) {
+      case "Connecting": return t("Connecting");
+      case "Connected": return t("Connected");
+      case "Offline": return t("Offline");
+      case "Resting": return t("Paused while nori is in the background");
+      case "Refused": return `${W.syncRefused[refused ?? ""] ?? ""} ${tf("Trying again at %1$s.", at)}`;
+      case "Stopped": return W.syncRefused[refused ?? ""] ?? "";
+      default: return "";
+    }
+  },
+  syncRefused: {
+    Limit: "The sync server is busy.",
+    DailyWall: "The sync server reached its daily limit.",
+    Version: "The sync server needs another version of nori. Update nori.",
+    WrongSecret: "The sync server didn’t take the encrypted copy.",
+    Unavailable: "The sync server isn’t working right now.",
+    Invalid: "nori and the sync server don’t understand each other. Sync stops until nori starts again.",
+  } as Record<string, string>,
+  /** What happened in the group, by the core's `SyncEvent`. */
+  syncEvent: (e: { kind: string; name?: string; refused?: string }) => {
+    switch (e.kind) {
+      case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
+      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
+      case "UpdateThis": return t("Another device runs a newer nori. Update nori to keep syncing.");
+      case "UpdateOther": return tf("%1$s needs a newer nori to keep syncing.", e.name ?? "");
+      case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
+      default: return "";
+    }
+  },
+  syncPaired: "Paired",
+  syncShowCode: "Show this device’s code",
+  syncPaste: "Paste a link",
+  syncLink: "Pairing link",
+  syncCodeLasts: "The code works for five minutes.",
+  syncCodeWords: "Check that your other device shows these three words.",
+  syncNewCode: "New code",
+  syncStarting: "Reaching the sync server…",
+  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give ‘%1$s’ your sign-ins for %2$d profile?", "Give ‘%1$s’ your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
+  syncConfirmWords: "Check that the other screen shows the same three words.",
+  syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
+  syncKeepCopyAsk: "Keep an encrypted copy on the sync server",
+  syncKeepCopyAskDetail: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.",
+  syncPairAction: "Pair",
+  /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out. */
+  pairingRefused: (reason: string, showing: boolean, server?: string) => {
+    switch (reason) {
+      case "NotACode": return t("This isn’t a nori pairing code.");
+      case "Newer": return t("This code comes from a newer nori. Update nori to pair.");
+      case "Expired": return showing ? t("This code ran out.") : t("This code ran out. Make a new one on the other device.");
+      case "AlreadyPaired": return t("That device is already paired with this one.");
+      case "Gone": return t("This code was used, or the other device stopped pairing.");
+      case "Tampered": return t("A key came that doesn’t fit this code. Still waiting.");
+      case "Spent": return t("A key came for a code that was already used. Still waiting.");
+      case "Server": return W.syncRefused[server ?? ""] ?? "";
+      case "SyncOff": return t("Turn on Use a sync server to pair.");
+      default: return "";
+    }
+  },
+  syncProfile: "Sync this profile",
+  syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", name),
+  syncProfileOffText: "Your other devices can keep it, or remove it too.",
+  syncProfileOffRemove: "Remove there",
+  syncProfileOffKeep: "Keep there",
+  syncMergeTitle: "The same account?",
+  syncMerge: "Merge",
+  syncKeepBoth: "Keep both",
 });

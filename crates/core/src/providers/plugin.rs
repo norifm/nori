@@ -12,7 +12,7 @@ use nori_plugins::{CallResult, Plugins, Store, Worker};
 use parking_lot::RwLock;
 
 use super::code::{CodeCheck, SignInCode, StartedCode};
-use super::{resolved_song, resolved_stream, sized, AccountState, Answer, FieldSpec, FormField, Identity, IdentityKind, Provider, ProviderInfo, ResolveStream, SignIn, SignInResult};
+use super::{resolved_song, resolved_stream, sized, AccountState, Answer, FieldSpec, FormField, Identity, IdentityKind, Provider, ProviderInfo, ResolveStream, SignIn, SignInCopy, SignInResult};
 use crate::browse::{AlbumSort, LibrarySection, ProfileRules, SettingsPart};
 use crate::cache_policy::{Page, Parts, Read};
 use crate::client::{Client, NetResult, Starrable, Write};
@@ -55,15 +55,21 @@ pub(crate) struct PluginProvider {
     cover_sizes: Vec<u32>,
     /// Its songs' public addresses, as its manifest says.
     song_link: Option<nori_plugins::SongLink>,
+    /// Whether its sign-in may go to the person's other devices, as its manifest says.
+    sign_in_copy: SignInCopy,
 }
 
 impl PluginProvider {
     pub(crate) fn new(id: &str, plugins: Arc<Plugins>) -> Option<PluginProvider> {
         let worker = plugins.worker(id)?;
         let manifest = plugins.running().into_iter().find(|i| i.manifest.id == id).map(|i| i.manifest);
+        let sign_in_copy = match manifest.as_ref().map(|m| m.sign_in_copy) {
+            Some(nori_plugins::SignInCopy::Copied) => SignInCopy::Copied,
+            Some(nori_plugins::SignInCopy::EachDevice) | None => SignInCopy::EachDevice,
+        };
         let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
-        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link })
+        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
     }
 
     /// The plugin as it serves `profile`.
@@ -82,7 +88,7 @@ impl PluginProvider {
     }
 
     /// Runs `f` on the plugin's thread as it serves the profile open, and waits for it here.
-    fn now<R: Send + 'static>(&self, f: impl FnOnce(&mut Store, &nori_plugins::wit::Plugin) -> CallResult<R> + Send + 'static) -> Option<R> {
+    fn now<R: Send + 'static>(&self, f: impl FnOnce(&mut Store, &nori_plugins::wit::Exports) -> CallResult<R> + Send + 'static) -> Option<R> {
         let serves = self.serves.read().clone();
         block_on(serves.call(f))
     }
@@ -302,7 +308,7 @@ impl Provider for PluginProvider {
     /// nothing at all.
     fn info(&self) -> ProviderInfo {
         let Some(said) = self.worker.provider_info() else {
-            return ProviderInfo { kind: self.kind(), fields: Vec::new(), sign_in: Vec::new(), identities: None };
+            return ProviderInfo { kind: self.kind(), fields: Vec::new(), sign_in: Vec::new(), identities: None, sign_in_copy: self.sign_in_copy };
         };
         let said = said.unwrap_or(w::ProviderInfo { fields: Vec::new(), sign_in: Vec::new(), identities: None });
         let field = |f: w::Field| match f {
@@ -325,6 +331,7 @@ impl Provider for PluginProvider {
             identities: said.identities.map(|k| match k {
                 w::IdentityKind::Channel => IdentityKind::Channel,
             }),
+            sign_in_copy: self.sign_in_copy,
         }
     }
 
@@ -472,6 +479,10 @@ impl Provider for PluginProvider {
         self.calls(client).call(|s, x| x.nori_plugin_provider().call_account_picture(s)).await.flatten()
     }
 
+    async fn account_id(&self, _client: &Client) -> Option<String> {
+        self.worker.call(|s, x| x.call_account_id(s)).await.flatten()
+    }
+
     async fn identities(&self, client: &Client) -> NetResult<Vec<Identity>> {
         let said = self.calls(client).call(|s, x| x.nori_plugin_provider().call_identities(s)).await.ok_or_else(stopped)?;
         let said = self.heard(client, said).await?;
@@ -496,7 +507,7 @@ impl PluginProvider {
             return Ok(self.song_link.as_ref().and_then(|l| l.of(id)).map(|v| Answer::Page(Box::new(Page::ShareUrl { v }))));
         }
         let Some(asked) = request(&read) else { return Ok(None) };
-        let call = move |s: &mut Store, x: &nori_plugins::wit::Plugin| x.nori_plugin_provider().call_read(s, &asked);
+        let call = move |s: &mut Store, x: &nori_plugins::wit::Exports| x.nori_plugin_provider().call_read(s, &asked);
         let said = match parts {
             Some(parts) => {
                 let (shown, sizes) = (read.clone(), self.cover_sizes.clone());

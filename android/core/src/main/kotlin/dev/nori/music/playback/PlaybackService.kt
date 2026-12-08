@@ -203,7 +203,7 @@ class PlaybackService : MediaLibraryService() {
     private val saves = Dispatchers.IO.limitedParallelism(1)
     private val sleepAlarm = AlarmManager.OnAlarmListener { if (nori.session.sleepDue(SystemClock.elapsedRealtime())) player.pause() }
     /**
-     * The network turning unmetered, for the AutoEQ list, and coming back, for the remote's relay poll and a
+     * The network turning unmetered, for the AutoEQ list, and coming back, for a jam's relay poll and a
      * refill that failed meanwhile. The service follows the process's watch for its life; a change that
      * leaves the answer as it was is not passed on.
      */
@@ -247,7 +247,7 @@ class PlaybackService : MediaLibraryService() {
         scrobbler = Scrobbler(nori, scope)
         meteredNow(nori.http.metered)
         nori.http.watch.follow(network)
-        player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState }
+        player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState; nori.sync.engine(it) }
         observer?.service(true)
         // A song that has become whole on the device is measured then, whoever fetched it (see AutoMixPrefetch).
         analyser = AutoMixPrefetch(nori.sources, nori.analyses) { player.replan() }
@@ -500,6 +500,8 @@ class PlaybackService : MediaLibraryService() {
         nori.remotes.service = null
         dev.nori.music.remote.RemoteRoute.show(this, null)
         nori.remotes.engine = null
+        nori.sync.engine(null)
+        nori.sync.playing(false)
         nori.remotes.onGuestQueue = null
         nori.widgets.onPlaced = null
         sessionPlayer = null
@@ -577,6 +579,7 @@ class PlaybackService : MediaLibraryService() {
                 nori.session.queuePlaying()
             }
             observer?.playing(isPlaying)
+            nori.sync.playing(isPlaying)
             announce()
             scrobbler.onPlaying(isPlaying)
         }

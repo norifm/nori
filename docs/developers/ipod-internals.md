@@ -41,6 +41,9 @@ audio session and the audio unit, and it hands iOS's notifications to Rust.
 These are the modules of `crates/ios/src/`:
 
 - `lib.rs` holds `nori_ios_version` and `nori_ios_free`, which frees every string the library returns.
+- `app.rs` holds the app's one `Settings`, under its queue session, for each database. The session,
+  sync and the saved servers all read and write the settings through it. A second handle would write
+  its older copy back over the first one's changes.
 - `session.rs` holds the one open `nori_host::Session` and the controls. It sends reports, and it handles
   background, foreground and memory warnings.
 - `output.rs` is the sound card: `IosOutput` over a `Sink`, and the render callback.
@@ -224,10 +227,14 @@ neighbors in the queue into the disk cache.
 
 ## Remote control and jams
 
-Remote control runs only while the `remoteControl` setting is on. The session's remote serves the LAN
-door and the relay, as on the desktop. Swift does the Bonjour part: `Devices.swift` announces the door,
-and it looks for the account's other devices while the core asks (`nori_ios_on_bonjour`). When the app
-is paused in the background, iOS suspends it, and its door stops with it.
+Remote control runs only while the `remoteControl` setting is on. The session's remote reaches the
+devices paired with the iPod through their group's room on the sync server (see `sync.md`). It also
+serves the LAN door, as on the desktop. Swift does the Bonjour part: `Devices.swift` announces the door, and it
+looks for the group's other devices while the core asks (`nori_ios_on_bonjour`). When the app is paused
+in the background, iOS suspends it, and its door stops with it.
+
+Pairing and profile sync have their own pages in `Sync.swift`: Your devices and Pair a device. They read
+`nori_ios_sync_state` again on each `NORI_REPORT_SYNC`.
 
 The iPod joins a jam only as a guest, from a pasted invite link or a `nori://jam` link. A guest profile
 opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRules` (`nori_ios_rules`).
@@ -249,7 +256,8 @@ opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRul
 ## What the iPod client does not have
 
 - **Plugins.** The library builds `nori-core` and `nori-host` without default features, so it has no
-  plugin host. It plays from Subsonic servers only, so there is no YouTube Music.
+  plugin host. It plays from Subsonic servers only, so there is no YouTube Music. A plugin's profile that
+  sync brings waits, and Your devices lists no plugins for the profiles to install.
 - **Better beat detection.** The `neural-beats` feature is not built for this device.
 - **Hosting a jam.** The iPod can only join one.
 - **Background downloads.** Nothing downloads while the app is suspended. There is no `NSURLSession`

@@ -201,12 +201,7 @@ impl Root {
 
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.
     fn forget(&self, id: &str) {
-        let (data, server) = (self.data.clone(), id.to_string());
-        crate::spawn("nori-forget", move || {
-            if let Err(e) = crate::forget_profile(&data, &server) {
-                nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
-            }
-        });
+        crate::forget_profile_later(&self.data, id.to_string());
     }
 
     /// The plugins, laid over the settings, and the kinds of profile they and nori open.
@@ -598,8 +593,10 @@ pub struct DesktopOpen<'a> {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
-    /// This client, as the account's other devices list it.
+    /// This client, as my other devices list it.
     pub kind: DeviceKind,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     pub out: Out,
 }
 
@@ -631,6 +628,7 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         mpris: o.mpris,
         device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: o.kind },
         discovery: None,
+        sync: o.sync,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),

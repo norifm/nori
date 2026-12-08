@@ -2,7 +2,8 @@
 //! certificates' files and the pictures picked for them), the saved sound profiles, the favorites kept on this device and the installed plugins (their order, being on and
 //! held, their stores with their rows, overrides and secrets), in one file sealed with a password the
 //! user sets as it is made (seal.rs). Restoring puts the settings back, the profiles and favorites here
-//! kept beside the backup's, and reinstalls the plugins from their repos.
+//! kept beside the backup's, and reinstalls the plugins from their repos. The pairing with other devices
+//! (nori-sync) is never in a backup: a restore says it was not restored.
 
 mod seal;
 
@@ -53,6 +54,9 @@ struct Contents {
     /// The pictures picked for the profiles' circles, each by its name.
     #[serde(default)]
     pictures: Vec<(String, Vec<u8>)>,
+    /// Whether the device was paired; the pairing itself stays out.
+    #[serde(default)]
+    paired: bool,
 }
 
 /// A favorite kept on this device, as a backup holds it.
@@ -113,6 +117,9 @@ pub struct Restored {
     pub settings: SettingChange,
     /// Each plugin backed up, in its order, and how it came back.
     pub plugins: Vec<PluginRestored>,
+    /// The backup's device was paired and this one is not: the client says pairing was not restored and
+    /// offers Pair a device.
+    pub pairing_not_restored: bool,
 }
 
 /// Settings were restored, but part of the backup could not be applied.
@@ -141,7 +148,7 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     let dir = settings.data_dir();
     let certificates = dir.as_ref().map(|dir| nori_cert::client_cert_files(dir, &servers)).unwrap_or_default();
     let pictures = dir.as_ref().map(|dir| pictures::picture_files(dir, &servers)).unwrap_or_default();
-    let contents = Contents { settings: backed, sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures };
+    let contents = Contents { settings: backed, sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures, paired: nori_sync::paired(settings) };
     seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
 }
 
@@ -164,7 +171,7 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
     let change = settings.restore(&contents.settings, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored));
     let warning = restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
     let plugins = plugins.restore(contents.plugins).await;
-    Ok(Restored { settings: change, plugins, warning })
+    Ok(Restored { settings: change, plugins, warning, pairing_not_restored: contents.paired && !nori_sync::paired(settings) })
 }
 
 /// Keeps under `dir` the backup's pictures the `restored` profiles show, and none another one here

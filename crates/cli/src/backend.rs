@@ -32,6 +32,17 @@ pub use nori_core::transport::block_on;
 
 /// Everything that wakes the event loop.
 pub enum Msg {
+    /// Sync changed the saved profiles, which the settings now keep.
+    Synced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands, the pairing or the group's devices changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// The plugins synced profiles need were installed, or tried.
+    NeededInstalled,
+    /// A sign-in was to another account than the one profile sync holds, `name`d when known: it was
+    /// signed out again.
+    OtherAccount(Option<String>),
     Key(KeyEvent),
     /// A mouse event and when the input thread read it: when the user clicked, as near as it can tell.
     Mouse(MouseEvent, Instant),
@@ -72,8 +83,6 @@ pub enum Msg {
     Overridden,
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// This guest left its jam, or the jam ended: what to say.
@@ -140,6 +149,11 @@ impl Msg {
     /// A short description for the debug log, without lyrics, pixels or passwords.
     pub fn brief(&self) -> String {
         match self {
+            Msg::Synced(s) => format!("profiles synced: {:?}, {} removed", s.active, s.removed.len()),
+            Msg::SyncChanged => "sync changed".into(),
+            Msg::SyncEvent(e) => format!("sync: {e:?}"),
+            Msg::NeededInstalled => "needed plugins installed".into(),
+            Msg::OtherAccount(_) => "signed in to another account".into(),
             Msg::Key(k) => format!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind),
             Msg::Mouse(m, _) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),
             Msg::Paste(p) => format!("paste of {} bytes", p.len()),
@@ -168,7 +182,6 @@ impl Msg {
             Msg::Overridden => "overrides".into(),
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
-            Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
@@ -325,6 +338,8 @@ pub struct Open<'a> {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     pub tx: Sender<Msg>,
 }
 
@@ -362,6 +377,7 @@ impl Session {
             offline: o.offline,
             mpris: o.mpris,
             kind: nori_core::remote::wire::DeviceKind::Terminal,
+            sync: o.sync,
             out,
         })?;
         Ok(Session { id, host, tx: o.tx })
@@ -502,17 +518,6 @@ impl Session {
         nori_host::spawn("nori-jam", move || {
             let opened = block_on(r.jam_open()).map(drop);
             let _ = tx.send(Msg::From(me, Box::new(Msg::Jam(opened))));
-        });
-    }
-
-    /// Pairs with the device whose code `link` is; [`Msg::Paired`] says how it went.
-    pub fn pair(&self, link: String) {
-        let Some(r) = self.remote() else { return };
-        let (tx, me) = (self.tx.clone(), self.id);
-        nori_host::spawn("nori-pair", move || {
-            let name = nori_core::remote::pairing_name(link.clone());
-            let paired = block_on(r.pair(link)).map(|d| d.name).map_err(|e| crate::text::pair_failed(e, name.as_deref()));
-            let _ = tx.send(Msg::From(me, Box::new(Msg::Paired(paired))));
         });
     }
 

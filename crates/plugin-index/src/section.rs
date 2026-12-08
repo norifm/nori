@@ -14,8 +14,8 @@ pub fn runs(api: u32) -> bool {
     api == API || api == API_WITHOUT_PIPES
 }
 
-/// The extension points in the order of `wit/`'s `plugin` world exports: a section's bits, in turn.
-pub const POINTS: [&str; 12] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification"];
+/// The extension points in the order of `wit/`'s `current` world exports: a section's bits, in turn.
+pub const POINTS: [&str; 13] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification", "account"];
 
 /// A plugin's categories, in the order the SDK writes them; the last is a plugin's that names none.
 pub const CATEGORIES: [&str; 4] = ["service", "device", "playback", "other"];
@@ -78,6 +78,14 @@ pub struct Asset {
 /// A plugin's permissions by the byte its section keeps.
 pub const PERMISSIONS: [&str; 6] = ["PlaybackRead", "PlaybackControl", "LibraryRead", "LibraryWrite", "Subsonic", "Schedule"];
 
+/// How a provider's sign-in and songs go to other devices, as bytes into the SDK's `SignInCopy` and
+/// `GuestStreams`: what a plugin built before them doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Travel {
+    pub sign_in_copy: u8,
+    pub guest_streams: u8,
+}
+
 /// The part a plugin built before it doesn't have.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Later {
@@ -114,6 +122,8 @@ pub struct Section {
     /// Its songs' public addresses: the start of the ids it takes and the address, `{id}` for the rest of
     /// the id; none from a plugin built before them.
     pub song_link: Option<(String, String)>,
+    /// How it travels; none from a plugin built before it.
+    pub travel: Option<Travel>,
 }
 
 /// Reads the section's fields in order.
@@ -228,7 +238,12 @@ impl Section {
                 a.scale = i.byte()?;
             }
         }
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link })
+        // How it travels.
+        let travel = match (i.byte(), i.byte()) {
+            (Some(sign_in_copy), Some(guest_streams)) => Some(Travel { sign_in_copy, guest_streams }),
+            _ => None,
+        };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel })
     }
 
     /// Its extension points, by name.

@@ -62,13 +62,14 @@ fn address(raw: &str) -> String {
     }
 }
 
-pub(crate) fn opened(dir: &Path) -> Result<(std::sync::Arc<Settings>, StoredPrefs), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let settings = Settings::new();
-    let prefs = settings
-        .open(&nori_host::db_path(dir))
-        .map_err(|e| e.to_string())?;
-    Ok((settings, prefs))
+/// The app's settings (`crate::app`).
+fn settings(dir: &Path) -> Result<std::sync::Arc<Settings>, String> {
+    crate::app::app(dir).map(|app| app.settings.clone()).map_err(String::from)
+}
+
+/// A copy of the app's settings.
+fn prefs(dir: &Path) -> Result<StoredPrefs, String> {
+    settings(dir).map(|s| s.current().unwrap_or_default())
 }
 
 /// A profile's name, otherwise its user, otherwise its address; empty for none of them (the app then
@@ -83,18 +84,9 @@ pub(crate) fn label(s: &SavedServer) -> String {
 
 /// The active server's label and kind; None when none are saved.
 pub(crate) fn active(dir: &Path) -> Result<Option<(String, ServerKind)>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let server = prefs.active_server().or_else(|| prefs.servers.first());
     Ok(server.map(|s| (label(s), s.kind.clone())))
-}
-
-/// The settings to change the saved list through: the open session's when one is open, as the session
-/// writes the list back from its own copy (an account's name).
-fn live_settings(dir: &Path) -> Result<std::sync::Arc<Settings>, String> {
-    match crate::session::with_session(|s| s.core.session.settings.clone()).filter(|s| s.current().is_some()) {
-        Some(live) => Ok(live),
-        None => opened(dir).map(|(settings, _)| settings),
-    }
 }
 
 /// What `member` is called among `members`, its group's (the core's `member_label`); else as [`label`]
@@ -107,15 +99,16 @@ pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> Str
 const MARK_PX: u32 = 72;
 
 /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it, as
-/// `{id, label, name, url, active, kind, waits, icon, letter, picture, own, drops, group}`; `name` as it was
-/// given (empty for none), `url` a group's members' names (empty when they are its name, `group_line`), a
+/// `{id, label, name, url, active, kind, waits, icon, letter, picture, own, drops, group, syncOff}`; `name` as it
+/// was given (empty for none), `url` a group's members' names (empty when they are its name, `group_line`), a
 /// member's line among its group's (`member_under`), `icon` as the settings store it, `letter` what its circle
 /// shows for the letter, `picture` the cover address its circle shows instead (`covers::profile_picture`),
 /// null for none, `own` whether it keeps a picture the user picked. `drops` what dropping it on another row
 /// does (`profile_drop`), by that row's id: `into` its group, or `group` the two. A member's `group` is the
-/// group it is under, empty for none, and its `label` what it is called there (`member_label`).
+/// group it is under, empty for none, and its `label` what it is called there (`member_label`). `syncOff`
+/// that Sync this profile is off.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
     let rows = nori_core::settings::profile_rows(&prefs.servers, &[]);
     Ok(rows
@@ -148,14 +141,14 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
                 "waits": waits, "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources }))
+                "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources, "syncOff": s.sync_off }))
         })
         .collect())
 }
 
 /// A new group called `name`, no members yet; its id.
 pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let id = nori_host::group_made(&settings, name);
     settings.writer.flush();
     Ok(id)
@@ -163,7 +156,7 @@ pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
 
 /// Group `id`'s items showing the member each comes from, or not.
 pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::sources_shown(&settings, id, on);
     settings.writer.flush();
     Ok(())
@@ -171,7 +164,7 @@ pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
 pub(crate) fn set_icon(dir: &Path, id: &str, icon: ProfileIcon) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::profile_icon_set(&settings, id, icon);
     settings.writer.flush();
     Ok(())
@@ -180,7 +173,7 @@ pub(crate) fn set_icon(dir: &Path, id: &str, icon: ProfileIcon) -> Result<(), St
 /// Saved profile `id` showing the picture in the file at `from` on its circle, made square and kept beside
 /// the settings (`nori_covers::profile_picture_file_kept`).
 pub(crate) fn picture_picked(dir: &Path, id: &str, from: &Path) -> Result<(), nori_covers::PictureError> {
-    let settings = live_settings(dir).map_err(|_| nori_covers::PictureError::NotKept)?;
+    let settings = settings(dir).map_err(|_| nori_covers::PictureError::NotKept)?;
     let name = nori_covers::profile_picture_file_kept(dir, id, from)?;
     nori_host::profile_picture_shown(&settings, id, name);
     settings.writer.flush();
@@ -190,7 +183,7 @@ pub(crate) fn picture_picked(dir: &Path, id: &str, from: &Path) -> Result<(), no
 /// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place
 /// (`nori_host::profiles_grouped`); whether the profile open must open again.
 pub(crate) fn grouped(dir: &Path, onto: &str, id: &str, name: &str) -> Result<bool, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let remade = nori_host::profiles_grouped(&settings, onto, id, name);
     settings.writer.flush();
     Ok(remade)
@@ -214,7 +207,7 @@ fn place_row(servers: &[SavedServer], id: &str, to: &ProfilePlace) -> serde_json
 
 /// Where saved profile `id`'s Move to group offers to put it (`profile_places`), as [`place_row`]s.
 pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     Ok(nori_core::providers::profile_places(prefs.servers.clone(), id.to_string()).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
 }
 
@@ -222,7 +215,7 @@ pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, Str
 /// other rows over it, `under` once under the whole list (`profile_slot`), as a [`place_row`]; None where
 /// it stays.
 pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: bool) -> Result<Option<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let to = nori_core::providers::profile_slot(prefs.servers.clone(), folded.to_vec(), id.to_string(), above, under);
     Ok(to.map(|s| place_row(&prefs.servers, id, &s.to)))
 }
@@ -233,7 +226,7 @@ pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: b
 /// use is taken in place.
 pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[String]) -> Result<bool, String> {
     use nori_core::settings::InUseAfter;
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let before = (!before.is_empty()).then(|| before.to_string());
     let to = match group.is_empty() {
         true => ProfilePlace::Alone { before },
@@ -251,7 +244,7 @@ pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[S
 
 /// Saved server `id` renamed; blank, it is called after its provider again. An unknown id changes nothing.
 pub(crate) fn rename(dir: &Path, id: &str, name: &str) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::profile_renamed(&settings, id, name);
     settings.writer.flush();
     Ok(())
@@ -259,7 +252,7 @@ pub(crate) fn rename(dir: &Path, id: &str, name: &str) -> Result<(), String> {
 
 /// Makes saved server `id` the active one. False when no server has that id.
 pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
-    let (settings, _) = opened(dir)?;
+    let settings = settings(dir)?;
     let picked = nori_host::profile_picked(&settings, id).is_some();
     settings.writer.flush();
     Ok(picked)
@@ -269,7 +262,7 @@ pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
 /// first one left becomes active if it was. Whether the server in use opens again: another is in use now,
 /// or the group in use lost a member (`settings::in_use_remade`).
 pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     // Forgotten only once the removal is written.
     let Some(changed) = settings.profile_remove(id.to_string()).map_err(|e| e.to_string())? else { return Ok(false) };
     forget(dir, id);
@@ -369,7 +362,7 @@ impl Form {
 
 /// Saved profile `id` as the login JSON has it ([`Form::parse`]), for its Edit; None for one not saved.
 fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String> {
-    let prefs = live_settings(dir)?.current().unwrap_or_default();
+    let prefs = settings(dir)?.current().unwrap_or_default();
     let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return Ok(None) };
     let login = p.proxy.as_ref().and_then(|x| x.login.clone()).unwrap_or_default();
     Ok(Some(serde_json::json!({
@@ -649,7 +642,7 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
         Ok(draft) => draft,
         Err(code) => return (code, None),
     };
-    let settings = match live_settings(dir) {
+    let settings = match settings(dir) {
         Ok(v) => v,
         Err(e) => return (LOGIN_DATABASE, Some(e)),
     };
@@ -696,8 +689,8 @@ pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        // The open session's settings: a repair its core asked for may be kept there alone ([`live_settings`]).
-        match live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
+        // The app's settings, the session's too: a repair its core asked for may be kept there alone.
+        match settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
             Some(repair) => owned(&serde_json::to_string(&repair).expect("plain data")).into_raw(),
             None => std::ptr::null_mut(),
         }
@@ -712,7 +705,7 @@ pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        if let Some(settings) = live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
+        if let Some(settings) = settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
             settings.repair_said();
             settings.writer.flush();
         }
@@ -923,6 +916,25 @@ pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
     })
 }
 
+/// Sync this profile on (1) or off for saved server `id`; off with `elsewhere` 1, the other devices remove it
+/// too.
+///
+/// # Safety
+/// Both are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_profile_sync(data_dir: *const c_char, id: *const c_char, on: i32, elsewhere: i32) {
+    nori_core::door::door(|| {
+        let id = text(id);
+        if on == 0 {
+            crate::sync::sync_off(&id, elsewhere != 0);
+        }
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
+            nori_host::profile_look(&settings, &id, |p| p.sync_off = on == 0);
+            settings.writer.flush();
+        }
+    })
+}
+
 /// Forgets saved server `id`, and its rows and downloads. 1 when the server in use opens again
 /// (nori_ios_reopen): another is in use now, or the group in use lost it as a member; -1 when the removal
 /// couldn't be saved (nothing changed).
@@ -948,7 +960,7 @@ pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *co
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
+        let Ok(settings) = settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
         let id = text(id);
         let accounts = settings.prefs(|p| p.servers.iter().find(|s| s.id == id).map(|s| s.scrobblers.clone()).unwrap_or_default());
         let rows: Vec<serde_json::Value> = accounts
@@ -967,7 +979,7 @@ pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *const c_char) -> i32 {
     nori_core::door::door_or(-1, || {
-        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return -1 };
+        let Ok(settings) = settings(Path::new(&text(data_dir))) else { return -1 };
         let (prefs, id) = (settings.current().unwrap_or_default(), text(id));
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return -1 };
         let open = (prefs.active_server_id == id).then(|| crate::session::with_session(|s| s.rules().scrobbles)).flatten();
@@ -985,7 +997,7 @@ pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char, id: *const c_char, on: i32) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::server_scrobble_switched(&settings, &text(id), on != 0);
             settings.writer.flush();
         }
@@ -999,7 +1011,7 @@ pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char, on: i32) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::scrobbler_switched(&settings, &text(id), &text(account), on != 0);
             settings.writer.flush();
         }
@@ -1013,7 +1025,7 @@ pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: 
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remove_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::scrobbler_removed(&settings, &text(id), &text(account));
             settings.writer.flush();
         }
@@ -1081,7 +1093,7 @@ pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *co
         let Some(form) = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
             return LOGIN_INCOMPLETE;
         };
-        let (Ok(settings), Some(client)) = (live_settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
+        let (Ok(settings), Some(client)) = (settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
         let (code, extra) = match block_on(client.sign_in_scrobbler(form)) {
             Ok(account) => {
                 nori_host::scrobbler_kept(&settings, &text(id), account);
@@ -1104,14 +1116,13 @@ mod tests {
 
     /// Writes `profile` as the active server and waits until the database has it.
     fn keep(dir: &Path, profile: SavedServer) -> Result<(), String> {
-        let (settings, prefs) = opened(dir)?;
-        settings.put(profile_activated(prefs, profile));
+        let settings = settings(dir)?;
+        settings.put(profile_activated(settings.current().unwrap_or_default(), profile));
         settings.writer.flush();
         Ok(())
     }
 
-    /// Changes to the saved list go to the open session's settings when one is open: these tests wait for
-    /// the tests that open one.
+    /// The process holds one session: the tests that open it take turns.
     fn no_session() -> std::sync::MutexGuard<'static, ()> {
         crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1174,7 +1185,6 @@ mod tests {
 
     #[test]
     fn a_picked_server_becomes_active_and_a_removed_one_hands_over() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-pick");
         keep(dir.path(), profile("one", "ada")).unwrap();
         keep(dir.path(), profile("two", "bob")).unwrap();
@@ -1202,7 +1212,6 @@ mod tests {
     /// name, else the address's host.
     #[test]
     fn a_chosen_icon_is_listed_with_its_letter() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-icon");
         keep(dir.path(), profile("one", "ada")).unwrap();
         keep(dir.path(), SavedServer { url: "https://music.example.com/x".into(), ..profile("two", "") }).unwrap();
@@ -1283,7 +1292,6 @@ mod tests {
 
     #[test]
     fn a_renamed_server_is_listed_by_its_new_name_and_by_its_user_once_blank() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-rename");
         keep(dir.path(), profile("one", "ada")).unwrap();
         rename(dir.path(), "one", "  Kitchen ").unwrap();

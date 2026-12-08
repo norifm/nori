@@ -50,6 +50,7 @@
     equalizer: () => import("../pages/Equalizer.svelte"),
     "home-rows": () => import("../pages/HomeRows.svelte"),
     support: () => import("../pages/Support.svelte"),
+    devices: () => import("../pages/Devices.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");
   const lyricsInfo = () => import("./LyricsInfo.svelte");

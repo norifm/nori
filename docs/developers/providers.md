@@ -115,6 +115,7 @@ through. Many methods have defaults, so a provider writes only what it has.
 | `reminds_to_sign_in` | Whether the client reminds the user to sign in after the session ended |
 | `stop_reminding` | Stops the reminder until the next ended session |
 | `account_picture` | The signed-in account's picture |
+| `account_id` | The signed-in account's stable id, which profile sync checks a sign-in against |
 | `identities` | Who the account may act as, such as a Google account's YouTube channels |
 | `choose_identity` | Switches the account to one of those identities |
 
@@ -611,6 +612,21 @@ grants through the system's picker.
 - Remote control works. Songs never go to another device: `Refusal::DeviceFiles` refuses them, either
   way.
 - A LAN jam's guest cannot listen along: the host resolves no stream for it.
+
+## A plugin's songs in a jam
+
+A jam's guest away from the host's network gets a plugin provider's songs as the plugin's manifest
+declares (`guest_streams`, see the [plugin reference](plugin-reference.md)). `Kinds::guest_streams` reads
+the declaration of an installed plugin. `jam::GuestStreams::source` then decides, for one guest, where
+each song comes from (`jam::GuestSource`):
+
+| Declared | On the host's network | Away, the plugin runs on the guest | Away, it does not |
+|---|---|---|---|
+| `SameNetwork` | `Host` | `RequestsOnly` | `RequestsOnly` |
+| `HostAddress` | `Host` | `HostAddress`, then the guest's lookup | `HostAddress` |
+| `GuestLookup` | `Host` | `Lookup` | `RequestsOnly` |
+
+`Host` is how a LAN jam's guest plays today, through `HostedProvider`.
 
 ## Add a provider
 
