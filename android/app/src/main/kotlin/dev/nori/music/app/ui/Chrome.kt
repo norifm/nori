@@ -295,7 +295,6 @@ fun isWide(widthDp: Int, heightDp: Int): Boolean = widthDp > heightDp
 
 private val BAR_THICK = 50.dp
 private val BAR_INSET = 6.dp
-private val BAR_END = 10.dp
 private val BAR_OFF = 6.dp
 /** The mini player's cover and the room round it: the outline's corners are the cover's, that much further out. */
 private val MINI_COVER = 40.dp
@@ -303,6 +302,8 @@ private val MINI_PAD = 8.dp
 internal val MINI_COVER_CORNER = 10.dp
 private val MINI_ROW = MINI_COVER + MINI_PAD * 2
 private val CHROME_CORNER = MINI_COVER_CORNER + MINI_PAD
+/** Keeps the floating pill wider than the page while its cover lands on [Space.gutter]. */
+private val BAR_END = Space.gutter - MINI_PAD
 /** A tab's share of the dock, and the most the dock spreads to across a TV. */
 private val DOCK_TAB = 76.dp
 private val DOCK_WIDTH = 760.dp

@@ -145,10 +145,11 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  /* Wide enough to float past the page column while the 8 px-inset mini cover lands on the 20 px gutter. */
   .dock {
     position: fixed;
-    left: 10px;
-    right: 10px;
+    left: 12px;
+    right: 12px;
     bottom: max(6px, env(safe-area-inset-bottom));
     z-index: 30;
     border-radius: 25px;
