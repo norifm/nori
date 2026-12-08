@@ -55,7 +55,7 @@ pub use devices::{controlled_on_output, next_noise, output_device, Battery, Cont
 pub use safe::{LastExit, SafeStart, Stopped};
 pub use readme::ReadmeBlock;
 pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_display_name, provider_offers, repo_called, updates_waiting, AddedRepos, Offer, OfferState, Offers, Repo, RepoAdd, RepoFailure, RepoProblem, Updated, Version, OFFICIAL};
-pub use slots::{Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
+pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
 pub use cast::{Card, Cards, Media, Service, TxtEntry};

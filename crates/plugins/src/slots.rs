@@ -4,7 +4,7 @@
 //! enabled plugins whose manifest names that place, in their order, and never makes one's instance
 //! before a screen asks.
 
-use nori_model::{Album, Artist, Playlist, Song};
+use nori_model::{is_provider_id, Album, Artist, Playlist, Song};
 
 use crate::convert::{album_out, artist_out, playlist_out, song_out};
 use crate::manifest::{Glyph, ItemKind, Permission, Place};
@@ -36,6 +36,25 @@ pub enum Items {
     Albums(Vec<Album>),
     Artists(Vec<Artist>),
     Playlists(Vec<Playlist>),
+}
+
+impl Items {
+    /// Whether any of them is a provider's rather than the account's.
+    fn any_from_provider(&self) -> bool {
+        match self {
+            Items::Songs(v) => v.iter().any(Song::is_provider),
+            Items::Albums(v) => v.iter().any(Album::is_provider),
+            Items::Artists(v) => v.iter().any(|a| a.is_external || is_provider_id(&a.id)),
+            Items::Playlists(v) => v.iter().any(|p| is_provider_id(&p.id)),
+        }
+    }
+}
+
+/// Whether `entry` shows on the menu of `items` on a profile with a Subsonic account (`account`) or
+/// without: an action of a plugin that may call the Subsonic API shows only on the account's own items.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn menu_entry_shown(entry: &MenuEntry, items: &Items, account: bool) -> bool {
+    !entry.subsonic || (account && !items.any_from_provider())
 }
 
 /// Why a plugin menu action could not run.
@@ -180,5 +199,31 @@ impl Plugins {
     pub fn device_cards(&self, lang: String) -> Vec<PluginCard> {
         let shown: Vec<String> = self.running().into_iter().filter(|i| i.manifest.places.contains(&Place::Devices)).map(|i| i.manifest.id.clone()).collect();
         self.cards(lang).into_iter().filter(|c| shown.contains(&c.id)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subsonic_action_shows_only_on_the_accounts_own_items() {
+        let entry = |subsonic| MenuEntry { plugin: "p".into(), action: "rate".into(), label: "Rate".into(), glyph: Glyph::Sparkle, scale: 5, subsonic };
+        let song = |id: &str| Song { id: id.into(), ..Default::default() };
+        let own = Items::Songs(vec![song("s1")]);
+        let cases = [
+            (entry(true), own.clone(), true, true),
+            (entry(true), own.clone(), false, false),
+            (entry(true), Items::Songs(vec![song("ext-1")]), true, false),
+            (entry(true), Items::Songs(vec![Song { is_external: true, ..song("s2") }]), true, false),
+            (entry(true), Items::Albums(vec![Album { id: "ext-a".into(), ..Default::default() }]), true, false),
+            (entry(true), Items::Artists(vec![Artist { is_external: true, ..Default::default() }]), true, false),
+            (entry(true), Items::Playlists(vec![Playlist { id: "pl-1".into(), ..Default::default() }]), true, false),
+            (entry(true), Items::Playlists(vec![Playlist { id: "7".into(), ..Default::default() }]), true, true),
+            (entry(false), Items::Songs(vec![song("ext-1")]), false, true),
+        ];
+        for (entry, items, account, shown) in cases {
+            assert_eq!(menu_entry_shown(&entry, &items, account), shown, "{items:?} account {account}");
+        }
     }
 }

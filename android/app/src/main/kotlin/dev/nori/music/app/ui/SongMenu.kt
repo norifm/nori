@@ -262,13 +262,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
 private fun PluginItems(actions: ActionsViewModel, kind: dev.nori.music.ffi.plugins.ItemKind, items: dev.nori.music.ffi.plugins.Items, onDismiss: () -> Unit) {
     val menus by actions.pluginMenus.collectAsState()
     val rules = LocalRules.current
-    val external = when (items) {
-        is dev.nori.music.ffi.plugins.Items.Songs -> items.v1.any { it.isExternal }
-        is dev.nori.music.ffi.plugins.Items.Albums -> items.v1.any { it.isExternal }
-        is dev.nori.music.ffi.plugins.Items.Artists -> items.v1.any { it.isExternal }
-        is dev.nori.music.ffi.plugins.Items.Playlists -> false
-    }
-    val entries = menus[kind].orEmpty().filter { !it.subsonic || (rules.account && !external) }
+    val entries = menus[kind].orEmpty().filter { dev.nori.music.ffi.plugins.menuEntryShown(it, items, rules.account) }
     if (entries.isNotEmpty()) SheetGroup {
         entries.forEachIndexed { i, e ->
             val divider = i < entries.lastIndex

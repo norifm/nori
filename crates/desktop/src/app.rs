@@ -1525,6 +1525,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(plugin_menus.on_rate, h, |a, kind, i, step, id, title| a.plugin_card_menu(kind, i as usize, Some(step), id.into(), title.into()));
     {
         let h = h.clone();
+        plugin_menus.on_entries(move |kind, id, _| {
+            let mut lines = ModelRc::default();
+            h.with(|a| lines = a.card_plugin_lines(kind, &id));
+            lines
+        });
+    }
+    {
+        let h = h.clone();
         plugin_menus.on_rating(move |id, _| {
             let mut r = 0;
             h.with(|a| r = a.album_rating(&id));
@@ -4064,7 +4072,7 @@ impl App {
         let quality = words::quality(&one);
         let song_id = one.id.clone();
         let listed_rating = one.user_rating;
-        let external = one.is_provider();
+        let shown_on = nori_plugins::Items::Songs(vec![one.clone()]);
         let account = s.rules().account;
         let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), account, s.rules().shares, s.rules().playlists, s.rules().downloads, s.rules().radio, s.rules().asks, page);
         let lines = items.into_iter().map(|m| {
@@ -4097,7 +4105,7 @@ impl App {
             SongGo { title: words::song_action(&m.action).into(), kind, id: id.into(), place, enabled: m.enabled, filled, ..Default::default() }
         });
         let rating = s.core.rating(&song_id, listed_rating) as i32;
-        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| !e.subsonic || (account && !external)).map(|(i, e)| SongGo {
+        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, account)).map(|(i, e)| SongGo {
             title: e.label.as_str().into(),
             kind: PLUGIN_MENU + i as i32,
             id: SharedString::default(),
@@ -4897,19 +4905,7 @@ impl App {
         ui.set_device_plugin_rows(crate::settings::device_rows(&self.plugged.panel, &self.plugged.controlled, &self.plugged.off, &prefs, &self.facts, today));
         dialog_drawn(&ui, &mut self.plugged, &prefs, &self.facts, today);
         let menus = ui.global::<crate::PluginMenus>();
-        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
-        let entries = |k: usize| {
-            ModelRc::new(VecModel::from(
-                self.plugin_menus[k]
-                    .iter()
-                    .filter(|e| !e.subsonic || account)
-                    .map(|e| crate::PluginMenuEntry { label: e.label.as_str().into(), scale: e.scale as i32 })
-                    .collect::<Vec<_>>(),
-            ))
-        };
-        menus.set_album(entries(0));
-        menus.set_artist(entries(1));
-        menus.set_playlist(entries(2));
+        menus.set_rev(menus.get_rev().wrapping_add(1));
         self.devices_shown();
         self.plugins_shown();
         self.open_waiting();
@@ -5004,18 +5000,35 @@ impl App {
         self.session.as_ref().map_or(listed, |s| s.core.rating(id, listed)) as i32
     }
 
+    /// The album, artist or playlist (`Card::kind` `kind`) `id` named `name`, as a plugin's menu action takes it.
+    fn card_items(&self, kind: i32, id: &str, name: String) -> Option<nori_plugins::Items> {
+        use nori_plugins::Items;
+        Some(match kind {
+            0 => Items::Albums(vec![self.lists.albums.iter().find(|a| a.id == id).cloned().unwrap_or(nori_core::Album { id: id.into(), name, ..Default::default() })]),
+            1 => Items::Artists(vec![nori_core::Artist { id: id.into(), name, ..Default::default() }]),
+            2 => Items::Playlists(vec![self.lists.playlists.iter().find(|p| p.id == id).cloned().unwrap_or(nori_core::Playlist { id: id.into(), name, ..Default::default() })]),
+            _ => return None,
+        })
+    }
+
+    /// The plugins' actions on the menu of card `items` (`Card::kind` `kind`).
+    fn card_plugin_entries<'a>(&'a self, kind: i32, items: &'a nori_plugins::Items) -> impl Iterator<Item = &'a nori_plugins::MenuEntry> {
+        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
+        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, account))
+    }
+
+    /// The lines of card `id`'s menu (`Card::kind` `kind`) that plugins add.
+    fn card_plugin_lines(&self, kind: i32, id: &str) -> ModelRc<crate::PluginMenuEntry> {
+        let Some(items) = self.card_items(kind, id, String::new()) else { return ModelRc::default() };
+        let lines = self.card_plugin_entries(kind, &items).map(|e| crate::PluginMenuEntry { label: e.label.as_str().into(), scale: e.scale as i32 });
+        ModelRc::new(VecModel::from(lines.collect::<Vec<_>>()))
+    }
+
     /// Runs plugin menu action `i` of an album's, artist's or playlist's menu (`Card::kind` `kind`) on
     /// item `id` named `name`.
     fn plugin_card_menu(&self, kind: i32, i: usize, step: Option<i32>, id: String, name: String) {
-        use nori_plugins::Items;
-        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
-        let Some(mut entry) = self.plugin_menus.get(kind as usize).and_then(|m| m.iter().filter(|e| !e.subsonic || account).nth(i)).cloned() else { return };
-        let items = match kind {
-            0 => Items::Albums(vec![self.lists.albums.iter().find(|a| a.id == id).cloned().unwrap_or(nori_core::Album { id: id.clone(), name, ..Default::default() })]),
-            1 => Items::Artists(vec![nori_core::Artist { id: id.clone(), name, ..Default::default() }]),
-            2 => Items::Playlists(vec![self.lists.playlists.iter().find(|p| p.id == id).cloned().unwrap_or(nori_core::Playlist { id: id.clone(), name, ..Default::default() })]),
-            _ => return,
-        };
+        let Some(items) = self.card_items(kind, &id, name) else { return };
+        let Some(mut entry) = self.card_plugin_entries(kind, &items).nth(i).cloned() else { return };
         if let Some(step) = step {
             entry.action = format!("{}:{step}", entry.action);
             if let Some(s) = &self.session {
@@ -10026,7 +10039,7 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_queue_card(move |kind, id, _, _, next| seen.borrow_mut().push(format!("card {kind} {id} {next}")));
         let plugins = ui.global::<crate::PluginMenus>();
-        plugins.set_album(ModelRc::new(VecModel::from(vec![crate::PluginMenuEntry { label: "Count tracks".into(), scale: 0 }])));
+        plugins.on_entries(|kind, _, _| ModelRc::new(VecModel::from(if kind == 0 { vec![crate::PluginMenuEntry { label: "Count tracks".into(), scale: 0 }] } else { Vec::new() })));
         let seen = did.clone();
         plugins.on_run(move |kind, i, id, title| seen.borrow_mut().push(format!("plugin {kind} {i} {id} {title}")));
         let menu = vec![crate::SongGo { kind: 6, title: "Add to queue".into(), enabled: true, ..Default::default() }];

@@ -59,23 +59,23 @@ impl App {
                     lines.extend(self.row_edits(&song, at).into_iter().map(|e| MenuLine::Act(MenuAct::Edit(e))));
                 }
                 let rating = self.ratings.get(&song.id).copied().unwrap_or(song.user_rating);
-                lines.extend(self.plugin_lines(ItemKind::Song, song.is_provider(), rating));
+                lines.extend(self.plugin_lines(ItemKind::Song, &Items::Songs(vec![song.clone()]), rating));
                 if !from_player {
                     lines.extend(self.page_lines());
                 }
                 Some(Overlay::Menu { title: song.title.clone(), item: Box::new(Item::Song(songs, at)), lines, folded, sel: Sel::default() })
             }
             Some(item @ (Item::Album(_) | Item::Playlist(_) | Item::Artist(_) | Item::Mix(_))) => {
-                let (title, kind, external, rating) = match &item {
-                    Item::Album(a) => (a.name.clone(), Some(ItemKind::Album), a.is_provider(), self.ratings.get(&a.id).copied().unwrap_or(a.user_rating)),
-                    Item::Playlist(p) => (p.name.clone(), Some(ItemKind::Playlist), false, 0),
-                    Item::Artist(a) => (a.name.clone(), Some(ItemKind::Artist), a.is_external, 0),
-                    Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), None, false, 0),
+                let (title, kind, rating) = match &item {
+                    Item::Album(a) => (a.name.clone(), Some(ItemKind::Album), self.ratings.get(&a.id).copied().unwrap_or(a.user_rating)),
+                    Item::Playlist(p) => (p.name.clone(), Some(ItemKind::Playlist), 0),
+                    Item::Artist(a) => (a.name.clone(), Some(ItemKind::Artist), 0),
+                    Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), None, 0),
                     _ => unreachable!("an album, playlist, artist or mix"),
                 };
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
-                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(kind.into_iter().flat_map(|k| self.plugin_lines(k, external, rating))).collect();
+                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }
             _ => None,
@@ -111,11 +111,11 @@ impl App {
         lines
     }
 
-    /// The actions plugins add to the menus of `kind`.
-    fn plugin_lines(&self, kind: ItemKind, external: bool, rating: u8) -> Vec<MenuLine> {
+    /// The actions plugins add to the menus of `kind`, shown on `items`.
+    fn plugin_lines(&self, kind: ItemKind, items: &Items, rating: u8) -> Vec<MenuLine> {
         self.slots
             .menu_of(kind)
-            .filter(|e| !e.subsonic || (self.rules.account && !external))
+            .filter(|e| nori_plugins::menu_entry_shown(e, items, self.rules.account))
             .cloned()
             .map(|e| {
                 let v = if e.scale > 0 { rating.min(e.scale) } else { 0 };

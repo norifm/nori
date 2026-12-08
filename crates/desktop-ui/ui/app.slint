@@ -2324,10 +2324,8 @@ export struct PluginMenuEntry {
 }
 
 export global PluginMenus {
-    in property <[PluginMenuEntry]> album;
-    in property <[PluginMenuEntry]> artist;
-    in property <[PluginMenuEntry]> playlist;
-    in property <bool> account: true;
+    // A card's plugin lines, by its `Card::kind` and id; `rev` moves when they may have changed.
+    pure callback entries(int, string, int) -> [PluginMenuEntry];
     in-out property <int> rev;
     pure callback rating(string, int) -> int;
     callback run(int, int, string, string);
@@ -2347,7 +2345,7 @@ component CollectionMenu inherits PopupWindow {
     callback queue(bool);
     callback jam;
     property <bool> jams: Jam.on && !Jam.hosting && !Jam.guest;
-    property <[PluginMenuEntry]> extra: root.kind == 0 ? PluginMenus.album : root.kind == 1 ? PluginMenus.artist : root.kind == 2 ? PluginMenus.playlist : [];
+    property <[PluginMenuEntry]> extra: PluginMenus.entries(root.kind, root.id, PluginMenus.rev);
     width: MenuShape.width;
     close-policy: close-on-click-outside;
     Popover {
