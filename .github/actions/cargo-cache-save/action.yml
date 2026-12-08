@@ -14,6 +14,11 @@ runs:
           echo "Nothing was compiled; the cache stays as it was."
           exit 0
         fi
+        # Only what saves compiling: libraries, their metadata, build scripts' output and fingerprints.
+        # Executables (tests, binaries) are linked again whenever a crate changes, and the rest is written anew.
+        find target -path '*/deps/*' -type f \( \( -perm -u+x ! -name '*.*' \) -o -name '*.exe' -o -name '*.pdb' \) -delete
+        find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
+        rm -rf target/doc target/nextest target/cargo-timings target/tmp
         "$(command -v python3 || command -v python)" "$SCRIPT" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
