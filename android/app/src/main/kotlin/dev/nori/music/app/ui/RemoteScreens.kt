@@ -83,7 +83,8 @@ internal fun refusal(r: Refusal): String = words(
  */
 /**
  * The devices sheet's page: the devices, a hosted jam's invite or settings, the paired devices, pairing a new
- * one (the camera on its code, or its link pasted), this phone's code, or a controlled device's page.
+ * one (the camera on its code, or its link pasted), this phone's code, joining a jam (its invite scanned or
+ * pasted), or a controlled device's page.
  */
 private sealed interface RoomPage {
     data object Main : RoomPage
@@ -92,6 +93,7 @@ private sealed interface RoomPage {
     data object Pair : RoomPage
     data object Code : RoomPage
     data object New : RoomPage
+    data object Join : RoomPage
     /** The page of the controlled device [id]. */
     data class Device(val id: String) : RoomPage
 }
@@ -135,6 +137,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             pageDevice != null -> page
             (page == RoomPage.Pair || page == RoomPage.Code || page == RoomPage.New) && pairing != null -> page
             hosted != null && (page == RoomPage.Invite || page == RoomPage.Settings) -> page
+            page == RoomPage.Join && jam == null -> page
             else -> RoomPage.Main
         }
         BackHandler(showing != RoomPage.Main) { page = if (showing == RoomPage.Code || showing == RoomPage.New) RoomPage.Pair else RoomPage.Main }
@@ -171,6 +174,9 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             } else if (p == RoomPage.New && pairing != null) {
                 SheetTitle(words(R.string.pair_new))
                 NewDevicePage(vm) { page = RoomPage.Pair }
+            } else if (p == RoomPage.Join) {
+                SheetTitle(words(R.string.jam_join_title))
+                JoinPage(vm, onDismiss)
             } else if (hosted != null && (p == RoomPage.Invite || p == RoomPage.Settings)) {
                 SheetTitle(words(if (p == RoomPage.Invite) R.string.jam_invite_title else R.string.settings))
                 if (p == RoomPage.Invite) hosted.link?.let { InviteBody(it) } else JamSettings(hosted)
@@ -219,15 +225,18 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 }
                 val start by vm.jamStarting.collectAsStateWithLifecycle()
                 val offered = jams && hosted == null && start == dev.nori.music.ffi.JamStart.OFFERED
+                // A guest's way in, as the other clients have it: the invite's code scanned or its link pasted.
+                val joinable = jams && jam == null
                 // The phone's own speaker, headphones or Bluetooth: Android's picker. The speaker's outline, as the
                 // player's button has it idle: a filled glyph is one lit in the accent.
                 GroupCard {
-                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = pairing != null || offered || (jams && hosted != null), onClick = onOutput)
+                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = pairing != null || offered || joinable || (jams && hosted != null), onClick = onOutput)
                     if (pairing != null) GroupRow(
                         words(R.string.pair_devices), { page = RoomPage.Pair }, icon = Iconoir.SmartphoneDevice, chevron = true,
-                        subtitle = paired.joinToString(", ") { it.name }.ifEmpty { words(R.string.pair_none) }, divider = offered || (jams && hosted != null),
+                        subtitle = paired.joinToString(", ") { it.name }.ifEmpty { words(R.string.pair_none) }, divider = offered || joinable || (jams && hosted != null),
                     )
-                    if (offered) SheetRow(words(R.string.jam_start), Iconoir.Community, divider = false, onClick = vm::jamStart)
+                    if (offered) SheetRow(words(R.string.jam_start), Iconoir.Community, divider = joinable, onClick = vm::jamStart)
+                    if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
                     if (jams && hosted != null) YourJam(hosted.members.count { it.role != Role.HOST }, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
                 if (jams && hosted == null) {
@@ -309,17 +318,52 @@ private fun PairedPage(vm: RemoteViewModel, paired: List<dev.nori.music.ffi.Pair
 /** Why this page opens on the pasted link: no camera, the camera refused, or asked for. */
 private enum class Pasting { NO_CAMERA, DENIED, ASKED }
 
-/**
- * Pairing a new device: the camera on its code, its permission asked for here, at the tap that opened it;
- * "Paste a link instead" turns it into a field for the other device's link. Without a camera, or with the
- * camera refused, the field shows at once. Paired, [onPaired] goes back to the list.
- */
+/** What a scan-or-paste page says: pairing a device, or joining a jam. */
+private class ScanWords(
+    val scan: Int, val other: Int, val busy: Int, val noCamera: Int, val denied: Int, val paste: Int, val field: Int,
+    val action: Int, val icon: ImageVector,
+)
+
+private val PAIR_WORDS = ScanWords(
+    R.string.pair_scan_hint, R.string.pair_scan_other, R.string.pair_busy, R.string.pair_no_camera, R.string.pair_camera_denied,
+    R.string.pair_paste_hint, R.string.pair_link, R.string.pair_action, Iconoir.SmartphoneDevice,
+)
+
+private val JOIN_WORDS = ScanWords(
+    R.string.jam_join_scan_hint, R.string.jam_join_scan_other, R.string.jam_joining, R.string.jam_join_no_camera, R.string.jam_join_camera_denied,
+    R.string.jam_join_paste_hint, R.string.jam_join_link, R.string.jam_join_action, Iconoir.Community,
+)
+
+/** Pairing a new device; paired, [onPaired] goes back to the list. */
 @Composable
 private fun NewDevicePage(vm: RemoteViewModel, onPaired: () -> Unit) {
-    val context = LocalContext.current
     val res = androidx.compose.ui.platform.LocalResources.current
-    val scheme = MaterialTheme.colorScheme
     val tell = LocalMessages.current
+    ScanOrPaste(PAIR_WORDS, { dev.nori.music.ffi.pairingValid(it) }) { link, done ->
+        vm.pair(link) { result ->
+            result.onSuccess { tell(res.getString(R.string.pair_done, it.name)); onPaired() }
+            result.onFailure { done(say.pairFailed(it, dev.nori.music.ffi.pairingName(link))) }
+        }
+    }
+}
+
+/** Joining a jam from its invite; joined, [onJoined] closes the sheet. */
+@Composable
+private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) =
+    ScanOrPaste(JOIN_WORDS, { dev.nori.music.ffi.remote.isInvite(it) }) { link, done ->
+        vm.join(link) { said -> if (said == null) onJoined() else done(said) }
+    }
+
+/**
+ * A link taken in: the camera on its code, its permission asked for here, at the tap that opened it;
+ * "Paste a link instead" turns it into a field for the link. Without a camera, or with the camera refused,
+ * the field shows at once. [valid] says whether a text is such a link; [use] tries one and calls back with
+ * why it failed (it calls back nothing once it worked).
+ */
+@Composable
+private fun ScanOrPaste(w: ScanWords, valid: (String) -> Boolean, use: (String, (String) -> Unit) -> Unit) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
     val camera = remember { context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) }
     var allowed by remember { mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
     var pasting by remember { mutableStateOf(if (camera) null else Pasting.NO_CAMERA) }
@@ -328,66 +372,63 @@ private fun NewDevicePage(vm: RemoteViewModel, onPaired: () -> Unit) {
         if (!granted) pasting = Pasting.DENIED
     }
     LaunchedEffect(Unit) { if (camera && !allowed) ask.launch(android.Manifest.permission.CAMERA) }
-    val paired = { device: dev.nori.music.ffi.PairedDevice -> tell(res.getString(R.string.pair_done, device.name)); onPaired() }
     val way = pasting
     if (way != null) {
-        PastePage(vm, way, paired)
+        PastePage(w, way, valid, use)
         return
     }
-    // What to say of what the camera read last, the code being paired with now, and the last one tried: a
-    // code turned down is not tried again while it stays in sight.
+    // What to say of what the camera read last, the link being tried now, and the last one tried: a link
+    // turned down is not tried again while it stays in sight.
     var said by remember { mutableStateOf<String?>(null) }
-    var pairing by remember { mutableStateOf<String?>(null) }
+    var trying by remember { mutableStateOf<String?>(null) }
     var tried by remember { mutableStateOf<String?>(null) }
-    val other = words(R.string.pair_scan_other)
+    val other = words(w.other)
+    val busy = words(w.busy)
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
         if (allowed) QrScanner(
             onFound = { text ->
-                if (pairing != null || text == tried) return@QrScanner
-                if (!dev.nori.music.ffi.pairingValid(text)) { said = other; return@QrScanner }
-                pairing = text
+                if (trying != null || text == tried) return@QrScanner
+                if (!valid(text)) { said = other; return@QrScanner }
+                trying = text
                 tried = text
-                said = res.getString(R.string.pair_busy)
-                vm.pair(text) { result ->
-                    result.onSuccess(paired)
-                    result.onFailure { said = say.pairFailed(it, dev.nori.music.ffi.pairingName(text)); pairing = null }
-                }
+                said = busy
+                use(text) { failure -> said = failure; trying = null }
             },
             noCamera = { LaunchedEffect(Unit) { pasting = Pasting.NO_CAMERA } },
         )
         Text(
-            said ?: words(R.string.pair_scan_hint), Modifier.padding(top = 16.dp),
+            said ?: words(w.scan), Modifier.padding(top = 16.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
-            color = if (said != null && pairing == null) scheme.error else scheme.onSurfaceVariant,
+            color = if (said != null && trying == null) scheme.error else scheme.onSurfaceVariant,
         )
         TextAction(words(R.string.pair_paste_instead), { pasting = Pasting.ASKED }, Modifier.padding(top = 8.dp, bottom = 16.dp))
     }
 }
 
-/** The other device's pairing link pasted, and Pair; why pairing failed shows under the field. */
+/** The link pasted, and the action; why it failed shows under the field. A link already copied is offered in it. */
 @Composable
-private fun PastePage(vm: RemoteViewModel, way: Pasting, onPaired: (dev.nori.music.ffi.PairedDevice) -> Unit) {
-    var entered by remember { mutableStateOf("") }
+private fun PastePage(w: ScanWords, way: Pasting, valid: (String) -> Boolean, use: (String, (String) -> Unit) -> Unit) {
+    val context = LocalContext.current
+    var entered by remember {
+        val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+        val copied = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+        mutableStateOf(copied?.takeIf(valid).orEmpty())
+    }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val scheme = MaterialTheme.colorScheme
     Text(
-        words(when (way) { Pasting.NO_CAMERA -> R.string.pair_no_camera; Pasting.DENIED -> R.string.pair_camera_denied; Pasting.ASKED -> R.string.pair_paste_hint }),
+        words(when (way) { Pasting.NO_CAMERA -> w.noCamera; Pasting.DENIED -> w.denied; Pasting.ASKED -> w.paste }),
         Modifier.padding(horizontal = Space.gutter), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
     )
-    GroupCard { GroupField(entered, { entered = it; failure = null }, placeholder = words(R.string.pair_link), divider = false, autofocus = way == Pasting.ASKED) }
+    GroupCard { GroupField(entered, { entered = it; failure = null }, placeholder = words(w.field), divider = false, autofocus = way == Pasting.ASKED && entered.isEmpty()) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         failure?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
-        PillButton(words(if (busy) R.string.pair_busy else R.string.pair_action), Iconoir.SmartphoneDevice, {
+        PillButton(words(if (busy) w.busy else w.action), w.icon, {
             busy = true
             failure = null
-            val link = entered.trim()
-            vm.pair(link) { result ->
-                busy = false
-                result.onSuccess(onPaired)
-                result.onFailure { failure = say.pairFailed(it, dev.nori.music.ffi.pairingName(link)) }
-            }
-        }, prominent = true, enabled = !busy && dev.nori.music.ffi.pairingValid(entered.trim()))
+            use(entered.trim()) { busy = false; failure = it }
+        }, prominent = true, enabled = !busy && valid(entered.trim()))
     }
 }
 
