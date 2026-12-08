@@ -1695,14 +1695,17 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
         let (asked, requests) = channel::<String>();
-        /// The connections the server holds unanswered; dropping it closes them.
-        struct Held(std::sync::Arc<Mutex<Vec<std::net::TcpStream>>>);
+        /// The connections the server holds unanswered; dropping it closes them, and the server answers
+        /// no more (a closing session's last sends go at once).
+        struct Held(std::sync::Arc<Mutex<Option<Vec<std::net::TcpStream>>>>);
         impl Drop for Held {
             fn drop(&mut self) {
-                self.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                for conn in self.0.lock().unwrap_or_else(|p| p.into_inner()).take().into_iter().flatten() {
+                    let _ = conn.shutdown(std::net::Shutdown::Both);
+                }
             }
         }
-        let held = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let held = std::sync::Arc::new(Mutex::new(Some(Vec::new())));
         let holds = held.clone();
         std::thread::spawn(move || {
             for mut conn in server.incoming().flatten() {
@@ -1712,12 +1715,15 @@ mod tests {
                     head.push(b[0]);
                 }
                 let mut trickle = conn.try_clone().unwrap();
-                holds.lock().unwrap_or_else(|p| p.into_inner()).push(conn);
+                match holds.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                    Some(held) => held.push(conn),
+                    None => continue,
+                }
                 // Answers a byte a second, so the request neither times out nor ends while it is held.
                 let holding = holds.clone();
                 std::thread::spawn(move || {
                     let _ = trickle.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
-                    while !holding.lock().unwrap_or_else(|p| p.into_inner()).is_empty() && trickle.write_all(b" ").is_ok() {
+                    while holding.lock().unwrap_or_else(|p| p.into_inner()).is_some() && trickle.write_all(b" ").is_ok() {
                         std::thread::park_timeout(Duration::from_secs(1));
                     }
                 });
