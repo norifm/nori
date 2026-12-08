@@ -19,6 +19,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - The apps start again after a crash, skip what crashed them and fall back to slower drawing
 - Home has tighter spacing; song lists have new columns and row order
 - The storage bar takes the season's colors
+- A plugin can put a scale on a menu row, such as a song's rating
 
 ### Fixed
 
@@ -36,6 +37,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - The mini player's cover lines up with the page and closes faster from the full player
 - Small covers share one corner radius; tile corners are concentric
 - The web's Spanish and Polish words are up to date
+- A plugin's server actions show only on your server's own items, not a provider's
 
 ## [1.3.1] - 2026-12-07
 
