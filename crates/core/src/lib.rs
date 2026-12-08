@@ -169,6 +169,8 @@ pub struct Core {
     listed: Mutex<stars::Ids>,
     /// The favourites kept on this device (favorites.rs).
     here: Mutex<stars::Ids>,
+    /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
+    ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     cache_revision: AtomicU64,
     /// A provider's answers this session, by cache key, with when they came ([`Client::kept_stored`]).
@@ -317,6 +319,34 @@ impl Core {
     pub(crate) fn forget_marks(&self) {
         *self.stars.lock() = Default::default();
         *self.listed.lock() = Default::default();
+        self.ratings.lock().clear();
+    }
+
+    /// Item `id`'s rating as shown: this session's rating over its record's `listed` value.
+    pub fn rating(&self, id: &str, listed: u8) -> u8 {
+        self.ratings.lock().get(id).copied().unwrap_or(listed)
+    }
+
+    /// Updates this session's in-memory rating overlay for item `id` (0..=5) before the server answers.
+    pub fn record_rating_optimistic(&self, id: &str, rating: u8) {
+        self.ratings.lock().insert(id.to_string(), rating.min(5));
+    }
+
+    /// Records a rating set on the server for item `id` (0..=5), updating the local index, downloads
+    /// and the queue's copy.
+    #[cfg(feature = "plugins")]
+    pub(crate) fn record_rating(&self, id: &str, rating: u8) {
+        let rating = rating.min(5);
+        self.ratings.lock().insert(id.to_string(), rating);
+        let c = self.db.lock();
+        let _ = c.execute("UPDATE items SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
+        let _ = c.execute("UPDATE downloads SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
+        self.session.store(|s| {
+            let key = ItemKey::own(id);
+            if let Some((song, _)) = s.songs.get_mut(&key) {
+                song.user_rating = rating;
+            }
+        });
     }
 }
 
@@ -347,6 +377,7 @@ impl Core {
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),
             here: Mutex::default(),
+            ratings: Mutex::default(),
             remote: Mutex::default(),
             cache_revision: AtomicU64::new(0),
             kept: Mutex::default(),
@@ -366,6 +397,11 @@ impl Core {
         });
         core.session.db.set(&core.db);
         Ok(core)
+    }
+
+    /// Item `id`'s rating as shown: this session's rating over its record's `listed` value.
+    pub fn item_rating(&self, id: String, listed: u8) -> u8 {
+        self.rating(&id, listed)
     }
 
     /// The offline index's best `limit` matches of each kind; a group's are its members', as one

@@ -347,7 +347,7 @@ const MANIFEST: Manifest = Manifest {
     net: &["allowed.example", "lan"],
     overrides: &["playback.speed"],
     rows: &[Row::level("gain", -1.0, 2.0, 0.1, 0.5)],
-    menu: &[MenuAction { id: "count", glyph: Glyph::Info, kinds: &[ItemKind::Song] }],
+    menu: &[MenuAction::new("count", Glyph::Info, &[ItemKind::Song])],
     places: &[Place::Artwork, Place::SongInfo, Place::PlayerStatus, Place::Devices],
     signin: hooked::SIGNIN,
     permissions: hooked::PERMISSIONS,

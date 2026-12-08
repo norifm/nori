@@ -75,9 +75,12 @@ manifest does not list them.
 
 ### Menu actions, places and device filters
 
-- `MenuAction { id, glyph, kinds }` adds an action to the menus of the item kinds in `kinds`
+- `MenuAction::new(id, glyph, kinds)` adds an action to the menus of the item kinds in `kinds`
   (`ItemKind::Song`, `Album`, `Artist`, `Playlist`). `id` is its label's key in the strings. Running it
-  calls `slots.menu`.
+  calls `slots.menu`. `MenuAction::scale(id, glyph, kinds, steps)` draws an inline `1..=steps` scale
+  (up to 5) on the row instead, calling `slots.menu` with `"<id>:<n>"` (or `"<id>:0"` when the active
+  step is picked again). Actions of a plugin with `Permission::Subsonic` are shown only on a Subsonic
+  account's own items.
 - `Place::Artwork` fills the player's sleeve, `Place::SongInfo` adds lines to a song's info, and
   `Place::PlayerStatus` adds a line under the player's output row. Each calls its `slots` function.
 - `Place::Devices` shows the plugin's rows on the devices sheet (**Playing on**) too. It calls nothing.

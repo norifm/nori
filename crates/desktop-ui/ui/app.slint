@@ -253,6 +253,8 @@ export struct SongGo {
     place: SongPlace,
     enabled: bool,
     filled: bool,
+    scale: int,
+    value: int,
 }
 
 // One line of a song's details: what it is, and the server's value (or a plugin's, with its link).
@@ -2248,16 +2250,88 @@ component MenuLine inherits Rectangle {
     }
 }
 
+// One inline scale row added by a plugin (1..N steps, clicking the active step clears to 0).
+component ScaleMenuLine inherits Rectangle {
+    in property <Glyph> icon: Icons.star;
+    in property <string> text;
+    in property <int> steps: 5;
+    in property <int> value;
+    in property <bool> divider: true;
+    callback picked(int);
+    height: MenuShape.row;
+    border-radius: MenuShape.inner;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 10px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: root.icon;
+            colour: Theme.text;
+            width: 18px;
+            height: 18px;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 0px;
+            for n in [1, 2, 3, 4, 5]: Rectangle {
+                visible: n <= root.steps;
+                width: n <= root.steps ? 24px : 0px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: star-ta.has-hover ? Theme.hover : transparent;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    glyph: n <= root.value ? Icons.star-solid : Icons.star;
+                    colour: n <= root.value ? Theme.text : Theme.text.with-alpha(0.22);
+                }
+                star-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(n == root.value ? 0 : n); }
+                }
+            }
+        }
+    }
+    if root.divider: Rectangle {
+        x: 36px;
+        y: parent.height - 1px;
+        width: parent.width - self.x - 8px;
+        height: 1px;
+        background: Theme.hairline;
+    }
+}
+
 // What a right press on an album, artist, playlist, song card or mix offers, as Android's card menu: what it
 // is at the head, then play it, play it next, add it to the queue, and start a jam with it while one can
 // start. A guest's songs go to the host, so it has no Play.
 // The actions plugins add to the menus of albums, artists and playlists (`CollectionMenu::kind`), and one run
 // on item `id` (titled `title`).
+export struct PluginMenuEntry {
+    label: string,
+    scale: int,
+}
+
 export global PluginMenus {
-    in property <[string]> album;
-    in property <[string]> artist;
-    in property <[string]> playlist;
+    in property <[PluginMenuEntry]> album;
+    in property <[PluginMenuEntry]> artist;
+    in property <[PluginMenuEntry]> playlist;
+    in property <bool> account: true;
+    in-out property <int> rev;
+    pure callback rating(string, int) -> int;
     callback run(int, int, string, string);
+    callback rate(int, int, int, string, string);
 }
 
 component CollectionMenu inherits PopupWindow {
@@ -2273,7 +2347,7 @@ component CollectionMenu inherits PopupWindow {
     callback queue(bool);
     callback jam;
     property <bool> jams: Jam.on && !Jam.hosting && !Jam.guest;
-    property <[string]> extra: root.kind == 0 ? PluginMenus.album : root.kind == 1 ? PluginMenus.artist : root.kind == 2 ? PluginMenus.playlist : [];
+    property <[PluginMenuEntry]> extra: root.kind == 0 ? PluginMenus.album : root.kind == 1 ? PluginMenus.artist : root.kind == 2 ? PluginMenus.playlist : [];
     width: MenuShape.width;
     close-policy: close-on-click-outside;
     Popover {
@@ -2309,13 +2383,25 @@ component CollectionMenu inherits PopupWindow {
                     divider: root.extra.length > 0;
                     clicked => { root.jam(); root.close(); }
                 }
-                for label[i] in root.extra: MenuLine {
-                    icon: Icons.info-circle;
-                    text: label;
-                    divider: i < root.extra.length - 1;
-                    clicked => {
-                        PluginMenus.run(root.kind, i, root.id, root.title);
-                        root.close();
+                for entry[i] in root.extra: VerticalLayout {
+                    if entry.scale > 0: ScaleMenuLine {
+                        text: entry.label;
+                        steps: entry.scale;
+                        value: PluginMenus.rating(root.id, PluginMenus.rev);
+                        divider: i < root.extra.length - 1;
+                        picked(next) => {
+                            PluginMenus.rate(root.kind, i, next, root.id, root.title);
+                            PluginMenus.rev += 1;
+                        }
+                    }
+                    if entry.scale == 0: MenuLine {
+                        icon: Icons.info-circle;
+                        text: entry.label;
+                        divider: i < root.extra.length - 1;
+                        clicked => {
+                            PluginMenus.run(root.kind, i, root.id, root.title);
+                            root.close();
+                        }
                     }
                 }
             }
@@ -3374,7 +3460,7 @@ global SongLines {
     // A line that switches a state (the seal, leaving out of mixes): chosen, it turns into the line that
     // switches it back and the menu stays open.
     public pure function turns(go: SongGo) -> bool {
-        return go.kind == 0 || go.kind == 12 || go.kind == 19;
+        return go.kind == 0 || go.kind == 12 || go.kind == 19 || go.scale > 0;
     }
     // Its icon, by its kind.
     public pure function song-icon(go: SongGo) -> Glyph {
@@ -3493,7 +3579,16 @@ component SongMenuBody inherits Popover {
                         background: Theme.hairline;
                     }
                 }
-                if root.is-row(m): MenuLine {
+                if root.is-row(m) && m.scale > 0: ScaleMenuLine {
+                    text: m.title;
+                    steps: m.scale;
+                    value: m.value;
+                    divider: i < root.lines.length - 1 && root.lines[i + 1].place == m.place;
+                    picked(next) => {
+                        root.chosen({ title: m.title, kind: 1000 + (m.kind - 100) * 10 + next, id: m.id, place: m.place, enabled: m.enabled, filled: m.filled, scale: m.scale, value: next }, i);
+                    }
+                }
+                if root.is-row(m) && m.scale == 0: MenuLine {
                     icon: SongLines.song-icon(m);
                     text: m.title;
                     enabled: m.enabled;
@@ -3538,7 +3633,11 @@ component SongPopup inherits PopupWindow {
                 root.act(m.kind, m.id);
             }
             if SongLines.turns(m) {
-                root.lines[i] = root.menu()[i];
+                if m.scale > 0 {
+                    root.lines[i] = { title: m.title, kind: 100 + floor((m.kind - 1000) / 10), id: m.id, place: m.place, enabled: m.enabled, filled: m.filled, scale: m.scale, value: m.value };
+                } else {
+                    root.lines[i] = root.menu()[i];
+                }
             } else {
                 root.close();
             }
@@ -13129,7 +13228,11 @@ export component AppWindow inherits Window {
                         root.player-act(m.kind, m.id);
                     }
                     if SongLines.turns(m) {
-                        root.player-lines[i] = root.player-menu()[i];
+                        if m.scale > 0 {
+                            root.player-lines[i] = { title: m.title, kind: 100 + floor((m.kind - 1000) / 10), id: m.id, place: m.place, enabled: m.enabled, filled: m.filled, scale: m.scale, value: m.value };
+                        } else {
+                            root.player-lines[i] = root.player-menu()[i];
+                        }
                     } else {
                         player-pop.close();
                     }
@@ -13156,7 +13259,11 @@ export component AppWindow inherits Window {
                 chosen(m, i) => {
                     if SongLines.turns(m) {
                         root.song(root.row-list, root.row-index, root.row-id, m.kind);
-                        root.row-lines[i] = root.song-menu(root.row-list, root.row-index, root.row-id)[i];
+                        if m.scale > 0 {
+                            root.row-lines[i] = { title: m.title, kind: 100 + floor((m.kind - 1000) / 10), id: m.id, place: m.place, enabled: m.enabled, filled: m.filled, scale: m.scale, value: m.value };
+                        } else {
+                            root.row-lines[i] = root.song-menu(root.row-list, root.row-index, root.row-id)[i];
+                        }
                         return;
                     }
                     root.search-preview-open = false;

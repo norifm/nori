@@ -158,7 +158,16 @@ impl Library for Opened {
             return Err(t::Error { kind: t::ErrorKind::Unsupported, detail: "the profile has no Subsonic API".into() });
         }
         let url = c.core.server.read().url(method, params);
-        nori_tasks::block_on(nori_net::transport::get(&*c.transport, url, 0)).map_err(failed)
+        let body = nori_tasks::block_on(nori_net::transport::get(&*c.transport, url, 0)).map_err(failed)?;
+        if method == "setRating" && crate::providers::subsonic::wire::parse(&body).is_ok() {
+            if let (Some(id), Some(rating)) = (
+                params.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str()),
+                params.iter().find(|(k, _)| k == "rating").and_then(|(_, v)| v.parse::<u8>().ok()),
+            ) {
+                c.core.record_rating(id, rating);
+            }
+        }
+        Ok(body)
     }
 
     fn synced_lyrics(&self, song: &Song) -> Option<Vec<(u32, String)>> {
@@ -220,5 +229,30 @@ impl Kinds {
     /// The plugin host, where the client has one.
     pub fn plugins(&self) -> Option<&Arc<nori_plugins::Plugins>> {
         self.plugins.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::tests::client;
+    use crate::client::NetProfile;
+    use nori_plugins::Library;
+
+    #[test]
+    fn set_rating_updates_overlay_and_index() {
+        let (c, fake) = client(NetProfile { url: "http://h".into(), ..Default::default() });
+        crate::db::index(&mut c.core.db.lock(), &[], &[], &[Song { id: "s1".into(), title: "One".into(), ..Default::default() }]).unwrap();
+        let opened = Opened(Arc::downgrade(&c));
+        fake.answer(r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#);
+        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "4".into())]).unwrap();
+        assert_eq!(c.core.rating("s1", 0), 4);
+        assert_eq!(c.core.indexed_song("s1").unwrap().user_rating, 4);
+        assert_eq!(c.core.song_shown(Song { id: "s1".into(), ..Default::default() }, None).user_rating, 4);
+
+        // A server error leaves the recorded rating alone.
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"missing"}}}"#);
+        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "1".into())]).unwrap();
+        assert_eq!(c.core.rating("s1", 0), 4);
     }
 }

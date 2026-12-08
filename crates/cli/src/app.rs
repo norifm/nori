@@ -1928,6 +1928,8 @@ pub struct App {
     /// Songs' download states as last read, by id.
     pub downloaded: HashMap<nori_core::ItemKey, SongDownload>,
     pub seals: Seals,
+    /// Ratings set this session via plugin scale actions, by item id.
+    pub ratings: HashMap<String, u8>,
     pub devices: Devices,
     /// What the plugins add to the screens.
     pub slots: Slots,
@@ -4076,6 +4078,33 @@ impl App {
                         sel.by(-1, lines.len());
                     }
                 }
+                KeyCode::Left | KeyCode::Right | KeyCode::Char('0'..='5')
+                    if matches!(lines.get(sel.at), Some(crate::menu::MenuLine::Act(crate::menu::MenuAct::Plugin(e, _))) if e.scale > 0) =>
+                {
+                    if let Some(crate::menu::MenuLine::Act(crate::menu::MenuAct::Plugin(e, v))) = lines.get_mut(sel.at) {
+                        let next = match k.code {
+                            KeyCode::Left => v.saturating_sub(1),
+                            KeyCode::Right => (*v + 1).min(e.scale),
+                            KeyCode::Char(c) => {
+                                let n = (c as u8 - b'0').min(e.scale);
+                                if n == *v { 0 } else { n }
+                            }
+                            _ => *v,
+                        };
+                        if next != *v {
+                            *v = next;
+                            let mut entry = e.clone();
+                            entry.action = format!("{}:{next}", entry.action);
+                            let target = (**item).clone();
+                            if let Some(id) = crate::menu::item_id(&target) {
+                                self.ratings.insert(id, next);
+                            }
+                            if let Some(items) = crate::menu::menu_items(target) {
+                                self.cmds.push(Cmd::Plugin(PluginCmd::Menu(entry, items)));
+                            }
+                        }
+                    }
+                }
                 KeyCode::Enter | KeyCode::Char('l') => match lines.get(sel.at).cloned() {
                     // More opens in its place.
                     Some(crate::menu::MenuLine::More) => {
@@ -4437,6 +4466,7 @@ impl App {
     /// The session closed: nothing plays any more, and signing in is what is left.
     pub fn session_ended(&mut self) {
         (self.now, self.lyrics_wake, self.setup, self.seals) = (Now::default(), None, None, Seals::default());
+        self.ratings.clear();
         self.go(View::Login);
         self.choose_provider();
     }

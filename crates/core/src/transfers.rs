@@ -272,7 +272,8 @@ impl Core {
 
     /// `song` with the file facts of what is playing (`playing`), else its probed download, else `song`
     /// unchanged.
-    pub fn song_shown(&self, song: crate::Song, playing: Option<crate::FileQuality>) -> crate::Song {
+    pub fn song_shown(&self, mut song: crate::Song, playing: Option<crate::FileQuality>) -> crate::Song {
+        song.user_rating = self.rating(&song.id, song.user_rating);
         if let Some(file) = playing {
             return song.with_file(file);
         }

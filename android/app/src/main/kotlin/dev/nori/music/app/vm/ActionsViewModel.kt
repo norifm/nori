@@ -97,8 +97,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The actions plugins add to each kind of item's menu, read before any menu opens. */
     val pluginMenus = nori.plugins.menus
 
-    /** Runs a plugin's menu action on [items]. */
-    fun runPluginMenu(entry: dev.nori.music.ffi.plugins.MenuEntry, items: dev.nori.music.ffi.plugins.Items) {
+    /** Runs a plugin's menu action on [items], calling [onDone] when finished. */
+    fun runPluginMenu(entry: dev.nori.music.ffi.plugins.MenuEntry, items: dev.nori.music.ffi.plugins.Items, onDone: (() -> Unit)? = null) {
         viewModelScope.launch {
             try {
                 nori.plugins.runMenu(entry, items)
@@ -107,12 +107,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
             } catch (e: Exception) {
                 dev.nori.music.NoriLog.w("plugin menu ${entry.plugin}", e)
                 tell(say.menuFailure(e))
+            } finally {
+                onDone?.invoke()
             }
         }
     }
 
+    /** Item [id]'s rating as shown (this session's change over its record's [listed] value). */
+    fun itemRating(id: String, listed: UByte): Int = nori.core.itemRating(id, listed).toInt()
+
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
-    suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching { nori.plugins.songInfo(song) }.getOrDefault(emptyList())
+    suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching {
+        val current = song.copy(userRating = nori.core.itemRating(song.id, song.userRating))
+        nori.plugins.songInfo(current)
+    }.getOrDefault(emptyList())
 
     /** [song] with the actual file quality of what is playing or downloaded, probing an unprobed download off the UI thread. */
     suspend fun songShown(song: Song): Song = withContext(Dispatchers.IO) {

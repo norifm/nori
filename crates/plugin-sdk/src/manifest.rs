@@ -157,11 +157,24 @@ pub enum ItemKind {
 }
 
 /// An action in nori's menus of `kinds`; `id` is its label's key in the plugin's strings.
+/// `scale`: 0 for a plain action button, or 1..=5 for an inline scale on the row (picking step `n`
+/// calls `slots.menu("<id>:<n>", items)`; picking the active step again calls `slots.menu("<id>:0", items)`).
 #[derive(Clone, Copy)]
 pub struct MenuAction {
     pub id: &'static str,
     pub glyph: Glyph,
     pub kinds: &'static [ItemKind],
+    pub scale: u8,
+}
+
+impl MenuAction {
+    pub const fn new(id: &'static str, glyph: Glyph, kinds: &'static [ItemKind]) -> MenuAction {
+        MenuAction { id, glyph, kinds, scale: 0 }
+    }
+
+    pub const fn scale(id: &'static str, glyph: Glyph, kinds: &'static [ItemKind], steps: u8) -> MenuAction {
+        MenuAction { id, glyph, kinds, scale: steps }
+    }
 }
 
 /// A place in nori's screens the plugin fills.
@@ -478,10 +491,18 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
     }
     o = o.strs(m.pipes);
     // An empty address for none.
-    match m.song_link {
+    o = match m.song_link {
         Some(l) => o.str(l.ids).str(l.url),
         None => o.str("").str(""),
+    };
+    // Each menu action's scale (0 for a plain action), in its order.
+    o = o.u16(m.menu.len());
+    k = 0;
+    while k < m.menu.len() {
+        o = o.byte(m.menu[k].scale);
+        k += 1;
     }
+    o
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

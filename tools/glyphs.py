@@ -110,6 +110,8 @@ GLYPHS = {
     "EmojiLookUp": ("emoji-look-up", "regular", False),
     "EmojiSatisfied": ("emoji-satisfied", "regular", False),
     "EmojiThinkRight": ("emoji-think-right", "regular", False),
+    "Star": ("star", "regular", False),
+    "StarSolid": ("star", "solid", False),
 }
 
 # XML drawable: (directory, glyph, shortcut?)

@@ -1706,7 +1706,8 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Edit(nori_core::menus::PlaylistEdit::MoveDown) => tr("Move down").into(),
         MenuAct::Edit(nori_core::menus::PlaylistEdit::Remove) => tr("Remove from playlist").into(),
         MenuAct::RenamePlaylist => tr("Rename").into(),
-        MenuAct::Plugin(e) => e.label.clone(),
+        MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
+        MenuAct::Plugin(e, _) => e.label.clone(),
     }
 }
 

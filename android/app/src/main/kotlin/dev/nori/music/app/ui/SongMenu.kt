@@ -32,10 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -259,12 +261,74 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
 @Composable
 private fun PluginItems(actions: ActionsViewModel, kind: dev.nori.music.ffi.plugins.ItemKind, items: dev.nori.music.ffi.plugins.Items, onDismiss: () -> Unit) {
     val menus by actions.pluginMenus.collectAsState()
-    val entries = menus[kind].orEmpty()
+    val rules = LocalRules.current
+    val external = when (items) {
+        is dev.nori.music.ffi.plugins.Items.Songs -> items.v1.any { it.isExternal }
+        is dev.nori.music.ffi.plugins.Items.Albums -> items.v1.any { it.isExternal }
+        is dev.nori.music.ffi.plugins.Items.Artists -> items.v1.any { it.isExternal }
+        is dev.nori.music.ffi.plugins.Items.Playlists -> false
+    }
+    val entries = menus[kind].orEmpty().filter { !it.subsonic || (rules.account && !external) }
     if (entries.isNotEmpty()) SheetGroup {
         entries.forEachIndexed { i, e ->
-            Item(e.label, pluginGlyph(e.glyph), divider = i < entries.lastIndex) { actions.runPluginMenu(e, items); onDismiss() }
+            val divider = i < entries.lastIndex
+            if (e.scale > 0u) {
+                PluginScaleRow(e, items, actions, divider)
+            } else {
+                Item(e.label, pluginGlyph(e.glyph), divider = divider) { actions.runPluginMenu(e, items); onDismiss() }
+            }
         }
     }
+}
+
+/** One inline scale row added by a plugin (1..N steps, tapping the active step clears to 0). Stays open. */
+@Composable
+private fun PluginScaleRow(
+    entry: dev.nori.music.ffi.plugins.MenuEntry,
+    items: dev.nori.music.ffi.plugins.Items,
+    actions: ActionsViewModel,
+    divider: Boolean,
+) {
+    val (itemId, listed) = when (items) {
+        is dev.nori.music.ffi.plugins.Items.Songs -> items.v1.firstOrNull()?.let { it.id to it.userRating } ?: ("" to 0u.toUByte())
+        is dev.nori.music.ffi.plugins.Items.Albums -> items.v1.firstOrNull()?.let { it.id to it.userRating } ?: ("" to 0u.toUByte())
+        else -> "" to 0u.toUByte()
+    }
+    val steps = entry.scale.toInt().coerceIn(1, 5)
+    var value by remember(itemId, entry.plugin, entry.action) {
+        mutableIntStateOf(if (itemId.isNotEmpty()) actions.itemRating(itemId, listed) else 0)
+    }
+    val scheme = MaterialTheme.colorScheme
+    GroupRow(
+        entry.label,
+        icon = Iconoir.Star,
+        divider = divider,
+        minHeight = SHEET_ROW,
+        trailing = {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                for (n in 1..steps) {
+                    val lit = n <= value
+                    Box(
+                        Modifier.size(34.dp).clip(PillShape).clickable {
+                            val next = if (n == value) 0 else n
+                            value = next
+                            actions.runPluginMenu(entry.copy(action = "${entry.action}:$next"), items) {
+                                if (itemId.isNotEmpty()) value = actions.itemRating(itemId, listed)
+                            }
+                        },
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        Icon(
+                            if (lit) Iconoir.StarSolid else Iconoir.Star,
+                            "${entry.label} $n",
+                            Modifier.size(18.dp),
+                            tint = if (lit) scheme.onSurface else scheme.onSurface.copy(alpha = 0.22f),
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 /**

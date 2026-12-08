@@ -242,6 +242,8 @@ pub struct MenuSpec {
     pub id: String,
     pub glyph: Glyph,
     pub kinds: Vec<ItemKind>,
+    /// 0 for a plain action button, or 1..=5 for an inline scale on the row.
+    pub scale: u8,
 }
 
 /// A glyph of nori's own set.
@@ -491,7 +493,7 @@ impl Manifest {
         let menu = w
             .menu
             .iter()
-            .map(|a| Some(MenuSpec { id: a.id.clone(), glyph: *GLYPHS.get(a.glyph as usize)?, kinds: a.kinds.iter().map(|k| KINDS.get(*k as usize).copied()).collect::<Option<_>>()? }))
+            .map(|a| Some(MenuSpec { id: a.id.clone(), glyph: *GLYPHS.get(a.glyph as usize)?, kinds: a.kinds.iter().map(|k| KINDS.get(*k as usize).copied()).collect::<Option<_>>()?, scale: a.scale.min(5) }))
             .collect::<Option<Vec<_>>>()?;
         let places = w.places.iter().map(|p| PLACES.get(*p as usize).copied()).collect::<Option<Vec<_>>>()?;
         let devices = w.devices.iter().map(|d| DeviceFilter { name: d.name.clone(), service: d.service.clone(), vendor: u16::try_from(d.vendor).ok() }).collect();
@@ -583,7 +585,10 @@ mod tests {
             sdk::Row::segments("hold", &["off", "on"], 1).on("touch"),
             sdk::Row::meter("charge", 0.0, 100.0).on("touch").unit("%"),
         ];
-        const MENU: [sdk::MenuAction; 1] = [sdk::MenuAction { id: "look_up", glyph: sdk::Glyph::Search, kinds: &[sdk::ItemKind::Song, sdk::ItemKind::Album] }];
+        const MENU: [sdk::MenuAction; 2] = [
+            sdk::MenuAction::new("look_up", sdk::Glyph::Search, &[sdk::ItemKind::Song, sdk::ItemKind::Album]),
+            sdk::MenuAction::scale("rate", sdk::Glyph::Sparkle, &[sdk::ItemKind::Song], 5),
+        ];
         let m = sdk::Manifest { stage: Some(sdk::Slot::Master), net: &["music.youtube.com"], overrides: &["playback.speed"], rows: &ROWS, menu: &MENU, places: &[sdk::Place::Artwork, sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.orbit") };
         let read = written(&m, 1 << 3);
         assert_eq!((read.id.as_str(), read.version.as_str(), read.api, read.stage), ("fm.nori.orbit", "1.2.3", nori_plugin_index::section::API_WITHOUT_PIPES, Some(Slot::Master)));
@@ -596,7 +601,10 @@ mod tests {
         assert_eq!((read.rows[1].kind, read.rows[1].options.len(), read.rows[1].default, read.rows[1].min), (RowKind::Choice, 2, Some(1.0), None));
         assert_eq!(read.row_numbers(&BTreeMap::from([("speed".to_string(), 0.5)])), vec![0.5, 1.0, 1.0]);
         assert_eq!((read.rows[2].kind, read.rows[2].url.as_deref()), (RowKind::Link, Some("https://nori.fm")));
-        assert_eq!(read.menu, vec![MenuSpec { id: "look_up".into(), glyph: Glyph::Search, kinds: vec![ItemKind::Song, ItemKind::Album] }]);
+        assert_eq!(read.menu, vec![
+            MenuSpec { id: "look_up".into(), glyph: Glyph::Search, kinds: vec![ItemKind::Song, ItemKind::Album], scale: 0 },
+            MenuSpec { id: "rate".into(), glyph: Glyph::Sparkle, kinds: vec![ItemKind::Song], scale: 5 },
+        ]);
         assert_eq!(read.places, vec![Place::Artwork, Place::Devices]);
     }
 
@@ -611,13 +619,13 @@ mod tests {
     }
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's
-    /// `pack.py` reads into its index. Only the cover sizes, the pipes and the song link follow it.
+    /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link and menu scales follow it.
     #[test]
     fn the_category_is_a_byte_in_the_indexs_order() {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
-            let at = bytes[sdk::encoded_len(&m, "1.2.3") - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
+            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");
@@ -691,24 +699,26 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count; the pipes' count; the song link's two empty strings.
-        let (devices, session, pages, category, covers, pipes, link) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2);
+        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales' count.
+        let (devices, session, pages, category, covers, pipes, link, scales) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2);
         let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], ..sdk::Manifest::new("fm.nori.new") };
         for (m, cut, has_devices, has_hooks) in [
             // Released plugins: nothing after the places.
-            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link, false, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales, false, false),
             // Built with devices, before the session's fields.
-            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link, true, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales, true, false),
             // Built before the rows' pages.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales, true, true),
             // Built before categories.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales, true, true),
             // Built before cover sizes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales, true, true),
             // Built before pipes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales, true, true),
             // Built before song links.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales, true, true),
+            // Built before menu scales.
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales, true, true),
             (full, 0, true, true),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
@@ -729,9 +739,9 @@ mod tests {
         let len = sdk::encoded_len(&m, "1.0.0");
         let read = Manifest::decode(&bytes[..len]).unwrap();
         assert_eq!((read.cover_sizes, read.pipes), (vec![226, 544, 1200], vec![PipeGrant { name: "discord-ipc-".into(), prefix: true }]));
-        // The song link after the pipes, empty: its two empty strings.
-        let (link, pipes) = (2 + 2, 2 + 2 + "discord-ipc-*".len());
-        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
+        // The song link and menu scales after the pipes, both empty.
+        let (scales, link, pipes) = (2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
+        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
     }
 
     /// A provider's song is shared at its link with the rest of its id; an id the link doesn't take has none.

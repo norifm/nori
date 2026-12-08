@@ -49,12 +49,13 @@ pub struct Row {
     pub glyph: Option<u8>,
 }
 
-/// A menu action as written: its id, glyph and the kinds it shows on.
+/// A menu action as written: its id, glyph, the kinds it shows on, and its inline scale (0 for a plain action).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     pub id: String,
     pub glyph: u8,
     pub kinds: Vec<u8>,
+    pub scale: u8,
 }
 
 /// A device filter as written.
@@ -181,7 +182,7 @@ impl Section {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let menu = (0..i.u16()?).map(|_| Some(Action { id: i.str()?, glyph: i.byte()?, kinds: i.bytes()? })).collect::<Option<Vec<_>>>()?;
+        let mut menu = (0..i.u16()?).map(|_| Some(Action { id: i.str()?, glyph: i.byte()?, kinds: i.bytes()?, scale: 0 })).collect::<Option<Vec<_>>>()?;
         let places = i.bytes()?;
         // Absent from a manifest written before it.
         let devices = if i.0.is_empty() {
@@ -221,6 +222,12 @@ impl Section {
             let ids = i.str()?;
             i.opt_str()?.map(|url| (ids, url))
         };
+        if !i.0.is_empty() {
+            (i.u16()? as usize == menu.len()).then_some(())?;
+            for a in &mut menu {
+                a.scale = i.byte()?;
+            }
+        }
         Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link })
     }
 

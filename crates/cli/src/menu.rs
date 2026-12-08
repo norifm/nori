@@ -36,8 +36,8 @@ pub enum MenuAct {
     /// The account's own playlist shown: a change of the song's row, or its name.
     Edit(PlaylistEdit),
     RenamePlaylist,
-    /// A plugin's, on the item.
-    Plugin(nori_plugins::MenuEntry),
+    /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
+    Plugin(nori_plugins::MenuEntry, u8),
 }
 
 /// Song actions this client has no screen or work for: they are not listed.
@@ -58,23 +58,24 @@ impl App {
                 if !from_player {
                     lines.extend(self.row_edits(&song, at).into_iter().map(|e| MenuLine::Act(MenuAct::Edit(e))));
                 }
-                lines.extend(self.plugin_lines(ItemKind::Song));
+                let rating = self.ratings.get(&song.id).copied().unwrap_or(song.user_rating);
+                lines.extend(self.plugin_lines(ItemKind::Song, song.is_provider(), rating));
                 if !from_player {
                     lines.extend(self.page_lines());
                 }
                 Some(Overlay::Menu { title: song.title.clone(), item: Box::new(Item::Song(songs, at)), lines, folded, sel: Sel::default() })
             }
             Some(item @ (Item::Album(_) | Item::Playlist(_) | Item::Artist(_) | Item::Mix(_))) => {
-                let (title, kind) = match &item {
-                    Item::Album(a) => (a.name.clone(), Some(ItemKind::Album)),
-                    Item::Playlist(p) => (p.name.clone(), Some(ItemKind::Playlist)),
-                    Item::Artist(a) => (a.name.clone(), Some(ItemKind::Artist)),
-                    Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), None),
+                let (title, kind, external, rating) = match &item {
+                    Item::Album(a) => (a.name.clone(), Some(ItemKind::Album), a.is_provider(), self.ratings.get(&a.id).copied().unwrap_or(a.user_rating)),
+                    Item::Playlist(p) => (p.name.clone(), Some(ItemKind::Playlist), false, 0),
+                    Item::Artist(a) => (a.name.clone(), Some(ItemKind::Artist), a.is_external, 0),
+                    Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), None, false, 0),
                     _ => unreachable!("an album, playlist, artist or mix"),
                 };
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
-                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(kind.into_iter().flat_map(|k| self.plugin_lines(k))).collect();
+                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(kind.into_iter().flat_map(|k| self.plugin_lines(k, external, rating))).collect();
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }
             _ => None,
@@ -111,8 +112,16 @@ impl App {
     }
 
     /// The actions plugins add to the menus of `kind`.
-    fn plugin_lines(&self, kind: ItemKind) -> Vec<MenuLine> {
-        self.slots.menu_of(kind).cloned().map(|e| MenuLine::Act(MenuAct::Plugin(e))).collect()
+    fn plugin_lines(&self, kind: ItemKind, external: bool, rating: u8) -> Vec<MenuLine> {
+        self.slots
+            .menu_of(kind)
+            .filter(|e| !e.subsonic || (self.rules.account && !external))
+            .cloned()
+            .map(|e| {
+                let v = if e.scale > 0 { rating.min(e.scale) } else { 0 };
+                MenuLine::Act(MenuAct::Plugin(e, v))
+            })
+            .collect()
     }
 
     /// The page's own actions, under its name: Play, Shuffle, a mix's Save as playlist, then its head's.
@@ -167,15 +176,17 @@ impl App {
                     self.overlay = Some(Overlay::Input { title: crate::text::rename_playlist().into(), text: d.playlist.name.clone(), secret: false, target });
                 }
             }
-            (MenuAct::Plugin(e), _) => {
-                let items = match item {
-                    Item::Song(mut songs, at) if at < songs.len() => Some(Items::Songs(vec![songs.swap_remove(at)])),
-                    Item::Album(a) => Some(Items::Albums(vec![a])),
-                    Item::Artist(a) => Some(Items::Artists(vec![a])),
-                    Item::Playlist(p) => Some(Items::Playlists(vec![p])),
-                    _ => None,
-                };
-                self.cmds.extend(items.map(|items| Cmd::Plugin(PluginCmd::Menu(e, items))));
+            (MenuAct::Plugin(mut e, v), _) => {
+                if e.scale > 0 {
+                    let next = if v >= e.scale { 0 } else { v + 1 };
+                    e.action = format!("{}:{next}", e.action);
+                    if let Some(id) = item_id(&item) {
+                        self.ratings.insert(id, next);
+                    }
+                }
+                if let Some(items) = menu_items(item) {
+                    self.cmds.push(Cmd::Plugin(PluginCmd::Menu(e, items)));
+                }
             }
             (MenuAct::Song(_), None) => {}
             (MenuAct::Song(a), Some(s)) => self.song_act(a, s),
@@ -251,5 +262,25 @@ fn split_more(lines: &mut Vec<MenuLine>) -> Vec<MenuLine> {
     match lines.iter().position(|l| *l == MenuLine::More) {
         Some(at) => lines.split_off(at + 1),
         None => Vec::new(),
+    }
+}
+
+pub(crate) fn item_id(item: &Item) -> Option<String> {
+    match item {
+        Item::Song(songs, at) => songs.get(*at).map(|s| s.id.clone()),
+        Item::Album(a) => Some(a.id.clone()),
+        Item::Artist(a) => Some(a.id.clone()),
+        Item::Playlist(p) => Some(p.id.clone()),
+        _ => None,
+    }
+}
+
+pub(crate) fn menu_items(item: Item) -> Option<Items> {
+    match item {
+        Item::Song(mut songs, at) if at < songs.len() => Some(Items::Songs(vec![songs.swap_remove(at)])),
+        Item::Album(a) => Some(Items::Albums(vec![a])),
+        Item::Artist(a) => Some(Items::Artists(vec![a])),
+        Item::Playlist(p) => Some(Items::Playlists(vec![p])),
+        _ => None,
     }
 }

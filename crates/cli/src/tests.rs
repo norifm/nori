@@ -3297,7 +3297,7 @@ fn a_plugins_action_ends_a_songs_menu() {
     let s = draw(&mut a, 120, 40);
     dump("menu-plugin", &s);
     let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
-    let at = lines.iter().position(|l| matches!(l, MenuLine::Act(MenuAct::Plugin(e)) if e.label == "Count letters")).unwrap_or_else(|| panic!("{s}"));
+    let at = lines.iter().position(|l| matches!(l, MenuLine::Act(MenuAct::Plugin(e, _)) if e.label == "Count letters")).unwrap_or_else(|| panic!("{s}"));
     assert_eq!(lines[at - 1], MenuLine::More, "after nori's own");
     assert_eq!(lines[at + 1], MenuLine::Heading("Record".into()), "before the page's");
     assert!(s.contains(" Count letters"), "{s}");

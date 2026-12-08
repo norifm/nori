@@ -7,7 +7,7 @@
 use nori_model::{Album, Artist, Playlist, Song};
 
 use crate::convert::{album_out, artist_out, playlist_out, song_out};
-use crate::manifest::{Glyph, ItemKind, Place};
+use crate::manifest::{Glyph, ItemKind, Permission, Place};
 use crate::runtime::points::slots as w;
 use crate::runtime::types as t;
 use crate::view::PluginCard;
@@ -22,6 +22,10 @@ pub struct MenuEntry {
     /// In the plugin's words.
     pub label: String,
     pub glyph: Glyph,
+    /// 0 for a plain action button, or 1..=5 for an inline scale on the row.
+    pub scale: u8,
+    /// Requires a Subsonic server account (hidden on other profiles and external items).
+    pub subsonic: bool,
 }
 
 /// The items a menu action runs on.
@@ -98,11 +102,12 @@ impl Plugins {
             .filter(|i| i.manifest.extends("slots"))
             .flat_map(|i| {
                 let words = crate::view::words(&self.folder(&i.manifest.id), &lang);
+                let subsonic = i.manifest.may(Permission::Subsonic);
                 i.manifest
                     .menu
                     .iter()
                     .filter(|a| a.kinds.contains(&kind))
-                    .map(|a| MenuEntry { plugin: i.manifest.id.clone(), action: a.id.clone(), label: words.get(&a.id).cloned().unwrap_or_else(|| a.id.clone()), glyph: a.glyph })
+                    .map(|a| MenuEntry { plugin: i.manifest.id.clone(), action: a.id.clone(), label: words.get(&a.id).cloned().unwrap_or_else(|| a.id.clone()), glyph: a.glyph, scale: a.scale, subsonic })
                     .collect::<Vec<_>>()
             })
             .collect()
