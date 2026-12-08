@@ -6,6 +6,37 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-08
+
+### Added
+
+- 256 and 320 kbps Opus stream and download qualities (#230)
+- Seasons take traditional Japanese palettes
+- Search finds playlists across the library and sources
+- Downloads filter by albums, artists, songs and playlists
+- Artists, playlists and the library sort by last listened (#227)
+- The desktop draws its own title bar on Windows and Linux (#224)
+- The apps start again after a crash, skip what crashed them and fall back to slower drawing
+- Home has tighter spacing; song lists have new columns and row order
+- The storage bar takes the season's colors
+
+### Fixed
+
+- Add to playlist offers every playlist the server lets you change (#231)
+- Your playlists stay yours when signed in with an API key
+- A genre lists every song tagged with it, not only its first genre (#233)
+- Smoother desktop scrolling on Linux: full frame rate on 120 Hz screens, fingers on the touchpad stop a glide (#234)
+- Windows plays a song at the device's own rate, not too fast (#222)
+- Downloads and transcodes show their actual quality (#226)
+- A provider song whose stream never starts skips to the next song
+- A song queued twice in a row crossfades into the song after it
+- The desktop survives a panic, a refused GPU command and re-entered media controls
+- Desktop crash logs are safe to share, rotate, and name a Windows fault outside Rust
+- Android sets aside a queue that crashed it
+- The mini player's cover lines up with the page and closes faster from the full player
+- Small covers share one corner radius; tile corners are concentric
+- The web's Spanish and Polish words are up to date
+
 ## [1.3.1] - 2026-12-07
 
 ### Added
