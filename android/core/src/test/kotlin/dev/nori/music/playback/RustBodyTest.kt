@@ -10,24 +10,20 @@ import org.junit.Test
 
 class RustBodyTest {
     @Test fun availableBytesReachTheDecoderBeforeTheNextPacket() {
-        val source = Packets(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6, 7))
-        val body = RustBody(source, 7) {}
-        val first = body.read(body.buffer.size)
-        assertEquals(3, first)
-        assertArrayEquals(byteArrayOf(1, 2, 3), body.buffer.copyOf(first))
-        source.nextReady = true
-        val second = body.read(body.buffer.size)
-        assertEquals(4, second)
-        assertArrayEquals(byteArrayOf(4, 5, 6, 7), body.buffer.copyOf(second))
-        assertEquals(-1, body.read(body.buffer.size))
-    }
-
-    @Test fun aFullSegmentReachesTheDecoderBeforeTheNextPacket() {
-        val segment = ByteArray(8192) { it.toByte() }
-        val source = Packets(segment, byteArrayOf(9))
-        val body = RustBody(source, 8193) {}
-        assertEquals(segment.size, body.read(body.buffer.size))
-        assertArrayEquals(segment, body.buffer.copyOf(segment.size))
+        for ((first, second) in listOf(
+            byteArrayOf(1, 2, 3) to byteArrayOf(4, 5, 6, 7),
+            ByteArray(8192) { it.toByte() } to byteArrayOf(9),
+        )) {
+            val source = Packets(first, second)
+            val body = RustBody(source, (first.size + second.size).toLong()) {}
+            for (packet in listOf(first, second)) {
+                val read = body.read(body.buffer.size)
+                assertEquals(packet.size, read)
+                assertArrayEquals(packet, body.buffer.copyOf(read))
+                source.nextReady = true
+            }
+            assertEquals(-1, body.read(body.buffer.size))
+        }
     }
 
     /** A network that brings [packets] one read each, the next only once it is [nextReady]. */

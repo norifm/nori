@@ -8,12 +8,13 @@ import org.junit.Test
 class StopReasonTest {
     private val away = Downloads.STOP_PROFILE_AWAY
 
-    @Test fun aDownloadRunsOnlyWhileItsProfileIsOpen() {
-        val held = setOf("mine")
-        assertEquals(listOf("mine" to Download.STOP_REASON_NONE, "theirs" to away), stopReasons(listOf("mine", "theirs"), held::contains))
-    }
-
-    @Test fun everyDownloadWaitsWhileNoProfileIsOpen() {
-        assertEquals(listOf("mine" to away, "theirs" to away), stopReasons(listOf("mine", "theirs"), null))
+    @Test fun downloadsRunOnlyWhileTheirProfileIsOpen() {
+        val ids = listOf("mine", "theirs")
+        for ((held, want) in listOf(
+            setOf("mine") to listOf("mine" to Download.STOP_REASON_NONE, "theirs" to away),
+            null to listOf("mine" to away, "theirs" to away),
+        )) {
+            assertEquals("downloads held by the open profile: $held", want, stopReasons(ids, held?.let { it::contains }))
+        }
     }
 }

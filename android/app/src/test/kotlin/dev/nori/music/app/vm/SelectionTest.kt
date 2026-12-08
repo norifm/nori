@@ -17,40 +17,27 @@ class SelectionTest {
         assertEquals(listOf("b"), s.items.value)
     }
 
-    @Test fun `back lets go of the selection and stays on the page`() {
+    @Test fun `back is taken only while selection is active`() {
         val s = picked()
+        assertFalse("back belongs to the page before any selection", s.back())
         s.onPage("album/1")
         s.toggle("a")
         assertTrue("back is taken by the selection", s.back())
         assertEquals(emptyList<String>(), s.items.value)
-        // The next back is the page's own: nothing is picked any more.
-        assertFalse(s.back())
+        assertFalse("back belongs to the page after clearing the selection", s.back())
     }
 
-    @Test fun `back with nothing picked goes on to the page`() {
-        assertFalse(picked().back())
-    }
-
-    @Test fun `leaving the page ends the selection`() {
-        val s = picked()
-        s.onPage("album/1")
-        s.toggle("a")
-        s.onPage("home")
-        assertEquals(emptyList<String>(), s.items.value)
-    }
-
-    @Test fun `the same page again keeps it`() {
-        val s = picked()
-        s.onPage("album/1")
-        s.toggle("a")
-        s.onPage("album/1")
-        assertEquals(listOf("a"), s.items.value)
-    }
-
-    @Test fun `the first page seen ends nothing`() {
-        val s = picked()
-        s.toggle("a")
-        s.onPage("home")
-        assertEquals(listOf("a"), s.items.value)
+    @Test fun `only leaving a known page ends selection`() {
+        for ((from, to, want) in listOf(
+            Triple(null, "home", listOf("a")),
+            Triple("album/1", "album/1", listOf("a")),
+            Triple("album/1", "home", emptyList()),
+        )) {
+            val s = picked()
+            from?.let(s::onPage)
+            s.toggle("a")
+            s.onPage(to)
+            assertEquals("$from to $to", want, s.items.value)
+        }
     }
 }

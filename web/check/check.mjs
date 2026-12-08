@@ -1461,15 +1461,19 @@ if (!only || only.includes("filterswitch")) {
     await switchTo(first.id);
     return left;
   };
-  const albumsLeft = await filtered("#/albums/alphabeticalByName", "albums");
-  const songsLeft = await filtered("#/songs", "songs");
+  report.filterswitch = {};
+  for (const [pageName, path, reportKey] of [
+    ["albums", "#/albums/alphabeticalByName", "albumsLeft"],
+    ["songs", "#/songs", "songsLeft"],
+  ]) {
+    const left = await filtered(path, pageName);
+    report.filterswitch[reportKey] = left;
+    expect(!left.chip && left.facets, `another profile opened on ${pageName} drops the filter picked and reads the filter's choices again`);
+  }
   await unwatch();
   await hash("#/settings/Servers", "settings");
   await removeProfile(second.id);
   await profilesListed(1, first.id);
-  report.filterswitch = { albumsLeft, songsLeft };
-  expect(!albumsLeft.chip && albumsLeft.facets, "another profile opened on Albums drops the filter picked and reads the filter's choices again");
-  expect(!songsLeft.chip && songsLeft.facets, "another profile opened on Songs drops the filter picked and reads the filter's choices again");
 }
 
 if (!only || only.includes("crash")) {
