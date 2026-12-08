@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -169,11 +170,19 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** Goes to [target] (1 open, 0 put away), carrying on at [speed], in sheets a second towards opening; 0 from rest. */
     private fun settle(target: Float, speed: Float) {
         isOpen = target == 1f
+        val closing = target == 0f
         scope.launch {
             if (speed != 0f) {
-                progress.animateTo(target, AppMotion.settle(SHEET_REST), initialVelocity = speed)
+                progress.animateTo(
+                    target,
+                    if (closing) AppMotion.settle(SHEET_CLOSE_REST, stiffness = stage.settleStiffness * CLOSE_STIFFNESS_SCALE) else AppMotion.settle(SHEET_REST),
+                    initialVelocity = speed,
+                )
             } else {
-                progress.animateTo(target, AppMotion.move())
+                progress.animateTo(
+                    target,
+                    if (closing) AppMotion.move((stage.moveMs * CLOSE_MS_SHARE).toInt(), CLOSE_EASE) else AppMotion.move(),
+                )
             }
             restsOpen = target == 1f
         }
@@ -260,6 +269,12 @@ internal fun Modifier.dragsSheet(sheet: PlayerSheet, enabled: Boolean = true, on
 
 /** How near its end, in sheets, the spring counts as there: a jump of less than a pixel or two. */
 private const val SHEET_REST = 0.001f
+
+/** Closing finishes quicker and docks without a slow tail after the sheet body fades out. */
+private const val SHEET_CLOSE_REST = 0.004f
+private const val CLOSE_STIFFNESS_SCALE = 2.1f
+private const val CLOSE_MS_SHARE = 0.7f
+private val CLOSE_EASE = CubicBezierEasing(0.32f, 0.94f, 0.60f, 1f)
 
 /** How far the back gesture takes the player down before it is let go. */
 private const val BACK_TRAVEL = 0.2f

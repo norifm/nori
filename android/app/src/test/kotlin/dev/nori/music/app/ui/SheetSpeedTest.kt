@@ -98,6 +98,14 @@ class SheetSpeedTest {
             assertEquals("$layout: top", held.top, last.top, 1f)
             assertEquals("$layout: left", held.left, last.left, 1f)
             assertEquals("$layout: size", held.height, last.height, 1f)
+
+            // As the sheet enters its final fade-out (t = 0.1), the cover is already mostly tucked into the
+            // mini cover slot instead of lingering oversized and far off to the right.
+            val docking = coverFlight(0.1f, from, sleeve)
+            val horizontalLeft = (docking.center.x - from.center.x) / (sleeve.center.x - from.center.x)
+            val sizeLeft = (docking.height - from.height) / (sleeve.height - from.height)
+            assertTrue("$layout: still ${(horizontalLeft * 100).toInt()}% across at t=0.1", horizontalLeft < 0.1f)
+            assertTrue("$layout: still ${(sizeLeft * 100).toInt()}% grown at t=0.1", sizeLeft < 0.06f)
         }
     }
 }

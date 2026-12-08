@@ -1392,15 +1392,17 @@ private fun SleeveShade(strength: FloatReader) {
  * sheet's top, or above it (a column taller than a short screen, the bleed).
  */
 internal fun coverFlight(t: Float, from: Rect, sleeve: Rect): Rect {
-    val side = from.height + (sleeve.height - from.height) * t
-    // A smooth arc from the mini player's slot to the sleeve's middle.
-    val across = (t / 0.50f).coerceAtMost(1f).let { 1f - (1f - it) * (1f - it) }
+    // Ease size and horizontal travel so the cover shrinks and tucks into the mini cover slot alongside the
+    // sheet instead of lingering oversized while the last few percent of a close finish.
+    val scale = t.pow(1.35f)
+    val side = from.height + (sleeve.height - from.height) * scale
+    val across = smooth(t, 0f, 0.75f)
     val x = from.center.x + (sleeve.center.x - from.center.x) * across
     // Onto the sheet's top early, so the shelf is never seen above the cover. The sheet's top edge cuts off what
     // goes over it, so the cover rises to a sleeve above that edge with the square of its growth, and never faster
     // than it grows: what shows of it only grows.
     val over = -sleeve.top
-    val rise = if (over > 0f) over * t.pow(minOf(2f, (sleeve.height - from.height) / over)) else 0f
+    val rise = if (over > 0f) over * scale.pow(minOf(2f, (sleeve.height - from.height) / over)) else 0f
     val y = from.top * (1f - smooth(t, 0f, 0.35f)) - rise
     return Rect(x - side / 2f, y, x + side / 2f, y + side)
 }

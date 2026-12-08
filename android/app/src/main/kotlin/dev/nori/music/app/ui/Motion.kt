@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -41,7 +42,8 @@ object AppMotion : androidx.compose.ui.MotionDurationScale {
     private val ease = stage.moveEase
     val Ease = CubicBezierEasing(ease[0], ease[1], ease[2], ease[3])
 
-    fun <T> move(): FiniteAnimationSpec<T> = if (reduce) snap() else tween(stage.moveMs, easing = Ease)
+    fun <T> move(durationMs: Int = stage.moveMs, easing: Easing = Ease): FiniteAnimationSpec<T> =
+        if (reduce) snap() else tween(durationMs, easing = easing)
 
     private val pageEase = stage.pageEase.let { CubicBezierEasing(it[0], it[1], it[2], it[3]) }
 
@@ -49,8 +51,8 @@ object AppMotion : androidx.compose.ui.MotionDurationScale {
     fun <T> page(left: Float = 1f): FiniteAnimationSpec<T> =
         if (reduce) snap() else tween((stage.pageMs * left).toInt(), easing = pageEase)
 
-    fun <T> settle(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
-        if (reduce) snap() else spring(dampingRatio = 1f, stiffness = stage.settleStiffness, visibilityThreshold = visibilityThreshold)
+    fun <T> settle(visibilityThreshold: T? = null, stiffness: Float = stage.settleStiffness): FiniteAnimationSpec<T> =
+        if (reduce) snap() else spring(dampingRatio = 1f, stiffness = stiffness, visibilityThreshold = visibilityThreshold)
 
     /** Something arriving that moves as it fades in (a dialog, a bar): a move, or with movement made direct a fade. */
     fun <T> show(): FiniteAnimationSpec<T> = if (reduce) fadeIn() else move()
