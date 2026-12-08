@@ -149,7 +149,7 @@ pub enum Cmd {
     /// Adds songs to `playlist`, or makes one called `name` of them.
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
-    /// Makes a playlist of what this profile has of the public Spotify playlist a link names.
+    /// Makes a playlist of what this profile has of the public Spotify playlist or album a link names.
     ImportLink(String),
     /// A change of `playlist` (renamed, a song moved or taken out), and what is said once it is made.
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
@@ -1545,9 +1545,9 @@ pub enum ScrobblerChange {
     Approve(Box<nori_core::scrobblers::ScrobblerForm>),
 }
 
-/// The field a Spotify playlist's link is typed or pasted in, holding `text`.
+/// The field a Spotify playlist's or album's link is typed or pasted in, holding `text`.
 fn link_import(text: String) -> Overlay {
-    Overlay::Input { title: tr("Import Spotify playlist").into(), text, secret: false, target: Target::PlaylistLink }
+    Overlay::Input { title: tr("Import from Spotify").into(), text, secret: false, target: Target::PlaylistLink }
 }
 
 /// What a picker sets.
@@ -1556,7 +1556,7 @@ pub enum Target {
     Setting(String),
     /// A new group's name.
     GroupName,
-    /// A Spotify playlist's link, to import.
+    /// A Spotify playlist's or album's link, to import.
     PlaylistLink,
     /// The name of a new group of saved profiles `onto` and then `id`.
     GroupWith { onto: String, id: String },
@@ -3135,11 +3135,11 @@ impl App {
             }
         } else if nori_core::remote::is_invite(&text) {
             // An invite pasted anywhere offers to join its jam, a pairing code to pair, a Spotify
-            // playlist's link to import it.
+            // playlist's or album's link to import it.
             self.overlay = Some(Overlay::Join { text, error: None, busy: false });
         } else if nori_core::remote::pairing_valid(text.clone()) {
             self.overlay = Some(Overlay::Pair { text, error: None, busy: false });
-        } else if nori_core::spotify::playlist_id(&text).is_some() {
+        } else if nori_core::spotify::link(&text).is_some() {
             self.overlay = Some(link_import(text));
         } else {
             if self.view != View::Search {

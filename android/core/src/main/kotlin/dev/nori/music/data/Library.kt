@@ -373,7 +373,7 @@ class Library(
     /** A new playlist of the profile's own source of the songs [songIds] (an M3U file's, from its index). */
     suspend fun createPlaylistOfIds(name: String, songIds: List<String>) = writePlaylist(Write.CreatePlaylist(name, songIds))
 
-    /** The public Spotify playlist [link] names, made a playlist of the songs this profile has (`Client::playlist_link_import`). */
+    /** The public Spotify playlist or album [link] names, made a playlist of the songs this profile has (`Client::playlist_link_import`). */
     suspend fun importPlaylistLink(link: String): dev.nori.music.ffi.LinkImport {
         val imported = withContext(Dispatchers.IO) { lifted { client.playlistLinkImport(link) } }
         if (imported is dev.nori.music.ffi.LinkImport.Imported && imported.found > 0u) _playlistsVersion.update { it + 1 }

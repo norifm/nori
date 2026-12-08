@@ -32,7 +32,7 @@
   let linkable = $state(false);
   void proxyAnswers().then((p) => (linkable = p));
   async function importLink() {
-    const link = await ui.ask(W.importSpotifyPlaylist);
+    const link = await ui.ask(W.importFromSpotify);
     if (!link) return;
     ui.say(W.importing);
     try {
@@ -51,7 +51,7 @@
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
-    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="cloud-download" />{W.importSpotifyPlaylist}</button>{/if}
+    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="cloud-download" />{W.importFromSpotify}</button>{/if}
   {/snippet}
   {#if sort}
     <div class="bar">

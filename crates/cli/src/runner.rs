@@ -1499,7 +1499,7 @@ impl Runner {
         });
     }
 
-    /// A playlist made of what this profile has of the public Spotify playlist `link` names.
+    /// A playlist made of what this profile has of the public Spotify playlist or album `link` names.
     fn link_imported(&self, s: &Session, link: String) {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
         let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::importing().into(), error: false })));

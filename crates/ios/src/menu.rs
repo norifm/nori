@@ -314,8 +314,8 @@ pub unsafe extern "C" fn nori_ios_queue_playlist_create(name: *const c_char) -> 
     })
 }
 
-/// Makes a playlist of what this profile has of the public Spotify playlist `link` names
-/// (`Client::playlist_link_import`). Blocks. The action's value is `{ kind }`, `kind` `notAPlaylist` or
+/// Makes a playlist of what this profile has of the public Spotify playlist or album `link` names
+/// (`Client::playlist_link_import`). Blocks. The action's value is `{ kind }`, `kind` `notAList` or
 /// `unreadable`, or `{ kind: "imported", name, found, songs, cut }`; null with no profile open.
 ///
 /// # Safety
@@ -327,7 +327,7 @@ pub unsafe extern "C" fn nori_ios_import_playlist_link(link: *const c_char) -> *
         let link = c_text(link);
         let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return std::ptr::null_mut() };
         action(h.playlist_link_import(link).map(|i| match i {
-            LinkImport::NotAPlaylist => json!({ "kind": "notAPlaylist" }),
+            LinkImport::NotAList => json!({ "kind": "notAList" }),
             LinkImport::Unreadable => json!({ "kind": "unreadable" }),
             LinkImport::Imported { name, found, songs, cut } => json!({ "kind": "imported", "name": name, "found": found, "songs": songs, "cut": cut }),
         }))

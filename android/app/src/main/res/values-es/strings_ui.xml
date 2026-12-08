@@ -128,8 +128,8 @@
     <string name="filter_artists">Filtrar artistas</string>
     <string name="new_playlist">Nueva lista</string>
     <string name="import_playlist_file">Importar M3U…</string>
-    <string name="import_spotify_playlist">Importar lista de Spotify</string>
-    <string name="spotify_playlist_link">Enlace de la lista</string>
+    <string name="import_from_spotify">Importar de Spotify</string>
+    <string name="spotify_link">Enlace de la lista o del álbum</string>
     <string name="favourite_songs">Canciones favoritas</string>
     <string name="starred_favourites">Favoritos</string>
     <string name="new_station">Nueva estación</string>
@@ -553,8 +553,8 @@
     <string name="m3u_none_found">Ninguna de las entradas de %1$d están en este dispositivo todavía. Actualice la búsqueda offline primero.</string>
     <string name="m3u_imported">Importado %1$d de %2$d pistas en %3$s</string>
     <string name="link_importing">Importando…</string>
-    <string name="link_not_a_playlist">No es un enlace a una lista de Spotify</string>
-    <string name="link_unreadable">Spotify no muestra esta lista. Puede que sea privada.</string>
+    <string name="link_not_a_list">No es un enlace a una lista o un álbum de Spotify</string>
+    <string name="link_unreadable">Spotify no lo muestra. Puede que la lista sea privada.</string>
     <string name="link_none_found">No se encontró ninguna de las %1$d canciones</string>
     <string name="link_imported_cut">Importado %1$d de las primeras %2$d canciones en %3$s</string>
     <string name="autoeq_applied">Aplicado %1$s. La pantalla de ecualizadora ahora sostiene esa curva.</string>

@@ -9939,7 +9939,7 @@ export component AppWindow inherits Window {
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
     callback delete-playlist(/* id */ string, /* name */ string);
-    // "Import Spotify playlist": the sheet open and its link.
+    // "Import from Spotify": the sheet open and its link.
     in-out property <bool> link-import-open;
     in-out property <string> link-import-link;
     callback import-playlist-link(string);
@@ -11299,7 +11299,7 @@ export component AppWindow inherits Window {
                         meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
-                        action: root.view == View.playlists ? L10n.t("Import Spotify playlist") : "";
+                        action: root.view == View.playlists ? L10n.t("Import from Spotify") : "";
                         acted => { root.link-import-open = true; }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
@@ -11358,7 +11358,7 @@ export component AppWindow inherits Window {
                                     ways: root.playlist-sort-ways;
                                     order: root.playlist-sort;
                                     ordered(i) => { root.playlist-sort-chosen(i); }
-                                    action: L10n.t("Import Spotify playlist");
+                                    action: L10n.t("Import from Spotify");
                                     acted => { root.link-import-open = true; }
                                 }
                             }
@@ -15288,14 +15288,14 @@ export component AppWindow inherits Window {
         }
 
         if root.link-import-open: Dialog {
-            title: L10n.t("Import Spotify playlist");
+            title: L10n.t("Import from Spotify");
             dismissed => { root.link-import-open = false; }
             Field {
                 height: 34px;
                 border-radius: 8px;
                 clip: true;
                 icon: Icons.globe;
-                placeholder: L10n.t("Playlist link");
+                placeholder: L10n.t("Playlist or album link");
                 text <=> root.link-import-link;
                 accepted => {
                     if root.link-import-link != "" {

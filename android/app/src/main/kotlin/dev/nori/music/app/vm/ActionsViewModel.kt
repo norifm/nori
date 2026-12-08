@@ -258,7 +258,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         if (imported.songIds.isNotEmpty()) nori.library.createPlaylistOfIds(name, imported.songIds)
         _messages.send(say.m3uImported(imported.songIds.size, imported.entries.toInt(), name))
     }
-    /** Makes a playlist of a public Spotify playlist's songs this profile has, as the core finds them. */
+    /** Makes a playlist of a public Spotify playlist's or album's songs this profile has, as the core finds them. */
     fun importPlaylistLink(link: String) = attempt(null) {
         _messages.send(say.linkImporting)
         _messages.send(say.linkImported(nori.library.importPlaylistLink(link)))

@@ -808,15 +808,15 @@ enum Say {
     /// A playlist of one source, `on`, which takes only that source's songs.
     static func takesOnlyItsSongs(_ name: String, on: String) -> String { LF("%@ is on %@, so it takes only songs from there", name, on) }
     static func playlistCreated(_ name: String) -> String { LF("Created %@", name) }
-    static var importSpotifyPlaylist: String { L("Import Spotify playlist") }
-    static var playlistLink: String { L("Playlist link") }
+    static var importFromSpotify: String { L("Import from Spotify") }
+    static var playlistLink: String { L("Playlist or album link") }
     static var importIt: String { L("Import") }
     static var importing: String { L("Importing…") }
     /// What became of a playlist link's import (`nori_ios_import_playlist_link`).
     static func linkImported(_ d: [String: Any]) -> String {
         switch d["kind"] as? String {
-        case "notAPlaylist": return L("Not a Spotify playlist link")
-        case "unreadable": return L("Spotify doesn’t show this playlist. It may be private.")
+        case "notAList": return L("Not a Spotify playlist or album link")
+        case "unreadable": return L("Spotify doesn’t show this. A playlist may be private.")
         default:
             let found = d["found"] as? Int ?? 0, songs = d["songs"] as? Int ?? 0, name = d["name"] as? String ?? ""
             if found == 0 { return LF("None of the %lld songs were found", songs) }

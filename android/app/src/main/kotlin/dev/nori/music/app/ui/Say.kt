@@ -256,8 +256,8 @@ class Say(private val r: Resources) {
     val filterArtists: String = r.getString(R.string.filter_artists)
     val newPlaylist: String = r.getString(R.string.new_playlist)
     val importPlaylistFile: String = r.getString(R.string.import_playlist_file)
-    val importSpotifyPlaylist: String = r.getString(R.string.import_spotify_playlist)
-    val spotifyPlaylistLink: String = r.getString(R.string.spotify_playlist_link)
+    val importFromSpotify: String = r.getString(R.string.import_from_spotify)
+    val spotifyLink: String = r.getString(R.string.spotify_link)
     val linkImporting: String = r.getString(R.string.link_importing)
     val favouriteSongs: String = r.getString(R.string.favourite_songs)
     val starredFavourites: String = r.getString(R.string.starred_favourites)
@@ -1527,7 +1527,7 @@ class Say(private val r: Resources) {
         if (found == 0) r.getString(R.string.m3u_none_found, entries) else r.getString(R.string.m3u_imported, found, entries, playlist)
     /** What became of a playlist link's import (`Client::playlist_link_import`). */
     fun linkImported(i: dev.nori.music.ffi.LinkImport): String = when (i) {
-        dev.nori.music.ffi.LinkImport.NotAPlaylist -> r.getString(R.string.link_not_a_playlist)
+        dev.nori.music.ffi.LinkImport.NotAList -> r.getString(R.string.link_not_a_list)
         dev.nori.music.ffi.LinkImport.Unreadable -> r.getString(R.string.link_unreadable)
         is dev.nori.music.ffi.LinkImport.Imported -> when {
             i.found == 0u -> r.getString(R.string.link_none_found, i.songs.toInt())

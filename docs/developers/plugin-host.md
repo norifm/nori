@@ -554,7 +554,7 @@ installed, none of this loads: `nori-plugins` in `localStorage` says one is.
   that route, a plugin that names hosts is greyed out as `OtherSites`, and packages install only from a file.
   The core's own requests use the same route: one the browser refuses goes again through
   `/plugin-http`, and its answer counts only when it carries the mark (`crates/web/src/fetch.rs`). That is
-  how the web client reads a Spotify playlist's page and NetEase's lyrics. Without the route, Playlists
+  how the web client reads a Spotify playlist or album and NetEase's lyrics. Without the route, Playlists
   offers no Spotify import.
 - A package installs on the same terms as natively: `nori_plugin_index::package` checks its sha256 and
   signature in the worker.

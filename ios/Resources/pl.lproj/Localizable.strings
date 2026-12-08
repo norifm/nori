@@ -229,7 +229,7 @@
 "Id" = "ID";
 "Idle" = "Bezczynny";
 "Import" = "Importuj";
-"Import Spotify playlist" = "Importuj playlistę ze Spotify";
+"Import from Spotify" = "Importuj ze Spotify";
 "Imported" = "Zaimportowano";
 "Imported %lld of %lld songs into %@" = "Zaimportowano %lld z %lld utworów do %@";
 "Imported %lld of the first %lld songs into %@" = "Zaimportowano %lld z pierwszych %lld utworów do %@";
@@ -332,7 +332,7 @@
 "None of the %lld songs were found" = "Nie znaleziono żadnego z %lld utworów";
 "Norwegian Krone" = "Korona norweska";
 "Not Now" = "Nie teraz";
-"Not a Spotify playlist link" = "To nie jest link do playlisty Spotify";
+"Not a Spotify playlist or album link" = "To nie jest link do playlisty ani albumu Spotify";
 "Not playing here" = "Tutaj nic nie gra";
 "Notch" = "Zaporowy";
 "Nothing" = "Nic";
@@ -382,7 +382,7 @@
 "Playing next: %@" = "Następny: %@";
 "Playing now" = "Teraz gra";
 "Playing on %@" = "Odtwarzanie na %@";
-"Playlist link" = "Link do playlisty";
+"Playlist or album link" = "Link do playlisty lub albumu";
 "Playlists" = "Playlisty";
 "Plays (server)" = "Odtworzenia (serwer)";
 "Plays from a plugin, which can’t run here" = "Utwór pochodzi z wtyczki, która tutaj nie działa";
@@ -479,7 +479,7 @@
 "Sound tuned for these headphones" = "Dźwięk dopasowany do słuchawek";
 "Soundtracks" = "Ścieżki dźwiękowe";
 "Speaker" = "Głośnik";
-"Spotify doesn’t show this playlist. It may be private." = "Spotify nie pokazuje tej playlisty. Może być prywatna.";
+"Spotify doesn’t show this. A playlist may be private." = "Spotify tego nie pokazuje. Playlista może być prywatna.";
 "Spring" = "Wiosna";
 "Start listening" = "Zacznij słuchać";
 "Stop" = "Zatrzymaj";

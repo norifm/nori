@@ -107,7 +107,7 @@ final class LibraryPage: UIViewController {
     }
 
     /// The first things under Playlists: the smart playlists, where the profile has them, and the import
-    /// of a Spotify playlist, whose songs are found in any profile.
+    /// of a Spotify playlist or album, whose songs are found in any profile.
     private func playlistTools(_ page: PageController) -> UIView {
         var rows: [UIView] = []
         if Core.shared.rules.sections.contains(5) {
@@ -115,16 +115,16 @@ final class LibraryPage: UIViewController {
                 self?.navigationController?.pushViewController(PageController(kind: NORI_PAGE_SMARTS, title: Say.smartPlaylists), animated: true)
             })
         }
-        rows.append(GroupRow(Say.importSpotifyPlaylist, icon: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
+        rows.append(GroupRow(Say.importFromSpotify, icon: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
             guard let self, let page else { return }
             self.importLink(into: page)
         })
         return GroupCard(rows)
     }
 
-    /// Asks for a Spotify playlist's link and imports it; `page`, the playlists, reads again once one is made.
+    /// Asks for a Spotify playlist's or album's link and imports it; `page`, the playlists, reads again once one is made.
     private func importLink(into page: PageController) {
-        let ask = UIAlertController(title: Say.importSpotifyPlaylist, message: nil, preferredStyle: .alert)
+        let ask = UIAlertController(title: Say.importFromSpotify, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
             field.placeholder = Say.playlistLink

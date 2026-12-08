@@ -676,8 +676,8 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     NoriDialog(linking, { linking = false }) {
         val start = { actions.importPlaylistLink(link.trim()); linking = false }
         AlertCard(
-            title = { Text(say.importSpotifyPlaylist) },
-            text = { FormField(link, { link = it }, label = { Text(say.spotifyPlaylistLink) }, singleLine = true, autofocus = true, onDone = { if (link.isNotBlank()) start() }) },
+            title = { Text(say.importFromSpotify) },
+            text = { FormField(link, { link = it }, label = { Text(say.spotifyLink) }, singleLine = true, autofocus = true, onDone = { if (link.isNotBlank()) start() }) },
             confirmButton = { TextAction(say.import, start, enabled = link.isNotBlank()) },
             dismissButton = { TextAction(say.cancel, { linking = false }) },
         )
@@ -692,7 +692,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus)
             if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download)
             // A link's songs are found in the index or by the profile's search, which every profile has.
-            GroupRow(say.importSpotifyPlaylist, { link = ""; linking = true }, icon = Iconoir.Globe, divider = false)
+            GroupRow(say.importFromSpotify, { link = ""; linking = true }, icon = Iconoir.Globe, divider = false)
         }
     }
     val sortBar: @Composable () -> Unit = {

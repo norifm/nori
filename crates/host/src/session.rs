@@ -1266,7 +1266,7 @@ impl Handle {
         block_on(self.client.clone().playlist_create(name, songs))
     }
 
-    /// The public Spotify playlist `link` names, made a playlist of the songs this profile has
+    /// The public Spotify playlist or album `link` names, made a playlist of the songs this profile has
     /// (`Client::playlist_link_import`). Waits for it; not on a UI thread.
     pub fn playlist_link_import(&self, link: String) -> Result<nori_core::m3u::LinkImport, NetError> {
         block_on(self.client.clone().playlist_link_import(link))

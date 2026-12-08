@@ -290,14 +290,14 @@ export const W = localized({
   playlistChangeFailed: (e: unknown) => serverProblem(e) || t("Could not edit the playlist"),
   playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
-  importSpotifyPlaylist: "Import Spotify playlist",
+  importFromSpotify: "Import from Spotify",
   importing: "Importing…",
   /** What became of a playlist link's import (`Client::playlist_link_import`). */
   linkImported: (i: LinkImport) =>
-    i.kind === "notAPlaylist"
-      ? t("Not a Spotify playlist link")
+    i.kind === "notAList"
+      ? t("Not a Spotify playlist or album link")
       : i.kind === "unreadable"
-        ? t("Spotify doesn’t show this playlist. It may be private.")
+        ? t("Spotify doesn’t show this. A playlist may be private.")
         : i.found === 0
           ? tf("None of the %1$d songs were found", i.songs)
           : i.cut

@@ -736,14 +736,14 @@ impl Nori {
         pages::change(&client, change).await
     }
 
-    /// Makes a playlist of what this profile has of the public Spotify playlist `link` names
-    /// (`Client::playlist_link_import`): `{ kind: "notAPlaylist" | "unreadable" }`, or
+    /// Makes a playlist of what this profile has of the public Spotify playlist or album `link` names
+    /// (`Client::playlist_link_import`): `{ kind: "notAList" | "unreadable" }`, or
     /// `{ kind: "imported", name, found, songs, cut }`.
     pub async fn playlist_link_import(&self, link: String) -> Result<String, JsValue> {
         use nori_core::m3u::LinkImport;
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         Ok(match client.playlist_link_import(link).await.map_err(net_error)? {
-            LinkImport::NotAPlaylist => json!({ "kind": "notAPlaylist" }),
+            LinkImport::NotAList => json!({ "kind": "notAList" }),
             LinkImport::Unreadable => json!({ "kind": "unreadable" }),
             LinkImport::Imported { name, found, songs, cut } => json!({ "kind": "imported", "name": name, "found": found, "songs": songs, "cut": cut }),
         }

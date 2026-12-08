@@ -229,4 +229,4 @@ export type ScrobblerKindForm = {
 export type Scrobbler = { id: string; kind: ScrobblerKind; user: string; host: string; on: boolean };
 
 /** What became of a playlist link's import (the worker's `playlist_link_import`). */
-export type LinkImport = { kind: "notAPlaylist" } | { kind: "unreadable" } | { kind: "imported"; name: string; found: number; songs: number; cut: boolean };
+export type LinkImport = { kind: "notAList" } | { kind: "unreadable" } | { kind: "imported"; name: string; found: number; songs: number; cut: boolean };

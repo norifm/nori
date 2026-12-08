@@ -4456,7 +4456,7 @@ impl App {
         }
     }
 
-    /// Makes a playlist of the songs this profile has of the public Spotify playlist `link` names.
+    /// Makes a playlist of the songs this profile has of the public Spotify playlist or album `link` names.
     fn import_playlist_link(&self, link: String) {
         let ui = self.ui();
         ui.set_link_import_open(false);
