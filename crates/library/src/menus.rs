@@ -393,10 +393,16 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
 
 /// Whether the profile, signed in as `user`, may change `playlist`: add songs to it, remove them, rename
 /// and delete it. Only where its `playlists` can be changed ([`crate::browse::ProfileRules::playlists`]),
-/// and only for writable playlists that belong to the account or have no owner listed.
+/// and only for playlists the source says are writable for the account signed in; where it doesn't say,
+/// those that belong to `user` or have no owner listed. The source's word wins: signed in with a key or
+/// through a proxy, `user` may not be the name the server knows the account by.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_editable(playlist: &Playlist, user: &str, playlists: bool) -> bool {
-    playlists && !playlist.read_only && !is_provider_id(&playlist.id) && playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user))
+    let writable = match playlist.read_only {
+        Some(read_only) => !read_only,
+        None => playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user)),
+    };
+    playlists && writable && !is_provider_id(&playlist.id)
 }
 
 /// A change a song row of the account's own playlist offers.
@@ -646,8 +652,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_accounts_own_playlists_change() {
+    fn the_source_says_which_playlists_change_else_their_owner() {
         let list = |id: &str, owner: Option<&str>| Playlist { id: id.into(), owner: owner.map(str::to_string), ..Playlist::default() };
+        let said = |read_only: bool, owner: &str| Playlist { read_only: Some(read_only), ..list("1", Some(owner)) };
         let cases = [
             (list("1", Some("ana")), "ana", true, true),
             (list("1", Some("Ana")), "ana", true, true),
@@ -656,6 +663,10 @@ mod tests {
             (list("ext-deezer-playlist-9", None), "ana", true, false),
             (list("pl-9", Some("ana")), "ana", true, false),
             (list("1", Some("ana")), "ana", false, false),
+            // Signed in with a key: no user name, the server's word only.
+            (said(false, "ana"), "", true, true),
+            (said(true, "ana"), "ana", true, false),
+            (said(false, "ana"), "", false, false),
         ];
         for (p, user, account, want) in cases {
             assert_eq!(playlist_editable(&p, user, account), want, "{p:?} as {user}, account {account}");

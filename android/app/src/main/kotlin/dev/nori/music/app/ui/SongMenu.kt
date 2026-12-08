@@ -365,7 +365,7 @@ fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> U
     var choices by remember { mutableStateOf<List<dev.nori.music.ffi.library.PlaylistChoice>?>(null) }
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { choices = actions.playlistChoices(songs) }
+    LaunchedEffect(Unit) { choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone() }
     val create = { if (name.isNotBlank()) { actions.addToNewPlaylist(name.trim(), songs); onDone() } }
     Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom).imePadding()) {
         SheetTitle(say.addToPlaylist)

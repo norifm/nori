@@ -529,10 +529,11 @@ pub struct Playlist {
     pub comment: Option<String>,
     pub owner: Option<String>,
     pub public: bool,
-    /// The source reports that the current account cannot edit this playlist.
-    #[serde(rename = "readonly", skip_serializing_if = "core::ops::Not::not")]
+    /// Whether the account signed in may not change it, as the source says (OpenSubsonic `readonly`);
+    /// None where the source doesn't say.
+    #[serde(rename = "readonly", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
-    pub read_only: bool,
+    pub read_only: Option<bool>,
     pub song_count: u32,
     pub duration: u32,
     #[serde(deserialize_with = "opt_id")]

@@ -397,8 +397,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The server's answer when the stored one is stale: the first is the stored one, which a playlist just made is not in yet. */
     suspend fun playlists(): List<Playlist> = runCatching { nori.library.playlists().last() }.getOrDefault(emptyList())
-    /** Where [songs] can be added, each playlist with what it already has of them; empty when they cannot be read. */
-    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice> = runCatching { nori.library.playlistChoices(songs) }.getOrDefault(emptyList())
+    /** Where [songs] can be added, each playlist with what it already has of them; null, said why, when they cannot be read. */
+    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = try {
+        nori.library.playlistChoices(songs)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        dev.nori.music.NoriLog.w("playlist choices", e)
+        _messages.send(e.said ?: say.saidFailed)
+        null
+    }
     /** Adds what [c] lacks of the songs it was offered for; a source's playlist that takes only its own songs says so. */
     fun addToPlaylist(c: PlaylistChoice) = attempt(null) {
         val changed = nori.library.playlistChange(c.playlist, dev.nori.music.ffi.PlaylistChange.Add(c.adds))

@@ -2714,6 +2714,7 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ añadir · d no",
     "⏎ listen": "⏎ escuchar",
-    "⏎ stop": "⏎ detener"
+    "⏎ stop": "⏎ detener",
+    "Could not load playlists": "No se pudo cargar listas"
   }
 }

@@ -2788,6 +2788,7 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ dodaj · d nie",
     "⏎ listen": "⏎ słuchaj",
-    "⏎ stop": "⏎ zatrzymaj"
+    "⏎ stop": "⏎ zatrzymaj",
+    "Could not load playlists": "Nie udało się wczytać playlist"
   }
 }

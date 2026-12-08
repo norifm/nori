@@ -652,6 +652,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn signed_in_with_a_key_the_servers_word_picks_the_playlists() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.core.configure(crate::ServerConfig { url: "h".into(), api_key: Some("k".into()), ..Default::default() }).unwrap();
+        let mine = r#"{"id":"1","name":"Road","owner":"ana","readonly":false}"#;
+        let theirs = r#"{"id":"2","name":"Theirs","owner":"ben","readonly":true}"#;
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{mine},{theirs}]}}}}}}"#));
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"1","name":"Road","owner":"ana","readonly":false,"entry":[]}}}"#);
+        let choices = block(c.clone().playlist_choices(vec![Song::only_id("s1".into())])).unwrap();
+        assert_eq!(choices.iter().map(|p| p.playlist.name.as_str()).collect::<Vec<_>>(), ["Road"]);
+    }
+
+    #[test]
     fn a_read_only_playlist_is_still_browsable() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"1","owner":"u","public":true,"readonly":true,"entry":[{"id":"s1","title":"One","isDir":false}]}}}"#);

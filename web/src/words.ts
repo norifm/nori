@@ -287,6 +287,7 @@ export const W = localized({
   removeFromFavorites: "Remove from favorites",
   addToPlaylist: "Add to playlist",
   playlistChangeFailed: (e: unknown) => serverProblem(e) || t("Could not edit the playlist"),
+  playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
   newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
   findOrName: "Find a playlist or name a new one",

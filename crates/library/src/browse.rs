@@ -1282,7 +1282,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             owner: owner.map(String::from),
-            read_only,
+            read_only: Some(read_only),
             mixed,
             ..Default::default()
         };

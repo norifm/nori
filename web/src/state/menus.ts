@@ -16,8 +16,13 @@ export async function addToPlaylist(songs: Song[]) {
   const at: SongAt[] = songs.map((s) => ({ id: s.id, source: s.source ?? null }));
   ui.open = null;
   const picking = (ui.picking = { songs: at, choices: null });
-  const got = await bound(() => ask<string>("playlist_choices", JSON.stringify(at)).then((j) => JSON.parse(j) as PlaylistChoice[], () => []));
-  if (ui.picking === picking) ui.picking = got && { songs: at, choices: got.value };
+  const got = await bound(() => ask<string>("playlist_choices", JSON.stringify(at)).then((j) => ({ choices: JSON.parse(j) as PlaylistChoice[] }), (failed: unknown) => ({ failed })));
+  if (ui.picking !== picking) return;
+  const read = got?.value;
+  if (read && "failed" in read) {
+    ui.picking = null;
+    if (!(read.failed instanceof Elsewhere)) ui.say(W.playlistLoadFailed(read.failed));
+  } else ui.picking = read ? { songs: at, choices: read.choices } : null;
 }
 
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it

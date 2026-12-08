@@ -754,7 +754,7 @@ impl Client {
     /// takes only its own songs ([`crate::menus::playlist_refusal`]). A playlist kept downloaded follows.
     pub async fn playlist_change(self: Arc<Self>, playlist: crate::Playlist, change: PlaylistChange) -> NetResult<PlaylistChanged> {
         use crate::client::Write;
-        if playlist.read_only {
+        if playlist.read_only == Some(true) {
             return Err(crate::transport::NetError::PlaylistReadOnly);
         }
         let id = playlist.id.clone();
