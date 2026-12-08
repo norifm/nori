@@ -289,38 +289,29 @@ fn a_client_certificate_comes_back() {
     assert_eq!(std::fs::read(b._dir.join("certs/s1-0a.p12")).unwrap(), b"the p12");
 }
 
-/// The picture picked for a profile's circle comes back with it: the backup holds its file.
 #[test]
-fn a_profile_picture_comes_back() {
+fn a_profile_picture_shows_only_if_restored() {
     let a = Device::new("backup-picture");
     let server = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0a.png".into());
     a.settings.put(StoredPrefs { servers: vec![server.clone()], active_server_id: "s1".into(), ..StoredPrefs::default() });
     nori_settings::pictures::keep_picture_file(&a._dir, "s1-0a.png", b"the png").unwrap();
     let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
 
-    let b = Device::new("backup-picture-here");
-    b.serve(&[]);
-    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
-    assert_eq!(std::fs::read(nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap()).unwrap(), b"the png");
-    assert_eq!(prefs.servers.iter().find(|s| s.id == "s1").map(|s| (s.icon, s.own_picture.clone())), Some((server.icon, server.own_picture)));
-}
-
-/// A picture that can't be written back isn't shown: its profile shows its letter.
-#[test]
-fn a_picture_not_written_back_isnt_shown() {
-    let a = Device::new("backup-picture-unwritten");
-    let server = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0a.png".into());
-    a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), ..StoredPrefs::default() });
-    nori_settings::pictures::keep_picture_file(&a._dir, "s1-0a.png", b"the png").unwrap();
-    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
-
-    let b = Device::new("backup-picture-unwritten-here");
-    b.serve(&[]);
-    // A folder where the file would go: the write fails.
-    std::fs::create_dir_all(nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap()).unwrap();
-    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
-    let s1 = prefs.servers.iter().find(|s| s.id == "s1").unwrap();
-    assert_eq!((s1.icon, s1.own_picture.clone()), (nori_settings::settings::ProfileIcon::Letter, None));
+    for (blocked, icon, name, bytes) in [
+        (false, server.icon, server.own_picture.as_deref(), Some(&b"the png"[..])),
+        (true, nori_settings::settings::ProfileIcon::Letter, None, None),
+    ] {
+        let b = Device::new("backup-picture-here");
+        b.serve(&[]);
+        let path = nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap();
+        if blocked {
+            std::fs::create_dir_all(&path).unwrap();
+        }
+        let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
+        let s1 = prefs.servers.iter().find(|s| s.id == "s1").unwrap();
+        assert_eq!((s1.icon, s1.own_picture.as_deref()), (icon, name), "blocked: {blocked}");
+        assert_eq!(std::fs::read(path).ok().as_deref(), bytes, "blocked: {blocked}");
+    }
 }
 
 /// A backup's picture for a profile here that keeps its own isn't written: nothing shows it.

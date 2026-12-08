@@ -214,10 +214,14 @@ fn sample_round_trips_and_differs() {
     let p = sample();
     let raw: HashMap<String, PrefValue> = save(&p);
     assert_eq!(load(&raw), p);
-    // A key no setting reads any more (a removed one) is ignored.
-    let mut old = raw.clone();
-    old.insert("scrollTitles".into(), PrefValue::Flag { v: false });
-    assert_eq!(load(&old), p);
+    for (removed, values) in [
+        ("scrolling titles", &[("scrollTitles", PrefValue::Flag { v: false })][..]),
+        ("sing mode", &[("sing", PrefValue::Flag { v: true }), ("singVocalLevel", PrefValue::Decimal { v: 0.25 })][..]),
+    ] {
+        let mut old = raw.clone();
+        old.extend(values.iter().map(|(key, value)| ((*key).into(), value.clone())));
+        assert_eq!(load(&old), p, "removed setting: {removed}");
+    }
     // The defaults write every key too, except the pre-amp, stored only when manual.
     let defaults = save(&StoredPrefs::default());
     let mut keys: Vec<&String> = raw.keys().collect();
@@ -230,13 +234,4 @@ fn sample_round_trips_and_differs() {
     // Every value differs from its default, so the golden copy covers each codec.
     let same: Vec<&String> = raw.iter().filter(|(k, v)| defaults.get(*k) == Some(v)).map(|(k, _)| k).collect();
     assert!(same.is_empty(), "sample leaves these at their defaults: {same:?}");
-}
-
-#[test]
-fn removed_settings_still_load() {
-    // Sing's keys stay in settings stored before it was removed.
-    let mut raw = save(&sample());
-    raw.insert("sing".into(), PrefValue::Flag { v: true });
-    raw.insert("singVocalLevel".into(), PrefValue::Decimal { v: 0.25 });
-    assert_eq!(load(&raw), sample());
 }

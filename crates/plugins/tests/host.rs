@@ -1292,57 +1292,32 @@ impl Transport for Held {
     }
 }
 
-/// A call whose caller has gone (a search typed over) lets its requests go: the next call does not wait
-/// for their answers.
 #[test]
 fn a_call_given_up_drops_its_requests() {
-    let dir = nori_testdir::TempDir::new("plugins-given-up");
-    let session = Arc::new(Session::default());
-    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
-    plugins.set_transport(Some(session.web.clone()));
-    plugins.install(&fixture("")).unwrap();
-    plugins.turn(ID.into(), true);
-    let w = plugins.worker(ID).unwrap();
-    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1), "started over the web that answers");
-    let held = Arc::new(Held::default());
-    plugins.set_transport(Some(held.clone()));
-    let mut given_up = Box::pin(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "together")));
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(std::future::Future::poll(given_up.as_mut(), &mut cx).is_pending());
-    assert_eq!(held.until(|w| w.asked == 2).asked, 2, "both requests on their way");
-    drop(given_up);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let next = w.clone();
-    std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
-    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
-    // Each request is dropped on its own thread, in no order with the next call.
-    assert_eq!(held.until(|w| w.dropped == 2).dropped, 2, "both requests dropped");
-}
-
-/// A call given up while the plugin waits in a request it sent and waits for itself (`http.fetch`)
-/// lets it go too.
-#[test]
-fn a_call_given_up_drops_the_request_it_waits_in() {
-    let dir = nori_testdir::TempDir::new("plugins-given-up-fetch");
-    let session = Arc::new(Session::default());
-    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
-    plugins.set_transport(Some(session.web.clone()));
-    plugins.install(&fixture("")).unwrap();
-    plugins.turn(ID.into(), true);
-    let w = plugins.worker(ID).unwrap();
-    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1), "started over the web that answers");
-    let held = Arc::new(Held::default());
-    plugins.set_transport(Some(held.clone()));
-    let mut given_up = Box::pin(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "put")));
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(std::future::Future::poll(given_up.as_mut(), &mut cx).is_pending());
-    assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its request on its way");
-    drop(given_up);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let next = w.clone();
-    std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
-    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
-    assert_eq!(held.until(|w| w.dropped == 1).dropped, 1, "its request dropped");
+    let package = fixture("");
+    // Two requests sent together, and one the plugin waits for in http.fetch.
+    for (action, requests) in [("together", 2), ("put", 1)] {
+        let dir = nori_testdir::TempDir::new("plugins-given-up");
+        let session = Arc::new(Session::default());
+        let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+        plugins.set_transport(Some(session.web.clone()));
+        plugins.install(&package).unwrap();
+        plugins.turn(ID.into(), true);
+        let w = plugins.worker(ID).unwrap();
+        assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1), "{action}: started over the web that answers");
+        let held = Arc::new(Held::default());
+        plugins.set_transport(Some(held.clone()));
+        let mut given_up = Box::pin(w.call(move |s, p| p.nori_plugin_lifecycle().call_action(s, action)));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(given_up.as_mut(), &mut cx).is_pending(), "{action}");
+        assert_eq!(held.until(|w| w.asked == requests).asked, requests, "{action}: requests on their way");
+        drop(given_up);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let next = w.clone();
+        std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
+        assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "{action}: the next call goes on");
+        assert_eq!(held.until(|w| w.dropped == requests).dropped, requests, "{action}: requests dropped");
+    }
 }
 
 #[test]
