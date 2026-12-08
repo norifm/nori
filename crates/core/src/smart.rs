@@ -120,6 +120,7 @@ pub(crate) mod tests {
         songs[4].sampling_rate = 96_000;
         songs[4].bit_depth = 24;
         songs[4].size = 123_456_789;
+        songs[5].genres = vec!["House".into(), "Electronic".into()];
         db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
         // Keys Song does not carry yet.
         let c = core.db.lock();
@@ -304,7 +305,6 @@ pub(crate) mod tests {
             let p = plan(&of(id));
             assert!(p.starts_with("SCAN s") || p.starts_with("SEARCH s "), "{id}: {p}");
         }
-        assert!(plan(&one("genre", "is", json!("rock"))).contains("items_genre"));
         assert!(plan(&of("default-forgotten-favourites")).contains("items_starred"));
     }
 
@@ -492,6 +492,10 @@ pub(crate) mod tests {
         assert_eq!(eval(&core, &one("title", "startsWith", json!("PIGS")), &[]), ["pigs"]);
         assert_eq!(eval(&core, &one("title", "endsWith", json!("ones)")), &[]), ["pigs"]);
         assert_eq!(eval(&core, &one("genre", "is", json!("")), &[]), ["bare"]);
+        // A song is of each of its genres.
+        assert_eq!(eval(&core, &one("genre", "is", json!("electronic")), &[]), ["joga", "bach", "pct"]);
+        assert_eq!(eval(&core, &one("genre", "isNot", json!("Electronic")), &[]), ["dogs", "pigs", "so", "bare"]);
+        assert_eq!(eval(&core, &one("genre", "startsWith", json!("elec")), &[]), ["joga", "bach", "pct"]);
         assert_eq!(eval(&core, &one("genre", "isNot", json!("")), &[]).len(), 6);
         assert_eq!(eval(&core, &one("suffix", "is", json!("MP3")), &[]), ["joga"]);
         // LIKE wildcards are literal.

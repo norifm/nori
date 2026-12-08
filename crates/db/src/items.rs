@@ -1,7 +1,8 @@
 //! The library index's rows: a column per field of the songs, albums and artists it keeps (each kind
 //! fills its own and leaves the rest NULL, which costs a byte), read back into the records by column.
 //! Nested fields are packed: replay gain as six little-endian f32 (NaN for none), lists as text joined
-//! by unit and record separators.
+//! by unit and record separators; a song's genres as a JSON array, which SQL walks (`json_each`) to
+//! find and count a genre's songs ([`has_genre`], [`EACH_GENRE`]).
 
 use std::collections::HashSet;
 
@@ -17,7 +18,7 @@ CREATE TABLE IF NOT EXISTS items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, name TEXT, song_count INTEGER,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, name TEXT, song_count INTEGER,
   release_types TEXT, is_compilation INTEGER, artist_image_url TEXT, album_count INTEGER,
   title_key BLOB, album_key BLOB, artist_key BLOB, name_key BLOB,
   UNIQUE(server, kind, id));
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT,
   named INTEGER, probed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
@@ -73,7 +74,7 @@ macro_rules! item_cols {
 item_cols! {
     /// A song's columns, in [`song`]'s order; the query names the table `i`. The last is the source whose
     /// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
-    SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, nullif(i.server, sid())";
+    SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, i.genres, nullif(i.server, sid())";
     /// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
     ALBUM / LOAD_ALBUM = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
     /// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
@@ -121,11 +122,12 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         comment: r.get(g(31))?,
         grouping: r.get(g(32))?,
         moods: r.get_ref(g(33))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        genres: r.get_ref(g(34))?.as_str_or_null()?.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(),
         source: None,
         line: String::new(),
     }
     .dressed();
-    Ok(in_source(song, r.get_ref(g(34))?.as_str_or_null()?))
+    Ok(in_source(song, r.get_ref(g(35))?.as_str_or_null()?))
 }
 
 /// The album whose [`ALBUM`] columns start at `at`.
@@ -249,6 +251,25 @@ fn pack_artists_into<'a>(a: &[ArtistRef], out: &'a mut String) -> RefVal<'a> {
     RefVal::Text(out.as_str())
 }
 
+/// `genres` as a JSON array; none for none (the song's `genre` is all).
+fn genres_into<'a>(genres: &[String], out: &'a mut Vec<u8>) -> RefVal<'a> {
+    out.clear();
+    if genres.is_empty() || serde_json::to_writer(&mut *out, genres).is_err() {
+        return RefVal::Null;
+    }
+    std::str::from_utf8(out).map_or(RefVal::Null, RefVal::Text)
+}
+
+/// Whether row `i` is a song of the genre in SQL parameter `param` (`?1`), ignoring ASCII case: its
+/// `genre`, or one of its other `genres`, walked only for a song with more than one. Rows are scanned:
+/// no index holds each genre.
+pub fn has_genre(param: &str) -> String {
+    format!("(i.genre = {param} COLLATE NOCASE OR (json_array_length(i.genres) > 1 AND EXISTS(SELECT 1 FROM json_each(i.genres) WHERE value = {param} COLLATE NOCASE)))")
+}
+
+/// Row `i`'s genres, one row each as `genre_each.value`, to join: every one of `genres`, else `genre`.
+pub const EACH_GENRE: &str = "json_each(coalesce(i.genres, json_array(i.genre))) genre_each";
+
 fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
     if items.is_empty() {
         return RefVal::Null;
@@ -323,6 +344,7 @@ pub struct ColScratch {
     gain: [u8; 24],
     artists: String,
     moods: String,
+    genres: Vec<u8>,
     release_types: String,
 }
 
@@ -361,7 +383,7 @@ impl Item for Song {
     const COLUMNS: &'static [&'static str] = &[
         "title", "album", "artist", "album_id", "artist_id", "cover_art", "duration", "track", "disc_number", "year", "genre", "suffix", "content_type", "bit_rate", "size",
         "sampling_rate", "bit_depth", "user_rating", "starred", "is_external", "replay_gain", "artists", "created", "play_count", "played", "path", "explicit_status",
-        "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods",
+        "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods", "genres",
     ];
     const SORTED: &'static [&'static str] = &["title", "album", "artist"];
     const SORTED_IDX: &'static [usize] = &[0, 1, 2];
@@ -420,7 +442,8 @@ impl Item for Song {
         out[30] = opt_ref(&self.comment);
         out[31] = opt_ref(&self.grouping);
         out[32] = join_into(&self.moods, &mut scratch.moods);
-        33
+        out[33] = genres_into(&self.genres, &mut scratch.genres);
+        34
     }
 }
 

@@ -212,6 +212,7 @@ fn song(e: &Entry, album_id: &str, album: &str, artists: Vec<ArtistRef>, cover: 
         disc_number: t.disc.unwrap_or(0),
         year: t.year.unwrap_or(0),
         genre: t.genre.clone(),
+        genres: t.genres.clone(),
         content_type: content_type(&suffix).to_string(),
         suffix,
         bit_rate,

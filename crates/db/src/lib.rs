@@ -257,7 +257,7 @@ fn add_download_probed(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Adds `grouping` and `moods` columns to `items` and `downloads` on databases created before they existed.
+/// Adds `grouping`, `moods` and `genres` columns to `items` and `downloads` on databases created before they existed.
 fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
     for table in ["items", "downloads"] {
         let have: Vec<String> = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
@@ -266,6 +266,9 @@ fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
         }
         if !have.iter().any(|h| h == "moods") {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN moods TEXT;"))?;
+        }
+        if !have.iter().any(|h| h == "genres") {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN genres TEXT;"))?;
         }
     }
     Ok(())

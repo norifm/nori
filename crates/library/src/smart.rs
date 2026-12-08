@@ -497,33 +497,46 @@ impl Compiler<'_> {
         }
     }
 
+    /// Text expression `x` compared with `v` by `op`, ignoring case.
+    fn text(&mut self, x: &str, op: Op, v: &str) -> String {
+        // SQLite folds ASCII only: other text is lowered on both sides by `lower_text` (nori-db).
+        let ascii = v.is_ascii();
+        let (have, v) = if ascii { (format!("coalesce({x},'')"), v.to_string()) } else { (format!("lower_text(coalesce({x},''))"), v.to_lowercase()) };
+        let nocase = if ascii { " COLLATE NOCASE" } else { "" };
+        let like = |v: &str| v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        match op {
+            Op::Is if v.is_empty() => format!("{have}=''"),
+            // The bare expression so that an index on it applies; NULL can only equal the empty string.
+            Op::Is if ascii => format!("{x}={} COLLATE NOCASE", self.arg(Sql::Text(v))),
+            Op::Is => format!("{have}={}", self.arg(Sql::Text(v))),
+            Op::IsNot => format!("{have}<>{}{nocase}", self.arg(Sql::Text(v))),
+            op => {
+                let pattern = match op {
+                    Op::StartsWith => format!("{}%", like(&v)),
+                    Op::EndsWith => format!("%{}", like(&v)),
+                    _ => format!("%{}%", like(&v)),
+                };
+                let not = if op == Op::NotContains { "NOT " } else { "" };
+                format!("{have} {not}LIKE {} ESCAPE '\\'", self.arg(Sql::Text(pattern)))
+            }
+        }
+    }
+
     fn rule(&mut self, r: &Rule) -> String {
         let (_, kind, x) = r.field.def();
         let x = r.field.stats_column().filter(|_| r.needs_stats()).unwrap_or(x);
         match (&r.value, kind) {
-            (Val::Text(v), _) => {
-                // SQLite folds ASCII only: other text is lowered on both sides by `lower_text` (nori-db).
-                let ascii = v.is_ascii();
-                let (have, v) = if ascii { (format!("coalesce({x},'')"), v.clone()) } else { (format!("lower_text(coalesce({x},''))"), v.to_lowercase()) };
-                let nocase = if ascii { " COLLATE NOCASE" } else { "" };
-                let like = |v: &str| v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-                match r.op {
-                    Op::Is if v.is_empty() => format!("{have}=''"),
-                    // The bare expression so that the genre index applies; NULL can only equal the empty string.
-                    Op::Is if ascii => format!("{x}={} COLLATE NOCASE", self.arg(Sql::Text(v))),
-                    Op::Is => format!("{have}={}", self.arg(Sql::Text(v))),
-                    Op::IsNot => format!("{have}<>{}{nocase}", self.arg(Sql::Text(v))),
-                    op => {
-                        let pattern = match op {
-                            Op::StartsWith => format!("{}%", like(&v)),
-                            Op::EndsWith => format!("%{}", like(&v)),
-                            _ => format!("%{}%", like(&v)),
-                        };
-                        let not = if op == Op::NotContains { "NOT " } else { "" };
-                        format!("{have} {not}LIKE {} ESCAPE '\\'", self.arg(Sql::Text(pattern)))
-                    }
-                }
+            // A song is of each of its genres: a match is any of them, a "not" none of them.
+            (Val::Text(v), _) if r.field == Genre && !v.is_empty() => {
+                let (op, not) = match r.op {
+                    Op::IsNot => (Op::Is, "NOT "),
+                    Op::NotContains => (Op::Contains, "NOT "),
+                    op => (op, ""),
+                };
+                let each = self.text("genre_each.value", op, v);
+                format!("{not}EXISTS(SELECT 1 FROM {} WHERE {each})", nori_db::items::EACH_GENRE)
             }
+            (Val::Text(v), _) => self.text(x, r.op, v),
             (Val::Num(days), Kind::DateMs | Kind::DateIso) => {
                 let cutoff = self.now_ms - days * DAY_MS;
                 let within = r.op == Op::WithinDays;

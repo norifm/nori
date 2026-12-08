@@ -321,7 +321,7 @@ pub fn discover(c: &Connection, limit: usize, seed: u64, now_ms: i64) -> rusqlit
         cands.extend(pool(c, false, &format!("i.artist_id=?1 AND {FRESH}"), vec![text(id)], Order::Shuffled(rng.next_u64()), limit, now_ms)?);
     }
     for (g, _) in &top_genres {
-        cands.extend(pool(c, false, &format!("i.genre=?1 COLLATE NOCASE AND {FRESH}"), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 2, now_ms)?);
+        cands.extend(pool(c, false, &format!("{} AND {FRESH}", db::items::has_genre("?1")), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 2, now_ms)?);
     }
     cands.extend(pool(c, false, FRESH, vec![], Order::Shuffled(rng.next_u64()), limit * 2, now_ms)?);
 
@@ -363,7 +363,7 @@ pub fn instant(c: &Connection, seed_song_id: &str, limit: usize, seed: u64, now_
     let decade = (first.year / 10 * 10) as i64;
     let mut cands = Vec::new();
     if let Some(g) = first.genre.as_deref().filter(|g| !g.is_empty()) {
-        cands.extend(pool(c, false, "i.genre=?1 COLLATE NOCASE", vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 3, now_ms)?);
+        cands.extend(pool(c, false, &db::items::has_genre("?1"), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 3, now_ms)?);
     }
     if let Some(a) = first.artist_id.as_deref().filter(|a| !a.is_empty()) {
         cands.extend(pool(c, false, "i.artist_id=?1", vec![text(a)], Order::Shuffled(rng.next_u64()), limit, now_ms)?);

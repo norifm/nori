@@ -84,8 +84,11 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             Page::StarredPage { v: Starred::new(artists(c, starred, [])?, albums(c, starred, [])?, songs(c, "AND starred=1 ORDER BY title_key", [])?) }
         }
         Read::GenreList => {
-            let sql = "SELECT genre, count(*), count(DISTINCT album_id) FROM items WHERE server=sid() AND kind=2 AND genre <> '' GROUP BY genre COLLATE NOCASE ORDER BY genre COLLATE NOCASE";
-            let v = db::decoded(c.prepare_cached(sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?, "local genres")?;
+            let sql = format!(
+                "SELECT genre_each.value AS g, count(*), count(DISTINCT album_id) FROM items i, {} WHERE server=sid() AND kind=2 AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY g COLLATE NOCASE",
+                db::items::EACH_GENRE
+            );
+            let v = db::decoded(c.prepare_cached(&sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?, "local genres")?;
             Page::Genres { v }
         }
         Read::Search { query, songs: s, albums: a, artists: r } => {
@@ -97,10 +100,10 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             Page::Found { v }
         }
         Read::SongPage { offset, count } => Page::Found { v: SearchResult { songs: songs(c, "ORDER BY title_key LIMIT ?1 OFFSET ?2", params![count, offset])?, ..Default::default() } },
-        Read::RandomSongs { size, genre: Some(g) } => Page::Songs { v: songs(c, "AND genre = ?2 COLLATE NOCASE ORDER BY random() LIMIT ?1", params![size, g])? },
+        Read::RandomSongs { size, genre: Some(g) } => Page::Songs { v: songs(c, &format!("AND {} ORDER BY random() LIMIT ?1", db::items::has_genre("?2")), params![size, g])? },
         Read::RandomSongs { size, genre: None } => Page::Songs { v: songs(c, "ORDER BY random() LIMIT ?1", [size])? },
         Read::SongsByGenre { genre, count, offset } => {
-            Page::Songs { v: songs(c, "AND genre = ?1 COLLATE NOCASE ORDER BY artist_key, album_key, disc_number, track LIMIT ?2 OFFSET ?3", params![genre, count, offset])? }
+            Page::Songs { v: songs(c, &format!("AND {} ORDER BY artist_key, album_key, disc_number, track LIMIT ?2 OFFSET ?3", db::items::has_genre("?1")), params![genre, count, offset])? }
         }
         Read::SongById { id } => Page::OneSong { v: songs(c, "AND id=?1", [&id])?.pop() },
         Read::PlaylistList => Page::Playlists { v: playlists(c)?.into_iter().map(|(list, _)| list).collect() },

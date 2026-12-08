@@ -31,6 +31,19 @@ fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     })
 }
 
+/// A list of names: OpenSubsonic's `[{ "name": .. }]` (a song's `genres`) or plain strings, as nori keeps it.
+fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum N {
+        S(String),
+        Named { name: String },
+    }
+    Ok(Option::<Vec<N>>::deserialize(d)?.unwrap_or_default().into_iter().map(|n| match n {
+        N::S(s) | N::Named { name: s } => s,
+    }).filter(|s| !s.trim().is_empty()).collect())
+}
+
 /// Some servers send numeric ids; ids are strings everywhere in the app.
 fn opt_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     #[derive(Deserialize)]
@@ -154,6 +167,11 @@ pub struct Song {
     pub disc_number: u32,
     pub year: u32,
     pub genre: Option<String>,
+    /// Every genre (OpenSubsonic `genres`); `genre` stays the first. Empty where the source gives no
+    /// list: then `genre` is all.
+    #[serde(deserialize_with = "names", skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub genres: Vec<String>,
     pub suffix: String,
     pub content_type: String,
     pub bit_rate: u32,

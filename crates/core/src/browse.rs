@@ -46,11 +46,12 @@ impl Core {
     /// Every indexed song of `genre` (tag case aside, as its tile counts them), by artist, album and track.
     pub(crate) fn genre_songs_indexed(&self, genre: String) -> Result<Vec<crate::Song>> {
         let sql = format!(
-            "SELECT {} FROM items i WHERE {} AND kind={} AND genre = ?1 COLLATE NOCASE
+            "SELECT {} FROM items i WHERE {} AND kind={} AND {}
              ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track",
             db::items::SONG,
             self.indexed_rows(),
-            db::ItemKind::Song as i64
+            db::ItemKind::Song as i64,
+            db::items::has_genre("?1"),
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
@@ -147,7 +148,9 @@ impl Core {
             let rows = st.query_map([], |r| r.get::<_, String>(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         };
-        let mut genres = query_strings(&format!("SELECT genre FROM items i WHERE {rows} AND kind={kind} AND genre <> '' GROUP BY genre COLLATE NOCASE"))?;
+        // A song's every genre; an album's one.
+        let (genre, each) = if albums { ("i.genre", String::new()) } else { ("genre_each.value", format!(", {}", db::items::EACH_GENRE)) };
+        let mut genres = query_strings(&format!("SELECT {genre} FROM items i{each} WHERE {rows} AND kind={kind} AND {genre} <> '' GROUP BY {genre} COLLATE NOCASE"))?;
         genres.sort_by(|a, b| db::natural_cmp(a, b));
 
         let years: Vec<u32> = {
@@ -221,7 +224,7 @@ impl Core {
 
     /// The cover `genre`'s tile shows, for its page; none without indexed songs of it.
     pub fn genre_cover(&self, genre: String) -> Result<Option<String>> {
-        let sql = format!("SELECT {GENRE_COVER} FROM items i WHERE {} AND kind={} AND genre = ?1 COLLATE NOCASE", self.indexed_rows(), db::ItemKind::Song as i64);
+        let sql = format!("SELECT {GENRE_COVER} FROM items i WHERE {} AND kind={} AND {}", self.indexed_rows(), db::ItemKind::Song as i64, db::items::has_genre("?1"));
         let cover = self.db.lock().prepare_cached(&sql)?.query_row([genre], |r| r.get(0))?;
         Ok(cover)
     }
@@ -491,7 +494,7 @@ fn filtered_by_item(sql: &mut String, args: &mut Vec<rusqlite::types::Value>, st
     }
     if let Some(g) = &f.genre {
         let p = push(args, Value::Text(g.clone()));
-        sql.push_str(&format!(" AND i.genre = {p} COLLATE NOCASE"));
+        sql.push_str(&format!(" AND {}", db::items::has_genre(&p)));
     }
     if f.year_to > 0 {
         let p1 = push(args, Value::Integer(f.year_from as i64));
@@ -625,8 +628,9 @@ const GENRE_COVER: &str = "max(cover_art)";
 
 fn genres_sql(rows: &str) -> String {
     format!(
-        "SELECT genre AS g, count(*) AS n, {GENRE_COVER} FROM items i
+        "SELECT genre_each.value AS g, count(*) AS n, {GENRE_COVER} FROM items i, {}
          WHERE {rows} AND kind={} AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY n DESC, g LIMIT ?1",
+        db::items::EACH_GENRE,
         db::ItemKind::Song as i64
     )
 }
@@ -900,6 +904,22 @@ pub(crate) mod tests {
         assert_eq!(core.genre_cover("JAZZ".into()).unwrap().as_deref(), Some("jazz-cover"), "a genre's page has its tile's cover");
         assert_eq!(core.genre_cover("Rock".into()).unwrap(), tiles[0].cover_art);
         assert_eq!(core.genre_cover("Polka".into()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_song_is_of_each_of_its_genres() {
+        // Navidrome names the first genre in `genre` and every one in `genres`, and counts the song in each.
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let both: Song = serde_json::from_str(r#"{"id":"both","title":"T","genre":"Electronic","genres":[{"name":"Electronic"},{"name":"Techno"}],"coverArt":"both-cover"}"#).unwrap();
+        db::index(&mut core.db.lock(), &[], &[], &[both, song("techno", "T", "A", "B", "techno", 1990)]).unwrap();
+        let ids = |v: Vec<Song>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.genre_songs_indexed("Techno".into()).unwrap()), ["both", "techno"]);
+        assert_eq!(ids(core.genre_songs_indexed("electronic".into()).unwrap()), ["both"]);
+        let tiles: Vec<(String, u32)> = core.genre_tiles(10).unwrap().into_iter().map(|t| (t.name.to_lowercase(), t.song_count)).collect();
+        assert_eq!(tiles, [("techno".to_string(), 2), ("electronic".into(), 1)]);
+        assert_eq!(core.genre_cover("Electronic".into()).unwrap().as_deref(), Some("both-cover"));
+        let kept = &core.genre_songs_indexed("Techno".into()).unwrap()[0];
+        assert_eq!((kept.genre.as_deref(), kept.genres.as_slice()), (Some("Electronic"), &["Electronic".to_string(), "Techno".into()][..]), "kept as it came");
     }
 
     #[test]
