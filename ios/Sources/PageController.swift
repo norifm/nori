@@ -403,8 +403,8 @@ class PageController: TablePage {
     /// new draw, an artist's instant mix.
     private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
         let refreshable: Int32 = head["refreshable"] as? Bool == true ? 1 : 0
-        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, refreshable, $0) }) as? [[String: Int]] else { return [] }
         let (kind, arg, list) = (self.kind, self.arg, self.list)
+        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, refreshable, $0) }) as? [[String: Int]] else { return [] }
         return lines.compactMap { line -> UIView? in
             let b: GlyphButton
             switch line["a"] {
