@@ -25,8 +25,6 @@ const SECS: u32 = 6;
 const SLOTS: usize = 6;
 /// A hung request waits for cancellation, or the test's end.
 const FOREVER: Duration = Duration::MAX;
-/// Past a request's stall on the test's clock (`Virtual::waits`), and a song after it.
-const STALLED: Duration = Duration::from_secs(620);
 
 fn wav(hz: f64) -> Arc<Vec<u8>> {
     Arc::new(common::wav(RATE, &common::sine(RATE, hz, SECS as f64, 12_000.0)))
@@ -206,8 +204,7 @@ struct Rig {
 
 /// An album of `hung` songs that never come (a provider's if `provider`), queued, and a playlist of `fine`
 /// songs.
-fn rig(hang: Hang, hung: usize, fine: usize, provider: bool) -> Rig {
-    let clock = Virtual::default();
+fn rig(clock: Virtual, hang: Hang, hung: usize, fine: usize, provider: bool) -> Rig {
     let album: Vec<String> = (0..hung).map(|k| format!("ext-{k}")).collect();
     let playlist: Vec<String> = (0..fine).map(|k| format!("n{k}")).collect();
     let files = album.iter().chain(&playlist).enumerate().map(|(k, id)| (id.clone(), wav(220.0 + 40.0 * k as f64))).collect();
@@ -273,7 +270,7 @@ impl Rig {
 
 #[test]
 fn hung_songs_skipped() {
-    let r = rig(Hang::Headers, 12, 3, true);
+    let r = rig(Virtual::default(), Hang::Headers, 12, 3, true);
     r.skip_through_the_album();
     r.playlist_plays(1);
     let seen = r.events.lock().len();
@@ -283,7 +280,7 @@ fn hung_songs_skipped() {
     r.album_let_go();
 
     // Stalled bodies skipped leave playlist playing.
-    let r = rig(Hang::Body, 12, 3, true);
+    let r = rig(Virtual::default(), Hang::Body, 12, 3, true);
     r.skip_through_the_album();
     r.playlist_plays(0);
     r.album_let_go();
@@ -294,18 +291,20 @@ fn hung_songs_skipped() {
 /// network instead, as its server answers at once when it is in reach.
 #[test]
 fn a_hung_provider_song_gives_way_to_the_next() {
+    const STALL_MS: u64 = 20_000;
+    let stalled = Duration::from_millis(STALL_MS + 20_000);
     for (hang, provider) in [(Hang::Headers, true), (Hang::Body, true), (Hang::Headers, false), (Hang::Body, false)] {
-        let r = rig(hang, 1, 1, provider);
+        let r = rig(Virtual::with_stall_ms(STALL_MS), hang, 1, 1, provider);
         r.queue.0.lock().set(vec![ItemKey::own(&r.album[0]), ItemKey::own(&r.playlist[0])], Some(0), false, 0);
         r.engine.queue_changed();
         r.engine.play_at(0, 0);
         let waits = || r.events.lock().iter().any(|e| matches!(e, Event::Waiting(true)));
         if provider {
-            assert!(r.time.until(STALLED, || r.heard_since(0, "n0") && r.card.secs() >= 1.0), "{hang:?}: the next song plays: {}", r.state());
+            assert!(r.time.until(stalled, || r.heard_since(0, "n0") && r.card.secs() >= 1.0), "{hang:?}: the next song plays: {}", r.state());
             assert!(!waits(), "{hang:?}: nothing waits for the network: {}", r.state());
         } else {
             // A body that stalls is asked again a few times first.
-            assert!(r.time.until(STALLED * 5, waits), "{hang:?}: the profile's own song waits for the network: {}", r.state());
+            assert!(r.time.until(stalled * 5, waits), "{hang:?}: the profile's own song waits for the network: {}", r.state());
             assert!(!r.heard_since(0, "n0"), "{hang:?}: and holds the queue: {}", r.state());
         }
     }
@@ -315,7 +314,7 @@ fn a_hung_provider_song_gives_way_to_the_next() {
 /// thread runs.
 #[test]
 fn hung_request_let_go_as_the_clock_moves() {
-    let r = rig(Hang::Headers, 3, 0, true);
+    let r = rig(Virtual::default(), Hang::Headers, 3, 0, true);
     r.engine.play_at(0, 0);
     for _ in 0..2 {
         r.time.run(Duration::from_millis(300));
@@ -329,7 +328,7 @@ fn hung_request_let_go_as_the_clock_moves() {
 /// The queue follows skips and held jumps at once, so a saved queue restores that song.
 #[test]
 fn jump_moves_queue_even_unheard() {
-    let r = rig(Hang::Headers, 6, 0, true);
+    let r = rig(Virtual::default(), Hang::Headers, 6, 0, true);
     let at = || r.queue.0.lock().current();
     r.engine.play_at(0, 0);
     r.time.run(Duration::from_millis(300));

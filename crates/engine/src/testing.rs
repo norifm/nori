@@ -91,6 +91,7 @@ impl State {
 struct Shared {
     s: Mutex<State>,
     cv: Condvar,
+    stall_ms: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -101,7 +102,7 @@ impl Clock for Virtual {
     /// bytes however long the machine takes to bring them. Retries rest on this clock ([`Clock::rest`]), as
     /// long as on one.
     fn waits(&self) -> crate::Waits {
-        crate::Waits { stall_ms: 600_000, read_ms: None, ..crate::Waits::default() }
+        crate::Waits { stall_ms: self.0.stall_ms.unwrap_or(600_000), read_ms: None, ..crate::Waits::default() }
     }
 
     fn rest(&self, ms: u64) -> bool {
@@ -176,6 +177,11 @@ impl Clock for Virtual {
 }
 
 impl Virtual {
+    /// A clock with a shorter request stall for tests that wait for one.
+    pub fn with_stall_ms(stall_ms: u64) -> Self {
+        Self(Arc::new(Shared { stall_ms: Some(stall_ms), ..Shared::default() }))
+    }
+
     pub fn now_ns(&self) -> i64 {
         self.0.s.lock().now_ns
     }

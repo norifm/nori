@@ -100,72 +100,45 @@ fn pushed_and_file(song: &[u8], hint: &str, secs: i64, from_ms: i64, load: [i64;
     (heard, want, net.asked)
 }
 
-/// 5-20 s ahead, of a five minute song.
+/// 5-20 s ahead.
 const SMALL_WINDOW: [i64; 5] = [5_000, 20_000, 0, 0, 1 << 30];
 const WHOLE: [i64; 5] = [60_000, 600_000, 0, 0, 1 << 30];
 
 #[test]
-fn a_pushed_song_opens_as_its_bytes_come() {
+fn pushed_songs_decode_like_files_from_the_start_or_after_a_seek() {
     if !common::ffmpeg() {
         return;
     }
-    let dir = nori_testdir::TempDir::new("pushed");
-    let songs = [
-        ("mp3", encode(dir.path(), "a.mp3", 20, &["-c:a", "libmp3lame", "-b:a", "128k"])),
-        ("flac", encode(dir.path(), "a.flac", 20, &["-c:a", "flac"])),
-        // Its reader looks for the last page at the end first.
-        ("ogg", encode(dir.path(), "a.ogg", 20, &["-c:a", "libopus", "-b:a", "96k"])),
-    ];
-    for (hint, song) in &songs {
-        let (heard, want, asked) = pushed_and_file(song, hint, 20, 0, WHOLE, 16 * 1024);
-        assert!(!want.is_empty() && heard == want, "{hint}: the same samples as from a file ({} and {} bytes)", heard.len(), want.len());
-        if *hint != "ogg" {
-            assert_eq!(asked, [0], "{hint}: read in one request, in order");
-        }
-    }
-}
-
-/// Opened half way with a window much smaller than the song: the header from the start, the music from
-/// half way, each try finding what the last one read.
-#[test]
-fn a_pushed_song_opens_half_way() {
-    if !common::ffmpeg() {
-        return;
-    }
-    let dir = nori_testdir::TempDir::new("pushed-seek");
-    let songs = [
-        ("flac", encode(dir.path(), "b.flac", 300, &["-c:a", "flac"])),
-        ("mp3", encode(dir.path(), "b.mp3", 300, &["-c:a", "libmp3lame", "-b:a", "128k"])),
-        ("ogg", encode(dir.path(), "b.ogg", 300, &["-c:a", "libopus", "-b:a", "96k"])),
-    ];
-    for (hint, song) in &songs {
-        let (heard, want, asked) = pushed_and_file(song, hint, 300, 240_000, SMALL_WINDOW, 16 * 1024);
-        assert!(!want.is_empty() && heard == want, "{hint}: the same samples as from a file ({} and {} bytes), asked {asked:?}", heard.len(), want.len());
-        assert!(asked.len() < 16, "{hint}: a few requests, not one per try: {asked:?}");
-    }
-}
-
-/// A window holding less than a song needs ready ahead (a low bitrate, a short window): ready at its
-/// high mark, where the fetching waits.
-#[test]
-fn a_pushed_song_opens_with_a_window_under_ready() {
-    if !common::ffmpeg() {
-        return;
-    }
-    // 2-8 s ahead: at most 130 kB of these songs, under READY.
+    // At most 130 kB of these songs, below the decoder's initial threshold.
     const TINY_WINDOW: [i64; 5] = [2_000, 8_000, 0, 0, 1 << 30];
-    let dir = nori_testdir::TempDir::new("pushed-tiny");
-    let songs = [
-        ("flac", encode(dir.path(), "d.flac", 60, &["-c:a", "flac"])),
-        ("mp3", encode(dir.path(), "d.mp3", 60, &["-c:a", "libmp3lame", "-b:a", "128k"])),
-        ("ogg", encode(dir.path(), "d.ogg", 60, &["-c:a", "libopus", "-b:a", "96k"])),
+    let dir = nori_testdir::TempDir::new("pushed");
+    let codecs: [(&str, &[&str]); 3] = [
+        ("mp3", &["-c:a", "libmp3lame", "-b:a", "128k"]),
+        ("flac", &["-c:a", "flac"]),
+        ("ogg", &["-c:a", "libopus", "-b:a", "96k"]),
     ];
-    for (hint, song) in &songs {
-        for from_ms in [0, 40_000] {
-            let (heard, want, asked) = pushed_and_file(song, hint, 60, from_ms, TINY_WINDOW, 16 * 1024);
-            assert!(!want.is_empty() && heard == want, "{hint} from {from_ms} ms: the same samples as from a file ({} and {} bytes), asked {asked:?}", heard.len(), want.len());
+    common::par_each(&codecs, |&(hint, args)| {
+        let name = format!("pushed.{hint}");
+        for (secs, window, seeks) in [
+            (20, WHOLE, &[0][..]),
+            // Far enough to need a new request outside the initial window.
+            (100, SMALL_WINDOW, &[95_000][..]),
+            (60, TINY_WINDOW, &[0, 40_000][..]),
+        ] {
+            let song = encode(dir.path(), &name, secs, args);
+            for &from_ms in seeks {
+                let (heard, want, asked) = pushed_and_file(&song, hint, i64::from(secs), from_ms, window, 16 * 1024);
+                assert!(!want.is_empty() && heard == want, "{hint} at {from_ms} ms: the same samples as from a file ({} and {} bytes), asked {asked:?}", heard.len(), want.len());
+                let requests_ok = match window {
+                    // The Ogg reader looks for its last page first.
+                    WHOLE => hint == "ogg" || asked == [0],
+                    SMALL_WINDOW => asked.len() < 16 && asked.iter().any(|&offset| offset > 0),
+                    _ => true,
+                };
+                assert!(requests_ok, "{hint} at {from_ms} ms: unexpected requests {asked:?}");
+            }
         }
-    }
+    });
 }
 
 /// [`Pushes`] behind a cache that forgets a song whenever told (the phone's media3 cache), counting how

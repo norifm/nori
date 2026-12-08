@@ -314,7 +314,8 @@ mod tests {
                         let mut buf = Vec::new();
                         while let Ok(round) = rounds.recv() {
                             let mut result = Ok(());
-                            for i in 0..40usize {
+                            // Three keys and five operation positions repeat after 15 steps.
+                            for i in 0..15usize {
                                 let key = keys[(i * 7 + t + round) % keys.len()];
                                 match (i + t) % 5 {
                                     0..=2 => {

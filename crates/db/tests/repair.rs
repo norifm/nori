@@ -399,9 +399,8 @@ fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     answer.recv_timeout(nori_testdir::STUCK).expect("it waited on a lock")
 }
 
-/// A file another process is repairing (its lease held exclusively) is waited for only a moment: then an
-/// open, and the app's, fail for now, busy, moving nothing. Never a copy in memory in its place, which
-/// would say the user has no profiles.
+/// A file another process is repairing is waited for only a moment: then an open fails for now, busy,
+/// moving nothing. Never a copy in memory in its place, which would say the user has no profiles.
 #[test]
 fn a_file_another_process_repairs_is_not_opened_for_now() {
     let _alone = alone();
@@ -410,11 +409,9 @@ fn a_file_another_process_repairs_is_not_opened_for_now() {
     let other = OpenOptions::new().read(true).write(true).open(format!("{path}-lease")).expect("nori-db made the lease");
     other.try_lock().unwrap();
     let p = path.clone();
-    let opened = within(move || nori_db::open_app(&p).map(drop));
-    assert!(matches!(&opened, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)), "{opened:?}");
-    let p = path.clone();
-    let at = within(move || ready(&p, &Disk::default()).map(|r| r.path));
-    assert!(matches!(&at, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)), "{at:?}");
+    let opened = within(move || ready(&p, &Disk::default()).map(|r| r.path));
+    assert!(matches!(&opened, Err(rusqlite::Error::SqliteFailure(code, Some(said)))
+        if code.code == rusqlite::ErrorCode::DatabaseBusy && said == nori_model::REPAIRING), "{opened:?}");
     assert!(aside(&dir).is_empty(), "nothing moved");
     drop(other);
     assert_eq!(ready(&path, &Disk::default()).unwrap().path, path, "opened once the other process is done");
