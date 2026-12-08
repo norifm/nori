@@ -119,6 +119,23 @@ pub struct Scheme {
     pub outline_variant: u32,
 }
 
+impl From<crate::theme::Roles> for Scheme {
+    fn from(r: crate::theme::Roles) -> Scheme {
+        Scheme {
+            background: r.background,
+            on: r.on_background,
+            on_variant: r.on_surface_variant,
+            primary: r.primary,
+            on_primary: r.on_primary,
+            surface_variant: r.surface_variant,
+            surface_container: r.container,
+            surface_container_high: r.container_high,
+            secondary_container: r.secondary_container,
+            outline_variant: r.outline_variant,
+        }
+    }
+}
+
 /// Table for a cover-tinted page, from [`crate::cover::CoverColours`].
 pub fn page(edge: u32, background: u32, on: u32, accent: u32, melt: u32) -> [u32; LEN] {
     let mut out = [0u32; LEN];
@@ -245,19 +262,7 @@ pub fn accented(t: &[u32; LEN], light: u32, dark: u32) -> [u32; LEN] {
 /// [`Dye::new`] of `t[EDGE]`. The roles are laid out over that paper as the theme's are
 /// ([`crate::theme::roles`]); the edge stays, for the artwork's dissolve.
 pub fn dyed(t: &[u32; LEN], dye: &Dye) -> [u32; LEN] {
-    let r = crate::theme::roles(dye.palette());
-    let s = Scheme {
-        background: r.background,
-        on: r.on_background,
-        on_variant: r.on_surface_variant,
-        primary: r.primary,
-        on_primary: r.on_primary,
-        surface_variant: r.surface_variant,
-        surface_container: r.container,
-        surface_container_high: r.container_high,
-        secondary_container: r.secondary_container,
-        outline_variant: r.outline_variant,
-    };
+    let s = Scheme::from(crate::theme::roles(dye.palette()));
     let mut out = [0u32; LEN];
     out[EDGE] = t[EDGE];
     out[MELT] = dye.wash(t[MELT]);

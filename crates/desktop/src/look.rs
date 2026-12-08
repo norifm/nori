@@ -43,18 +43,6 @@ pub fn palette(prefs: &StoredPrefs, system_dark: bool, today: Today) -> Palette 
 pub fn plain(shared: &nori_core::queue::Session, prefs: &StoredPrefs, system_dark: bool, today: Today) -> Look {
     let p = shared.look(palette(prefs, system_dark, today), None, is_dark(prefs, system_dark));
     let r = theme::roles(p);
-    let scheme = Scheme {
-        background: r.background,
-        on: r.on_background,
-        on_variant: r.on_surface_variant,
-        primary: r.primary,
-        on_primary: r.on_primary,
-        surface_variant: r.surface_variant,
-        surface_container: r.container,
-        surface_container_high: r.container_high,
-        secondary_container: r.secondary_container,
-        outline_variant: r.outline_variant,
-    };
     let dark = is_dark(prefs, system_dark);
     // A tile wears its season's dark palette rather than black: on black every tile would be the same.
     let seasons = [Season::Spring, Season::Summer, Season::Autumn, Season::Winter].map(|s| {
@@ -62,7 +50,7 @@ pub fn plain(shared: &nori_core::queue::Session, prefs: &StoredPrefs, system_dar
         (p.page, p.accent)
     });
     let usage = theme::usage_accents(season_of(prefs.season), today.month, today.day, today.southern, dark);
-    Look { table: dress::plain(&scheme), on: p.on, on_on: r.on_secondary, danger: if dark { DANGER_DARK } else { DANGER_LIGHT }, seasons, usage }
+    Look { table: dress::plain(&Scheme::from(r)), on: p.on, on_on: r.on_secondary, danger: if dark { DANGER_DARK } else { DANGER_LIGHT }, seasons, usage }
 }
 
 /// The season's light and dark palettes as the app wears them, and whether it is dark: the paper a cover's
