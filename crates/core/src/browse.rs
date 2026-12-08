@@ -477,6 +477,29 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
     }
 }
 
+/// Adds `?n` for `v` to `args`, the placeholder naming it.
+fn push(args: &mut Vec<rusqlite::types::Value>, v: rusqlite::types::Value) -> String {
+    args.push(v);
+    format!("?{}", args.len())
+}
+
+/// The filters an item's own columns answer, the same for songs and albums: starred, genre and years.
+fn filtered_by_item(sql: &mut String, args: &mut Vec<rusqlite::types::Value>, starred_only: bool, f: &LibraryFilter) {
+    use rusqlite::types::Value;
+    if starred_only {
+        sql.push_str(" AND i.starred = 1");
+    }
+    if let Some(g) = &f.genre {
+        let p = push(args, Value::Text(g.clone()));
+        sql.push_str(&format!(" AND i.genre = {p} COLLATE NOCASE"));
+    }
+    if f.year_to > 0 {
+        let p1 = push(args, Value::Integer(f.year_from as i64));
+        let p2 = push(args, Value::Integer(f.year_to as i64));
+        sql.push_str(&format!(" AND i.year BETWEEN {p1} AND {p2}"));
+    }
+}
+
 fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let recent = sort == "played";
@@ -493,22 +516,7 @@ fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bo
     };
     let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
     let mut args: Vec<Value> = Vec::new();
-    let push = |args: &mut Vec<Value>, v: Value| {
-        args.push(v);
-        format!("?{}", args.len())
-    };
-    if starred_only {
-        sql.push_str(" AND i.starred = 1");
-    }
-    if let Some(g) = &f.genre {
-        let p = push(&mut args, Value::Text(g.clone()));
-        sql.push_str(&format!(" AND i.genre = {p} COLLATE NOCASE"));
-    }
-    if f.year_to > 0 {
-        let p1 = push(&mut args, Value::Integer(f.year_from as i64));
-        let p2 = push(&mut args, Value::Integer(f.year_to as i64));
-        sql.push_str(&format!(" AND i.year BETWEEN {p1} AND {p2}"));
-    }
+    filtered_by_item(&mut sql, &mut args, starred_only, f);
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(" AND i.grouping = {p} COLLATE NOCASE"));
@@ -534,22 +542,7 @@ fn albums_filtered_sql(rows: &str, sort: AlbumSort, reversed: bool, starred_only
     let song_kind = db::ItemKind::Song as i64;
     let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND i.kind={}", db::items::ALBUM, db::ItemKind::Album as i64);
     let mut args: Vec<Value> = Vec::new();
-    let push = |args: &mut Vec<Value>, v: Value| {
-        args.push(v);
-        format!("?{}", args.len())
-    };
-    if starred_only {
-        sql.push_str(" AND i.starred = 1");
-    }
-    if let Some(g) = &f.genre {
-        let p = push(&mut args, Value::Text(g.clone()));
-        sql.push_str(&format!(" AND i.genre = {p} COLLATE NOCASE"));
-    }
-    if f.year_to > 0 {
-        let p1 = push(&mut args, Value::Integer(f.year_from as i64));
-        let p2 = push(&mut args, Value::Integer(f.year_to as i64));
-        sql.push_str(&format!(" AND i.year BETWEEN {p1} AND {p2}"));
-    }
+    filtered_by_item(&mut sql, &mut args, starred_only, f);
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(
