@@ -2649,6 +2649,9 @@ component ListBar inherits HorizontalLayout {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    // A pill after the others doing what it says (Playlists' import), when set.
+    in property <string> action;
+    callback acted();
     height: 34px;
     spacing: 8px;
     // The pills keep their own width; the room left goes before Shuffle.
@@ -2749,6 +2752,23 @@ component ListBar inherits HorizontalLayout {
             colour: Theme.dim;
             width: 13px;
             height: 13px;
+        }
+    }
+    if root.action != "": BarPill {
+        clicked => { root.acted(); }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.globe;
+            colour: Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: root.action;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
         }
     }
     if root.shuffle: Rectangle {
@@ -2890,6 +2910,8 @@ component Grid inherits Remembered {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    in property <string> action;
+    callback acted();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
     // do not fill the grid.
     in property <bool> more;
@@ -2955,6 +2977,8 @@ component Grid inherits Remembered {
         meta-removed(f) => { root.meta-removed(f); }
         shuffle: root.shuffle;
         shuffled => { root.shuffled(); }
+        action: root.action;
+        acted => { root.acted(); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when the count changes.
@@ -9810,7 +9834,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.link-import-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9823,6 +9847,7 @@ export component AppWindow inherits Window {
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
+        root.link-import-open = false;
         root.join-open = false;
         root.pairing-open = false;
         root.forget-open = false;
@@ -9914,6 +9939,10 @@ export component AppWindow inherits Window {
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
     callback delete-playlist(/* id */ string, /* name */ string);
+    // "Import Spotify playlist": the sheet open and its link.
+    in-out property <bool> link-import-open;
+    in-out property <string> link-import-link;
+    callback import-playlist-link(string);
     // "Join a Jam": the sheet open, its link, why it failed, and joining under way.
     in-out property <bool> join-open;
     // Signing the profile's account in with cookies pasted from a browser.
@@ -11270,6 +11299,8 @@ export component AppWindow inherits Window {
                         meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
+                        action: root.view == View.playlists ? L10n.t("Import Spotify playlist") : "";
+                        acted => { root.link-import-open = true; }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -11327,6 +11358,8 @@ export component AppWindow inherits Window {
                                     ways: root.playlist-sort-ways;
                                     order: root.playlist-sort;
                                     ordered(i) => { root.playlist-sort-chosen(i); }
+                                    action: L10n.t("Import Spotify playlist");
+                                    acted => { root.link-import-open = true; }
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
@@ -15250,6 +15283,41 @@ export component AppWindow inherits Window {
                     ink: Theme.danger;
                     label: Theme.ground;
                     clicked => { root.delete-playlist(root.asked-playlist-id, root.asked-playlist-name); }
+                }
+            }
+        }
+
+        if root.link-import-open: Dialog {
+            title: L10n.t("Import Spotify playlist");
+            dismissed => { root.link-import-open = false; }
+            Field {
+                height: 34px;
+                border-radius: 8px;
+                clip: true;
+                icon: Icons.globe;
+                placeholder: L10n.t("Playlist link");
+                text <=> root.link-import-link;
+                accepted => {
+                    if root.link-import-link != "" {
+                        root.import-playlist-link(root.link-import-link);
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Cancel");
+                    clicked => { root.link-import-open = false; }
+                }
+                Capsule {
+                    text: L10n.t("Import");
+                    icon: Icons.globe;
+                    clicked => {
+                        if root.link-import-link != "" {
+                            root.import-playlist-link(root.link-import-link);
+                        }
+                    }
                 }
             }
         }

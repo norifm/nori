@@ -560,6 +560,9 @@ char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *playlist);
 char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
 char *nori_ios_queue_playlist_add(const char *playlist);
 char *nori_ios_queue_playlist_create(const char *name);
+/// A playlist of what the profile has of the public Spotify playlist `link` names. Blocks; JSON action
+/// result to free, its value `{ kind, name, found, songs, cut }`.
+char *nori_ios_import_playlist_link(const char *link);
 /// What a song of a playlist list offers to change, as bits (0 unless the account may change it), and one done.
 #define NORI_EDIT_MOVE_UP 1
 #define NORI_EDIT_MOVE_DOWN 2

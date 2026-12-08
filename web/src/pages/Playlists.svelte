@@ -2,9 +2,10 @@
   // Every playlist, and a new one.
   import { ui } from "../state/ui.svelte";
   import { ask, read } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { library, reading } from "../state/library.svelte";
   import { newPlaylist } from "../state/menus";
-  import type { Playlist } from "../state/types";
+  import { proxyAnswers } from "../plugins/host.svelte";
+  import type { LinkImport, Playlist } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -27,12 +28,31 @@
     if (!by) return new Promise<Playlist[]>(() => {});
     return read<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }).then((p) => p.playlists ?? []);
   });
+  // Spotify's page is read through this page's server, which a browser needs for another site's page.
+  let linkable = $state(false);
+  void proxyAnswers().then((p) => (linkable = p));
+  async function importLink() {
+    const link = await ui.ask(W.importSpotifyPlaylist);
+    if (!link) return;
+    ui.say(W.importing);
+    try {
+      const got = JSON.parse(await ask<string>("playlist_link_import", link)) as LinkImport;
+      ui.say(W.linkImported(got));
+      if (got.kind === "imported" && got.found > 0) library.changed();
+    } catch (e) {
+      ui.say(W.playlistChangeFailed(e));
+    }
+  }
+
   const mine = $derived((page.data ?? []).filter((p) => !p.shared));
   const shared = $derived((page.data ?? []).filter((p) => p.shared));
 </script>
 
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
-  {#snippet head()}<button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>{/snippet}
+  {#snippet head()}
+    <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
+    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="cloud-download" />{W.importSpotifyPlaylist}</button>{/if}
+  {/snippet}
   {#if sort}
     <div class="bar">
       <button

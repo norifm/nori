@@ -2,6 +2,7 @@
 // what happened; the words are the client's.
 
 import { failure } from "./errors";
+import type { LinkImport } from "./state/types";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
 /** A length: "3:07", or "1:02:03" from an hour. */
@@ -289,6 +290,19 @@ export const W = localized({
   playlistChangeFailed: (e: unknown) => serverProblem(e) || t("Could not edit the playlist"),
   playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
+  importSpotifyPlaylist: "Import Spotify playlist",
+  importing: "Importing…",
+  /** What became of a playlist link's import (`Client::playlist_link_import`). */
+  linkImported: (i: LinkImport) =>
+    i.kind === "notAPlaylist"
+      ? t("Not a Spotify playlist link")
+      : i.kind === "unreadable"
+        ? t("Spotify doesn’t show this playlist. It may be private.")
+        : i.found === 0
+          ? tf("None of the %1$d songs were found", i.songs)
+          : i.cut
+            ? tf("Imported %1$d of the first %2$d songs into %3$s", i.found, i.songs, i.name)
+            : tf("Imported %1$d of %2$d tracks into %3$s", i.found, i.songs, i.name),
   newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
   findOrName: "Find a playlist or name a new one",
   addedTo: (name: string) => tf("Added to %1$s", name),

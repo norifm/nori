@@ -1281,6 +1281,7 @@ impl Runner {
                 self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
+            Cmd::ImportLink(link) => self.link_imported(s, link),
             Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
@@ -1492,6 +1493,27 @@ impl Runner {
                 Ok(nori_host::session::PlaylistChanged::Refused { why }) => {
                     let text = crate::text::playlist_refused(&name, &why, |source| crate::text::source_name(&prefs, &kinds, source));
                     send(Msg::Note { text, error: true });
+                }
+                Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
+            }
+        });
+    }
+
+    /// A playlist made of what this profile has of the public Spotify playlist `link` names.
+    fn link_imported(&self, s: &Session, link: String) {
+        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+        let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::importing().into(), error: false })));
+        nori_host::spawn("nori-link-import", move || {
+            use nori_core::m3u::LinkImport;
+            let send = |m: Msg| {
+                let _ = tx.send(Msg::From(id, Box::new(m)));
+            };
+            match handle.playlist_link_import(link) {
+                Ok(i) => {
+                    send(Msg::Note { text: crate::text::link_imported(&i), error: !matches!(i, LinkImport::Imported { .. }) });
+                    if matches!(i, LinkImport::Imported { found: 1.., .. }) {
+                        send(Msg::Reload(crate::backend::Req::Playlists));
+                    }
                 }
                 Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
             }

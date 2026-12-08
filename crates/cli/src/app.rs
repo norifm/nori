@@ -149,6 +149,8 @@ pub enum Cmd {
     /// Adds songs to `playlist`, or makes one called `name` of them.
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
+    /// Makes a playlist of what this profile has of the public Spotify playlist a link names.
+    ImportLink(String),
     /// A change of `playlist` (renamed, a song moved or taken out), and what is said once it is made.
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
     /// Reads which of these songs are downloaded.
@@ -1543,12 +1545,19 @@ pub enum ScrobblerChange {
     Approve(Box<nori_core::scrobblers::ScrobblerForm>),
 }
 
+/// The field a Spotify playlist's link is typed or pasted in, holding `text`.
+fn link_import(text: String) -> Overlay {
+    Overlay::Input { title: tr("Import Spotify playlist").into(), text, secret: false, target: Target::PlaylistLink }
+}
+
 /// What a picker sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Setting(String),
     /// A new group's name.
     GroupName,
+    /// A Spotify playlist's link, to import.
+    PlaylistLink,
     /// The name of a new group of saved profiles `onto` and then `id`.
     GroupWith { onto: String, id: String },
     Device,
@@ -1701,6 +1710,7 @@ impl Target {
             }
             Target::Install => Some(Cmd::Plugin(PluginCmd::Install(value.trim().to_string()))),
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
+            Target::PlaylistLink => Some(value.trim().to_string()).filter(|l| !l.is_empty()).map(Cmd::ImportLink),
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
@@ -3124,10 +3134,13 @@ impl App {
                 }
             }
         } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair.
+            // An invite pasted anywhere offers to join its jam, a pairing code to pair, a Spotify
+            // playlist's link to import it.
             self.overlay = Some(Overlay::Join { text, error: None, busy: false });
         } else if nori_core::remote::pairing_valid(text.clone()) {
             self.overlay = Some(Overlay::Pair { text, error: None, busy: false });
+        } else if nori_core::spotify::playlist_id(&text).is_some() {
+            self.overlay = Some(link_import(text));
         } else {
             if self.view != View::Search {
                 self.go(View::Search);
@@ -4228,6 +4241,8 @@ impl App {
             Action::Stats if self.view == View::History && self.pages.is_empty() => self.go(View::Stats),
             Action::ClearHistory if self.view == View::History && self.pages.is_empty() => self.clear_history(),
             Action::Stats | Action::ClearHistory => self.dirty = false,
+            Action::ImportLink if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(link_import(String::new())),
+            Action::ImportLink => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
             Action::Mouse => {
                 self.mouse = !self.mouse;

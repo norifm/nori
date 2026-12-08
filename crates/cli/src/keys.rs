@@ -67,6 +67,8 @@ pub enum Action {
     Stats,
     /// Forgets what History lists.
     ClearHistory,
+    /// In Playlists: imports a Spotify playlist from its link.
+    ImportLink,
     /// Joins someone's jam with its invite link.
     Join,
     // Card grids
@@ -209,6 +211,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "T", Action::Filter, "Filter albums or songs by genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
+    b!(List, "O", Action::ImportLink, "In Playlists: import a Spotify playlist from its link", [(Char('O'), S), (Char('O'), N)]),
     b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind or the stats' period, before or after", [(Char('['), N)]),
     b!(List, "", Action::GroupOn, "", [(Char(']'), N)]),
     b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); forget a paired device; refuse a jam request (enter accepts)", [(Char('d'), N), (Delete, N)]),

@@ -52,24 +52,46 @@ pub(crate) async fn within<T>(wait: Duration, step: impl Future<Output = T>) -> 
     .await
 }
 
-/// The bytes at `url` as the worker's `fetch` answers them. A request's own timeout limits the whole
-/// call (a held poll answers only when there is news); without one, the answer and each part of its body
-/// come within the core's read timeout, as on Android, so a stalled server fails the request.
+/// The bytes at `x.url` as the worker's `fetch` answers them. A site that sends no CORS headers is
+/// refused by the browser as an unreachable one would be; the page's own server asks it instead where it
+/// carries such requests ([`page_route`]).
 pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
+    let mut headers: Vec<(String, String)> = x.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Some((_, Some(kind))) = x.payload() {
+        headers.push(("Content-Type".into(), kind.into()));
+    }
+    let direct = fetch_at(&x, &x.url, &headers).await;
+    let (Err(TransportError::Failed { kind: FailureKind::Connect, .. }), Some(route)) = (&direct, page_route(&x.url)) else { return direct };
+    let sent = serde_json::to_string(&headers).unwrap_or_default();
+    match fetch_at(&x, &route, &[("X-Plugin-Headers".into(), sent)]).await {
+        Ok(r) if r.headers.iter().any(|h| h.name.eq_ignore_ascii_case("x-plugin-http") && h.value == "1") => Ok(r),
+        _ => direct,
+    }
+}
+
+/// Where the page's server asks `url` for this worker (`/plugin-http`, as web/serve.py serves it, beside
+/// this worker's place in dist/assets); None for the page's own origin, which the browser reads itself.
+fn page_route(url: &str) -> Option<String> {
+    let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
+    let route = web_sys::Url::new_with_base("../plugin-http", &scope.location().href()).ok()?;
+    let target = web_sys::Url::new(url).ok()?;
+    (target.origin() != route.origin()).then(|| format!("{}?to={}", route.href(), String::from(js_sys::encode_uri_component(url))))
+}
+
+/// `x` sent to `url` with `headers`. A request's own timeout limits the whole call (a held poll answers
+/// only when there is news); without one, the answer and each part of its body come within the core's
+/// read timeout, as on Android, so a stalled server fails the request.
+async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, TransportError> {
     let abort = Abort::new().ok_or_else(|| failed(FailureKind::Other, "The browser could not prepare the request"))?;
     let init = RequestInit::new();
     init.set_method(x.method().name());
     abort.sign(&init);
-    let payload = x.payload();
-    if let Some((body, _)) = payload {
+    if let Some((body, _)) = x.payload() {
         init.set_body(&js_sys::Uint8Array::from(body));
     }
-    let req = Request::new_with_str_and_init(&x.url, &init).map_err(|_| failed(FailureKind::Other, "The browser could not create the request"))?;
-    for (k, v) in &x.headers {
+    let req = Request::new_with_str_and_init(url, &init).map_err(|_| failed(FailureKind::Other, "The browser could not create the request"))?;
+    for (k, v) in headers {
         let _ = req.headers().set(k, v);
-    }
-    if let Some((_, Some(kind))) = payload {
-        let _ = req.headers().set("Content-Type", kind);
     }
     let deadline_us = (x.timeout_ms > 0).then(|| Local.now_us() + i64::from(x.timeout_ms) * 1000);
     let stall = Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into());

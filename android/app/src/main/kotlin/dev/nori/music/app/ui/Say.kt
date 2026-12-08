@@ -256,6 +256,9 @@ class Say(private val r: Resources) {
     val filterArtists: String = r.getString(R.string.filter_artists)
     val newPlaylist: String = r.getString(R.string.new_playlist)
     val importPlaylistFile: String = r.getString(R.string.import_playlist_file)
+    val importSpotifyPlaylist: String = r.getString(R.string.import_spotify_playlist)
+    val spotifyPlaylistLink: String = r.getString(R.string.spotify_playlist_link)
+    val linkImporting: String = r.getString(R.string.link_importing)
     val favouriteSongs: String = r.getString(R.string.favourite_songs)
     val starredFavourites: String = r.getString(R.string.starred_favourites)
     val newStation: String = r.getString(R.string.new_station)
@@ -1522,6 +1525,16 @@ class Say(private val r: Resources) {
     /** After an M3U import: how many of its entries were found and went into [playlist]. */
     fun m3uImported(found: Int, entries: Int, playlist: String): String =
         if (found == 0) r.getString(R.string.m3u_none_found, entries) else r.getString(R.string.m3u_imported, found, entries, playlist)
+    /** What became of a playlist link's import (`Client::playlist_link_import`). */
+    fun linkImported(i: dev.nori.music.ffi.LinkImport): String = when (i) {
+        dev.nori.music.ffi.LinkImport.NotAPlaylist -> r.getString(R.string.link_not_a_playlist)
+        dev.nori.music.ffi.LinkImport.Unreadable -> r.getString(R.string.link_unreadable)
+        is dev.nori.music.ffi.LinkImport.Imported -> when {
+            i.found == 0u -> r.getString(R.string.link_none_found, i.songs.toInt())
+            i.cut -> r.getString(R.string.link_imported_cut, i.found.toInt(), i.songs.toInt(), i.name)
+            else -> r.getString(R.string.m3u_imported, i.found.toInt(), i.songs.toInt(), i.name)
+        }
+    }
     fun autoeqApplied(name: String): String = r.getString(R.string.autoeq_applied, name)
     fun deleteNamed(name: String): String = r.getString(R.string.delete_named, name)
     fun deleteQuestion(name: String): String = r.getString(R.string.delete_question, name)

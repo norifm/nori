@@ -264,6 +264,14 @@ struct BridgeFailure: Error {
     let detail: String?
 }
 
+/// Runs `work` off the main thread and hands its answer to `done` on it.
+func off<T>(_ work: @escaping () -> T, _ done: @escaping (T) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let answer = work()
+        DispatchQueue.main.async { done(answer) }
+    }
+}
+
 func takeAction<T>(_ p: UnsafeMutablePointer<CChar>?) -> Result<T, BridgeFailure> {
     let answer = takenJSON(p) as? [String: Any] ?? [:]
     if let code = answer["error"] as? Int32 {

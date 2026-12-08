@@ -54,7 +54,7 @@ pub use nori_cert as cert;
 pub use nori_local as local;
 pub use nori_automix::beat_model;
 pub use nori_devices::{autoeq, outputs};
-pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, stars};
+pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
 

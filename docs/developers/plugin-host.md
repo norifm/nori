@@ -550,8 +550,12 @@ installed, none of this loads: `nori-plugins` in `localStorage` says one is.
   volume, with no `latency` compensation, and its route is always `speaker`.
 - Browsers will not send most of a plugin's requests. Most sites send no CORS headers, and `Origin` and
   `User-Agent` can't be set. `/plugin-http` on the page's own server carries them (`web/serve.py`, HTTPS
-  to public addresses only, `X-Plugin-Http: 1` in answer to `?ping`). Without that route, a plugin that
-  names hosts is greyed out as `OtherSites`, and packages install only from a file.
+  to public addresses only, `X-Plugin-Http: 1` in answer to `?ping` and on every answer it carries). Without
+  that route, a plugin that names hosts is greyed out as `OtherSites`, and packages install only from a file.
+  The core's own requests use the same route: one the browser refuses goes again through
+  `/plugin-http`, and its answer counts only when it carries the mark (`crates/web/src/fetch.rs`). That is
+  how the web client reads a Spotify playlist's page and NetEase's lyrics. Without the route, Playlists
+  offers no Spotify import.
 - A package installs on the same terms as natively: `nori_plugin_index::package` checks its sha256 and
   signature in the worker.
 

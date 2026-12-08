@@ -1692,6 +1692,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.jam_shown();
     });
     on!(ui.on_pair, h, |a, link| a.pair(link.trim().to_string()));
+    on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
     on!(ui.on_join_jam, h, |a, link| a.join_jam(link.trim().to_string()));
     on!(ui.on_sign_in, h, |a, answer| a.sign_in(answer.to_string()));
     on!(ui.on_sign_in_window, h, |a| a.sign_in_window());
@@ -4453,6 +4454,24 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Makes a playlist of the songs this profile has of the public Spotify playlist `link` names.
+    fn import_playlist_link(&self, link: String) {
+        let ui = self.ui();
+        ui.set_link_import_open(false);
+        ui.set_link_import_link("".into());
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        self.say(words::importing(), false);
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-link-import", move || {
+            use nori_core::m3u::LinkImport;
+            tx.send(match handle.playlist_link_import(link) {
+                Ok(i @ LinkImport::Imported { found: 1.., .. }) => Msg::Playlist { text: words::link_imported(&i), change: PlaylistChange::Made },
+                Ok(i) => Msg::Note { text: words::link_imported(&i), error: !matches!(i, LinkImport::Imported { .. }) },
+                Err(e) => Msg::Note { text: words::net_error(&e), error: true },
+            })
+        });
     }
 
     /// The playlist shown, while the profile may change it.

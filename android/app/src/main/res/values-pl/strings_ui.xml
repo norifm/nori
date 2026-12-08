@@ -132,6 +132,8 @@
     <string name="filter_artists">Filtruj wykonawców</string>
     <string name="new_playlist">Nowa playlista</string>
     <string name="import_playlist_file">Importuj M3U…</string>
+    <string name="import_spotify_playlist">Importuj playlistę ze Spotify</string>
+    <string name="spotify_playlist_link">Link do playlisty</string>
     <string name="favourite_songs">Ulubione utwory</string>
     <string name="starred_favourites">Ulubione</string>
     <string name="new_station">Nowa stacja</string>
@@ -562,6 +564,11 @@
     <string name="said_playing_through">Odtwarzanie przez %1$s</string>
     <string name="m3u_none_found">Żadna z %1$d pozycji nie jest dostępna na urządzeniu. Najpierw zaktualizuj indeks offline.</string>
     <string name="m3u_imported">Zaimportowano %1$d z %2$d utworów do %3$s</string>
+    <string name="link_importing">Importowanie…</string>
+    <string name="link_not_a_playlist">To nie jest link do playlisty Spotify</string>
+    <string name="link_unreadable">Spotify nie pokazuje tej playlisty. Może być prywatna.</string>
+    <string name="link_none_found">Nie znaleziono żadnego z %1$d utworów</string>
+    <string name="link_imported_cut">Zaimportowano %1$d z pierwszych %2$d utworów do %3$s</string>
     <string name="autoeq_applied">Zastosowano %1$s. Krzywą widać teraz na ekranie korektora.</string>
     <plurals name="songs">
         <item quantity="one">%d utwór</item>

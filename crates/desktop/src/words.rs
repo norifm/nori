@@ -1222,6 +1222,24 @@ pub fn playlist_holds(holds: u32, asked: u32, count: u32) -> String {
     }
 }
 
+/// What became of a playlist link's import (`Client::playlist_link_import`).
+pub fn link_imported(i: &nori_core::m3u::LinkImport) -> String {
+    use nori_core::m3u::LinkImport;
+    match i {
+        LinkImport::NotAPlaylist => tr("Not a Spotify playlist link").into(),
+        LinkImport::Unreadable => tr("Spotify doesn’t show this playlist. It may be private.").into(),
+        LinkImport::Imported { songs, found: 0, .. } => tr("None of the {songs} songs were found").replace("{songs}", &songs.to_string()),
+        LinkImport::Imported { name, found, songs, cut } => {
+            let text = if *cut { tr("Imported {found} of the first {songs} songs into {name}") } else { tr("Imported {found} of {songs} songs into {name}") };
+            text.replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string()).replace("{name}", name)
+        }
+    }
+}
+
+pub fn importing() -> &'static str {
+    tr("Importing…")
+}
+
 pub fn playlist_created(name: &str) -> String {
     tr("Made {name}").replace("{name}", name)
 }

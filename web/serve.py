@@ -126,6 +126,8 @@ def handler(server, log, kbps, files_kbps):
             for k, v in answer.headers.items():
                 if k.lower() not in ("transfer-encoding", "connection", "content-encoding", "content-length", "set-cookie"):
                     self.send_header(k, v)
+            # Marks the answer as the asked site's, not a page of a server without this route.
+            self.send_header("X-Plugin-Http", "1")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":

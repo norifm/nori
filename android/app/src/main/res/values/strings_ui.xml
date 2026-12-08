@@ -134,6 +134,8 @@
     <string name="filter_artists">Filter artists</string>
     <string name="new_playlist">New playlist</string>
     <string name="import_playlist_file">Import M3U…</string>
+    <string name="import_spotify_playlist">Import Spotify playlist</string>
+    <string name="spotify_playlist_link">Playlist link</string>
     <string name="favourite_songs">Favorite songs</string>
     <string name="starred_favourites">Favorites</string>
     <string name="new_station">New station</string>
@@ -563,6 +565,11 @@
     <string name="said_playing_through">Playing through %1$s</string>
     <string name="m3u_none_found">None of the %1$d entries are on this device yet. Update the offline search first.</string>
     <string name="m3u_imported">Imported %1$d of %2$d tracks into %3$s</string>
+    <string name="link_importing">Importing…</string>
+    <string name="link_not_a_playlist">Not a Spotify playlist link</string>
+    <string name="link_unreadable">Spotify doesn’t show this playlist. It may be private.</string>
+    <string name="link_none_found">None of the %1$d songs were found</string>
+    <string name="link_imported_cut">Imported %1$d of the first %2$d songs into %3$s</string>
     <string name="autoeq_applied">Applied %1$s. The equalizer screen now holds that curve.</string>
 
     <!-- Counts. -->

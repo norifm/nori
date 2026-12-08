@@ -227,3 +227,6 @@ export type ScrobblerKindForm = {
 };
 /** A scrobbling account of a profile: `host` is empty for the kind's own service. */
 export type Scrobbler = { id: string; kind: ScrobblerKind; user: string; host: string; on: boolean };
+
+/** What became of a playlist link's import (the worker's `playlist_link_import`). */
+export type LinkImport = { kind: "notAPlaylist" } | { kind: "unreadable" } | { kind: "imported"; name: string; found: number; songs: number; cut: boolean };

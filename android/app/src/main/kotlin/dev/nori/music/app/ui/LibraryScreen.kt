@@ -655,6 +655,8 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val nav = LocalNav.current
     var creating by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var linking by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
     val sortNames = remember { sorts.map(say::playlistSort) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -671,6 +673,15 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             dismissButton = { TextAction(say.cancel, { creating = false }) },
         )
     }
+    NoriDialog(linking, { linking = false }) {
+        val start = { actions.importPlaylistLink(link.trim()); linking = false }
+        AlertCard(
+            title = { Text(say.importSpotifyPlaylist) },
+            text = { FormField(link, { link = it }, label = { Text(say.spotifyPlaylistLink) }, singleLine = true, autofocus = true, onDone = { if (link.isNotBlank()) start() }) },
+            confirmButton = { TextAction(say.import, start, enabled = link.isNotBlank()) },
+            dismissButton = { TextAction(say.cancel, { linking = false }) },
+        )
+    }
     val smart = LibrarySection.SMART in LocalRules.current.sections
     // Smart playlists are playlists: theirs is a row here, as Apple keeps them among the others.
     val tools: @Composable () -> Unit = {
@@ -678,8 +689,10 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             if (smart) GroupRow(say.smartPlaylists, { nav.librarySection(LibrarySection.SMART) }, icon = Iconoir.MagicWand, chevron = true)
             // A playlist file's songs are looked up in the index, which only a server's library has.
             val imports = LocalRules.current.indexed
-            GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus, divider = imports)
-            if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
+            GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus)
+            if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download)
+            // A link's songs are found in the index or by the profile's search, which every profile has.
+            GroupRow(say.importSpotifyPlaylist, { link = ""; linking = true }, icon = Iconoir.Globe, divider = false)
         }
     }
     val sortBar: @Composable () -> Unit = {
