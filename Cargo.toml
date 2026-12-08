@@ -245,12 +245,18 @@ opt-level = 1
 [profile.dev.package.regalloc2]
 opt-level = 1
 
+# UniFFI reads Rust source for both Kotlin bindings and JNI scaffolding.
+[profile.dev.package.syn]
+opt-level = 1
+
+[profile.dev.package.uniffi_parse_rs]
+opt-level = 1
+
 # Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
 # keeping UniFFI glue and Cranelift unoptimized so debug APKs compile and link quickly.
 [profile.android-dev]
 inherits = "dev"
 debug = false
-incremental = false
 
 [profile.android-dev.package.nori-android]
 opt-level = 0
