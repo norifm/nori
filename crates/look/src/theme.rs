@@ -36,19 +36,20 @@ const fn p(page: u32, surface: u32, ink: u32, accent: u32, on: u32) -> Palette {
 }
 
 impl Season {
-    /// Light and dark. Spring (春霞, haze): usu-ai paper, imayō cherry red, asagi water. Summer (紫陽花): shiro-fuji
-    /// rain grey, ajisai hydrangea, koke moss. Autumn (柿): kinari, kaki persimmon, chitose-midori pine. Winter
-    /// (雪): yuki-shiro snow, ai indigo, ginnezumi grey for what is on.
+    /// Light and dark. Spring (春): nyūhaku / sumi paper, nakabeni / nadeshiko pink, heki / sora teal.
+    /// Summer (夏): pale mist / deep indigo-night, kakitsubata / fuji-nezu violet-blue, kō / kariyasu firefly gold.
+    /// Autumn (秋): kinari / shironeri, kabairo / kaki persimmon, tokiwa / wakamidori green.
+    /// Winter (冬): pale moon mist / shikkoku lacquer, koi-nezu / umekemuri ash-plum, romu / nuruishi stone.
     pub fn palette(self, dark: bool) -> Palette {
         match (self, dark) {
-            (Season::Spring, false) => p(0xFFF3_F2F6, 0xFFFD_FDFE, 0xFF26_262A, 0xFFB1_4C66, 0xFF2C_7F8F),
-            (Season::Spring, true) => p(0xFF10_1015, 0xFF1B_1B20, 0xFFEC_EBEF, 0xFFE9_A0B1, 0xFF6F_C3D1),
-            (Season::Summer, false) => p(0xFFEF_F1F7, 0xFFFD_FDFE, 0xFF20_2229, 0xFF4B_5BB0, 0xFF4F_7F3A),
-            (Season::Summer, true) => p(0xFF0A_0C14, 0xFF15_171F, 0xFFE8_EAF0, 0xFF9A_A6EE, 0xFF8F_BF74),
-            (Season::Autumn, false) => p(0xFFF6_F0E6, 0xFFFF_FDF8, 0xFF24_1D16, 0xFFB6_4D1D, 0xFF36_563C),
-            (Season::Autumn, true) => p(0xFF11_0E0A, 0xFF1C_1813, 0xFFF3_EDE3, 0xFFE8_743B, 0xFF7F_A27F),
-            (Season::Winter, false) => p(0xFFF2_F4F6, 0xFFFD_FDFE, 0xFF21_2326, 0xFF2E_5C8A, 0xFF6B_7077),
-            (Season::Winter, true) => p(0xFF0B_0D11, 0xFF16_181C, 0xFFEB_EDEF, 0xFF7F_B0E0, 0xFF9A_9FA6),
+            (Season::Spring, false) => p(0xFFF3_F3F3, 0xFFFF_FFFC, 0xFF1C_1C1C, 0xFFC9_3756, 0xFF2A_6C6F),
+            (Season::Spring, true) => p(0xFF0F_0F0F, 0xFF1C_1C1C, 0xFFEB_EBEB, 0xFFF2_9BB3, 0xFF7E_C7D8),
+            (Season::Summer, false) => p(0xFFEF_EFF5, 0xFFFF_FFFC, 0xFF18_1B2A, 0xFF3E_62AD, 0xFFA1_6D3F),
+            (Season::Summer, true) => p(0xFF09_0A11, 0xFF16_1828, 0xFFED_EFFB, 0xFFAD_ACD4, 0xFFE2_C044),
+            (Season::Autumn, false) => p(0xFFF6_F2E6, 0xFFFD_FBF6, 0xFF24_2119, 0xFFBD_4A1D, 0xFF2E_5C3F),
+            (Season::Autumn, true) => p(0xFF0D_0D0D, 0xFF17_1412, 0xFFF1_EEE5, 0xFFE0_6030, 0xFF7D_BE7A),
+            (Season::Winter, false) => p(0xFFF1_EFF3, 0xFFF8_F6FA, 0xFF24_1F27, 0xFF4F_455C, 0xFF78_6B67),
+            (Season::Winter, true) => p(0xFF0C_0C0C, 0xFF17_171D, 0xFFEB_EBEB, 0xFFBE_B6C4, 0xFFA0_9890),
         }
     }
 

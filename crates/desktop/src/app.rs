@@ -10289,7 +10289,11 @@ pub(crate) mod tests {
         let ground = px[rows.start * width + columns.start];
         let inked = |x: usize, y: usize| {
             let p = px[y * width + x];
-            (p.r as i32 - ground.r as i32).abs() + (p.g as i32 - ground.g as i32).abs() + (p.b as i32 - ground.b as i32).abs() > 60
+            (p.r as i32 - ground.r as i32).abs()
+                + (p.g as i32 - ground.g as i32).abs()
+                + (p.b as i32 - ground.b as i32).abs()
+                + (p.a as i32 - ground.a as i32).abs()
+                > 60
         };
         let mut found: Vec<(usize, usize, usize, usize)> = Vec::new();
         for x in columns {

@@ -2,82 +2,82 @@
   "colors": {
     "autumn": {
       "dark": {
-        "accent": "#e8743b",
-        "hair": "#312d29",
-        "ink": "#f3ede3",
-        "ink2": "#a49f97",
-        "on": "#7fa27f",
-        "page": "#110e0a",
-        "surface": "#1c1813"
+        "accent": "#e06030",
+        "hair": "#2d2d2b",
+        "ink": "#f1eee5",
+        "ink2": "#a19f9a",
+        "on": "#7dbe7a",
+        "page": "#0d0d0d",
+        "surface": "#171412"
       },
       "light": {
-        "accent": "#b64d1d",
-        "hair": "#d8d2c9",
-        "ink": "#241d16",
-        "ink2": "#6d675f",
-        "on": "#36563c",
-        "page": "#f6f0e6",
-        "surface": "#fffdf8"
+        "accent": "#bd4a1d",
+        "hair": "#d8d4c9",
+        "ink": "#242119",
+        "ink2": "#6d6a61",
+        "on": "#2e5c3f",
+        "page": "#f6f2e6",
+        "surface": "#fdfbf6"
       }
     },
     "spring": {
       "dark": {
-        "accent": "#e9a0b1",
-        "hair": "#2f2f34",
-        "ink": "#ecebef",
-        "ink2": "#9f9fa3",
-        "on": "#6fc3d1",
-        "page": "#101015",
-        "surface": "#1b1b20"
+        "accent": "#f29bb3",
+        "hair": "#2e2e2e",
+        "ink": "#ebebeb",
+        "ink2": "#9e9e9e",
+        "on": "#7ec7d8",
+        "page": "#0f0f0f",
+        "surface": "#1c1c1c"
       },
       "light": {
-        "accent": "#b14c66",
-        "hair": "#d6d5d9",
-        "ink": "#26262a",
-        "ink2": "#6e6d71",
-        "on": "#2c7f8f",
-        "page": "#f3f2f6",
-        "surface": "#fdfdfe"
+        "accent": "#c93756",
+        "hair": "#d5d5d5",
+        "ink": "#1c1c1c",
+        "ink2": "#676767",
+        "on": "#2a6c6f",
+        "page": "#f3f3f3",
+        "surface": "#fffffc"
       }
     },
     "summer": {
       "dark": {
-        "accent": "#9aa6ee",
-        "hair": "#292b33",
-        "ink": "#e8eaf0",
-        "ink2": "#9b9da3",
-        "on": "#8fbf74",
-        "page": "#0a0c14",
-        "surface": "#15171f"
+        "accent": "#adacd4",
+        "hair": "#292a32",
+        "ink": "#edeffb",
+        "ink2": "#9d9fa9",
+        "on": "#e2c044",
+        "page": "#090a11",
+        "surface": "#161828"
       },
       "light": {
-        "accent": "#4b5bb0",
-        "hair": "#d2d4da",
-        "ink": "#202229",
-        "ink2": "#686a71",
-        "on": "#4f7f3a",
-        "page": "#eff1f7",
-        "surface": "#fdfdfe"
+        "accent": "#3e62ad",
+        "hair": "#d1d1d8",
+        "ink": "#181b2a",
+        "ink2": "#636571",
+        "on": "#a16d3f",
+        "page": "#efeff5",
+        "surface": "#fffffc"
       }
     },
     "winter": {
       "dark": {
-        "accent": "#7fb0e0",
-        "hair": "#2b2d30",
-        "ink": "#ebedef",
-        "ink2": "#9d9fa2",
-        "on": "#9a9fa6",
-        "page": "#0b0d11",
-        "surface": "#16181c"
+        "accent": "#beb6c4",
+        "hair": "#2b2b2b",
+        "ink": "#ebebeb",
+        "ink2": "#9d9d9d",
+        "on": "#a09890",
+        "page": "#0c0c0c",
+        "surface": "#17171d"
       },
       "light": {
-        "accent": "#2e5c8a",
-        "hair": "#d4d6d9",
-        "ink": "#212326",
-        "ink2": "#6a6c6f",
-        "on": "#6b7077",
-        "page": "#f2f4f6",
-        "surface": "#fdfdfe"
+        "accent": "#4f455c",
+        "hair": "#d4d2d6",
+        "ink": "#241f27",
+        "ink2": "#6c686e",
+        "on": "#786b67",
+        "page": "#f1eff3",
+        "surface": "#f8f6fa"
       }
     }
   },

@@ -27,8 +27,8 @@
   <launchable type="desktop-id">com.norifm.nori.desktop</launchable>
 
   <branding>
-    <color type="primary" scheme_preference="light">#f6f0e6</color>
-    <color type="primary" scheme_preference="dark">#1c1813</color>
+    <color type="primary" scheme_preference="light">#f6f2e6</color>
+    <color type="primary" scheme_preference="dark">#171412</color>
   </branding>
 
   <url type="homepage">https://norifm.com</url>
