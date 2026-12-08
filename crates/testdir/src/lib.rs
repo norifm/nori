@@ -1,5 +1,6 @@
 //! `TempDir`: a unique test directory under the temp directory, removed on drop (also on panic).
 //! `STUCK`: how long a test waits for what must happen.
+//! `count_allocations!`: a test binary's allocator counting allocations per thread.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,48 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Makes the test binary's global allocator one that counts allocations per thread, and defines
+/// `allocations(f)`: how many `f` made on the calling thread. A global allocator must be a static, so
+/// each binary that counts invokes this once.
+#[macro_export]
+macro_rules! count_allocations {
+    () => {
+        struct Counting;
+
+        ::std::thread_local! {
+            static ALLOCS: ::std::cell::Cell<u64> = const { ::std::cell::Cell::new(0) };
+        }
+
+        unsafe impl ::std::alloc::GlobalAlloc for Counting {
+            unsafe fn alloc(&self, l: ::std::alloc::Layout) -> *mut u8 {
+                let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                unsafe { ::std::alloc::System.alloc(l) }
+            }
+            unsafe fn alloc_zeroed(&self, l: ::std::alloc::Layout) -> *mut u8 {
+                let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                unsafe { ::std::alloc::System.alloc_zeroed(l) }
+            }
+            unsafe fn realloc(&self, p: *mut u8, l: ::std::alloc::Layout, n: usize) -> *mut u8 {
+                let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+                unsafe { ::std::alloc::System.realloc(p, l, n) }
+            }
+            unsafe fn dealloc(&self, p: *mut u8, l: ::std::alloc::Layout) {
+                unsafe { ::std::alloc::System.dealloc(p, l) }
+            }
+        }
+
+        #[global_allocator]
+        static GLOBAL: Counting = Counting;
+
+        /// Allocations `f` made on this thread.
+        fn allocations(f: impl FnOnce()) -> u64 {
+            let before = ALLOCS.with(::std::cell::Cell::get);
+            f();
+            ALLOCS.with(::std::cell::Cell::get) - before
+        }
+    };
 }
 
 #[cfg(test)]

@@ -5257,6 +5257,7 @@ dependencies = [
 name = "nori-look"
 version = "1.3.1"
 dependencies = [
+ "nori-testdir",
  "uniffi",
 ]
 
@@ -5364,6 +5365,7 @@ dependencies = [
  "libm",
  "nori-player",
  "nori-stretch",
+ "nori-testdir",
  "nori-time",
  "opus-rs",
  "prost",
@@ -5519,6 +5521,7 @@ version = "1.3.1"
 name = "nori-stretch"
 version = "1.3.1"
 dependencies = [
+ "nori-testdir",
  "rustfft",
  "signalsmith-stretch",
 ]

@@ -71,7 +71,7 @@ fn cover_urls() {
     let prefix = "https://m.example/rest/getCoverArt.view?u=admin&t=26719a1196d2a940705a59634eb18eab&s=c19b2d&f=json&v=1.16.1&c=nori";
     let mut url = String::with_capacity(512);
     let mut provider = 0;
-    let n = counting::allocations(|| {
+    let n = allocations(|| {
         for i in 0..1_000 {
             covers::cover_url_into(&mut url, prefix, if i % 2 == 0 { "al-12 (live)" } else { "ext-deezer-1" }, 320);
             provider += covers::is_provider_cover(&url) as u32;
@@ -152,38 +152,5 @@ fn rows_coming_and_going() {
     }
 }
 
-/// Counts allocations on the calling thread.
-mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    struct Counting;
-
-    thread_local! {
-        static ALLOCS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-            unsafe { System.alloc(l) }
-        }
-        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-            unsafe { System.realloc(p, l, n) }
-        }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-            unsafe { System.dealloc(p, l) }
-        }
-    }
-
-    #[global_allocator]
-    static GLOBAL: Counting = Counting;
-
-    pub fn allocations(f: impl FnOnce()) -> u64 {
-        let before = ALLOCS.with(Cell::get);
-        f();
-        ALLOCS.with(Cell::get) - before
-    }
-}
+nori_testdir::count_allocations!();
 

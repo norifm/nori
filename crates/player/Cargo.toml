@@ -53,3 +53,5 @@ sha2 = "0.10"
 libc = "0.2"
 # The pipeline tests under tests/ drive the simulated player in `sim`, which lives behind `synth`.
 nori-player = { path = ".", features = ["synth", "rust-codecs"] }
+# The no-alloc tests' counting allocator.
+nori-testdir = { path = "../testdir" }

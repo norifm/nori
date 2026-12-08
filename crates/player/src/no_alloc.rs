@@ -1,9 +1,6 @@
 //! Steady-state playback must not allocate on the audio thread. The test binary counts allocations
 //! per thread; each per-buffer path runs past a warm-up and must then make none.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use crate::automix::analysis::Analyzer;
 use crate::automix::plan;
 use crate::dsp::{Band, Equalizer};
@@ -14,40 +11,7 @@ use crate::silence::SilenceSkipper;
 use crate::speed::SpeedPitch;
 use crate::types::AutoMixSettings;
 
-struct Counting;
-
-thread_local! {
-    // Global by necessity: the allocator has no other place to count.
-    static ALLOCS: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc_zeroed(l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.realloc(p, l, n) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
-
-/// Allocations `f` made on this thread.
-fn allocations(f: impl FnOnce()) -> u64 {
-    let before = ALLOCS.with(Cell::get);
-    f();
-    ALLOCS.with(Cell::get) - before
-}
+nori_testdir::count_allocations!();
 
 /// Allocations of `f` over `chunk`-sized pieces of `data`, after the first 16.
 fn steady<T>(data: &[T], chunk: usize, mut f: impl FnMut(&[T])) -> u64 {

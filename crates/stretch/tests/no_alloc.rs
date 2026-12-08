@@ -1,37 +1,8 @@
 //! Nothing allocates after construction: `process`, `flush` and `reset` run on the audio thread.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use nori_stretch::Stretch;
 
-struct Counting;
-
-thread_local! {
-    // Global by necessity: the allocator has no other place to count.
-    static ALLOCS: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc_zeroed(l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.realloc(p, l, n) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
+nori_testdir::count_allocations!();
 
 #[test]
 fn processing_never_allocates() {
@@ -50,7 +21,7 @@ fn processing_never_allocates() {
     let mut s = Stretch::preset_cheaper(ch, rate as f32);
     let mut out = vec![0f32; 2048 * ch];
     let mut flushed = vec![0f32; s.output_latency() * ch];
-    let before = ALLOCS.with(Cell::get);
+    let n = allocations(|| {
     for _ in 0..2 {
         for (i, block) in x.chunks(256 * ch).enumerate() {
             // AutoMix's range of ratios, 0.5 to 2.
@@ -61,5 +32,6 @@ fn processing_never_allocates() {
         s.flush(&mut flushed);
         s.reset();
     }
-    assert_eq!(ALLOCS.with(Cell::get) - before, 0);
+    });
+    assert_eq!(n, 0);
 }

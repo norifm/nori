@@ -24,3 +24,5 @@ rustfft = "6"
 [dev-dependencies]
 # The C++ original, which tests/compare.rs checks the port against. Only tests build it.
 signalsmith-stretch = "0.1"
+# The no-alloc tests' counting allocator.
+nori-testdir = { path = "../testdir" }

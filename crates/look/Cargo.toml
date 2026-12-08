@@ -15,3 +15,7 @@ ffi = ["dep:uniffi"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The no-alloc test's counting allocator.
+nori-testdir = { path = "../testdir" }
