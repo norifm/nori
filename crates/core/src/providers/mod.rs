@@ -14,7 +14,6 @@ pub mod local;
 pub mod flow;
 pub mod code;
 mod pasted;
-pub mod jam;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(test)]
@@ -29,6 +28,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{ProfilePlace, SavedServer, ServerKind, ServerList};
 pub use nori_sync::SignInCopy;
+pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
@@ -671,18 +671,18 @@ impl Kinds {
     }
 
     /// How a jam's guest gets the songs of plugin `id`'s provider, as its manifest declares;
-    /// [`jam::GuestStreams::SameNetwork`] for a plugin not installed here.
-    pub fn guest_streams(&self, id: &str) -> jam::GuestStreams {
+    /// [`GuestStreams::SameNetwork`] for a plugin not installed here.
+    pub fn guest_streams(&self, id: &str) -> GuestStreams {
         #[cfg(feature = "plugins")]
         if let Some(i) = self.plugins.iter().flat_map(|p| p.installed()).find(|i| i.manifest.id == id) {
             return match i.manifest.guest_streams {
-                nori_plugins::GuestStreams::SameNetwork => jam::GuestStreams::SameNetwork,
-                nori_plugins::GuestStreams::HostAddress => jam::GuestStreams::HostAddress,
-                nori_plugins::GuestStreams::GuestLookup => jam::GuestStreams::GuestLookup,
+                nori_plugins::GuestStreams::SameNetwork => GuestStreams::SameNetwork,
+                nori_plugins::GuestStreams::HostAddress => GuestStreams::HostAddress,
+                nori_plugins::GuestStreams::GuestLookup => GuestStreams::GuestLookup,
             };
         }
         let _ = id;
-        jam::GuestStreams::SameNetwork
+        GuestStreams::SameNetwork
     }
 
     /// The enabled plugins' lyrics services; none without plugins.

@@ -96,7 +96,7 @@ fn a_providers_info_never_waits_behind_its_calls() {
 /// defaults (each device signs in itself, no account, a jam only on the host's network).
 #[test]
 fn a_provider_names_its_account_and_how_it_travels() {
-    use nori_core::providers::jam::GuestStreams;
+    use nori_core::providers::GuestStreams;
     use nori_core::providers::SignInCopy;
     let fixture = nori_plugins::testing::FIXTURE;
     let built = [

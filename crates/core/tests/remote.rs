@@ -110,7 +110,7 @@ impl Transport for Relay {
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
-        if request.url.starts_with("http://127.0.0.1:") {
+        if door_port(&request.url).is_some() {
             self.asked.lock().push(format!("lan {}", request.url));
             if self.doors_refuse.load(Ordering::Relaxed) {
                 return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("refused".into()) });
@@ -132,6 +132,9 @@ impl Transport for Relay {
         let (endpoint, query) = rest.split_once('?').unwrap_or((rest, ""));
         let params: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), decode(v))).collect();
         self.asked.lock().push(format!("{endpoint} {} {}", params.get("id").map_or("", String::as_str), params.get("dev").map_or("", String::as_str)));
+        if endpoint == "stream" && params.get("u").map(String::as_str) == Some("ann") {
+            return Ok(song_bytes(params.get("id").map_or("", String::as_str), request.headers.get("Range")));
+        }
         let body = match endpoint {
             "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
@@ -185,9 +188,7 @@ impl Relay {
     /// meanwhile (its idle time ran out) fails, and the request goes again on a new one, as a platform's
     /// HTTP client does: the door closes only a connection that sent it nothing.
     fn lan_exchange(&self, request: &Exchange) -> Result<TransportResponse, TransportError> {
-        let rest = request.url.strip_prefix("http://127.0.0.1:").unwrap();
-        let (port, target) = rest.split_at(rest.find('/').unwrap());
-        let port: u16 = port.parse().unwrap();
+        let (port, target) = door_port(&request.url).unwrap();
         if port == nowhere().port() {
             return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("nothing listens".into()) });
         }
@@ -203,7 +204,8 @@ impl Relay {
     fn exchange_on(&self, mut r: BufReader<std::net::TcpStream>, port: u16, target: &str, request: &Exchange) -> Result<TransportResponse, TransportError> {
         let (method, body) = request.json.as_deref().map_or(("GET", ""), |b| ("POST", b));
         let read = |e: std::io::Error| TransportError::Failed { kind: FailureKind::Interrupted, detail: Some(e.to_string()) };
-        write!(r.get_mut(), "{method} {target} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(read)?;
+        let range = request.headers.get("Range").map_or_else(String::new, |r| format!("Range: {r}\r\n"));
+        write!(r.get_mut(), "{method} {target} HTTP/1.1\r\n{range}Content-Length: {}\r\n\r\n{body}", body.len()).map_err(read)?;
         let mut line = String::new();
         r.read_line(&mut line).map_err(read)?;
         let Some(status) = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()) else { return Err(read(std::io::ErrorKind::UnexpectedEof.into())) };
@@ -223,6 +225,33 @@ impl Relay {
         self.lan.lock().entry(port).or_default().push(r);
         Ok(TransportResponse { status, body, headers: Vec::new() })
     }
+}
+
+/// The port and target of a request to a door: any IPv4 address, each of this machine's (a door listens
+/// on every interface), reached at 127.0.0.1.
+fn door_port(url: &str) -> Option<(u16, &str)> {
+    let rest = url.strip_prefix("http://")?;
+    let (host, rest) = rest.split_once(':')?;
+    host.parse::<std::net::Ipv4Addr>().ok()?;
+    let (port, target) = rest.split_at(rest.find('/')?);
+    Some((port.parse().ok()?, target))
+}
+
+/// Song `id`'s file on the server: a byte pattern of its own, 3000 bytes; the part `range` asks for.
+fn song_bytes(id: &str, range: Option<&String>) -> TransportResponse {
+    let file = song_file(id);
+    let Some((from, to)) = range.and_then(|r| r.strip_prefix("bytes=")?.split_once('-')) else {
+        return TransportResponse { status: 200, body: file, headers: Vec::new() };
+    };
+    let from: usize = from.parse().unwrap();
+    let to = to.parse::<usize>().map_or(file.len() - 1, |t| t.min(file.len() - 1));
+    let header = |name: &str, value: String| nori_core::transport::HttpHeader { name: name.into(), value };
+    let headers = vec![header("content-range", format!("bytes {from}-{to}/{}", file.len())), header("content-type", "audio/flac".into())];
+    TransportResponse { status: 206, body: file[from..=to].to_vec(), headers }
+}
+
+fn song_file(id: &str) -> Vec<u8> {
+    (0..3000u32).map(|i| (i as u8).wrapping_add(id.bytes().fold(0, u8::wrapping_add))).collect()
 }
 
 /// A port of this machine where nothing answers: bound by this process for its whole run, never
@@ -287,6 +316,7 @@ fn ann() -> ServerConfig {
 
 /// Opens a jam on `d`; its invite.
 fn opened(d: &Device) -> String {
+    d.lag();
     d.sim.run("a jam opened", d.remote.clone().jam_open()).unwrap().expect("a jam opened")
 }
 
@@ -544,6 +574,22 @@ impl Device {
         Device::with(relay, ann(), kind, name, None, queue(settings))
     }
 
+    /// What it sends reaches the sync server late, in order, as over a slow mobile network: every third
+    /// frame a quarter second late, every other one at once, the rest 60 to 170 ms late. Its time
+    /// requests go at once, but wait behind what is still on its way, so some exchanges come out
+    /// lopsided.
+    fn lag(&self) {
+        let (_, net) = self.group.as_ref().expect("its sockets");
+        net.lag(|k, time| {
+            Duration::from_millis(match k as u64 {
+                _ if time => 0,
+                k if k % 3 == 0 => 250,
+                k if k % 2 == 1 => 0,
+                k => 60 + k * 53 % 110,
+            })
+        });
+    }
+
     /// Moves the test's clock until `ready` gives a value.
     fn until<T>(&self, what: &str, mut ready: impl FnMut(&Remote) -> Option<T>) -> T {
         self.sim.until(what, || ready(&self.remote))
@@ -578,6 +624,43 @@ impl Device {
         self.core.session.set(songs.iter().map(|s| ItemKey::own(s.id.clone())).collect(), Some(*index), false, None);
         self.remote.clone().played(Playing { playing: false, index: Some(*index), ..Default::default() });
     }
+}
+
+/// Picked to play here, a device shows the one it takes over from playing until the queue comes: that
+/// device's state saying it paused, handing its playback here, is not shown on the way.
+#[test]
+fn taking_the_playback_here_shows_no_pause_on_the_way() {
+    let relay = Relay::new();
+    let phone = Puppet::new(&relay, "phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.queued(&["local"]);
+    desk.remote.clone().serve(true);
+    desk.remote.clone().watch(true);
+    let playing = DeviceState { instance: Some(1), seq: 1, playing: true, index: Some(0), len: 1, ..Default::default() };
+    phone.here(playing.clone());
+    desk.until("the phone playing", |r| r.devices().into_iter().find(|d| d.id == "phone" && d.state.as_ref().is_some_and(|s| s.playing)));
+    desk.remote.clone().pick(Some("phone".into()));
+    desk.until("the phone shown", |r| r.active().filter(|m| m.id == "phone" && m.playing));
+    desk.remote.clone().pick(None);
+    let request = || phone.commands().into_iter().find_map(|(from, id, op)| (from == desk.remote.id() && matches!(op, Op::Transfer { ref to, .. } if *to == desk.remote.id())).then_some(id));
+    eventually(&relay, "the queue asked for", || request().is_some());
+
+    // The phone pauses, handing its playback here, and says so before its queue arrives, and again
+    // after it arrived, while the player here takes it.
+    let handed = DeviceState { seq: 2, playing: false, handed_to: Some(desk.remote.id()), ..playing };
+    phone.here(handed.clone());
+    relay.sim.pass(Duration::from_millis(500));
+    assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while its queue is on the way");
+    let queue = Body::Command { id: 7, op: Box::new(Op::Replace {
+        songs: vec![Song::only_id("a".into())], index: 0, position_ms: 5_000,
+        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None,
+    }) };
+    phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue });
+    assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
+    phone.here(DeviceState { seq: 3, ..handed });
+    relay.sim.pass(Duration::from_millis(500));
+    assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while the player here takes its queue");
+    relay.close();
 }
 
 #[test]
@@ -1213,6 +1296,10 @@ fn a_host_that_stops_serving_still_shows_its_jams_queue() {
 
     // Serving again, the group hears its state anew though nothing but time moved.
     let watcher = Puppet::new(&relay, "watcher");
+    // The host's words reach the room late, so it may come in after the watcher said who it is: the
+    // watcher answers the host's question, as a device does.
+    eventually(&relay, "the host in the room", || watcher.heard.lock().iter().any(|s| matches!(s, GroupSaid::Here { member, .. } if member.id == host.remote.id())));
+    watcher.opened(&watcher.profile.clone());
     host.remote.clone().serve(true);
     eventually(&relay, "the host's state said again", || watcher.heard.lock().iter().any(|s| matches!(s, GroupSaid::Here { member, .. } if member.id == host.remote.id() && member.state.is_some())));
     relay.close();
@@ -2279,11 +2366,12 @@ fn casting_through_a_device_sends_this_ones_music() {
 }
 
 /// A jam's host and its guests each learn the sync server's clock in the jam's room, and a guest plays
-/// the host's place by it.
+/// the host's place by it, however late the host's words reach the server.
 #[test]
 fn jam_guests_listen_along_by_the_sync_servers_clock() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.lag();
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
@@ -2346,6 +2434,9 @@ impl Leads {
 fn jam_guests_listen_along_where_the_host_is_heard() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    // Its words reach the server late: their pages (the seek bar, the lyrics) show the place heard,
+    // not where it was as the word arrived.
+    host.lag();
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
@@ -2374,7 +2465,6 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
         let off = l.ms + (now - l.at_us) as f64 / 1000.0 * l.rate - (30_000.0 + (now - said) as f64 / 1000.0 * 1.25);
         assert!(off.abs() <= 10.0, "the guest plays {off:.1} ms off the host");
     }
-    // Their pages (the seek bar, the lyrics) show the place heard.
     let said = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 40_000, rate: 1.25, index: Some(0), volume: None, ..Default::default() });
     for g in [&gus, &dee] {
@@ -2393,8 +2483,10 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
     host.remote.clone().jam_along(true);
     gus.until("listening again", |r| r.jam_view().filter(|v| v.listening == Listening::Playing));
 
-    // No account of Gus's own on the host's server, and no share (this server shares nothing): the
-    // song is skipped here while it plays there, the jam itself still there, and the host is told why.
+    // Away from the host's network, with no account of Gus's own on the host's server, and no share
+    // (this server shares nothing): the song is skipped here while it plays there, the jam itself
+    // still there, and the host is told why.
+    relay.doors_refuse.store(true, Ordering::Relaxed);
     let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
     assert!(matches!(resolver.resolve("jam-song:0/s1"), Some(Err(_))));
     let view = gus.until("the song skipped here", |r| r.jam_view().filter(|v| v.unplayable == ["s1"] && gus_leads.last() == Some(None)));
@@ -2572,6 +2664,8 @@ fn a_guest_profile_opened_after_its_jam_ended_hears_so_at_once() {
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let link = opened(&host);
     host.remote.clone().jam_close();
+    let room = room_of(&link);
+    eventually(&relay, "the host gone from the room", || relay.sync.members(&room) == 0);
     // The app opens on the guest profile: no host in the jam's room, which ends once it has been empty
     // of one for 5 minutes.
     let gus = Device::guest(&relay, link, "Gus");
@@ -2790,7 +2884,6 @@ fn stop(d: &Device) {
 #[test]
 fn leaving_a_jam_leaves_nothing_waiting() {
     let relay = Relay::new();
-    let sim = &relay.sim;
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let link = opened(&host);
     let room = room_of(&link);
@@ -2805,8 +2898,7 @@ fn leaving_a_jam_leaves_nothing_waiting() {
     assert_eq!(Arc::strong_count(&guest.remote), 1, "no task of the remote runs");
     host.remote.clone().stop();
     host.remote.sent();
-    sim.settle();
-    assert_eq!(relay.sync.members(&room), 0, "the host left the room");
+    eventually(&relay, "the host left the room", || relay.sync.members(&room) == 0);
     assert_eq!(Arc::strong_count(&host.remote), 1, "no task of the remote runs");
     relay.close();
 }
@@ -3094,22 +3186,62 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
     let link = opened(&host);
     let dee = Device::guest(&relay, link.clone(), "Dee");
     let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
+    dee.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    dee.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), ..Default::default() } });
+    host.until("Dee's request", |r| r.jam_view().filter(|v| v.pending.len() == 1));
     host.remote.clone().jam_act(Op::Promote { member: dee_id, admin: true });
     host.remote.clone().jam_ask_first(true);
 
+    // Waiting, Gus sees the host and who waits, and nothing of the jam: no members, requests, queue or
+    // playback.
     let gus = Device::guest(&relay, link.clone(), "Gus");
     let view = gus.until("Gus waiting", |r| r.jam_view().filter(|v| v.waiting));
-    assert_eq!(view.members.len(), 2, "not in");
+    let queue = view.queue.as_ref().map(|q| (q.len, q.entries.len(), q.index, q.playing));
+    assert_eq!((view.members.len(), view.pending.len(), queue, view.along), (1, 0, Some((0, 0, None, false)), false), "not in");
+    relay.sim.pass(Duration::from_secs(1));
+    host.remote.clone().played(Playing { playing: true, position_ms: 1_000, rate: 1.0, index: Some(0), ..Default::default() });
+    relay.sim.pass(Duration::from_secs(1));
+    assert_eq!(gus.remote.jam_view().and_then(|v| v.queue).map(|q| (q.entries.len(), q.playing)), Some((0, false)), "the host's playing unheard");
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), ..Default::default() } });
     assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed, "a guest waiting asks for nothing");
     let knocking = dee.until("Gus at the door", |r| r.jam_view().and_then(|v| v.knocking.first().cloned()));
     dee.remote.clone().jam_act(Op::Admit { member: knocking.id, accept: true });
-    gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
+    let view = gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
+    assert_eq!((view.pending.len(), view.queue.map(|q| (q.entries.len(), q.playing))), (1, Some((1, true))), "let in, it sees the jam");
 
     let bo = Device::guest(&relay, link, "Bo");
     bo.until("Bo waiting", |r| r.jam_view().filter(|v| v.waiting));
     host.remote.clone().jam_ask_first(false);
     bo.until("Bo in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 4));
+    relay.close();
+}
+
+/// A guest on the host's network streams the host's songs through the host's device first, whatever
+/// the host plays from (here a server whose address carries the host's account): the host's device
+/// fetches each part with its own account and serves it; a song the jam doesn't play it refuses.
+#[test]
+fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2"], 0);
+    let link = opened(&host);
+    let gus = Device::guest(&relay, link, "Gus");
+    let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
+    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    gus.until("the host's queue", |r| r.jam_view()?.queue);
+    let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
+    let url = resolver.resolve("jam-song:160/s1").expect("resolved").expect("a way");
+    assert!(url.contains("/rest/noriRemote.audio?id=s1") && !url.contains("u=gus") && !url.contains("ann"), "through the host's door, before its own account: {url}");
+    let ask = |url: String, range: &str| {
+        let headers = HashMap::from([("Range".to_string(), format!("bytes={range}"))]);
+        nori_tasks::block_on(relay.send(Exchange { url, headers, ..Default::default() })).unwrap()
+    };
+    let part = ask(url, "100-1099");
+    assert_eq!((part.status, part.body.as_slice()), (206, &song_file("s1")[100..1100]), "the host's song, the part asked for");
+    assert!(relay.asked().iter().any(|a| a.starts_with("stream s1")), "fetched by the host's device");
+    let other = gus.client.stream_resolver().unwrap().resolve("jam-song:0/s1").unwrap().unwrap().replace("id=s1", "id=elsewhere");
+    assert_ne!(ask(other, "0-9").status, 206, "a song the jam doesn't play is refused");
+    assert!(gus.remote.jam_view().is_some_and(|v| v.unplayable.is_empty()));
     relay.close();
 }
 
@@ -3121,6 +3253,8 @@ fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
     host.playing(&["s1"], 0);
     let link = opened(&host);
     let gus = Device::guest(&relay, link, "Gus");
+    // Away from the host's network: its door does not answer.
+    relay.doors_refuse.store(true, Ordering::Relaxed);
     let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
     gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
     gus.until("the host's queue", |r| r.jam_view()?.queue);

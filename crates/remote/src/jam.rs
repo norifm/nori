@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use nori_model::{is_provider_id, Song};
 
-use crate::wire::{Entry, JamMember, JamState, Member, Op, Pending, Refusal, Role};
+use crate::wire::{DeviceState, Entry, GuestStreams, JamMember, JamState, Member, Op, Pending, Refusal, Role};
 
 /// Requests one member may have waiting at once: a guest cannot fill the list (each provider song
 /// accepted is a download).
@@ -203,6 +203,11 @@ impl Jam {
         &self.added
     }
 
+    /// Those present who wait to be let in.
+    pub fn knocking(&self) -> &[JamMember] {
+        &self.knocking
+    }
+
     /// Its members and requests; the playback guests play along by and the lyrics are the host's to add.
     pub fn state(&self) -> JamState {
         JamState {
@@ -220,6 +225,45 @@ impl Jam {
             ..Default::default()
         }
     }
+}
+
+/// Where a jam's guest gets a plugin's song from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestSource {
+    /// The host's device answers the guest's reads and streams, as a LAN jam's guest plays.
+    Host,
+    /// The address the host resolved and sent. With `then_lookup`, when that address fails, the
+    /// guest's own plugin looks the song up by its id.
+    HostAddress { then_lookup: bool },
+    /// The guest's own plugin looks the song up by its id, signed out.
+    Lookup,
+    /// Nowhere: the guest sees the queue and asks for songs.
+    RequestsOnly,
+}
+
+impl GuestStreams {
+    /// Where a guest gets a song: `same_network` when it reaches the host's device directly,
+    /// `plugin_runs` when the provider's plugin runs on the guest's device.
+    pub fn source(self, same_network: bool, plugin_runs: bool) -> GuestSource {
+        match self {
+            _ if same_network => GuestSource::Host,
+            GuestStreams::HostAddress => GuestSource::HostAddress { then_lookup: plugin_runs },
+            GuestStreams::GuestLookup if plugin_runs => GuestSource::Lookup,
+            GuestStreams::GuestLookup | GuestStreams::SameNetwork => GuestSource::RequestsOnly,
+        }
+    }
+}
+
+/// What a guest waiting to be let in sees of its host's `state`: the host, and who waits; nothing of
+/// the jam's playback, queue, requests or music.
+pub fn seen_waiting(state: &DeviceState) -> DeviceState {
+    let jam = state.jam.as_ref().map(|j| JamState {
+        members: j.members.iter().filter(|m| m.role == Role::Host).cloned().collect(),
+        ask_first: j.ask_first,
+        knocking: j.knocking.clone(),
+        ..Default::default()
+    });
+    DeviceState { instance: state.instance, seq: state.seq, at_us: state.at_us, jam, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -287,6 +331,42 @@ mod tests {
         let st = j.state();
         assert_eq!(st.pending.iter().map(|p| p.from.as_str()).collect::<Vec<_>>(), ["bob"], "a kicked member's requests go too");
         assert_eq!(st.members.iter().map(|m| (m.id.as_str(), m.role)).collect::<Vec<_>>(), [("host", Role::Host), ("bob", Role::Admin)]);
+    }
+
+    #[test]
+    fn a_guest_gets_a_song_where_the_plugin_says_it_works() {
+        use GuestSource as S;
+        use GuestStreams as D;
+        // Declared, same network, the plugin runs on the guest: where the song comes from.
+        let table = [
+            (D::SameNetwork, true, false, S::Host),
+            (D::SameNetwork, false, true, S::RequestsOnly),
+            (D::HostAddress, true, true, S::Host),
+            (D::HostAddress, false, true, S::HostAddress { then_lookup: true }),
+            (D::HostAddress, false, false, S::HostAddress { then_lookup: false }),
+            (D::GuestLookup, true, false, S::Host),
+            (D::GuestLookup, false, true, S::Lookup),
+            (D::GuestLookup, false, false, S::RequestsOnly),
+        ];
+        for (declared, same_network, plugin_runs, source) in table {
+            assert_eq!(declared.source(same_network, plugin_runs), source, "{declared:?}, same network {same_network}, plugin runs {plugin_runs}");
+        }
+    }
+
+    #[test]
+    fn one_waiting_sees_only_that_it_waits() {
+        use crate::wire::{Along, JamMusic};
+        let mut j = jam();
+        j.ask_first(true);
+        j.present(&[member("ann"), member("bob"), member("joe")]);
+        request(&mut j, By::Member("ann"), "s1").unwrap();
+        let jam = JamState { along: Some(Along { speed: 1.0, pitch: 1.0, mix: None }), music: Some(JamMusic::default()), ..j.state() };
+        let state = DeviceState { seq: 4, playing: true, index: Some(0), len: 1, entries: vec![Entry::of(0, 0, &song("s1"), None)], jam: Some(jam), ..Default::default() };
+        let seen = seen_waiting(&state);
+        let jam = seen.jam.clone().unwrap();
+        assert_eq!((jam.members.iter().map(|m| m.role).collect::<Vec<_>>(), jam.knocking.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), jam.ask_first), (vec![Role::Host], vec!["joe"], true));
+        assert_eq!(DeviceState { jam: None, ..seen.clone() }, DeviceState { seq: 4, ..Default::default() }, "no playback or queue");
+        assert_eq!(JamState { members: Vec::new(), knocking: Vec::new(), ask_first: false, ..jam }, JamState::default(), "no requests, music or playing along");
     }
 
     #[test]

@@ -1932,6 +1932,12 @@ impl Handle {
     /// After a queue edit: tells the engine and schedules a save.
     fn edited(&self) {
         self.engine.queue_changed();
+        self.told_of_edit();
+    }
+
+    /// What follows a queue edit the engine was told of: the queue saved, lyrics fetched ahead, and the
+    /// remotes told.
+    fn told_of_edit(&self) {
         self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
         let client = self.client.clone();
         self.run(async move { client.lyrics_prefetch().await });
@@ -2025,13 +2031,15 @@ impl Handle {
         q.register(songs.clone());
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index.min(songs.len() - 1) as u32, order, shuffle, repeat);
         self.engine.set_repeat(repeat);
-        self.edited();
+        self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
         if play {
             self.engine.play_at(at, position_ms);
         } else {
             self.engine.go_to(at, position_ms);
         }
+        // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
+        self.told_of_edit();
     }
 
     /// Applies a queue edit the core made itself (the offline bridge).

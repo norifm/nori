@@ -463,6 +463,10 @@ pub struct JamView {
     pub host_gone: bool,
     /// The songs of the host's queue this guest could not get, by id: they are skipped here.
     pub unplayable: Vec<String>,
+    /// The plugin the host plays from, which this guest's device would need to listen along away from
+    /// the host's network and doesn't run: installed from the default repository or one the guest
+    /// added, it stays installed after the jam.
+    pub needs_plugin: Option<String>,
 }
 
 impl JamView {
@@ -719,11 +723,23 @@ struct Hosted {
     unshared: Option<wire::Unreachable>,
     /// Why guests can't get the songs, as the first guest that could not told.
     unreachable: Option<wire::Unreachable>,
+    /// A sync-server jam's door on this device's network, where guests there stream through it.
+    door: Option<wire::JamDoor>,
+    /// The plugin the profile plays from, and how guests get its songs.
+    plugin: Option<wire::JamPlugin>,
+    /// The addresses this device resolved for guests of the songs in `sharing`, by the playlist's seq
+    /// (a plugin's that declares [`wire::GuestStreams::HostAddress`]).
+    addressed: HashMap<u64, wire::Shared>,
 }
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new() }
+    }
+
+    /// Guests are sent the addresses of the songs of the queue's window, resolved here.
+    fn addresses(&self) -> bool {
+        self.plugin.as_ref().is_some_and(|p| p.streams == wire::GuestStreams::HostAddress)
     }
 }
 
@@ -2277,11 +2293,14 @@ impl Remote {
     /// Starts hosting a jam; its invite link: on the sync server, or on this device's door for a profile
     /// without a server. None when a jam is hosted already, or this is a guest's profile.
     pub async fn jam_open(self: Arc<Self>) -> Result<Option<String>, JamError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.client.core.lan_only() { return self.open_lan_jam(); }
-        #[cfg(target_arch = "wasm32")]
-        if self.client.core.lan_only() { return Err(JamError::BrowserLan); }
-        self.open_room_jam().await
+        let lan_only = self.client.core.lan_only();
+        match self.clone().open_room_jam().await {
+            #[cfg(not(target_arch = "wasm32"))]
+            Err(JamError::NoSyncServer) if lan_only => self.open_lan_jam(),
+            #[cfg(target_arch = "wasm32")]
+            Err(JamError::NoSyncServer) if lan_only => Err(JamError::BrowserLan),
+            opened => opened,
+        }
     }
 
     /// Lets the jam's guests listen along (play its music on their own devices, in step with this one), or not.
@@ -2405,7 +2424,7 @@ impl Remote {
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
             let guests = self.guests(Some(h));
-            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new() });
+            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None });
         }
         let in_room = i.room_jam.is_some();
         if i.joined().is_none() && !in_room {
@@ -2430,6 +2449,7 @@ impl Remote {
             waiting,
             host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone()),
             unplayable: i.unplayable.iter().cloned().collect(),
+            needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| p.id.clone()),
             knocking: jam.knocking,
             members: jam.members,
             pending: jam.pending,
@@ -3411,7 +3431,7 @@ impl Remote {
     /// Closes this device's door, and opens a new one while it serves; what is announced of it.
     #[cfg(not(target_arch = "wasm32"))]
     fn reopen_door(self: &Arc<Self>, i: &mut Inner, serving: bool) -> Option<Announcement> {
-        let hosting = i.hosted().is_some_and(|h| h.jam.room == "lan-jam");
+        let hosting = i.hosted().is_some_and(|h| h.jam.room == "lan-jam" || h.door.is_some());
         if !hosting || i.door.is_none() {
             i.door = None;
             if serving { i.door = self.open_door(); }
@@ -3461,6 +3481,26 @@ impl Remote {
         Ok(Some(link))
     }
 
+    /// Opens this device's door to a sync-server jam's guests on its network, who stream through it
+    /// first; what they join it with. Who is in the jam is the room's: the door only answers asks.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_jam_door(self: &Arc<Self>, i: &mut Inner) -> Option<wire::JamDoor> {
+        let ips = door_ips();
+        let invite = lan::new_secret().ok().filter(|_| !ips.is_empty())?;
+        if i.door.is_none() { i.door = self.open_door(); }
+        let door = i.door.as_ref()?;
+        let addresses = ips.iter().map(|ip| format!("http://{}", std::net::SocketAddr::new(*ip, door.port()))).collect();
+        let asks = Arc::downgrade(self);
+        door.open_jam(invite.clone(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
+        Some(wire::JamDoor { addresses, invite })
+    }
+
+    /// A browser opens no door.
+    #[cfg(target_arch = "wasm32")]
+    fn open_jam_door(self: &Arc<Self>, _: &mut Inner) -> Option<wire::JamDoor> {
+        None
+    }
+
     /// A LAN jam guest's ask of this host's provider, carried out here (blocking): its reads, and the
     /// sources of the songs its queue holds while guests may listen along.
     #[cfg(not(target_arch = "wasm32"))]
@@ -3480,14 +3520,24 @@ impl Remote {
                 page.ok_or(lan::Unanswered::Failed)?.map(|p| lan::Told::Page(Box::new(p))).map_err(failed)
             }
             lan::Ask::Source { id, kbps, anew } => {
-                let key = crate::ItemKey::from_text(&id);
-                let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().contains(&key));
-                if !plays {
-                    return Err(lan::Unanswered::NotAllowed);
-                }
+                let key = self.guest_may_play(&id)?;
                 hosted::answer_source(&self.client, key, kbps, anew).map(lan::Told::Source).map_err(failed)
             }
+            lan::Ask::Audio { id, from, to } => {
+                let key = self.guest_may_play(&id)?;
+                // A request of the transport's, which answers from its own threads.
+                crate::transport::block_on(hosted::answer_audio(&self.client, key, from, to)).map(lan::Told::Audio).map_err(failed)
+            }
         }
+    }
+
+    /// The host's song a guest asks to stream, by its id: only one of the queue, while guests may
+    /// listen along.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn guest_may_play(&self, id: &str) -> Result<crate::ItemKey, lan::Unanswered> {
+        let key = crate::ItemKey::from_text(id);
+        let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().contains(&key));
+        plays.then_some(key).ok_or(lan::Unanswered::NotAllowed)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3986,11 +4036,15 @@ impl Remote {
             let heard = i.state_of(&id).map(|(s, at)| (s.clone(), at.unwrap_or_else(|| self.now())));
             let me = self.id.clone();
             let clock = self.sync_clock();
+            // While its playback comes here (asked for, or handed and not yet in the player), the device's
+            // state saying it handed it here shows as the queue playing here, not as a pause on the way.
+            let coming = i.active.taking().is_some() || i.handed_at_rev.is_some();
             let m = i.active.mirror_mut().expect("mirrored");
             if let (Some((st, _)), Some(last)) = (&heard, m.last()) {
                 liked = liked_since(last, st);
             }
             let moved = match heard {
+                Some((st, _)) if coming && st.handed_to.as_deref() == Some(me.as_str()) => None,
                 Some((st, at)) if m.heard(&st, at, &me, clock) => {
                     // It may have started or stopped playing: the time keeper looks again.
                     self.timing.notify();
@@ -4144,6 +4198,10 @@ impl Remote {
             let stale = i.active.taking().is_some_and(|t| t.from == from && t.rev != rev);
             let held = i.active.taking().is_some_and(|t| t.held);
             let cancelled = i.active.cancel_taking();
+            // The device it comes from shows until the player has it, with no gap after the wait ends.
+            if !stale {
+                i.handed_at_rev = Some(rev);
+            }
             drop(i);
             if cancelled {
                 self.keep_polling();
@@ -4185,10 +4243,8 @@ impl Remote {
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
                 }
                 self.player.apply(op);
-                // Once the player has the queue, which it may take later than now; its reports while it
-                // takes it come before its song does.
+                // Once the player has the queue, which it may take later than now.
                 if replaced {
-                    self.inner.lock().handed_at_rev = Some(rev);
                     self.switch_once_handed();
                 }
             }
@@ -4502,6 +4558,9 @@ impl Remote {
             let far = i.serving.then(|| i.out_of_reach());
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(d) = &i.door {
+                if let Some(h) = i.hosted().filter(|h| h.jam.room == "lan-jam") {
+                    d.jam_outside(h.jam.knocking().iter().map(|m| m.id.clone()).collect());
+                }
                 d.publish(state.clone());
             }
             let in_room = i.room_jam.as_ref().is_some_and(|r| r.inside && r.hosts());
@@ -4515,7 +4574,7 @@ impl Remote {
             }
         }
         if jam_room {
-            self.jam_tell(None, &wire::JamSaid::State { state: Box::new(state) });
+            self.room_state(state);
         }
         self.shown.changed();
     }

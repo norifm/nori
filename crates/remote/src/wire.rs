@@ -510,6 +510,49 @@ pub struct JamMusic {
     pub whole_from_start: bool,
     /// Why guests can't reach the host's server, as the first of them that could not told the host.
     pub unreachable: Option<Unreachable>,
+    /// The host's door on its network: a guest there streams every song through the host's device first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<JamDoor>,
+    /// The plugin whose songs the host plays, and how its guests get them; None for a server's profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<JamPlugin>,
+}
+
+/// The host's door on its network, as a jam's guest there joins it to stream through the host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamDoor {
+    /// Its addresses (`http://ip:port`), one per network of the host's.
+    pub addresses: Vec<String>,
+    /// What a guest joins it with, as a LAN jam's invite carries it (`lan::member_secret` derives the
+    /// guest's key from it).
+    pub invite: String,
+}
+
+/// The plugin a jam's host plays from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct JamPlugin {
+    pub id: String,
+    pub streams: GuestStreams,
+}
+
+/// How a jam's guest gets a plugin provider's songs, as the plugin's manifest declares. A plugin that
+/// says nothing, or one this device doesn't have, is [`GuestStreams::SameNetwork`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum GuestStreams {
+    /// Only through the host's device, on its network.
+    SameNetwork,
+    /// The address the host resolves works on any device for hours, though the service could stop
+    /// that without warning (YouTube Music's names the device that asked).
+    HostAddress,
+    /// The address works only for the device that asked, or only for minutes (SoundCloud's); the
+    /// song's id works anywhere, signed out.
+    GuestLookup,
 }
 
 /// A queue entry of the jam's share.
@@ -528,8 +571,14 @@ pub struct SharedSong {
 pub enum Shared {
     /// The server fetches it from a provider.
     Preparing,
-    /// Its public address, and its cover's where the server gives one.
-    Ready { url: String, cover: Option<String> },
+    /// Its public address, and its cover's where the server gives one; how it is asked for in parts
+    /// (a plugin's song whose address the host resolved).
+    Ready {
+        url: String,
+        cover: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<SourceParts>,
+    },
     /// Guests skip it.
     Skipped,
 }
@@ -545,6 +594,10 @@ pub enum Unreachable {
     SharingOff,
     /// The server did not answer the guest.
     NoAnswer,
+    /// The host's plugin streams only on the host's network.
+    SameNetworkOnly,
+    /// The guest's device doesn't run the host's plugin, which looks the songs up there.
+    NoPlugin,
 }
 
 /// What a jam's members say in its room on the sync server (crates/sync seals it with the jam's key; the
@@ -654,6 +707,7 @@ pub struct HostSource {
 
 /// A stream asked for in parts: its length in bytes, and the most one request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SourceParts {
     pub len: u64,
     pub most: u64,
@@ -709,7 +763,7 @@ mod tests {
         let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }) };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
-        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None } }], ..Default::default() }), ..Default::default() };
+        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()], invite: "i".into() }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup }), ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
         assert_eq!(old.music, None, "music a newer host wrote differently reads as none");

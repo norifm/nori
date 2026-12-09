@@ -13,6 +13,8 @@ pub enum JamNote {
     HostGone,
     /// The host, named, paused the jam.
     Paused { host: String },
+    /// A guest away from the host's network needs the host's plugin, by id, to listen along.
+    NeedsPlugin { plugin: String },
     /// Hosting: nothing of this profile's plays on another device, so guests only ask for songs.
     RequestsOnly,
     /// Hosting: guests can't get the songs, for this reason; they still ask for songs.
@@ -35,7 +37,10 @@ impl JamView {
         }
         if !self.hosting {
             let paused = self.queue.as_ref().is_some_and(|q| !q.playing && !q.buffering && q.index.is_some());
-            return paused.then(|| JamNote::Paused { host: self.host().to_string() });
+            if paused {
+                return Some(JamNote::Paused { host: self.host().to_string() });
+            }
+            return self.needs_plugin.clone().map(|plugin| JamNote::NeedsPlugin { plugin });
         }
         match self.guests {
             JamGuests::Listen => None,

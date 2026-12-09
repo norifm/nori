@@ -93,7 +93,7 @@ fn serve(s: &Shared, conn: TcpStream) {
     let mut reader = BufReader::new(conn);
     let (status, body) = match read_request(&mut reader) {
         _ if s.closed.load(Ordering::Acquire) => ("410 Gone", "[]".to_string()),
-        Some((method, target, body)) if method == "POST" && target == PATH && body.len() <= BODY_MOST => match serde_json::from_slice::<Vec<Vec<u8>>>(&body) {
+        Some((method, target, body, _)) if method == "POST" && target == PATH && body.len() <= BODY_MOST => match serde_json::from_slice::<Vec<Vec<u8>>>(&body) {
             Ok(said) => ("200 OK", serde_json::to_string(&(s.answer)(said)).unwrap_or_default()),
             Err(_) => ("400 Bad Request", "[]".into()),
         },
