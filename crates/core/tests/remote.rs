@@ -597,6 +597,43 @@ impl Device {
     }
 }
 
+/// Picked to play here, a device shows the one it takes over from playing until the queue comes: that
+/// device's state saying it paused, handing its playback here, is not shown on the way.
+#[test]
+fn taking_the_playback_here_shows_no_pause_on_the_way() {
+    let relay = Relay::new();
+    let phone = Puppet::new(&relay, "phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.queued(&["local"]);
+    desk.remote.clone().serve(true);
+    desk.remote.clone().watch(true);
+    let playing = DeviceState { instance: Some(1), seq: 1, playing: true, index: Some(0), len: 1, ..Default::default() };
+    phone.here(playing.clone());
+    desk.until("the phone playing", |r| r.devices().into_iter().find(|d| d.id == "phone" && d.state.as_ref().is_some_and(|s| s.playing)));
+    desk.remote.clone().pick(Some("phone".into()));
+    desk.until("the phone shown", |r| r.active().filter(|m| m.id == "phone" && m.playing));
+    desk.remote.clone().pick(None);
+    let request = || phone.commands().into_iter().find_map(|(from, id, op)| (from == desk.remote.id() && matches!(op, Op::Transfer { ref to, .. } if *to == desk.remote.id())).then_some(id));
+    eventually(&relay, "the queue asked for", || request().is_some());
+
+    // The phone pauses, handing its playback here, and says so before its queue arrives, and again
+    // after it arrived, while the player here takes it.
+    let handed = DeviceState { seq: 2, playing: false, handed_to: Some(desk.remote.id()), ..playing };
+    phone.here(handed.clone());
+    relay.sim.pass(Duration::from_millis(500));
+    assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while its queue is on the way");
+    let queue = Body::Command { id: 7, op: Box::new(Op::Replace {
+        songs: vec![Song::only_id("a".into())], index: 0, position_ms: 5_000,
+        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None,
+    }) };
+    phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue });
+    assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
+    phone.here(DeviceState { seq: 3, ..handed });
+    relay.sim.pass(Duration::from_millis(500));
+    assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while the player here takes its queue");
+    relay.close();
+}
+
 #[test]
 fn returning_here_does_not_wait_for_a_dead_device() {
     for action in ["wait", "play", "play, then the queue", "edit", "stop"] {

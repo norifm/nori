@@ -3958,11 +3958,15 @@ impl Remote {
             let heard = i.state_of(&id).map(|(s, at)| (s.clone(), at.unwrap_or_else(|| self.now())));
             let me = self.id.clone();
             let clock = self.sync_clock();
+            // While its playback comes here (asked for, or handed and not yet in the player), the device's
+            // state saying it handed it here shows as the queue playing here, not as a pause on the way.
+            let coming = i.active.taking().is_some() || i.handed_at_rev.is_some();
             let m = i.active.mirror_mut().expect("mirrored");
             if let (Some((st, _)), Some(last)) = (&heard, m.last()) {
                 liked = liked_since(last, st);
             }
             let moved = match heard {
+                Some((st, _)) if coming && st.handed_to.as_deref() == Some(me.as_str()) => None,
                 Some((st, at)) if m.heard(&st, at, &me, clock) => {
                     // It may have started or stopped playing: the time keeper looks again.
                     self.timing.notify();
@@ -4116,6 +4120,10 @@ impl Remote {
             let stale = i.active.taking().is_some_and(|t| t.from == from && t.rev != rev);
             let held = i.active.taking().is_some_and(|t| t.held);
             let cancelled = i.active.cancel_taking();
+            // The device it comes from shows until the player has it, with no gap after the wait ends.
+            if !stale {
+                i.handed_at_rev = Some(rev);
+            }
             drop(i);
             if cancelled {
                 self.keep_polling();
@@ -4157,10 +4165,8 @@ impl Remote {
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
                 }
                 self.player.apply(op);
-                // Once the player has the queue, which it may take later than now; its reports while it
-                // takes it come before its song does.
+                // Once the player has the queue, which it may take later than now.
                 if replaced {
-                    self.inner.lock().handed_at_rev = Some(rev);
                     self.switch_once_handed();
                 }
             }
