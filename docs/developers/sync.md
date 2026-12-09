@@ -138,12 +138,14 @@ The code holds nothing secret: a photographed or forwarded code is useless.
    (`PairingView::Waiting`).
 5. The new device's yes goes to the other sealed from its lock (`Accept`, `pair_join`). Only after both
    yeses does `admit` seal the group key from the revealed key to the new device's lock and send it
-   (`Welcome`). The key goes with the group's devices it knows, itself among them, and the new device's
-   id in the group. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
+   (`Welcome`). The key goes with the group's devices it knows, itself among them, the new device's
+   id in the group, and its profiles. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
    the one notice of the pairing there. It answers `Gone` when the new device left. At the first
    pairing, `admit_first` makes the group first.
 6. The new device opens it (`JoinStep::Paired`). `Welcomed::join` says goodbye to its old group, if any.
-   It keeps the device's profile sync and stores the new group.
+   It keeps the device's profile sync and stores the new group. It takes the profiles that came with the
+   key, and a profile on both devices takes the sending device's sync identity. So two devices paired
+   without the server control each other on their network at once.
 7. The new device joins the group room. Its hellos say that it is new while that session lasts. A
    device reports `NewDevice` for a new device it has not seen yet. So a device that reaches the room
    late reports it too. The device that sent the key lists it already. The new device reports none of
@@ -251,13 +253,18 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   MacBook’s."). Use the other (`Syncing::use_other`) lays the set-aside side over the kept one as a new
   change, which every device then takes.
 - A removed profile leaves a marker, so it does not come back from another device. The marker names
-  the version removed. A change made without knowing the removal loses to it and is set aside
+  the version removed. A device sends its marker over a change that did not know it, whatever their
+  counters, so the marker also replaces that change in the kept copy. Sync this profile turned on again
+  after removing it elsewhere is made over the marker, so it comes back everywhere. A change made without knowing the removal loses to it and is set aside
   (`SyncEvent::RemovedWhileChanged`); Restore (`use_other` again) brings it back as a new change. A
   change made after hearing of the removal, such as the profile added again, is a profile of its own.
 - A marker is dropped after 90 days, by the clock of the device that made it. A device away longer
   may bring the profile back.
 - Two profiles are one when their kind, address and user match, or their account. Their sync identity
-  becomes the lower of the two, on every device. So the first sync after pairing is a union.
+  becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
+  sync after pairing is a union.
+- A group names its members by their sync identities; each device turns them into its own ids. A member
+  that has not arrived yet keeps its sync identity until it does.
 - Two profiles with one kind and user at two addresses may be one. That is when one address is reached
   only at home, or is the other's second address. `Session::offers` lists them. `merge` makes one of them
   on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
@@ -320,7 +327,9 @@ it, and saves again. A copy older than what the device holds changes nothing, an
 back what is newer.
 
 Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
-heard yet cannot save one back. Turning it on again saves over the marker. The choice syncs like a
+heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
+still there, whose own choice is not newer, was turned off where the server never heard, and the device
+deletes it. Turning it on again saves over the marker. The choice syncs like a
 profile, and the newer choice wins. A copy larger than the server takes (64 KiB less a save's head,
 `COPY_BYTES`) is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 

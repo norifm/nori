@@ -318,3 +318,30 @@ fn the_group_is_kept_beside_the_profiles_and_a_device_that_never_paired_has_none
     assert_eq!((reopened.key(), reopened.devices().len()), (pixel.session().key(), 1));
     assert!(reopened.synced("a"));
 }
+
+#[test]
+fn a_copy_turned_off_while_the_server_refused_is_deleted_when_it_is_back() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    hub.wall(true);
+    pixel.act(|s, l| s.keep_copy(l, false));
+    hub.wall(false);
+    assert!(hub.copy(&room).is_some());
+    pixel.link.drop_connection();
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 1);
+    assert_eq!(hub.copy(&room), None);
+}
+
+#[test]
+fn a_profile_on_both_devices_shares_its_identity_from_the_pairing_on() {
+    let hub = Hub::new(NOW);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![navidrome("a", "https://music.example")]);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![navidrome("m", "https://music.example/")]);
+    pair(&mut pixel, &mut mac, NOW);
+    let (p, m) = (pixel.session().sync_id("a").map(str::to_string), mac.session().sync_id("m").map(str::to_string));
+    assert!(p.is_some());
+    assert_eq!(p, m, "before they meet in the room");
+    assert_eq!(mac.servers.len(), 1);
+}

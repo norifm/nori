@@ -394,3 +394,47 @@ fn the_sign_ins_the_group_holds_are_listed() {
     a.say();
     assert_eq!(a.book.signed_in_elsewhere(), ["id-Home"]);
 }
+
+#[test]
+fn a_group_names_its_members_by_each_device_s_own_ids() {
+    let group = SavedServer { id: "id-Both".into(), name: "Both".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["id-Home".into()], ..SavedServer::default() };
+    // The group comes before its member: it waits for it.
+    let (mut a, mut b) = (Device::new("a", vec![group, named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    assert_eq!(b.get("Both").members, [b.get("Home").id.clone()]);
+    assert_ne!(b.get("Home").id, "id-Home");
+    assert!(b.say().is_empty(), "the group's members as b names them are the same group");
+}
+
+#[test]
+fn a_removal_goes_back_over_a_later_change_it_set_aside() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let id = a.sync_id("Home");
+    for name in ["One", "Two", "Three"] {
+        b.servers[0].name = name.into();
+        b.say();
+    }
+    a.servers.clear();
+    a.say();
+    // What b holds, as a kept copy would: its change is newer by the clock, but did not know the removal.
+    a.hear(b.book.state());
+    let back = a.book.answer(&b.book.state(), true);
+    assert!(back.removed.iter().any(|m| m.id == id), "{back:?}");
+    b.hear(back);
+    assert!(b.servers.is_empty());
+}
+
+#[test]
+fn sync_on_again_after_removing_elsewhere_brings_the_profile_back() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let said = a.book.sync_off("id-Home", true, "a", 2_000);
+    a.edit("Home", |s| s.sync_off = true);
+    b.hear(said);
+    assert!(b.servers.is_empty());
+    a.edit("Home", |s| s.sync_off = false);
+    let again = a.say();
+    b.hear(again);
+    assert_eq!(b.names(), ["Home"]);
+}

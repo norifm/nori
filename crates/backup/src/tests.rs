@@ -416,7 +416,7 @@ fn pair(settings: Arc<Settings>) {
         }
     }
     assert!(joined && admitting.accepted());
-    admitting.admit_first(&old, true, settings.clone(), 0).unwrap();
+    admitting.admit_first(&old, true, settings.clone(), &[], &nori_sync::Here { plays: nori_sync::Plays::Servers, copied: Vec::new(), plugins: Vec::new() }, 0).unwrap();
     settings.writer.flush();
 }
 

@@ -20,10 +20,10 @@ use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
-use crate::book::Book;
+use crate::book::{Book, Changes};
 use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
 use crate::keys::{b64, digest, random, unb64, GroupKey, Lock, LockKey, RoomName};
-use crate::profile::{guest, Plays};
+use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
 use crate::session::Session;
 
@@ -165,6 +165,10 @@ struct Welcome {
     /// The group's devices the sending device knows, itself among them: none is news to the new device.
     #[serde(default)]
     seen: Vec<Seen>,
+    /// The sending device's profiles, so the new one shares their sync identities from the start: devices
+    /// paired without the server control each other at once.
+    #[serde(default)]
+    profiles: Changes,
 }
 
 /// The device with the profiles: its one-time key and its name, as revealed.
@@ -386,7 +390,7 @@ impl Joining {
                 self.met = Met::Paired;
                 relay.leave(&self.meeting);
                 let group = Group { key, server: welcome.server, device: welcome.device, name: self.name.clone(), seen: welcome.seen, keep: welcome.keep };
-                Some(JoinStep::Paired(Welcomed { group }))
+                Some(JoinStep::Paired(Welcomed { group, profiles: welcome.profiles }))
             }
             (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
             (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
@@ -408,16 +412,21 @@ impl Joining {
 /// A new device's way into its group.
 pub struct Welcomed {
     group: Group,
+    profiles: Changes,
 }
 
 impl Welcomed {
     /// The device's session in its new group, kept in `store`; it leaves `previous`, telling that
-    /// group's devices through `relay`, and keeps its profiles' sync. The client connects the session.
-    pub fn join(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>) -> Session {
-        let book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_default();
+    /// group's devices through `relay`, and keeps its profiles' sync. It takes the profiles of the device
+    /// that let it in into `servers`, the profiles here, which it returns when they changed. The client
+    /// connects the session.
+    pub fn join(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> (Session, Option<Vec<SavedServer>>) {
+        let mut book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_default();
+        let mut list = servers.to_vec();
+        let changed = book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
         let session = Session::with(Kept { group: self.group, book }, store, true);
         session.save();
-        session
+        (session, changed.then_some(list))
     }
 }
 
@@ -606,7 +615,7 @@ impl Admitting {
 
     /// Seals `group`'s key to the new device's lock and sends it, if the device is still there; the id
     /// the new device has in the group.
-    fn send(&mut self, relay: &dyn Relay, group: &Group, now_ms: i64) -> Result<String, PairingRefused> {
+    fn send(&mut self, relay: &dyn Relay, group: &Group, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
         if !self.present {
             self.end(relay, PairingRefused::Gone);
             return Err(PairingRefused::Gone);
@@ -615,7 +624,7 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen };
+        let welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
         let plain = serde_json::to_vec(&welcome).expect("a welcome serializes");
         let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
         relay.send(&self.code.meeting, To::Everyone, Meet::Welcome { sealed: b64(&sealed) }.bytes());
@@ -636,7 +645,7 @@ impl Admitting {
         if !self.ready() {
             return None;
         }
-        Some(match self.send(relay, own.group(), now_ms) {
+        Some(match self.send(relay, own.group(), own.profiles(), now_ms) {
             Ok(device) => {
                 own.admitted(&device, &self.code.name, now_ms);
                 AdmitStep::Sent
@@ -649,15 +658,16 @@ impl Admitting {
     /// keeping a copy there when `keep_copy`, and sends its key. The session is the client's to keep and
     /// connect; no group is made when the new device left the meeting ([`PairingRefused::Gone`]) or did
     /// not say yes.
-    pub fn admit_first(&mut self, relay: &dyn Relay, keep_copy: bool, store: Arc<Settings>, now_ms: i64) -> Result<Session, PairingRefused> {
+    pub fn admit_first(&mut self, relay: &dyn Relay, keep_copy: bool, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Result<Session, PairingRefused> {
         if !self.ready() {
             return Err(PairingRefused::Gone);
         }
         let device = new_device_id();
         let mut book = Book::default();
         let keep = KeepCopy { on: keep_copy, stamp: book.next(&device) };
+        book.notice(servers, here, &device, now_ms);
         let mut group = Group { key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
-        let new = self.send(relay, &group, now_ms)?;
+        let new = self.send(relay, &group, book.state(), now_ms)?;
         group.saw(&new, &self.code.name, now_ms);
         let session = Session::with(Kept { group, book }, store, false);
         session.save();

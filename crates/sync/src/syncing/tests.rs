@@ -675,6 +675,13 @@ fn a_device_nearby_pairs_through_its_door_while_the_server_refuses() {
     settle(&[&pixel, &mac]);
     confirm_both(&pixel, &mac, false);
     assert_eq!((pixel.syncing.pairing(), mac.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
+    assert_eq!(mac.names(), ["Home"], "the profiles came with the key");
+    attached(&pixel, "a");
+    attached(&mac, &local(&mac, "https://music.example"));
+    settle(&[&pixel, &mac]);
+    let secret = pixel.syncing.lan_secret("a");
+    assert!(secret.is_some());
+    assert_eq!(mac.syncing.lan_secret(&local(&mac, "https://music.example")), secret, "they know each other on the network at once");
     hub.wall(false);
     pixel.tasks.pass(25 * 3600 * S);
     mac.tasks.pass(25 * 3600 * S);

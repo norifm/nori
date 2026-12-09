@@ -6,8 +6,9 @@
 //! is kept and the other set aside for the user to take instead. A removal wins over a change made
 //! without knowing it, which is set aside to restore. A profile is one value: a change replaces it whole.
 
-use nori_settings::settings::{new_server_id, SavedServer};
+use nori_settings::settings::{new_server_id, SavedServer, ServerKind};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::keys::{b64, random};
 use crate::profile::{bases, body, guest, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
@@ -172,10 +173,12 @@ impl Book {
                 None if s.sync_off => {}
                 Some(i) => {
                     let before = &self.records[i].shared;
-                    let profile = body(s, here, Some(&before.profile));
+                    let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
                     if self.records[i].off || profile != before.profile || plugin != before.plugin {
-                        let base = before.as_base();
+                        // Switched back on after a removal: made over it, so it is not a change the removal beats.
+                        let marker = self.removed.iter().find(|m| m.id == before.id).map(|m| [m.stamp.clone()].into_iter().chain(m.base.iter().cloned()));
+                        let base = bases(before.as_base().into_iter().chain(marker.into_iter().flatten()));
                         let stamp = self.next(by);
                         let r = &mut self.records[i];
                         (r.off, r.shared.profile, r.shared.plugin, r.shared.stamp, r.shared.base) = (false, profile, plugin, stamp, base);
@@ -185,7 +188,8 @@ impl Book {
                     }
                 }
                 None => {
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), profile: body(s, here, None), account: None, account_name: None, plugin: here.plugin(&s.kind), newer: Default::default() };
+                    let profile = self.members_out(body(s, here, None));
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), profile, account: None, account_name: None, plugin: here.plugin(&s.kind), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), from_sync: false, off: false });
                 }
@@ -210,24 +214,41 @@ impl Book {
     /// What this device holds newer than `theirs`, and when `theirs` is a whole state, what it lacks.
     pub(crate) fn answer(&self, theirs: &Changes, whole: bool) -> Changes {
         let mine = self.state();
-        let stamp_of = |id: &str| theirs.profiles.iter().find(|p| p.id == id).map(|p| &p.stamp).or_else(|| theirs.removed.iter().find(|m| m.id == id).map(|m| &m.stamp));
+        let profile = |id: &str| theirs.profiles.iter().find(|p| p.id == id);
+        let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| theirs.removed.iter().find(|m| m.id == id).map(|m| &m.stamp));
         let newer = |id: &str, stamp: &Stamp| stamp_of(id).map_or(whole, |theirs| stamp > theirs);
+        // A removal wins over a change made without knowing it, whatever their counters.
+        let removes = |m: &Marker| profile(&m.id).map_or_else(|| newer(&m.id, &m.stamp), |p| !p.knows(&m.stamp));
         Changes {
             profiles: mine.profiles.into_iter().filter(|p| newer(&p.id, &p.stamp)).collect(),
-            removed: mine.removed.into_iter().filter(|m| newer(&m.id, &m.stamp)).collect(),
+            removed: mine.removed.into_iter().filter(removes).collect(),
         }
     }
 
     /// Takes what another device said into `servers`, this device's profiles: whether they changed, and
     /// what the merge set aside.
     pub(crate) fn take(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, now_ms: i64) -> (bool, Vec<Notice>) {
+        self.take_as(theirs, servers, here, now_ms, false)
+    }
+
+    /// Takes the profiles of the device that let this one, `by`, into its group into `servers`: a profile
+    /// on both is one under that device's sync identity. Whether `servers` changed.
+    pub(crate) fn welcomed(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) -> bool {
+        self.notice(servers, here, by, now_ms);
+        self.take_as(theirs, servers, here, now_ms, true).0
+    }
+
+    /// [`Book::take`]; with `adopt`, a profile here that is one of theirs takes their sync identity.
+    fn take_as(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, now_ms: i64, adopt: bool) -> (bool, Vec<Notice>) {
         self.forget(now_ms);
         let (mut changed, mut notices) = (false, Vec::new());
         for m in theirs.removed.iter().filter(|m| now_ms - m.at_ms < MARKER_MS) {
             changed |= self.fold(m, servers, &mut notices);
         }
-        for p in theirs.profiles {
-            changed |= self.take_one(p, servers, here, &mut notices);
+        // A group after the profiles it plays from, so it finds them.
+        let (groups, profiles): (Vec<Shared>, Vec<Shared>) = theirs.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+        for p in profiles.into_iter().chain(groups) {
+            changed |= self.take_one(p, servers, here, &mut notices, adopt);
         }
         (changed, notices)
     }
@@ -308,7 +329,7 @@ impl Book {
     }
 
     /// Takes profile `p`; true when this device's profiles changed.
-    fn take_one(&mut self, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
+    fn take_one(&mut self, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>, adopt: bool) -> bool {
         self.seen(&p.stamp);
         if let Some(m) = self.removed.iter().position(|m| m.id == p.id) {
             let marker = &self.removed[m];
@@ -329,14 +350,20 @@ impl Book {
         let Some(theirs) = p.server(None, "") else { return false };
         let local = |r: &Record| servers.iter().find(|s| s.id == r.local);
         if let Some(i) = self.records.iter().position(|r| local(r).is_some_and(|s| same(s, r.shared.account.as_deref(), &theirs, p.account.as_deref()))) {
-            // One profile under two sync identities: both devices keep the lower.
+            // One profile under two sync identities: both devices keep the lower, or theirs when adopting.
             if self.records[i].off {
                 return false;
             }
-            if p.id < self.records[i].shared.id {
+            if adopt || p.id < self.records[i].shared.id {
                 self.records[i].shared.id = p.id.clone();
             }
-            return self.records[i].shared.stamp < p.stamp && self.apply(i, p, servers, here, notices);
+            if self.records[i].shared.stamp < p.stamp {
+                return self.apply(i, p, servers, here, notices);
+            }
+            // The one here is newer: made over theirs, it lays over it there instead of clashing.
+            let base = bases(self.records[i].shared.base.iter().cloned().chain(p.as_base()));
+            self.records[i].shared.base = base;
+            return false;
         }
         if servers.iter().any(|s| s.sync_off && same(s, None, &theirs, p.account.as_deref())) {
             return false;
@@ -347,8 +374,13 @@ impl Book {
     /// Adds profile `p`, new here.
     fn add(&mut self, p: Shared, servers: &mut Vec<SavedServer>, here: &Here) -> bool {
         let id = new_server_id();
-        let Some(made) = p.server(None, &id) else { return false };
-        let shared = Shared { profile: body(&made, here, Some(&p.profile)), ..p };
+        let Some(mut made) = p.server(None, &id) else { return false };
+        self.members_in(&mut made);
+        let shared = Shared { profile: self.members_out(body(&made, here, Some(&p.profile))), ..p };
+        // A group that came first named this profile by its sync id.
+        for m in servers.iter_mut().flat_map(|s| s.members.iter_mut()).filter(|m| **m == shared.id) {
+            m.clone_from(&id);
+        }
         servers.push(made);
         self.records.push(Record { shared, local: id, from_sync: true, off: false });
         true
@@ -382,20 +414,44 @@ impl Book {
     /// A move to another server drops this device's client certificate for the profile: it was made
     /// for the server before.
     fn apply(&mut self, i: usize, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
+        let local = self.records[i].local.clone();
+        let at = servers.iter().position(|s| s.id == local);
+        let Some(mut made) = p.server(at.map(|i| &servers[i]), &local) else { return false };
+        self.members_in(&mut made);
+        let profile = self.members_out(body(&made, here, Some(&p.profile)));
         let r = &mut self.records[i];
-        let at = servers.iter().position(|s| s.id == r.local);
-        let Some(mut made) = p.server(at.map(|i| &servers[i]), &r.local) else { return false };
         if at.is_some_and(|at| !made.client_cert.is_empty() && address(&servers[at].url) != address(&made.url)) {
             (made.client_cert, made.client_cert_password) = (String::new(), String::new());
             notices.push(Notice::CertificateDropped { name: made.name.clone() });
         }
         let plugin = p.plugin.clone().or_else(|| r.shared.plugin.clone());
-        r.shared = Shared { profile: body(&made, here, Some(&p.profile)), plugin, id: r.shared.id.clone(), ..p };
+        r.shared = Shared { profile, plugin, id: r.shared.id.clone(), ..p };
         match at {
             Some(at) => servers[at] = made,
             None => servers.push(made),
         }
         true
+    }
+
+    /// `profile` with a group's members named by their sync ids, as the group's devices know them.
+    fn members_out(&self, mut profile: Map<String, Value>) -> Map<String, Value> {
+        if let Some(Value::Array(members)) = profile.get_mut("members") {
+            for m in members.iter_mut() {
+                if let Some(id) = m.as_str().and_then(|local| self.sync_id(local)) {
+                    *m = id.into();
+                }
+            }
+        }
+        profile
+    }
+
+    /// A group's members named by this device's ids; one that has not arrived keeps its sync id.
+    fn members_in(&self, server: &mut SavedServer) {
+        for m in &mut server.members {
+            if let Some(local) = self.local_of(m) {
+                *m = local.to_string();
+            }
+        }
     }
 
     fn record(&self, local: &str) -> Option<&Record> {

@@ -383,7 +383,8 @@ impl Syncing {
     /// A device nearby that took this device's code, through this device's pairing door, said `payloads`;
     /// what to answer it.
     fn pair_direct(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-        self.with(|s, inner, now| {
+        let mut tells = Vec::new();
+        let answer = self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return Vec::new() };
             let at = Duration::from_micros(now.max(0) as u64);
@@ -396,14 +397,16 @@ impl Syncing {
                 let step = joining.heard(&direct, heard, at);
                 answer.extend(direct.answer());
                 if let Some(step) = step {
-                    s.join_step(running, presence, pairing, step, now);
+                    s.join_step(running, presence, pairing, step, now, &mut tells);
                 }
             }
             if let Some(Pair::Joining { outbox, .. }) = running.pair.as_mut() {
                 answer.append(outbox);
             }
             answer
-        })
+        });
+        self.tell(tells);
+        answer
     }
 
     fn nearby_reached(&self, service: String, payloads: Option<Vec<Vec<u8>>>) {
@@ -826,7 +829,7 @@ impl Syncing {
         if let Some(Pair::Joining { joining, link: Some(link), .. }) = running.pair.as_mut() {
             if matches!(link.room(joining.meeting()), Some(RoomState::Waiting { .. } | RoomState::Stopped(_))) {
                 if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
-                    self.join_step(running, presence, pairing, step, now);
+                    self.join_step(running, presence, pairing, step, now, tells);
                 }
             }
         }
@@ -866,7 +869,7 @@ impl Syncing {
         match pair.as_mut() {
             Some(Pair::Joining { joining, link: Some(link), .. }) => {
                 if let Some(step) = joining.heard(link, heard, Duration::from_micros(now.max(0) as u64)) {
-                    self.join_step(running, presence, view, step, now);
+                    self.join_step(running, presence, view, step, now, tells);
                 }
             }
             Some(Pair::Admitting { admitting, via: Via::Server(link), nearby, .. }) => {
@@ -883,7 +886,7 @@ impl Syncing {
     }
 
     /// What a step of pairing on the new device came to.
-    fn join_step(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, step: JoinStep, now: i64) {
+    fn join_step(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, step: JoinStep, now: i64, tells: &mut Vec<Tell>) {
         match step {
             JoinStep::Code { link } => *view = PairingView::Code { link },
             JoinStep::Confirm { name, words } => *view = PairingView::Join { name, words },
@@ -894,10 +897,14 @@ impl Syncing {
                 }) {
                     link.leave_all();
                 }
-                let session = match running.paired.take() {
-                    Some(Paired { session, link, .. }) => welcomed.join(Some((session, &link)), self.settings.clone()),
-                    None => welcomed.join(None, self.settings.clone()),
+                let (servers, here, unix_ms) = (self.servers(), self.client.here(), (now + running.unix_offset) / 1000);
+                let (session, changed) = match running.paired.take() {
+                    Some(Paired { session, link, .. }) => welcomed.join(Some((session, &link)), self.settings.clone(), &servers, &here, unix_ms),
+                    None => welcomed.join(None, self.settings.clone(), &servers, &here, unix_ms),
                 };
+                if let Some(servers) = changed {
+                    self.keep(servers, tells);
+                }
                 running.paired = Some(self.paired(session, running, presence, now));
                 *view = PairingView::Paired;
             }
@@ -943,7 +950,7 @@ impl Syncing {
         };
         let step = match running.paired.as_mut() {
             Some(own) => admitting.admit(relay, &mut own.session, unix_ms),
-            None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), unix_ms) {
+            None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), &self.servers(), &self.client.here(), unix_ms) {
                 Ok(session) => {
                     running.paired = Some(self.paired(session, running, presence, now));
                     Some(AdmitStep::Sent)
@@ -1244,15 +1251,17 @@ impl Syncing {
             Some(Pair::Joining { joining, link, outbox: Vec::new() })
         });
         // Without the server the code shows at once.
+        let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return };
             if let Some(Pair::Joining { joining, link: None, .. }) = running.pair.as_mut() {
                 if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
-                    s.join_step(running, presence, pairing, step, now);
+                    s.join_step(running, presence, pairing, step, now, &mut tells);
                 }
             }
         });
+        self.tell(tells);
     }
 
     /// The user said yes on the new device: "Join `name`'s devices?".

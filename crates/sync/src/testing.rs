@@ -139,7 +139,7 @@ pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmat
     let first = old.session.is_none();
     match old.session.as_mut() {
         Some(own) => assert_eq!(meeting.admitting.admit(&old.link, own, now_ms), Some(AdmitStep::Sent)),
-        None => old.session = Some(meeting.admitting.admit_first(&old.link, true, old.store.clone(), now_ms).expect("the new device waits")),
+        None => old.session = Some(meeting.admitting.admit_first(&old.link, true, old.store.clone(), &old.servers, &old.here, now_ms).expect("the new device waits")),
     }
     if first {
         old.session.as_ref().unwrap().connect(&old.link);
@@ -149,7 +149,11 @@ pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmat
         _ => None,
     });
     let previous = new.session.take().map(|s| (s, &new.link as &dyn crate::room::Relay));
-    new.session = Some(welcomed.expect("the key").join(previous, new.store.clone()));
+    let (session, servers) = welcomed.expect("the key").join(previous, new.store.clone(), &new.servers, &new.here, now_ms);
+    new.session = Some(session);
+    if let Some(servers) = servers {
+        new.servers = servers;
+    }
     new.session.as_ref().unwrap().connect(&new.link);
     confirm
 }

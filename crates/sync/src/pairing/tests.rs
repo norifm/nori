@@ -72,11 +72,11 @@ fn the_key_goes_only_once_both_users_said_yes() {
     let (mac, pixel) = (hub.link(), hub.link());
     let mut m = meeting(&mac, &pixel);
     asked(&mut m, &[]);
-    assert_eq!(m.admitting.admit_first(&pixel, false, Settings::new(), NOW).err(), Some(PairingRefused::Gone), "the new device's user has not said yes");
+    assert_eq!(m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).err(), Some(PairingRefused::Gone), "the new device's user has not said yes");
     assert!(m.joining.accept(&mac));
     assert!(!m.joining.accept(&mac), "once");
     assert_eq!(m.run(None, &[]).1, [AdmitStep::Accepted]);
-    assert!(m.admitting.admit_first(&pixel, false, Settings::new(), NOW).is_ok());
+    assert!(m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).is_ok());
     assert!(matches!(&join_steps(&mac, &mut m.joining, Duration::ZERO)[..], [JoinStep::Paired(_)]));
 }
 
@@ -93,7 +93,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
     m.run(None, &[]);
     let meeting = Code::parse(&link).unwrap().meeting;
     let group = Group { key: GroupKey::new(), server: SERVER.into(), device: "eve".into(), name: "Pixel".into(), seen: Vec::new(), keep: KeepCopy { on: false, stamp: Default::default() } };
-    let welcome = serde_json::to_vec(&Welcome { v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new() }).unwrap();
+    let welcome = serde_json::to_vec(&Welcome { v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default() }).unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();
     eve.send(&meeting, To::Everyone, Meet::Welcome { sealed: b64(&sealed) }.bytes());
@@ -143,7 +143,7 @@ fn a_key_arriving_after_five_minutes_by_this_device_s_clock_is_refused() {
     asked(&mut m, &[]);
     m.joining.accept(&mac);
     m.run(None, &[]);
-    m.admitting.admit_first(&pixel, false, Settings::new(), NOW).expect("sent");
+    m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).expect("sent");
     let late = Duration::from_millis(CODE_MS as u64 + 1);
     assert!(matches!(&join_steps(&mac, &mut m.joining, late)[..], [JoinStep::Refused(PairingRefused::Expired)]));
 }
@@ -203,7 +203,7 @@ fn a_replayed_key_is_refused() {
     asked(&mut m, &[]);
     m.joining.accept(&mac);
     m.run(None, &[]);
-    m.admitting.admit_first(&pixel, false, Settings::new(), NOW).expect("sent");
+    m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).expect("sent");
     let Some(Heard::Message { payload, room, .. }) = mac.heard().into_iter().find(|h| matches!(h, Heard::Message { .. })) else { panic!("the key") };
     let from = crate::room::Member(1);
     let welcome = Heard::Message { room, from, payload: payload.clone() };
@@ -277,7 +277,7 @@ fn a_used_code_says_so_before_asking_anything() {
     asked(&mut m, &[]);
     m.joining.accept(&mac);
     m.run(None, &[]);
-    m.admitting.admit_first(&pixel, false, Settings::new(), NOW).unwrap();
+    m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).unwrap();
     assert!(matches!(&join_steps(&mac, &mut m.joining, Duration::ZERO)[..], [JoinStep::Paired(_)]));
     let link = m.admitting.code.link();
     let mut again = Admitting::read(&link, "iPad".into(), None).unwrap();

@@ -174,6 +174,11 @@ impl Session {
         Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false }
     }
 
+    /// The profiles this device holds, as a device that knows nothing would need them.
+    pub(crate) fn profiles(&self) -> Changes {
+        self.kept.book.state()
+    }
+
     pub(crate) fn save(&self) {
         self.kept.save(&self.store);
     }
@@ -414,9 +419,8 @@ impl Session {
         match heard {
             Heard::Joined { room: r, .. } if r == room => {
                 self.say(relay, To::Everyone, &Said::Hello { card: self.card(here), answer: false, new: self.new });
-                if self.keeps_copy() {
-                    relay.get_copy(&room);
-                }
+                // Read with the copy off too: a copy still there was turned off where the server never heard.
+                relay.get_copy(&room);
                 Outcome::default()
             }
             Heard::Left { room: r, member } if r == room => {
@@ -520,13 +524,15 @@ impl Session {
         }
         let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
-        if behind && self.keeps_copy() {
+        if !self.keeps_copy() {
+            self.on_server = OnServer::Off;
+            relay.copy_off(&self.room(), self.group().key.copy_secret());
+        } else if behind {
             out.events.extend(self.put_copy(relay));
         }
         out
     }
 
-    /// Turns the kept copy on or off for the whole group; off deletes it from the server.
     /// Turns the kept copy on or off for the whole group; off deletes it from the server and leaves a
     /// marker there that refuses saves from devices that have not heard.
     pub fn keep_copy(&mut self, relay: &dyn Relay, on: bool) -> Vec<SyncEvent> {
