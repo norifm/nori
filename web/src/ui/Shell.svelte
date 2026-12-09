@@ -30,6 +30,7 @@
   const pages: Record<string, () => Loaded> = {
     row: () => import("../pages/Row.svelte"),
     library: () => import("../pages/Library.svelte"),
+    all: () => import("../pages/All.svelte"),
     albums: () => import("../pages/Albums.svelte"),
     album: () => import("../pages/Album.svelte"),
     artists: () => import("../pages/Artists.svelte"),

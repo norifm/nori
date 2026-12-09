@@ -661,6 +661,42 @@ fn the_library_has_its_places_and_orders() {
 }
 
 #[test]
+fn the_all_list_orders_narrows_and_pins() {
+    use crate::menu::{MenuAct, MenuLine};
+    use nori_core::browse::{LibraryItem, LibraryKind, LibraryList, LibraryRow, LibrarySort};
+    let mut a = app();
+    a.go(View::All);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library { sort: LibrarySort::Recent, kind: None })));
+    let mix = nori_core::Playlist { id: "pl-1".into(), name: "Road trip".into(), ..Default::default() };
+    let rows = vec![
+        LibraryRow { item: LibraryItem::FavoriteSongs { count: 3 }, pinned: false },
+        LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true },
+        LibraryRow { item: LibraryItem::Album { album: album("a1", "Kind") }, pinned: false },
+    ];
+    let list = LibraryList { rows, kinds: vec![LibraryKind::Playlists, LibraryKind::Albums] };
+    a.handle(Msg::Data(Req::Library { sort: LibrarySort::Recent, kind: None }, Ok(Data::Library(list))));
+    let shown = draw(&mut a, 120, 30);
+    dump("all", &shown);
+    assert!(shown.contains("Favorite songs") && shown.contains("Pinned · Playlist") && shown.contains("Album · Someone"), "{shown}");
+    // S orders by name and keeps it; T narrows to the first kind, then the next, then every kind again.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('S'));
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::library_sort_kept(LibrarySort::ByName)), Cmd::Load(Req::Library { sort: LibrarySort::ByName, kind: None })]);
+    for kind in [Some(LibraryKind::Playlists), Some(LibraryKind::Albums), None] {
+        key(&mut a, KeyCode::Char('T'));
+        assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library { sort: LibrarySort::ByName, kind })));
+    }
+    // The pinned playlist's menu lets it go.
+    let rows = vec![LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true }];
+    a.handle(Msg::Data(Req::Library { sort: LibrarySort::ByName, kind: None }, Ok(Data::Library(LibraryList { rows, kinds: vec![LibraryKind::Playlists] }))));
+    key(&mut a, KeyCode::Char('m'));
+    let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu: {}", draw(&mut a, 120, 30)) };
+    sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::LibraryPin(false))).expect("Unpin offered");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.contains(&Cmd::LibraryPin(LibraryItem::Playlist { playlist: mix }, false)), "{:?}", a.cmds);
+}
+
+#[test]
 fn albums_and_songs_filter_by_metadata_and_clear() {
     use nori_core::browse::{LibraryFacets, LibraryFilter};
     let mut a = app();
@@ -676,10 +712,12 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     };
     a.handle(Msg::Data(Req::LibraryFacets { albums: true }, Ok(Data::LibraryFacets(facets))));
     a.cmds.clear();
-    // T opens the metadata filter menu; Enter picks Genre, Down picks Jazz, Enter applies.
+    // T opens the filter menu, the favorites first; Down and Enter pick Genre, Down picks Jazz, Enter applies.
     key(&mut a, KeyCode::Char('T'));
     let menu = draw(&mut a, 120, 30);
-    assert!(menu.contains("Filter albums") && menu.contains("Genre · Any") && menu.contains("Release type · Any") && menu.contains("Compilation · Any"), "{menu}");
+    dump("albums-filter", &menu);
+    assert!(menu.contains("Filter albums") && menu.contains("Favorites only · Off") && menu.contains("Genre · Any") && menu.contains("Release type · Any") && menu.contains("Compilation · Any"), "{menu}");
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
@@ -689,13 +727,18 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, filter: want, offset: 0 }, Ok(Data::Albums(vec![album("a1", "Kind")]))));
     let shown = draw(&mut a, 120, 30);
     assert!(shown.contains("Jazz   Sort by  Title"), "{shown}");
-    // Clear filters from the bottom of the filter menu.
+    // The favorites switched on in the same menu, the genre kept.
     key(&mut a, KeyCode::Char('T'));
-    for _ in 0..6 {
+    key(&mut a, KeyCode::Enter);
+    assert!(a.library.albums_favorites);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: true, filter: LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, offset: 0 })));
+    // Clear filters, the favorites too, from the bottom of the filter menu.
+    key(&mut a, KeyCode::Char('T'));
+    for _ in 0..7 {
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);
-    assert!(a.library.albums_filter.is_empty());
+    assert!(a.library.albums_filter.is_empty() && !a.library.albums_favorites);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: false, filter: LibraryFilter::default(), offset: 0 })));
 }
 
@@ -5110,7 +5153,8 @@ fn filter_value_picker_filters_long_lists_with_slash() {
         })),
     ));
     a.do_action(crate::keys::Action::Filter);
-    // Pick Genre (first entry in filter menu).
+    // Pick Genre (after Favorites in the filter menu).
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     let shown = draw(&mut a, 100, 30);
     assert!(shown.contains("/ Filter values"), "long facet offers search:\n{shown}");

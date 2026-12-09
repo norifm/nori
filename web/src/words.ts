@@ -183,7 +183,7 @@ export const W = localized({
     Starred: "Favorite albums",
   } as Record<string, string>,
   /** The Library's sections, by the core's `LibrarySection`. */
-  librarySections: { Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Favourites: "Favorites", History: "History" } as Record<string, string>,
+  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Favourites: "Favorites", History: "History" } as Record<string, string>,
   /** No decades: the offline index is empty. */
   noIndex: "No songs on this device yet. Settings, then Library and lists, then Update.",
   /** A decade by its first year: "1990s". */
@@ -192,6 +192,16 @@ export const W = localized({
   songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", RECENT: "Played", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
   /** The artists list's orders, by the core's names (`artist_sorts`). */
   artistSorts: { name: "Name", recent: "Played", frequent: "Most played" } as Record<string, string>,
+  /** The All list's orders, by the core's names (`library_sorts`). */
+  librarySorts: { recent: "Played", name: "Name" } as Record<string, string>,
+  /** The kinds the All list narrows to, by the core's `LibraryKind`. */
+  libraryKinds: { Playlists: "Playlists", Albums: "Albums", Artists: "Artists" } as Record<string, string>,
+  /** What an item on the All list is, before its line. */
+  libraryItemKinds: { playlist: "Playlist", album: "Album", artist: "Artist" } as Record<string, string>,
+  favoriteSongs: "Favorite songs",
+  nothingKept: "No playlists or favorites yet",
+  pin: "Pin",
+  unpin: "Unpin",
   /** The playlists list's orders, by the core's names (`playlist_sorts`). */
   playlistSorts: { name: "Name", recent: "Played" } as Record<string, string>,
   noLibrarySongs: "Your library has no songs yet",

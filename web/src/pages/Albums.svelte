@@ -1,9 +1,9 @@
 <script lang="ts">
   // Every album, in the order picked, under a bar: the order and which way it runs, which drops the core's
-  // others (`album_sorts`; the one left last when the address names none, kept by the core), and Favorites
-  // apart from them (only the starred, in that order); Shuffle (random albums, each whole) and a field
-  // finding albums by name or artist as it is typed head the page. Then the albums: a grid, or a shelf per
-  // artist in the Artist order.
+  // others (`album_sorts`; the one left last when the address names none, kept by the core), and the Filter
+  // (only the favorites, in that order, and the tags), a chip for each part on; Shuffle (random albums, each
+  // whole) and a field finding albums by name or artist as it is typed head the page. Then the albums: a
+  // grid, or a shelf per artist in the Artist order.
   import { ask } from "../rpc";
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
@@ -12,7 +12,7 @@
   import type { LibraryFacets, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
-  import FilterDialog, { facetsOffered, filterChips, filterEmpty, removeFilterField } from "../ui/FilterDialog.svelte";
+  import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -42,7 +42,7 @@
   const sort = $derived(named || kept);
   const way = $derived(sorts.find((s) => s.name === sort)?.way ?? "");
   const chips = $derived(filterChips(metaFilter));
-  const showFilter = $derived(facetsOffered(facets, metaFilter));
+  const filtered = $derived(favorites || !filterEmpty(metaFilter));
 
   function choose(s: string) {
     void ask("keep_album_sort", s);
@@ -70,12 +70,12 @@
             {#if way === "up"}<Icon name="arrow-up" />{:else if way === "down"}<Icon name="arrow-down" />{/if}
             <Icon name="nav-arrow-down" />
           </button>
-          <button class="chip filter" class:on={favorites} aria-pressed={favorites} onclick={() => (favorites = !favorites)}>
-            <Icon name={favorites ? "sealed" : "seal"} />{W.favorites}
+          <button class="chip filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
+            <Icon name="filter-list" />{W.filter}
           </button>
-          {#if showFilter}
-            <button class="chip filter" class:on={!filterEmpty(metaFilter)} aria-pressed={!filterEmpty(metaFilter)} onclick={() => (filterOpen = true)}>
-              <Icon name="filter-list" />{W.filter}
+          {#if favorites}
+            <button class="chip on active-filter" onclick={() => (favorites = false)}>
+              <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
             </button>
           {/if}
           {#each chips as c (c.field)}
@@ -87,8 +87,8 @@
       {/snippet}
     </AlbumGrid>
   {/if}
-  {#if filterOpen && facets}
-    <FilterDialog albums={true} {facets} filter={metaFilter} onchange={(next) => (metaFilter = next)} close={() => (filterOpen = false)} />
+  {#if filterOpen}
+    <FilterDialog albums={true} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}
 </Page>
 
@@ -98,7 +98,7 @@
     align-items: center;
     gap: 12px;
   }
-  .filter {
+  .tools .filter {
     width: 226px;
   }
   /* The order raised, the filter quiet until it is on; both edged, so the filter reads as a control. */
@@ -115,10 +115,10 @@
     width: 15px;
     height: 15px;
   }
-  .filter {
+  .bar .filter {
     border: var(--hairline) solid var(--hair);
   }
-  .filter.on :global(svg) {
+  .bar .filter.on :global(svg) {
     color: var(--accent);
   }
   /* The desktop's order bar: 140 px down, 22 px over the grid. */

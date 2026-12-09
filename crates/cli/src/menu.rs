@@ -36,6 +36,8 @@ pub enum MenuAct {
     /// The account's own playlist shown: a change of the song's row, or its name.
     Edit(PlaylistEdit),
     RenamePlaylist,
+    /// The item pinned to the top of the Library's All list (true), or let go.
+    LibraryPin(bool),
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
     Plugin(nori_plugins::MenuEntry, u8),
 }
@@ -75,7 +77,8 @@ impl App {
                 };
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
-                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
+                let pin = self.library_row().filter(|r| !matches!(r.item, nori_core::browse::LibraryItem::FavoriteSongs { .. })).map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
+                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }
             _ => None,
@@ -170,6 +173,12 @@ impl App {
             (MenuAct::Page(a), _) => self.page_act(a),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),
             (MenuAct::Edit(_), None) => {}
+            (MenuAct::LibraryPin(on), _) => {
+                if let Some(row) = self.library_row().cloned() {
+                    self.cmds.push(Cmd::LibraryPin(row.item, on));
+                    self.reload_list();
+                }
+            }
             (MenuAct::RenamePlaylist, _) => {
                 if let Some(d) = self.own_playlist() {
                     let target = Target::PlaylistName(d.playlist.clone());

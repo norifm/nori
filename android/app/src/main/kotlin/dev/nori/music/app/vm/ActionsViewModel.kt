@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -66,6 +67,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         if (songs.indices.all { songs[it].starred == seals[it] }) songs
         else songs.mapIndexed { i, s -> if (s.starred == seals[i]) s else s.copy(starred = seals[i]) }
     }.flowOn(Dispatchers.IO)
+
+    /** Whether [item] is pinned to the top of the Library's All list, as the profile open lists it. */
+    fun libraryPinned(item: dev.nori.music.ffi.library.LibraryItem): Flow<Boolean> =
+        nori.settings.prefs.map { dev.nori.music.ffi.library.libraryPinned(it, item, dev.nori.music.ffi.settings.serverDb(it.activeServerId)) }.distinctUntilChanged()
+
+    /** Pins [item] to the top of the Library's All list on this phone, or lets it go (the core's `library_pin_toggled`). */
+    fun pinToLibrary(item: dev.nori.music.ffi.library.LibraryItem, on: Boolean) =
+        nori.settings.update { dev.nori.music.ffi.library.libraryPinToggled(it, item, dev.nori.music.ffi.settings.serverDb(it.activeServerId), on) }
 
     /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

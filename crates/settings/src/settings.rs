@@ -564,6 +564,8 @@ pub enum LibrarySection {
     Folders,
     Radio,
     Downloads,
+    /// Everything the account keeps in one list: its playlists and favorites (`nori_library::browse::library_list`).
+    All,
 }
 
 impl LibrarySection {
@@ -1000,6 +1002,14 @@ pub struct StoredPrefs {
     /// (`nori_library::browse::playlist_pin`).
     #[setting("pinnedPlaylists", PINS, default = Vec::new(), hidden)]
     pub pinned_playlists: Vec<nori_model::ItemKey>,
+    /// The playlists, albums and artists pinned to the top of the Library's All list, each by the profile
+    /// that keeps it and its id there (`nori_library::browse::library_pin`).
+    #[setting("libraryPinnedPlaylists", PINS, default = Vec::new(), hidden)]
+    pub library_pinned_playlists: Vec<nori_model::ItemKey>,
+    #[setting("libraryPinnedAlbums", PINS, default = Vec::new(), hidden)]
+    pub library_pinned_albums: Vec<nori_model::ItemKey>,
+    #[setting("libraryPinnedArtists", PINS, default = Vec::new(), hidden)]
+    pub library_pinned_artists: Vec<nori_model::ItemKey>,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).

@@ -717,6 +717,21 @@ impl Nori {
         Ok(())
     }
 
+    /// Pins album, artist or playlist (`kind`) `id`, kept in `source` (`mixed`: a playlist of this device's),
+    /// to the top of the Library's All list, or lets it go.
+    pub fn pin_to_library(&self, kind: String, id: String, source: Option<String>, mixed: bool, on: bool) -> Result<(), JsValue> {
+        use nori_core::browse::LibraryItem;
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let item = match kind.as_str() {
+            "playlist" => LibraryItem::Playlist { playlist: nori_core::Playlist { id, source, mixed, ..Default::default() } },
+            "album" => LibraryItem::Album { album: nori_core::Album { id, source, ..Default::default() } },
+            "artist" => LibraryItem::Artist { artist: nori_core::Artist { id, source, ..Default::default() } },
+            _ => return Err(error(format!("no library item {kind}"))),
+        };
+        client.core().pin_to_library(item, on);
+        Ok(())
+    }
+
     /// The saved profile open now: what a page's read is of. Null before one opens.
     pub fn open_profile(&self) -> Option<String> {
         self.app.settings.current().map(|p| p.active_server_id).filter(|id| !id.is_empty())
@@ -1100,6 +1115,40 @@ impl Nori {
         Ok(self.artist_sort())
     }
 
+    /// The All list's orders, in the order offered (`browse::library_sorts`).
+    pub fn library_sorts(&self) -> String {
+        Value::from(nori_core::browse::library_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The All list's order as it was left: `{ name, reversed, way }`.
+    pub fn library_sort(&self) -> String {
+        use nori_core::browse::{library_sort_direction, library_sort_saved, sort_reversed_saved, sort_way, SortDirection, SortedList};
+        let lists = self.app.settings.current().unwrap_or_default().list_prefs;
+        let (sort, reversed) = (library_sort_saved(lists.clone()), sort_reversed_saved(lists, SortedList::Library));
+        let way = match sort_way(library_sort_direction(sort), reversed) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        json!({ "name": sort.name(), "reversed": reversed, "way": way }).to_string()
+    }
+
+    /// Order `name` picked for the All list (`browse::sort_picked`), kept for the next time.
+    pub fn pick_library_sort(&self, name: String) -> Result<String, JsValue> {
+        use nori_core::browse::{library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, SortDirection, SortPick, SortedList};
+        let sorts = library_sorts();
+        let at = sorts.iter().position(|s| s.name() == name).ok_or_else(|| error(format!("no library order {name}")))?;
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let now = library_sort_saved(prefs.list_prefs.clone());
+        let now = SortPick { order: sorts.iter().position(|&s| s == now).unwrap_or(0) as u32, reversed: sort_reversed_saved(prefs.list_prefs.clone(), SortedList::Library) };
+        let picked = sort_picked(now, at as u32, library_sort_direction(sorts[at]) != SortDirection::Shuffled);
+        for kept in [library_sort_kept(sorts[at]), sort_reversed_kept(SortedList::Library, picked.reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        self.app.settings.put(prefs);
+        Ok(self.library_sort())
+    }
+
     /// The playlists list's orders, in the order offered (`browse::playlist_sorts`).
     pub fn playlist_sorts(&self) -> String {
         Value::from(nori_core::browse::playlist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
@@ -1225,7 +1274,7 @@ impl Nori {
     pub fn library_sections(&self) -> String {
         use nori_core::settings::LibrarySection::*;
         let shown = nori_core::browse::library_sections_shown(self.rules().sections);
-        let drawn: Vec<String> = shown.into_iter().filter(|s| matches!(s, Albums | Artists | Songs | Playlists | Genres | Favourites)).map(|s| format!("{s:?}")).collect();
+        let drawn: Vec<String> = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Favourites)).map(|s| format!("{s:?}")).collect();
         let places = [History].into_iter().filter(|s| self.rules().sections.contains(s)).map(|s| format!("{s:?}"));
         let drawn: Vec<String> = drawn.into_iter().chain(places).collect();
         Value::from(drawn).to_string()
