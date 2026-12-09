@@ -537,6 +537,9 @@ pub struct JamDoor {
 pub struct JamPlugin {
     pub id: String,
     pub streams: GuestStreams,
+    /// Its name, in English, for a guest that doesn't have it.
+    #[serde(default)]
+    pub name: String,
 }
 
 /// How a jam's guest gets a plugin provider's songs, as the plugin's manifest declares. A plugin that
@@ -763,7 +766,7 @@ mod tests {
         let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }) };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
-        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()], invite: "i".into() }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup }), ..Default::default() }), ..Default::default() };
+        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()], invite: "i".into() }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
         assert_eq!(old.music, None, "music a newer host wrote differently reads as none");

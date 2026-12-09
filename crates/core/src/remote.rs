@@ -13,7 +13,7 @@
 //! playback elsewhere ([`Remote::pick`], or another device's transfer); it then mirrors that device
 //! ([`Remote::active`]) until playback comes back, a transfer moves it on, or the device goes.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
@@ -464,9 +464,9 @@ pub struct JamView {
     pub host_gone: bool,
     /// The songs of the host's queue this guest could not get, by id: they are skipped here.
     pub unplayable: Vec<String>,
-    /// The plugin the host plays from, which this guest's device would need to listen along away from
-    /// the host's network and doesn't run: installed from the default repository or one the guest
-    /// added, it stays installed after the jam.
+    /// The name of the plugin the host plays from, which this guest's device would need to listen
+    /// along away from the host's network and doesn't run: installed from the default repository or one
+    /// the guest added, it stays installed after the jam.
     pub needs_plugin: Option<String>,
 }
 
@@ -731,11 +731,23 @@ struct Hosted {
     /// The addresses this device resolved for guests of the songs in `sharing`, by the playlist's seq
     /// (a plugin's that declares [`wire::GuestStreams::HostAddress`]).
     addressed: HashMap<u64, wire::Shared>,
+    /// The guests that joined `door`, by id: they listen through this device.
+    at_door: HashSet<String>,
+    /// Where `addressed` is resolved, once one is.
+    #[cfg(not(target_arch = "wasm32"))]
+    resolving: Option<Arc<nori_tasks::Native>>,
 }
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new() }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), #[cfg(not(target_arch = "wasm32"))] resolving: None }
+    }
+
+    /// Every guest let in listens through this device's door, on its network: none of them meets what
+    /// keeps guests elsewhere from the songs.
+    fn all_at_door(&self) -> bool {
+        let guests: Vec<_> = self.jam.state().members.into_iter().filter(|m| m.role != wire::Role::Host).collect();
+        !guests.is_empty() && guests.iter().all(|m| self.at_door.contains(&m.id))
     }
 
     /// Guests are sent the addresses of the songs of the queue's window, resolved here.
@@ -2471,7 +2483,7 @@ impl Remote {
             waiting,
             host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone()),
             unplayable: i.unplayable.iter().cloned().collect(),
-            needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| p.id.clone()),
+            needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() }),
             knocking: jam.knocking,
             members: jam.members,
             pending: jam.pending,
@@ -3512,8 +3524,16 @@ impl Remote {
         if i.door.is_none() { i.door = self.open_door(); }
         let door = i.door.as_ref()?;
         let addresses = ips.iter().map(|ip| format!("http://{}", std::net::SocketAddr::new(*ip, door.port()))).collect();
-        let asks = Arc::downgrade(self);
-        door.open_jam(invite.clone(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
+        let (admits, came, asks) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
+        door.open_room_jam(invite.clone(), Box::new(move |id| {
+            admits.upgrade().is_some_and(|remote| remote.inner.lock().hosted().is_some_and(|h| h.jam.role(By::Member(id)).is_some()))
+        }), Box::new(move |listed| {
+            let Some(remote) = came.upgrade() else { return };
+            if let Some(h) = remote.inner.lock().hosted_mut() {
+                h.at_door = listed.into_iter().map(|m| m.id).collect();
+            }
+            remote.shown.changed();
+        }), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
         Some(wire::JamDoor { addresses, invite })
     }
 
@@ -4183,7 +4203,7 @@ impl Remote {
             }
             if let Some(member) = kick {
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(door) = &self.inner.lock().door { if room == "lan-jam" { door.kick(&member); } }
+                if let Some(door) = &self.inner.lock().door { door.kick(&member); }
                 if room != "lan-jam" { self.sent_out(&member); }
             }
             self.publish();
@@ -5301,6 +5321,45 @@ mod tests {
         remote.sent();
         assert!(ended(), "sent returned before the sender ended");
         assert_eq!(fake.sent.lock().len(), 1, "the send queued before stop went");
+    }
+
+    /// The addresses a plugin's songs are resolved to for a jam's guests come on a thread of their own:
+    /// the remote goes on answering while the provider takes its time, and each lands with its entry.
+    #[test]
+    fn a_slow_address_for_guests_holds_up_nothing() {
+        let (client, release) = crate::providers::fake::resolving_held();
+        let songs = [ItemKey::own("f-1"), ItemKey::own("f-2")];
+        client.session().set(songs.to_vec(), Some(0), false, None);
+        let sim = Arc::new(nori_tasks::Native::simulated("remote-test", 0).unwrap());
+        let remote = Remote::with_tasks(client.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None, sim.clone());
+        {
+            let mut hosted = Hosted::new(Jam::new("room".into(), "invite".into(), remote.id.clone(), "Test".into()), "link".into());
+            hosted.plugin = Some(wire::JamPlugin { id: "p".into(), streams: wire::GuestStreams::HostAddress, name: "P".into() });
+            remote.inner.lock().host = HostJam::Hosting(Box::new(hosted));
+        }
+        remote.share_window();
+        let (answered, heard) = std::sync::mpsc::channel();
+        remote.spawn(async move {
+            let _ = answered.send(());
+        });
+        let settling = sim.clone();
+        std::thread::spawn(move || settling.settle());
+        assert_eq!(heard.recv_timeout(nori_testdir::STUCK), Ok(()), "the remote waited for the provider");
+        drop(release);
+        let resolving = remote.inner.lock().hosted().and_then(|h| h.resolving.clone()).expect("resolving");
+        let (done, after) = std::sync::mpsc::channel();
+        resolving.spawn(Box::pin(async move {
+            let _ = done.send(());
+        }));
+        after.recv_timeout(nori_testdir::STUCK).unwrap();
+        let seqs = client.core.session.playlist(|p| p.seqs().to_vec());
+        let addressed = remote.inner.lock().hosted().map(|h| h.addressed.clone()).unwrap();
+        let url = |seq| match addressed.get(&seq) {
+            Some(wire::Shared::Ready { url, .. }) => url.clone(),
+            other => panic!("not addressed: {other:?}"),
+        };
+        assert_eq!([url(seqs[0]), url(seqs[1])], ["https://fake.example/f-1", "https://fake.example/f-2"]);
+        remote.stop();
     }
 
     #[test]

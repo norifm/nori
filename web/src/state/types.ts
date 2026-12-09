@@ -146,7 +146,7 @@ export type Jam = {
   /** Who knocks under Ask me first, for the host and its admins. */
   knocking: { id: string; name: string }[];
   /** The line under the jam's header (the core's `JamNote`). */
-  note: { kind: "Waiting" | "HostGone" | "Paused" | "RequestsOnly" | "Unreachable"; host?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" } | null;
+  note: { kind: "Waiting" | "HostGone" | "Paused" | "NeedsPlugin" | "RequestsOnly" | "Unreachable"; host?: string; plugin?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" | "SameNetworkOnly" | "NoPlugin" } | null;
   /** The host's songs this guest can't get, by id: skipped here. */
   unplayable: string[];
   /** The server's address, when it works only on a home network. */

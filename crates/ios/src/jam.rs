@@ -91,7 +91,8 @@ fn reach_code(r: Reach) -> u8 {
 /// "c"}], "listening": 0 only shown, 1 playing here, 2 asked but the host lets no one, 3 asked but the
 /// server lets no guest, "play", "skip", "seek": what each control reaches by its role (0 offered not,
 /// 1 this iPod's own listening, 2 the host's playback), "playing": what the play button shows,
-/// "pausedHere": paused here while the jam plays on}`. Its asks and asked songs are its own requests the
+/// "pausedHere": paused here while the jam plays on, "note": [`note_code`], "plugin": the host's plugin
+/// this iPod would need, "unplayable", "knocking"}`. Its asks and asked songs are its own requests the
 /// host has yet to take.
 fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
     let listeners: Vec<&str> = v.listeners().map(|m| m.name.as_str()).collect();
@@ -104,18 +105,20 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
         "host": v.host(), "listeners": listeners, "asked": asked, "asks": asks, "listening": listening_code(v.listening),
         "play": code(|c| c.play_pause), "skip": code(|c| c.skip), "seek": code(|c| c.seek),
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
-        "note": v.note().map_or(0, |n| note_code(&n)), "unplayable": v.unplayable, "knocking": knocking,
+        "note": v.note().map_or(0, |n| note_code(&n)), "plugin": v.needs_plugin, "unplayable": v.unplayable, "knocking": knocking,
     })
 }
 
 /// A guest's [`JamNote`](nori_core::remote::JamNote): 0 none, 1 waiting to be let in, 2 the host is
-/// gone, 3 paused by the host (a hosting note never reaches a guest).
+/// gone, 3 paused by the host, 4 away from the host's network its songs need its plugin, named in
+/// `plugin` (a hosting note never reaches a guest).
 fn note_code(n: &nori_core::remote::JamNote) -> u8 {
     use nori_core::remote::JamNote;
     match n {
         JamNote::Waiting => 1,
         JamNote::HostGone => 2,
         JamNote::Paused { .. } => 3,
+        JamNote::NeedsPlugin { .. } => 4,
         JamNote::RequestsOnly | JamNote::Unreachable { .. } => 0,
     }
 }
@@ -256,9 +259,11 @@ mod tests {
             json!({
                 "host": "Desk", "listeners": ["iPod", "Dee"], "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true,
-                "note": 0, "unplayable": [], "knocking": [],
+                "note": 0, "plugin": null, "unplayable": [], "knocking": [],
             })
         );
+        let away = jam_json(&JamView { needs_plugin: Some("Tunes".into()), ..v.clone() }, None);
+        assert_eq!((&away["note"], &away["plugin"]), (&json!(4), &json!("Tunes")), "away, it needs the host's plugin");
         let admin = JamControls { controls: Controls::of(Role::Admin, false),
             asks: false,
             playing: true, paused_here: false };

@@ -127,7 +127,13 @@ struct LanJam {
     handler: Arc<Handler>,
     changed: Arc<dyn Fn(Vec<Member>) + Send + Sync>,
     asker: Arc<Asker>,
+    /// A sync-server jam's: who is in it is the room's, so a guest joins as its member id there, while
+    /// this says that id is in the jam. None in a LAN jam, whose door names its members.
+    admits: Option<Arc<Admits>>,
 }
+
+/// Whether a sync-server jam's member, by its id in the room, may join its host's door.
+pub type Admits = dyn Fn(&str) -> bool + Send + Sync;
 
 /// A controllable device's listener. Its thread blocks in `accept` (no wakeups); each connection gets a
 /// thread of its own while it lasts, up to [`MAX_CONNECTIONS`].
@@ -158,7 +164,14 @@ impl Door {
     /// Opens a room whose invite and member credentials cannot control paired devices; its members'
     /// asks of the host's provider go to `asker`.
     pub fn open_jam(&self, invite: String, handler: Handler, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
-        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker) });
+        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker), admits: None });
+        self.change(|_| {});
+    }
+
+    /// Opens the door to a sync-server jam's guests on this network, who only ask through it: each joins
+    /// as its id in the jam's room while `admits` it, so [`Door::kick`] by that id shuts it out.
+    pub fn open_room_jam(&self, invite: String, admits: Box<Admits>, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
+        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(Box::new(|_, _| {})), changed: Arc::from(changed), asker: Arc::new(asker), admits: Some(Arc::from(admits)) });
         self.change(|_| {});
     }
 
@@ -401,7 +414,19 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         let secret = super::member_secret(&jam.invite, nonce);
         if jam.revoked.contains(&secret) { return Some(("401 Unauthorized", "{}".into())); }
         if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", "{}".into())); }
-        let id = super::tag("guest", &secret);
+        let id = match jam.admits.clone() {
+            Some(admits) => {
+                let Some(id) = query(target, "member").and_then(crate::decode) else { return Some(("400 Bad Request", "{}".into())) };
+                // Asked unlocked: the host holds its own lock while it tells the door.
+                drop(jams);
+                if !admits(&id) { return Some(("401 Unauthorized", "{}".into())); }
+                jams = s.jam.lock();
+                id
+            }
+            None => super::tag("guest", &secret),
+        };
+        // The jam may have closed, opened anew or sent the member out meanwhile.
+        let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&j.invite, nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
         jam.members.push((secret.clone(), Member { id, name, kind: crate::wire::DeviceKind::Guest, state: None }));
         let changed = jam.changed.clone();
@@ -959,6 +984,32 @@ mod tests {
         assert_eq!(asked.lock()[..2], [Ask::Read(HostRead::Song { id: "s".into() }), Ask::Source { id: "a b".into(), kbps: 160, anew: false }]);
         door.close_jam();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 401, "the jam is over");
+    }
+
+    /// A sync-server jam's guest joins its host's door as its id in the room, only while it is in the
+    /// jam; sent out, its key no longer works and it cannot join again.
+    #[test]
+    fn a_room_jams_guest_sent_out_is_shut_out_of_the_door() {
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _| {}));
+        let in_jam = Arc::new(Mutex::new(HashSet::from(["ann".to_string()])));
+        let at_door = Arc::new(Mutex::new(Vec::new()));
+        let (admits, listed) = (in_jam.clone(), at_door.clone());
+        let source = HostSource { url: "https://cdn.example/a".into(), parts: None };
+        let told = source.clone();
+        door.open_room_jam("invite-secret".into(), Box::new(move |id| admits.lock().contains(id)), Box::new(move |m| *listed.lock() = m), Box::new(move |_| Ok(Told::Source(told.clone()))));
+        let port = door.port();
+        let join = |member: &str, nonce: &str| request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&member={member}&nonce={nonce}"), "").0;
+        let ask = |key: &str| request(port, key, "GET", &super::super::target("noriRemote.source", &[("id".into(), "a".into())]), "").0;
+        let (first, again) = ("d".repeat(64), "e".repeat(64));
+        assert_eq!(join("bob", &first), 401, "not in the jam");
+        assert_eq!(join("ann", &first), 200);
+        assert_eq!(at_door.lock().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["ann"], "known by its id in the room");
+        let key = super::super::member_secret("invite-secret", &first);
+        assert_eq!(ask(&key), 200);
+        in_jam.lock().remove("ann");
+        door.kick("ann");
+        assert_eq!(ask(&key), 401, "its key is revoked");
+        assert_eq!(join("ann", &again), 401, "out of the jam, it cannot join anew");
     }
 
     #[test]
