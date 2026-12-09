@@ -1052,6 +1052,22 @@ enum Say {
     /// A jam guest paused its own listening; play joins the jam again.
     static var jamPausedHere: String { L("Paused here · Jam still playing") }
     static func waitingFor(_ host: String) -> String { LF("Waiting for %@", host) }
+    /// The line under a guest's jam, by `nori_ios_jam` note code.
+    static func jamNote(_ code: Int, host: String) -> String? {
+        switch code {
+        case 1: return L("Waiting for the host to let you in")
+        case 2: return L("The host is gone. The jam ends in 5 minutes unless they come back.")
+        case 3: return LF("Paused by %@", host)
+        default: return nil
+        }
+    }
+    static func jamKnocking(_ name: String) -> String { LF("%@ wants to join", name) }
+    static var jamLetIn: String { L("Let in") }
+    static var jamRefuse: String { L("Refuse") }
+    static var jamSkippedHere: String { L("Skipped here") }
+    static var syncMoved: String { L("Devices now pair by code, once each. Pair your other devices again to sync them.") }
+    static var syncMovedRelay: String { L("Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.") }
+
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {
         switch code {

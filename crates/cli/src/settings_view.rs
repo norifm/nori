@@ -942,6 +942,10 @@ fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -
 /// kept copy.
 fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
     let mut devices = Vec::new();
+    if let Some(n) = s.moved {
+        let (pair, relay) = text::moved_notice(n);
+        devices.push(info(pair, relay.to_string()));
+    }
     if s.paired {
         let state = text::sync_state(s.state, s.offset_s);
         let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");

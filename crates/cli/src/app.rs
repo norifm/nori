@@ -1462,7 +1462,7 @@ impl Devices {
 
     /// Whether this device lets guests in: the host and its admins.
     pub fn admits(&self) -> bool {
-        self.jam.as_ref().is_some_and(|j| j.hosting || j.members.iter().any(|m| m.id == j.you && m.role == nori_core::remote::wire::Role::Admin))
+        self.jam.as_ref().is_some_and(|j| j.admits())
     }
 
     /// How this guest listens along; Watching while hosting or in no jam.
@@ -2701,7 +2701,7 @@ impl App {
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => {}
-            Msg::From(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::Synced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::OtherAccount(_) => {}
+            Msg::From(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::Synced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::Moved(_) | Msg::OtherAccount(_) => {}
         }
     }
 
@@ -5616,11 +5616,8 @@ impl App {
 
     /// The jam's note, in the lines the queue panel has room for.
     pub fn jam_note(&self) -> Vec<String> {
-        let note = self.devices.jam.as_ref().map_or("", crate::text::jam_note);
-        if note.is_empty() {
-            return Vec::new();
-        }
-        crate::ui::wrap(note, (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+        let Some(note) = self.devices.jam.as_ref().and_then(|j| j.note()) else { return Vec::new() };
+        crate::ui::wrap(&crate::text::jam_note(&note), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
     }
 
     /// The member waiting to be let in on queue row `k`.

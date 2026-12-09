@@ -160,11 +160,13 @@ pub struct SyncFacts {
     /// Unix ms, and the local time's offset from UTC in seconds, for when devices were seen.
     pub now_ms: i64,
     pub offset_s: i64,
+    /// The notice after the update that left octo-fiesta's relay, shown this run.
+    pub moved: Option<nori_core::moved::MovedNotice>,
 }
 
 impl Default for SyncFacts {
     fn default() -> SyncFacts {
-        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, devices: Vec::new(), keeps_copy: false, offers: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0 }
+        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, devices: Vec::new(), keeps_copy: false, offers: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0, moved: None }
     }
 }
 
@@ -943,6 +945,10 @@ fn merge_row(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) ->
 pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     let s = &f.sync;
     let mut devices = Vec::new();
+    if let Some(n) = s.moved {
+        let (pair, relay) = words::moved_notice(n);
+        devices.push(info(pair, relay.to_string()));
+    }
     if s.paired {
         let state = words::sync_state(s.state, s.offset_s);
         devices.push(info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")));
@@ -2546,6 +2552,12 @@ mod tests {
         assert_eq!(alone[5].2, "nori’s own", "an empty address is nori’s own server");
         let restored = devices_page(&on, SyncFacts { not_restored: true, ..Default::default() });
         assert_eq!(restored[1].1, "Pairing wasn’t restored.");
+        let moved = devices_page(&on, SyncFacts { moved: Some(nori_core::moved::MovedNotice::RelayLeft), ..Default::default() });
+        assert_eq!(
+            (moved[1].1.as_str(), moved[1].2.as_str(), moved[2].1.as_str()),
+            ("Devices now pair by code, once each. Pair your other devices again to sync them.", "Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.", "This computer isn’t paired with another."),
+            "the notice after the update leads, the relay's line under it"
+        );
         let group = SyncFacts {
             paired: true,
             state: nori_core::sync::SyncState::Connected,

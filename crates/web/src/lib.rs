@@ -195,6 +195,15 @@ impl Nori {
         nori_core::remote::qr_code(text).map_or_else(|| "null".into(), |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() }).to_string())
     }
 
+    /// The notice Your devices owes after the update that left octo-fiesta's relay: "PairByCode",
+    /// "RelayLeft", or null; asking counts as showing it.
+    pub async fn moved_notice(&self) -> Option<String> {
+        let client = self.client()?;
+        let notice = client.moved_notice().await?;
+        client.moved_notice_seen();
+        Some(format!("{notice:?}"))
+    }
+
     /// Use a sync server on or off: off, nothing connects.
     pub fn sync_on(&self, on: bool) {
         self.app.settings.change(|p| nori_core::settings::StoredPrefs { sync: on, ..p.clone() });

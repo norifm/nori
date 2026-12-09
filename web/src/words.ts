@@ -772,13 +772,38 @@ export const W = localized({
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
   jamHostOff: "The host isn’t letting guests listen along right now. You can still ask for songs.",
+  jamRefused: "The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.",
   jamRequests: "Requests",
   jamAskedBy: (who: string) => tf("Asked by %1$s", who),
   jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
   jamEnd: "End Jam",
   jamLeave: "Leave Jam",
-  jamUnavailable: "Jams need the relay on your server (octo-fiesta in front of it).",
+  jamUnavailable: "Songs from this library don’t play on other devices, so it can’t host a jam.",
+  jamWhoJoins: "Who can join",
+  jamAnyone: "Anyone with the link",
+  jamAskFirst: "Ask me first",
+  jamStreams: "Guests stream from your server, at original quality, through a link that works while the jam runs.",
+  jamHomeOnly: (address: string) => tf("This invite only works on your home network (%1$s). Set a public address in the server settings for guests elsewhere.", address),
+  jamKnocking: (name: string) => tf("%1$s wants to join", name),
+  jamLetIn: "Let in",
+  jamSkippedHere: "Skipped here",
+  /** The line under the jam's header, by the core's `JamNote`. */
+  jamNote: (n: { kind: string; host?: string; why?: string }) => {
+    switch (n.kind) {
+      case "Waiting": return t("Waiting for the host to let you in");
+      case "HostGone": return t("The host is gone. The jam ends in 5 minutes unless they come back.");
+      case "Paused": return tf("Paused by %1$s", n.host ?? "");
+      case "RequestsOnly": return t("Guests can only ask for songs: this library’s songs don’t play on their devices.");
+      case "Unreachable":
+        switch (n.why) {
+          case "HomeOnly": return t("Guests can’t reach your server: it works only on your home network. They can still ask for songs.");
+          case "SharingOff": return t("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.");
+          default: return t("Your server didn’t answer a guest. Guests can still ask for songs.");
+        }
+      default: return "";
+    }
+  },
   jamFailed,
   jamOwn: "That is your own Jam.",
   jamEnded: "That Jam has ended.",
@@ -844,6 +869,8 @@ export const W = localized({
   yourDevicesCount: (paired: boolean, others: number) => (paired ? tp("sync_devices", others + 1, "%d device", "%d devices") : t("Not paired")),
   syncThisDevice: "This device",
   syncNotPaired: "This device isn’t paired with another.",
+  syncMoved: "Devices now pair by code, once each. Pair your other devices again to sync them.",
+  syncMovedRelay: "Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.",
   syncPair: "Pair a device",
   syncReset: "Reset pairing",
   syncResetTitle: "Reset pairing?",

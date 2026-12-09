@@ -789,6 +789,11 @@ pub struct App {
     jam_controls: Option<nori_core::remote::JamControls>,
     /// The songs this guest asked for that wait for the host.
     asked: HashSet<String>,
+    /// The songs of the host's queue this jam guest can't get, skipped here.
+    unplayable: HashSet<String>,
+    /// The notice after the update, shown in Your devices this run; asked for once.
+    moved: Option<nori_core::moved::MovedNotice>,
+    moved_asked: bool,
     /// Those the signed-in account may act as, as last read, for the account sheet.
     identities: Vec<nori_core::providers::Identity>,
     /// The Pair a device sheet.
@@ -1284,6 +1289,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             playback: Playback::Here,
             jam_controls: None,
             asked: HashSet::new(),
+            unplayable: HashSet::new(),
+            moved: None,
+            moved_asked: false,
             identities: Vec::new(),
             pair: Default::default(),
             installing: false,
@@ -1689,12 +1697,18 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
         a.on_session(|s| {
             s.play_later(what, false);
-            s.jam_open();
+            s.jam_open(crate::jam::Choice::STARTED);
         });
     });
     use nori_core::remote::wire::Op;
     let jam = ui.global::<crate::Jam>();
-    on!(jam.on_start, h, |a| a.on_session(|s| s.jam_open()));
+    on!(jam.on_start, h, |a| {
+        let ui = a.ui();
+        let g = ui.global::<crate::Jam>();
+        let choice = crate::jam::Choice { ask_first: g.get_start_ask_first(), along: g.get_start_along(), remote_songs: g.get_start_remote_songs() };
+        g.set_starting(false);
+        a.on_session(|s| s.jam_open(choice))
+    });
     on!(jam.on_end, h, |a| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
             r.jam_close();
@@ -1806,6 +1820,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(jam.on_promote, h, |a, member, admin| a.jam_act(Op::Promote { member: member.into(), admin }));
     on!(jam.on_send_out, h, |a, member| a.jam_act(Op::Kick { member: member.into() }));
+    on!(jam.on_admit, h, |a, member, accept| a.jam_act(Op::Admit { member: member.into(), accept }));
+    on!(jam.on_set_ask_first, h, |a, on| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_ask_first(on);
+        }
+    });
     on!(ui.on_login, h, |a| a.login(AfterAdding::Remind));
     on!(ui.on_proxy_saved, h, |a, address, user, password| a.on_form(|f, ui, _| f.proxy_saved(ui, address.into(), user.into(), password.into())));
     on!(ui.on_option_typed, h, |a, field, text| a.on_form(|f, ui, _| f.typed(ui, field, text.into())));
@@ -6022,6 +6042,10 @@ impl App {
                 self.welcome_on(if on { WelcomeEvent::Installed { plugin } } else { WelcomeEvent::InstallRefused { plugin } });
             }
             Msg::Jam(Err(e)) => self.say(&words::jam_failed(&e, true), true),
+            Msg::Moved(notice) => {
+                self.moved = notice;
+                self.settings_shown();
+            }
             Msg::Joined(Ok(pass)) => self.joined(pass),
             Msg::Joined(Err(e)) => {
                 let ui = self.ui();
@@ -6925,6 +6949,10 @@ impl App {
         if open && ui.get_view() != View::Settings {
             self.go(View::Settings);
         }
+        if open && !self.moved_asked {
+            self.moved_asked = true;
+            self.on_session(|s| s.moved_notice());
+        }
         self.settings_shown();
     }
 
@@ -6944,6 +6972,7 @@ impl App {
             installing: self.installing,
             now_ms,
             offset_s: nori_core::library::local_offset_s(now_ms / 1000),
+            moved: self.moved,
         }
     }
 
@@ -7221,6 +7250,7 @@ impl App {
         g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
         g.set_along(view.as_ref().is_some_and(|v| v.along));
         g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
+        g.set_ask_first(view.as_ref().is_some_and(|v| v.ask_first));
         let listening = view.as_ref().filter(|_| guest).map_or(nori_core::remote::Listening::Watching, |v| v.listening);
         g.set_here(listening != nori_core::remote::Listening::Watching);
         g.set_along_note(words::jam_along(listening).into());
@@ -7232,13 +7262,14 @@ impl App {
         if link != self.jam_link {
             g.set_qr(if link.is_empty() { Image::default() } else { crate::jam::qr(&link) });
             g.set_link(link.as_str().into());
-            let home = match nori_core::remote::parse_invite(&link) {
-                Some(nori_core::remote::Invite::Lan { doors, .. }) => doors.into_iter().next().filter(|s| nori_core::remote::is_home_only(s)),
-                _ => None,
-            };
-            g.set_reach(home.map_or_else(String::new, |s| words::jam_home_only(&s)).into());
             self.jam_link = link;
         }
+        // An invite to the server, or the LAN door, that works only on a home network.
+        let home = match nori_core::remote::parse_invite(&self.jam_link) {
+            Some(nori_core::remote::Invite::Lan { doors, .. }) => doors.into_iter().next(),
+            _ => self.root.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())),
+        };
+        g.set_reach(home.filter(|s| nori_core::remote::is_home_only(s)).map_or_else(String::new, |s| words::jam_home_only(&s)).into());
         let shown = view.as_ref().map(crate::jam::shown);
         g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
         let asked = shown.as_ref().map(|s| s.asked.clone()).unwrap_or_default();
@@ -7251,7 +7282,14 @@ impl App {
         let strip = if self.jam_controls.is_some_and(|c| c.paused_here) { words::jam_paused_here().to_string() } else { strip };
         g.set_strip(strip.into());
         g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
-        let (people, asks) = shown.map_or_else(Default::default, |s| (s.people, s.asks));
+        g.set_said(shown.as_ref().map_or_else(String::new, |s| s.note.clone()).into());
+        let unplayable: HashSet<String> = view.as_ref().map(|v| v.unplayable.iter().cloned().collect()).unwrap_or_default();
+        if unplayable != self.unplayable {
+            self.unplayable = unplayable;
+            self.follow();
+        }
+        let (people, asks, knocking) = shown.map_or_else(Default::default, |s| (s.people, s.asks, s.knocking));
+        g.set_knocking(ModelRc::new(VecModel::from(knocking)));
         g.set_people(ModelRc::new(VecModel::from(people)));
         g.set_asks(ModelRc::new(VecModel::from(asks)));
         let hosting = view.as_ref().is_some_and(|v| v.hosting);
@@ -7934,7 +7972,9 @@ impl App {
             let rows = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
                 let s = q.songs.get(i as usize)?;
                 let at = at as i32;
-                Some(SongRow { by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
+                // A jam guest's song it can't get is skipped here.
+                let by = q.by.get(&s.id).cloned().or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().to_string()));
+                Some(SongRow { by: by.unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
             }).collect();
             self.queue_shown(rows);
             let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());

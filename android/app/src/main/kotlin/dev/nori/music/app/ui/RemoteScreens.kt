@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +91,8 @@ private sealed interface RoomPage {
     data object Invite : RoomPage
     data object Settings : RoomPage
     data object Join : RoomPage
+    /** A jam's settings before it starts. */
+    data object Start : RoomPage
     /** The page of the controlled device [id]. */
     data class Device(val id: String) : RoomPage
 }
@@ -129,6 +132,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             pageDevice != null -> page
             hosted != null && (page == RoomPage.Invite || page == RoomPage.Settings) -> page
             page == RoomPage.Join && jam == null -> page
+            page == RoomPage.Start && jam == null -> page
             else -> RoomPage.Main
         }
         BackHandler(showing != RoomPage.Main) { page = RoomPage.Main }
@@ -162,6 +166,9 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             } else if (p == RoomPage.Join) {
                 SheetTitle(words(R.string.jam_join_title))
                 JoinPage(vm, onDismiss)
+            } else if (p == RoomPage.Start) {
+                SheetTitle(words(R.string.jam_start))
+                JamStartPage(vm)
             } else {
                 SheetTitle(words(R.string.devices_title))
                 here?.let { d -> DeviceControls(plugins, d, Modifier.padding(bottom = 12.dp)) { page = RoomPage.Device(d.id) } }
@@ -202,21 +209,22 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                     mirror?.refused?.let { Text(refusal(it), Modifier.padding(horizontal = Space.gutter, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 }
                 val start by vm.jamStarting.collectAsStateWithLifecycle()
-                val offered = jams && hosted == null && start == dev.nori.music.ffi.JamStart.OFFERED
+                // Unsupported shows the row grayed, with the reason under it.
+                val unsupported = jams && hosted == null && start == dev.nori.music.ffi.JamStart.UNSUPPORTED
+                val offered = jams && hosted == null && start == dev.nori.music.ffi.JamStart.OFFERED || unsupported
                 // A guest's way in, as the other clients have it: the invite's code scanned or its link pasted.
                 val joinable = jams && jam == null
                 // The phone's own speaker, headphones or Bluetooth: Android's picker. The speaker's outline, as the
                 // player's button has it idle: a filled glyph is one lit in the accent.
                 GroupCard {
                     SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = offered || joinable || (jams && hosted != null), onClick = onOutput)
-                    if (offered) SheetRow(words(R.string.jam_start), Iconoir.Community, divider = joinable, onClick = vm::jamStart)
+                    if (offered) DeviceRow(
+                        words(R.string.jam_start), Iconoir.Community, if (unsupported) words(R.string.jam_unsupported) else null, false, divider = joinable,
+                        enabled = !unsupported, wraps = true,
+                    ) { page = RoomPage.Start }
                     if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
                     if (jams && hosted != null) YourJam(hosted.members.count { it.role != Role.HOST }, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
-                if (jams && hosted == null && start == dev.nori.music.ffi.JamStart.UNSUPPORTED) Text(
-                    words(R.string.jam_unsupported), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
                     hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
                 }
@@ -279,6 +287,31 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
     }
 }
 
+/**
+ * A jam's settings before it starts: who can join, guests listening along and, on octo-fiesta, remote songs;
+ * how guests get the music, and an address that works only at home. Start a jam starts it with them.
+ */
+@Composable
+private fun JamStartPage(vm: RemoteViewModel) {
+    var choice by remember { mutableStateOf(RemoteViewModel.JamChoice()) }
+    val homeOnly = remember(vm) { vm.homeOnly() }
+    JamChoices(choice.askFirst, choice.along, choice.remoteSongs, { choice = choice.copy(askFirst = it) }, { choice = choice.copy(along = it) }, { choice = choice.copy(remoteSongs = it) })
+    Text(
+        words(R.string.jam_streams), Modifier.padding(horizontal = Space.gutter, vertical = 8.dp),
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    homeOnly?.let {
+        Text(
+            words(R.string.jam_home_only, it), Modifier.padding(horizontal = Space.gutter, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+        )
+    }
+    PillButton(
+        words(R.string.jam_start), Iconoir.Community, { vm.jamStart(choice) },
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 16.dp).testTag("jam-start"), prominent = true,
+    )
+}
+
 /** What a sheet's handle and foot take, kept out of how tall a page of the devices sheet may be. */
 private val SHEET_ROOM = 48.dp
 
@@ -334,7 +367,7 @@ private fun SheetRow(name: String, icon: ImageVector, divider: Boolean, onClick:
 /** Off ([enabled] false), the row is in the quiet ink and takes no tap; its [action] still does. */
 private fun DeviceRow(
     name: String, icon: ImageVector, subtitle: String?, active: Boolean, divider: Boolean, trailing: String? = null,
-    enabled: Boolean = true, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+    enabled: Boolean = true, wraps: Boolean = false, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val ink = when {
@@ -351,7 +384,7 @@ private fun DeviceRow(
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = if (wraps) 3 else 1, overflow = TextOverflow.Ellipsis)
             }
             if (trailing != null) Text(trailing, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp), color = scheme.onSurfaceVariant)
             action?.invoke()

@@ -40,6 +40,8 @@ pub enum Msg {
     SyncEvent(nori_core::sync::SyncEvent),
     /// The plugins synced profiles need were installed, or tried.
     NeededInstalled,
+    /// The notice Your devices owes after the update that left octo-fiesta's relay, if any.
+    Moved(Option<nori_core::moved::MovedNotice>),
     /// A sign-in was to another account than the one profile sync holds, `name`d when known: it was
     /// signed out again.
     OtherAccount(Option<String>),
@@ -153,6 +155,7 @@ impl Msg {
             Msg::SyncChanged => "sync changed".into(),
             Msg::SyncEvent(e) => format!("sync: {e:?}"),
             Msg::NeededInstalled => "needed plugins installed".into(),
+            Msg::Moved(n) => format!("moved notice: {n:?}"),
             Msg::OtherAccount(_) => "signed in to another account".into(),
             Msg::Key(k) => format!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind),
             Msg::Mouse(m, _) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),

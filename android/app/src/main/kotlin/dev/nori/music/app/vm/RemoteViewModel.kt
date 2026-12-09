@@ -117,10 +117,19 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** The music goes to [output], through the device reaching it. */
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = remotes.castOn(output)
 
-    /** Starts hosting a jam around what plays; a failure comes out of [jamFailed]. */
-    fun jamStart() = viewModelScope.launch {
+    /** A jam's settings as the start sheet sets them, before it starts. */
+    data class JamChoice(val askFirst: Boolean = false, val along: Boolean = true, val remoteSongs: Boolean = false)
+
+    /** Starts hosting a jam around what plays, with [choice]; a failure comes out of [jamFailed]. */
+    fun jamStart(choice: JamChoice = JamChoice()) = viewModelScope.launch {
         try {
-            remotes.jamOpen()
+            // Nobody has the invite before it is shown: the settings are in place before anyone can join.
+            if (remotes.jamOpen() != null) {
+                val started = JamChoice()
+                if (choice.askFirst != started.askFirst) remotes.jamAskFirst(choice.askFirst)
+                if (choice.along != started.along) remotes.jamAlong(choice.along)
+                if (choice.remoteSongs != started.remoteSongs) remotes.jamRemoteSongs(choice.remoteSongs)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -150,6 +159,10 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** Lets the hosted jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = remotes.jamAlong(on)
     fun jamRemoteSongs(on: Boolean) = remotes.jamRemoteSongs(on)
+    fun jamAskFirst(on: Boolean) = remotes.jamAskFirst(on)
+
+    /** Lets [member], who knocks under Ask me first, into the jam, or turns them away. */
+    fun admit(member: String, yes: Boolean) = jamAct(Op.Admit(member, yes))
 
     /** A jam op from here: the host's own, or a guest's sent to the host. */
     fun jamAct(op: Op) = remotes.ask({ it.jamAct(op) })

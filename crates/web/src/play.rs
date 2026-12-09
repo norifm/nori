@@ -763,16 +763,49 @@ impl Nori {
                 "remoteSongs": view.as_ref().is_some_and(|v| v.remote_songs),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
+                "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
+                "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
+                "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
+                "unplayable": view.as_ref().map_or(Vec::new(), |v| v.unplayable.clone()),
+                "homeOnly": self.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())).filter(|u| nori_core::remote::is_home_only(u)),
             })
             .to_string()
         })
         .unwrap_or_else(|| "null".into())
     }
 
-    /// Starts hosting a jam; its invite link (null when one is being started already).
-    pub async fn jam_open(&self) -> Result<Option<String>, JsValue> {
+    /// Starts hosting a jam with the start sheet's settings; its invite link (null when one is being
+    /// started already).
+    pub async fn jam_open(&self, ask_first: bool, along: bool, remote_songs: bool) -> Result<Option<String>, JsValue> {
         let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
-        remote.jam_open().await.map_err(jam_error)
+        let link = remote.clone().jam_open().await.map_err(jam_error)?;
+        // Nobody has the invite before it shows: the settings are in place before anyone can join.
+        if link.is_some() {
+            if ask_first {
+                remote.clone().jam_ask_first(true);
+            }
+            if !along {
+                remote.clone().jam_along(false);
+            }
+            if remote_songs {
+                remote.jam_remote_songs(true);
+            }
+        }
+        Ok(link)
+    }
+
+    /// Makes who joins the jam this device hosts wait to be let in ("Ask me first"), or not.
+    pub fn jam_ask_first(&self, on: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_ask_first(on);
+        }
+    }
+
+    /// Lets `member`, who knocks under Ask me first, into the jam, or turns them away (host or admin).
+    pub fn jam_admit(&self, member: String, accept: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_act(nori_core::remote::wire::Op::Admit { member, accept });
+        }
     }
 
     /// Ends the jam this device hosts.
@@ -849,6 +882,16 @@ impl Nori {
             Some(back) => self.enter(back).map(|_| true),
             None => Ok(false),
         }
+    }
+}
+
+/// A jam's note as the page words it: `{ kind, host?, why? }`, the core's `JamNote`.
+fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
+    use nori_core::remote::JamNote;
+    match note {
+        JamNote::Paused { host } => json!({ "kind": "Paused", "host": host }),
+        JamNote::Unreachable { why } => json!({ "kind": "Unreachable", "why": format!("{why:?}") }),
+        n => json!({ "kind": format!("{n:?}") }),
     }
 }
 

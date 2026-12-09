@@ -753,7 +753,7 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$s przestanie synchronizować się ze swoim drugim urządzeniem.</string>
+      <string>%1$s przestanie synchronizować się z %2$d pozostałym urządzeniem.</string>
       <key>few</key>
       <string>%1$s przestanie synchronizować się z %2$d pozostałymi urządzeniami.</string>
       <key>many</key>

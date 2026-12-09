@@ -140,6 +140,15 @@ export type Jam = {
   remoteSongs: boolean;
   listening: string | null;
   asks: boolean;
+  askFirst: boolean;
+  /** Who knocks under Ask me first, for the host and its admins. */
+  knocking: { id: string; name: string }[];
+  /** The line under the jam's header (the core's `JamNote`). */
+  note: { kind: "Waiting" | "HostGone" | "Paused" | "RequestsOnly" | "Unreachable"; host?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" } | null;
+  /** The host's songs this guest can't get, by id: skipped here. */
+  unplayable: string[];
+  /** The server's address, when it works only on a home network. */
+  homeOnly: string | null;
 };
 
 export type Devices = { on: boolean; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };

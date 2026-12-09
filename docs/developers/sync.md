@@ -457,6 +457,13 @@ home, sharing is off, or no answer). The host shows it to its listeners through 
 `JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
 skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
 
+Each client draws a jam from `JamView` the same way. `JamView::note` is the one line under the jam's header,
+the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, or for the
+host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
+me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
+The start sheet sets Ask me first, listening along and remote songs before the jam starts; the client
+sets them on the jam it just opened, before anyone has the invite.
+
 The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
 
 ### Nearby
@@ -550,6 +557,12 @@ devices lists none that profiles need. A plugin's profile shows as unavailable t
 The iPod's are in `ios/Sources/Sync.swift` over `nori_ios_sync_*`. Its Settings › Playback › Remote control
 leads to Your devices, and a swipe on a profile sets Sync this profile. Like a browser, it runs no
 plugins, so its Your devices lists none that profiles need. Its Bonjour lists devices waiting nearby.
+
+Once after the update that left octo-fiesta's relay, Your devices says that devices pair by code
+(`Client::moved_notice`). The settings mark it due when they open over a database from before
+(`movedNotice` in `app_kv`), and a new install never sees it. It also says when the profile's
+octo-fiesta still runs the relay, which nori no longer uses: the relay's own refusal of
+`noriRemote.leave` tells it. Asking counts as showing it (`moved_notice_seen`).
 
 A paired device uses its group's server. The `syncServer` setting names the server a new code is made
 on: nori's own unless another is named. With `sync` off, nothing connects and pairing answers

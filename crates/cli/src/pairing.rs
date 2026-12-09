@@ -55,6 +55,8 @@ pub struct SyncShown {
     pub installing: bool,
     /// A backup restored here had a pairing, which it doesn't bring.
     pub not_restored: bool,
+    /// The notice after the update that left octo-fiesta's relay, shown this run.
+    pub moved: Option<nori_core::moved::MovedNotice>,
     /// The devices waiting nearby with their pairing screen open.
     pub nearby: Vec<NearbyDevice>,
     /// The jams shown to people nearby, while Join a jam is open.
@@ -79,6 +81,7 @@ impl Default for SyncShown {
             needed: Vec::new(),
             installing: false,
             not_restored: false,
+            moved: None,
             nearby: Vec::new(),
             jams: Vec::new(),
             name: String::new(),

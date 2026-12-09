@@ -1009,6 +1009,20 @@
     <string name="jam_asked_mark">Asked</string>
     <string name="jam_too_many">You have as many songs waiting as a Jam allows</string>
     <string name="jam_unsupported">Songs from this library don’t play on other devices, so it can’t host a jam.</string>
+    <string name="jam_who_joins">Who can join</string>
+    <string name="jam_anyone">Anyone with the link</string>
+    <string name="jam_ask_first">Ask me first</string>
+    <string name="jam_streams">Guests stream from your server, at original quality, through a link that works while the jam runs.</string>
+    <string name="jam_knocking">%1$s wants to join</string>
+    <string name="jam_let_in">Let in</string>
+    <string name="jam_note_waiting">Waiting for the host to let you in</string>
+    <string name="jam_note_host_gone">The host is gone. The jam ends in 5 minutes unless they come back.</string>
+    <string name="jam_note_paused">Paused by %1$s</string>
+    <string name="jam_note_requests_only">Guests can only ask for songs: this library’s songs don’t play on their devices.</string>
+    <string name="jam_note_home_only">Guests can’t reach your server: it works only on your home network. They can still ask for songs.</string>
+    <string name="jam_note_sharing_off">Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.</string>
+    <string name="jam_note_no_answer">Your server didn’t answer a guest. Guests can still ask for songs.</string>
+    <string name="jam_skipped_here">Skipped here</string>
     <!-- Home: the Continue card and the mix cards. -->
     <string name="continue_label">Continue</string>
     <string name="resume">Resume</string>
@@ -1131,6 +1145,8 @@
     <!-- Your devices and pairing (Settings > Library > Other devices > Your devices). -->
     <string name="sync_this_device">This device</string>
     <string name="sync_not_paired">This device isn’t paired with another.</string>
+    <string name="sync_moved">Devices now pair by code, once each. Pair your other devices again to sync them.</string>
+    <string name="sync_moved_relay">Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.</string>
     <string name="sync_pair">Pair a device</string>
     <string name="sync_reset">Reset pairing</string>
     <string name="sync_reset_title">Reset pairing?</string>

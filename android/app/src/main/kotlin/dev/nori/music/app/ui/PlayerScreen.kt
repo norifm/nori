@@ -3311,6 +3311,8 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                                 val by = added[s.id]
                                 if (by != null) AddedBy(by, ink, plate)
                                 else if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
+                                // A jam guest that can't get this song of the host's: it is skipped here.
+                                if (jam?.unplayable?.contains(s.id) == true) LookText(words(R.string.jam_skipped_here) + " · ", quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                 LookText(s.artist, quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                         }

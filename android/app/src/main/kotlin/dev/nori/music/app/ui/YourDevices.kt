@@ -53,7 +53,10 @@ fun YourDevices(settings: SettingsViewModel) {
     val nav = LocalNav.current
     val v by vm.view.collectAsStateWithLifecycle()
     LifecycleResumeEffect(vm) { vm.read(); onPauseOrDispose {} }
+    LaunchedEffect(vm) { vm.askMoved() }
     if (!v.read) return
+    val moved by vm.moved.collectAsStateWithLifecycle()
+    moved?.let { MovedNotice(it, vm::movedSeen) }
     if (v.on && !v.paired) {
         Text(say.syncNotPaired, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true)
@@ -81,6 +84,20 @@ fun YourDevices(settings: SettingsViewModel) {
                 confirmButton = { TextAction(say.syncResetConfirm, { vm.reset(); resetting = null }, Modifier.testTag("reset-confirm"), destructive = true) },
                 dismissButton = { TextAction(say.cancel, { resetting = null }) },
             )
+        }
+    }
+}
+
+/** Once after the update: devices pair by code now, and an octo-fiesta still running the relay can be updated. */
+@Composable
+private fun MovedNotice(notice: dev.nori.music.ffi.MovedNotice, onClose: () -> Unit) {
+    GroupCard(Modifier.padding(bottom = 8.dp).testTag("moved-notice")) {
+        Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(say.syncMoved, style = MaterialTheme.typography.bodyMedium)
+                if (notice == dev.nori.music.ffi.MovedNotice.RELAY_LEFT) Text(say.syncMovedRelay, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            GlyphButton(Iconoir.Xmark, say.close, onClick = onClose)
         }
     }
 }
