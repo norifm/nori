@@ -779,8 +779,8 @@ export global Theme {
     in property <[color]> season-accents;
     // A storage bar's first parts (the core's `usage_accents`).
     in property <[color]> usage-accents;
-    // The sheet on the right (lyrics, the queue, the devices).
-    out property <length> panel-w: 320px;
+    // The sidebar at the window's right edge (lyrics, the queue, the devices), the web's `--sidebar`.
+    out property <length> panel-w: 352px;
 }
 
 // The jam this computer hosts, or is a guest in (app.rs fills it). The queue panel shows it while it is
@@ -1168,14 +1168,16 @@ component TabButton inherits Rectangle {
     in property <Glyph> icon;
     in property <bool> current;
     in property <bool> named;
+    // Too little room for even the current tab's name: the glyph alone, closer in.
+    in property <bool> tight;
     callback clicked;
     height: 36px;
     width: row.preferred-width;
     border-radius: 18px;
     background: touch.has-hover ? Theme.hover : transparent;
     row := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.tight ? 8px : 12px;
+        padding-right: root.tight ? 8px : 12px;
         spacing: 7px;
         // Favorites' seal is stamped while it is the current tab, as a liked one is.
         Icon {
@@ -1187,7 +1189,7 @@ component TabButton inherits Rectangle {
             height: 20px;
         }
         // As wide as the bold name, so lighting a tab moves none of the others.
-        if root.named || root.current: Rectangle {
+        if root.named || (root.current && !root.tight): Rectangle {
             width: bold.preferred-width;
             bold := Text {
                 visible: false;
@@ -9121,6 +9123,7 @@ component TopContent inherits Rectangle {
     // The pill's width (the window's), which decides whether the tabs are named.
     in property <length> room;
     property <bool> named: root.room >= 880px;
+    property <bool> tight: root.room < 560px;
     // The field's preview shows under it: the field is as wide as the preview.
     in property <bool> previewing;
     // Where the field is: its width, and how far its right edge is from the pill's.
@@ -9141,6 +9144,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Home");
             icon: Icons.home-simple;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.home || root.tab == View.shelf || root.tab == View.for-you;
             clicked => { root.go(View.home); }
         }
@@ -9157,6 +9161,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("All");
             icon: Icons.album-list;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.all;
             clicked => { root.go(View.all); }
         }
@@ -9165,6 +9170,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Albums");
             icon: Icons.compact-disc;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.albums;
             clicked => { root.go(View.albums); }
         }
@@ -9173,6 +9179,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Artists");
             icon: Icons.user;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.artists;
             clicked => { root.go(View.artists); }
         }
@@ -9181,6 +9188,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Songs");
             icon: Icons.music-note;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.songs;
             clicked => { root.go(View.songs); }
         }
@@ -9189,6 +9197,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Playlists");
             icon: Icons.playlist;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.playlists;
             clicked => { root.go(View.playlists); }
         }
@@ -9197,6 +9206,7 @@ component TopContent inherits Rectangle {
             text: L10n.t("Favorites");
             icon: Icons.seal-outline;
             named: root.named;
+            tight: root.tight;
             current: root.tab == View.favorites;
             clicked => { root.go(View.favorites); }
         }
@@ -9318,6 +9328,8 @@ component TopContent inherits Rectangle {
 export component AppWindow inherits Window {
     // The window's corner holds macOS's traffic lights.
     in property <bool> traffic-lights;
+    // nori draws the window's caption buttons, at its top right (`CaptionBar`).
+    in property <bool> caption-buttons;
     init => {
         Chrome.window-width = self.width;
         Chrome.window-height = self.height;
@@ -9328,7 +9340,7 @@ export component AppWindow inherits Window {
     icon: @image-url("assets/logo.png");
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 860px;
+    min-width: 1000px;
     min-height: 560px;
     background: Theme.ground;
     default-font-size: 13px;
@@ -9606,9 +9618,15 @@ export component AppWindow inherits Window {
     // The inspector on the right: 0 shut, 1 Playing Next, 2 lyrics, 3 the other devices. It keeps showing
     // the last one while it slides away.
     in-out property <Panel> inspector;
-    // How far the sheet on the right is in: it floats over the page, which stays where it is.
+    // The sidebar at the window's right edge, from top to bottom: the page's column narrows as it slides in, and
+    // the pills slide aside with it to stay centred on the page (the compositor's `set_sidebar`).
+    property <bool> docked: self.inspector != Panel.none && !self.full-player;
+    out property <length> dock-w: self.docked ? Theme.panel-w : 0px;
+    property <length> page-w: self.width - (self.full-player ? 0px : Theme.panel-w * self.panel-in);
+    changed dock-w => { root.page-moved(); }
+    // How far the sidebar is in, as the web's (`cubicOut`) and the pills' slide.
     property <float> panel-in: self.inspector != Panel.none ? 1 : 0;
-    animate panel-in { duration: Motion.reduced ? 0ms : 240ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
+    animate panel-in { duration: Motion.reduced ? 0ms : 240ms; enabled: !Motion.reduced; easing: cubic-bezier(0.33, 1, 0.68, 1); }
     // Remote control is on: the devices button, and the places the music can play.
     in property <bool> devices-on;
     in property <[DeviceRow]> devices;
@@ -9717,11 +9735,11 @@ export component AppWindow inherits Window {
     // The text the page's list is narrowed by, and what is said when it leaves nothing.
     in-out property <string> find-text;
     in property <string> find-note;
-    // The library pages' margins (the page is the window's width).
-    property <length> page-gutter: Frame.gutter(self.width);
+    // The library pages' margins.
+    property <length> page-gutter: Frame.gutter(self.page-w);
     // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
     // decades', or the gutter.
-    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import ? Frame.column-x(self.width) : root.page-gutter;
+    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import ? Frame.column-x(self.page-w) : root.page-gutter;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
@@ -10389,6 +10407,10 @@ export component AppWindow inherits Window {
                 root.full-player = false;
                 return accept;
             }
+            if e.text == Key.Escape && root.inspector != Panel.none {
+                root.inspector = Panel.none;
+                return accept;
+            }
             if e.text == Key.RightArrow && !e.modifiers.control {
                 root.seek-by(10000);
                 return accept;
@@ -10791,10 +10813,10 @@ export component AppWindow inherits Window {
 
         if root.view != View.login: Rectangle {
             visible: full-screen.opacity < 1;
-            // The page; it runs up under the top pill and under the player pill, and gives the panel its room.
+            // The page; it runs up under the top pill and under the player pill, and gives the docked sheet its room.
             Rectangle {
                 x: 0;
-                width: parent.width;
+                width: root.page-w;
                 clip: true;
 
 
@@ -11071,8 +11093,8 @@ export component AppWindow inherits Window {
                                 // that need no words, the library's biggest genres and its decades. In the page's column,
                                 // under the top pill.
                                 if root.search-blank && (root.recent-searches.length > 0 || root.search-genres.length > 0 || root.decades.length > 0): HorizontalLayout {
-                                    padding-left: Frame.column-x(root.width);
-                                    padding-right: root.width - Frame.column-x(root.width) - Frame.column-w(root.width);
+                                    padding-left: Frame.column-x(root.page-w);
+                                    padding-right: root.page-w - Frame.column-x(root.page-w) - Frame.column-w(root.page-w);
                                     browse := VerticalLayout {
                                         spacing: 28px;
                                         if root.recent-searches.length > 0: VerticalLayout {
@@ -13206,35 +13228,39 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // The sheet on the right, floating between the two pills over the page (which stays where it is): the
-            // lyrics sung line by line, what plays next, or the other devices, under their tabs. It wears the
-            // page's own colour, as the player pill does, never the song's colours.
-            Rectangle {
+            // The sidebar: the lyrics sung line by line, what plays next, or the other devices, under their tabs.
+            // It wears the page's own colour, as the player pill does, never the song's colours, a hairline its
+            // edge, and slides in from the window's edge.
+            sheet := Rectangle {
                 width: Theme.panel-w;
-                x: parent.width - self.width - 16px + (1 - root.panel-in) * 24px;
-                y: Chrome.top-room - 8px;
-                height: parent.height - self.y - Chrome.bottom-room + 12px;
+                x: parent.width - self.width * root.panel-in;
+                y: 0;
+                height: parent.height;
                 visible: root.panel-in > 0;
-                opacity: root.panel-in;
-                border-radius: 22px;
-                border-width: 1px;
-                border-color: Theme.outline;
                 background: Theme.ground;
                 clip: true;
-                // Presses and scrolls on the sheet's own ground stay on it, rather than reaching the page under it.
+                // Its tabs, level with the top pill's, or under the caption buttons where nori draws them; and
+                // where what they show starts.
+                property <length> tabs-y: root.caption-buttons ? Chrome.top-room - 8px : 18px;
+                property <length> content-y: self.tabs-y + 46px;
+                // Presses and scrolls on the sidebar's own ground stay on it, rather than reaching the page under it.
                 TouchArea {
                     scroll-event(e) => { accept }
                 }
+                Rectangle {
+                    x: 0;
+                    width: 1px;
+                    background: Theme.outline;
+                }
                 PanelTabs {
                     x: 10px;
-                    y: 10px;
+                    y: sheet.tabs-y;
                     current: root.shown-panel;
                     devices: root.devices-on;
                     picked(p) => { root.inspector = root.inspector == p ? Panel.none : p; }
                 }
-                // Under the tabs, the panel showing.
                 if root.shown-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
-                    y: 56px;
+                    y: sheet.content-y;
                     height: 120px;
                     x: 24px;
                     width: parent.width - 48px;
@@ -13253,8 +13279,8 @@ export component AppWindow inherits Window {
                     opacity: self.came && !root.lyrics-waiting ? 1 : 0;
                     animate opacity { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
                     init => { self.came = true; }
-                    y: 56px;
-                    height: parent.height - 56px;
+                    y: sheet.content-y;
+                    height: parent.height - sheet.content-y;
                     content-width: self.width;
                     // As tall as where the last line ends, as laid out: the layout's own sum counts a wrapped line
                     // as one row, and long lyrics stopped scrolling before their end.
@@ -13395,8 +13421,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.shown-panel == Panel.devices: DevicesView {
-                    y: 56px;
-                    height: parent.height - 56px;
+                    y: sheet.content-y;
+                    height: parent.height - sheet.content-y;
                     devices: root.devices;
                     pairing-link: root.pairing-link;
                     paired: root.paired;
@@ -13418,8 +13444,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.shown-panel == Panel.queue && root.panel-in > 0: QueueView {
-                    y: 56px;
-                    height: parent.height - 56px;
+                    y: sheet.content-y;
+                    height: parent.height - sheet.content-y;
                     queue: root.queue;
                     from: root.queue-from;
                     covers-rev: root.covers-rev;

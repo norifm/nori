@@ -251,7 +251,7 @@
   .best.alone {
     grid-template-columns: minmax(0, 1fr);
   }
-  @media (max-width: 899px) {
+  @container (max-width: 899px) {
     .best {
       grid-template-columns: minmax(0, 1fr);
     }

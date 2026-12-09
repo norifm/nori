@@ -182,9 +182,15 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - A favorite is the seal 好, never a heart. Inter for everything; Literata only for what a page is called.
 - Shapes: covers, cards and grouped rows, sheets and popovers, pills each have their radius; nested
   corners are concentric (outer = inner + inset). Navigation and the player are one outlined pill each,
-  the page blurred inside; content scrolls under them. Panels float as sheets over the page; opening one
-  moves nothing else. A shelf that scrolls sideways shows whole cards only on a wide window, as many as fit
-  between the gutters.
+  the page blurred inside; content scrolls under them. The side panel (devices, lyrics, queue) is a
+  sidebar at the window's right edge, top to bottom, on the page's paper with a hairline for its edge, its
+  tabs level with the top pill, from a window 1000 px wide (the desktop's least). It slides in from the
+  edge, and the page's column narrows with it while the pills slide along to stay centered on the page, all
+  on one curve; they fold by their own width (the tabs' names, the search field and the volume go first). A
+  narrower browser window floats it over the page as a sheet, and a press on the page closes it. Esc closes
+  it either way.
+  Other panels float as sheets over the page. A shelf that scrolls sideways shows whole cards
+  only on a wide window, as many as fit between the gutters.
 - A column narrower than the page is centered in it, on a wide window in the top bar's and the player's
   column where it fits; nothing sits at the left beside an empty band.
 - Words are short and plain: a title names the thing, a control says what it does. Settings say only

@@ -425,14 +425,14 @@ impl Draw {
             draws.push(g.focus_draw(f, &page, py, [w, h], scale));
         }
         let [red, green, blue] = s.page_colour.get();
-        let corner = s.corner();
+        let (corner, sidebar) = (s.corner(), s.sidebar());
         for role in [Role::Top, Role::Player] {
             let (Some(view), true) = (find(role), s.shown(role)) else { continue };
             let py = pyramid.as_ref().unwrap_or(&page);
-            let f = fade_of(role, win, corner);
+            let f = fade_of(role, win, corner, sidebar);
             let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [red, green, blue, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], [0.0; 4]);
             draws.push((&g.fade, g.group(&u, &page, py)));
-            let (rect, radius) = (pill_rect(role, win, corner).scaled(scale), pill_radius(role) * scale);
+            let (rect, radius) = (pill_rect(role, win, corner, sidebar).scaled(scale), pill_radius(role) * scale);
             if self.software {
                 draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h]));
             } else {
@@ -444,7 +444,7 @@ impl Draw {
         }
         // The caption buttons lie over the top fade, on no glass of their own.
         if let (Some(view), true) = (find(Role::Caption), s.shown(Role::Caption)) {
-            let u = uniforms(layer_rect(Role::Caption, win, corner).scaled(scale), [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            let u = uniforms(layer_rect(Role::Caption, win, corner, sidebar).scaled(scale), [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             draws.push((&g.over, g.group(&u, &view, &view)));
         }
         pass(&mut enc, &target, &draws, true);

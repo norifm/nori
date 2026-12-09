@@ -65,10 +65,10 @@
 <style>
   .bar {
     position: fixed;
-    left: 50%;
-    transform: translateX(-50%);
+    left: var(--chrome-x);
     bottom: 12px;
-    width: var(--pill-w);
+    width: var(--chrome-w);
+    container: bar / inline-size;
     height: 64px;
     z-index: 30;
     display: grid;
@@ -196,8 +196,8 @@
   .right :global(.vol .range::-moz-range-thumb) {
     background: transparent;
   }
-  /* No volume slider in a bar under 900 px (the window under 932). */
-  @media (max-width: 931px) {
+  /* No volume slider in a bar under 900 px. */
+  @container bar (max-width: 899px) {
     .right :global(.vol) {
       display: none;
     }

@@ -74,6 +74,19 @@
   });
 
   const playing = $derived(!!player.song);
+  /** The side sheet is the sidebar at the window's edge, the page narrowing for it, rather than floating over it. */
+  const docked = $derived(ui.wide && ui.docks && !!ui.side && !ui.full);
+  let main = $state<HTMLElement>();
+  // Floating over the page, the side sheet closes at a press on the page.
+  const pressed = (e: PointerEvent) => {
+    if (ui.side && !ui.docks && main?.contains(e.target as Node)) ui.side = null;
+  };
+  // Escape closes the side sheet, unless a menu, a dialog or a field is there to take it first.
+  const escaped = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.lyricsInfo) return;
+    if ((e.target as HTMLElement).closest?.("dialog, input, textarea, select, [contenteditable]")) return;
+    ui.side = null;
+  };
   /** The page's props, by its address. */
   const props = $derived.by(() => {
     const a = route.arg;
@@ -96,17 +109,17 @@
 </script>
 
 <!-- Every item's right click opens its menu, wherever it is drawn. -->
-<svelte:window oncontextmenucapture={itemMenu} />
+<svelte:window oncontextmenucapture={itemMenu} onpointerdown={pressed} onkeydowncapture={escaped} />
 
-<div class="shell tinted recolors" style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
-  <main id="main">
+<div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
+  <main id="main" bind:this={main}>
     {#if pages[route.top]}
       {#await pages[route.top]() then m}<m.default {...props} />{/await}
     {:else}<Home />{/if}
   </main>
   {#if ui.wide}
     <TopPill />
-    {#if ui.side && !ui.full}<SideSheet pane={ui.side} />{/if}
+    {#if ui.side && !ui.full}<SideSheet pane={ui.side} docked={ui.docks} />{/if}
     <PlayerBar />
   {:else}
     <div class="dock chrome" class:playing>
@@ -136,16 +149,39 @@
     color: var(--ink);
   }
   /* The desktop's gutter: 3.2 % of the page between 32 and 40 px, wider past a page 1520 px wide so what
-     it holds is 1440 px at most. */
+     it holds is 1440 px at most; and the width of a pill as wide as the page. Both are measured on the window
+     here, and on the page's column (`cqw`) inside it, which the sidebar narrows. */
   @media (min-width: 720px) {
     .shell {
-      --gutter: max(clamp(32px, 100vw * 0.032, 40px), (100vw - 1440px) / 2);
+      --gutter: max(clamp(32px, 3.2cqw, 40px), (100cqw - 1440px) / 2);
+      --pill-w: min(1040px, calc(100cqw - 32px));
     }
   }
-  /* The page scrolls under the chrome, which floats over it. */
+  /* The sidebar's room beside the page (`--sidebar-in`): the page's column narrows by it, and the pills, as wide
+     as the page allows, stay centred on it. It slides on the column and on each pill, in step with the
+     sidebar's own slide (`cubicOut`); the shell's own transition is its colors'. */
+  .shell {
+    --sidebar: 352px;
+  }
+  .docked {
+    --sidebar-in: var(--sidebar);
+  }
+  main,
+  .shell > :global(#nav),
+  .shell > :global(#bar) {
+    transition: --sidebar-in 240ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+  .shell > :global(#nav),
+  .shell > :global(#bar) {
+    --chrome-w: min(1040px, calc(100vw - var(--sidebar-in) - 32px));
+    --chrome-x: calc((100vw - var(--sidebar-in) - var(--chrome-w)) / 2);
+  }
+  /* The page scrolls under the chrome, which floats over it: where the sidebar is open the page's column
+     narrows, and its pages lay out by that column's width (`@container`). */
   main {
     position: fixed;
-    inset: 0;
+    inset: 0 var(--sidebar-in) 0 0;
+    container-type: inline-size;
     overflow-y: auto;
     overscroll-behavior: contain;
   }

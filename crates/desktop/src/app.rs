@@ -1364,6 +1364,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             });
         }
         ui.set_traffic_lights(cfg!(target_os = "macos"));
+        ui.set_caption_buttons(a.caption.is_some());
         // Before the window is made, so it starts without the system's frame.
         a.compositor.set_own_title_bar(a.caption.is_some());
         menu_actions(ui, &a.compositor);
@@ -6825,6 +6826,7 @@ impl App {
         let ui = self.ui();
         let shown = !ui.get_full_player() && ui.get_view() != View::Login && self.setup.is_none() && !ui.get_welcome_signing();
         self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some());
+        self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
         let (top, player) = self.compositor.pills();
         chrome.set_top_x(top.0);
@@ -6857,7 +6859,7 @@ impl App {
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
-        let (side_w, full_w) = (320.0 - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        let (side_w, full_w) = (ui.global::<crate::Theme>().get_panel_w() - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -10391,6 +10393,32 @@ pub(crate) mod tests {
         assert_eq!(*played.borrow(), ["a1"]);
     }
 
+    /// The sidebar takes the window's right edge, the page's column narrowing for it; Escape closes it.
+    #[test]
+    fn the_sidebar_narrows_the_page_and_escape_closes_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1000, 820));
+        ui.set_has_song(true);
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        settle();
+        ui.set_inspector(Panel::Queue);
+        settle();
+        assert_eq!(ui.get_dock_w(), 352.0, "the page narrows");
+        let key: SharedString = slint::platform::Key::Escape.into();
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        settle();
+        assert_eq!((ui.get_inspector(), ui.get_dock_w()), (Panel::None, 0.0));
+    }
+
     #[test]
     fn the_queue_follows_the_next_song_to_its_top() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -10576,13 +10604,13 @@ pub(crate) mod tests {
         let pointer = |e| ui.window().dispatch_event(e);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         let at = |y: f32| slint::LogicalPosition::new(1100.0, y);
-        pointer(PointerMoved { position: at(271.0) });
-        pointer(PointerPressed { position: at(271.0), button: Left });
-        for y in (271..=383).step_by(8) {
+        pointer(PointerMoved { position: at(211.0) });
+        pointer(PointerPressed { position: at(211.0), button: Left });
+        for y in (211..=323).step_by(8) {
             pointer(PointerMoved { position: at(y as f32) });
             pass(16);
         }
-        pointer(PointerReleased { position: at(383.0), button: Left });
+        pointer(PointerReleased { position: at(323.0), button: Left });
         pass(60);
         assert!(moves.borrow().is_empty(), "still gliding into its slot");
         pass(100);
@@ -11076,9 +11104,9 @@ pub(crate) mod tests {
         ))).unwrap();
         let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
-        // An 800 px window's pill on macOS, up to the widest pill; the current tab is named even while the
-        // others are not.
-        for room in [616.0f32, 700.0, 879.0, 880.0, 960.0, 1040.0] {
+        // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
+        // named, while there is room, even while the others are not.
+        for room in [464.0f32, 559.0, 616.0, 700.0, 879.0, 880.0, 960.0, 1040.0] {
             let mut preview_w = None;
             for (focused, previewing) in [(false, false), (true, false), (true, true), (false, true)] {
                 let bar = TopBar::new().unwrap();
@@ -13461,8 +13489,8 @@ pub(crate) mod tests {
         };
         let meet = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
-        // The window's least width (AppWindow's min-width), then a wide one.
-        let ui = shown_window(860.0, 820.0);
+        // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
+        let ui = shown_window(1000.0, 820.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
@@ -13477,8 +13505,9 @@ pub(crate) mod tests {
         ui.set_artist_name("A Long Artist Name That Runs Across The Pane".into());
         ui.set_artist_caption("2 releases · 18 songs".into());
         ui.show().unwrap();
-        for width in [860.0, 2400.0] {
+        for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
+            ui.set_inspector(sidebar);
             for view in [View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites] {
                 ui.set_view(view);
                 settled(&ui);

@@ -194,6 +194,48 @@ struct Shared {
     /// event loop runs: the text copied is served from this handle, so with no clipboard manager it would go
     /// with a handle dropped after the copy.
     clipboard: RefCell<Option<SystemClipboard>>,
+    /// The sidebar at the window's right edge, which the pills centre beside.
+    sidebar: Cell<Sidebar>,
+}
+
+/// How long the sidebar slides in or out, and its curve (the web's `cubicOut`).
+const SLIDE: Duration = Duration::from_millis(240);
+const SLIDE_CURVE: [f32; 4] = [0.33, 1.0, 0.68, 1.0];
+
+/// The width the sidebar takes from the window's right edge: `to`, reached from `from` over [`SLIDE`] since
+/// `since` (at once without it).
+#[derive(Clone, Copy, Default)]
+struct Sidebar {
+    from: f32,
+    to: f32,
+    since: Option<Instant>,
+}
+
+impl Sidebar {
+    fn at(self, now: Instant) -> f32 {
+        let Some(since) = self.since else { return self.to };
+        let t = now.saturating_duration_since(since).as_secs_f32() / SLIDE.as_secs_f32();
+        self.from + (self.to - self.from) * bezier(SLIDE_CURVE, t)
+    }
+
+    fn moving(self, now: Instant) -> bool {
+        self.since.is_some_and(|since| now.saturating_duration_since(since) < SLIDE)
+    }
+}
+
+/// A CSS cubic-bezier curve's progress at `t` (0 to 1).
+fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
+    let along = |s: f32, a: f32, b: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+    // x rises with s: halving finds the s where x is t.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if along(mid, x1, x2) < t { lo = mid } else { hi = mid }
+    }
+    along((lo + hi) / 2.0, y1, y2)
 }
 
 /// On Wayland the window's own connection (arboard speaks only X11 there, which a Wayland session may not
@@ -319,6 +361,11 @@ impl Shared {
         if self.own_title_bar.get() { CAPTION_W + CAPTION_GAP } else { SIDE }
     }
 
+    /// The sidebar's width now, as it slides.
+    fn sidebar(&self) -> f32 {
+        self.sidebar.get().at(Instant::now())
+    }
+
     /// The lyrics focus blur to draw this frame, with the page's open menus raised over it.
     fn focus(&self) -> Option<Focus> {
         let mut focus = self.focus.borrow().as_ref().and_then(|f| f())?;
@@ -424,6 +471,7 @@ pub fn install() -> Result<Compositor, String> {
         #[cfg(target_os = "windows")]
         on_window: RefCell::new(None),
         clipboard: RefCell::new(None),
+        sidebar: Cell::new(Sidebar::default()),
     });
     slint::platform::set_platform(Box::new(Platform { shared: shared.clone(), event_loop: RefCell::new(Some(event_loop)) })).map_err(|e| format!("the platform: {e}"))?;
     Ok(Compositor(shared))
@@ -515,9 +563,22 @@ impl Compositor {
             let l = w.inner_size().to_logical::<f32>(w.scale_factor());
             LogicalSize::new(l.width, l.height)
         });
-        let corner = self.0.corner();
-        let (top, player) = (pill_rect(Role::Top, size, corner), pill_rect(Role::Player, size, corner));
+        let (corner, sidebar) = (self.0.corner(), self.0.sidebar.get().to);
+        let (top, player) = (pill_rect(Role::Top, size, corner, sidebar), pill_rect(Role::Player, size, corner, sidebar));
         ((top.x, top.w), (player.x, player.w))
+    }
+
+    /// Gives the sidebar at the window's right edge `width`, sliding to it when `smooth`: the pills centre on
+    /// the page beside it, and follow it as it slides.
+    pub fn set_sidebar(&self, width: f32, smooth: bool) {
+        let s = &self.0;
+        let now = Instant::now();
+        let old = s.sidebar.get();
+        if old.to == width {
+            return;
+        }
+        s.sidebar.set(Sidebar { from: old.at(now), to: width, since: smooth.then_some(now) });
+        relayout(s);
     }
 
     /// Shows or hides the two pills over the page.
@@ -661,12 +722,13 @@ impl Rect {
     }
 }
 
-/// A pill's rect: as wide as the page beside the panel allows up to [`PILL_MAX_W`], centred on that page.
-/// The top pill keeps `corner` clear on both sides, for the traffic lights or the caption buttons.
-fn pill_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
-    let page = window.width;
+/// A pill's rect: as wide as the page beside the sidebar (`sidebar` wide) allows up to [`PILL_MAX_W`], centred
+/// on that page. The top pill keeps `corner` clear on both sides, for the traffic lights or the caption
+/// buttons; the caption buttons stand over the sidebar as it comes in, while macOS's traffic lights stay.
+fn pill_rect(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Rect {
+    let page = window.width - sidebar;
     let (side, h, y) = match role {
-        Role::Top => (corner, TOP_H, TOP_Y),
+        Role::Top => (if cfg!(target_os = "macos") { corner } else { (corner - sidebar).max(SIDE) }, TOP_H, TOP_Y),
         _ => (SIDE, PLAYER_H, window.height - PLAYER_H - PLAYER_BOTTOM),
     };
     let w = (page - 2.0 * side).clamp(200.0, PILL_MAX_W);
@@ -677,20 +739,20 @@ fn pill_radius(role: Role) -> f32 {
     if role == Role::Top { TOP_RADIUS } else { PLAYER_RADIUS }
 }
 
-/// The fade under a pill: its strip across the window's width (from the window's edge to `reach` past the
-/// pill's outer side), where in the ramp the pill begins, and whether the ramp is opaque at the top.
+/// The fade under a pill: its strip across the page beside the sidebar (from the window's edge to `reach` past
+/// the pill's outer side), where in the ramp the pill begins, and whether the ramp is opaque at the top.
 struct Fade {
     strip: Rect,
     at: f32,
     top: bool,
 }
 
-fn fade_of(role: Role, window: LogicalSize, corner: f32) -> Fade {
-    let pill = pill_rect(role, window, corner);
+fn fade_of(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Fade {
+    let pill = pill_rect(role, window, corner, sidebar);
     let top = role == Role::Top;
     let strip = if top { pill.y + pill.h + FADE_PAD } else { window.height - pill.y + FADE_PAD };
     let h = strip + EDGE_REACH;
-    Fade { strip: Rect { x: 0.0, y: if top { 0.0 } else { window.height - h }, w: window.width, h }, at: EDGE_REACH / h, top }
+    Fade { strip: Rect { x: 0.0, y: if top { 0.0 } else { window.height - h }, w: window.width - sidebar, h }, at: EDGE_REACH / h, top }
 }
 
 /// The pyramid level that blurs by [`BLUR_SIGMA`] logical pixels: level k blurs about 0.6 * 2^k pixels.
@@ -699,16 +761,16 @@ fn blur_level(scale: f32) -> f32 {
 }
 
 /// A layer's rect in the window, logical pixels.
-fn place(role: Role, window: LogicalSize, corner: f32) -> (LogicalPosition, LogicalSize) {
-    let r = layer_rect(role, window, corner);
+fn place(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> (LogicalPosition, LogicalSize) {
+    let r = layer_rect(role, window, corner, sidebar);
     (LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h))
 }
 
-fn layer_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
+fn layer_rect(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Rect {
     match role {
         Role::Page => Rect { x: 0.0, y: 0.0, w: window.width, h: window.height },
         Role::Caption => Rect { x: window.width - CAPTION_W, y: 0.0, w: CAPTION_W, h: CAPTION_H },
-        Role::Top | Role::Player => pill_rect(role, window, corner),
+        Role::Top | Role::Player => pill_rect(role, window, corner, sidebar),
     }
 }
 
@@ -750,7 +812,7 @@ fn layout_layers(s: &Shared) {
     let logical = LogicalSize::new(phys.width as f32 / scale, phys.height as f32 / scale);
     for (layer, role) in s.layers.borrow().iter() {
         let Some(role) = role.get() else { continue };
-        fit_layer(layer, place(role, logical, s.corner()).1, scale);
+        fit_layer(layer, place(role, logical, s.corner(), s.sidebar()).1, scale);
     }
 }
 
@@ -803,9 +865,9 @@ impl Runner {
 
     fn under(&self, at: LogicalPosition) -> Role {
         let Some(win) = self.logical_window() else { return Role::Page };
-        let corner = self.shared.corner();
+        let (corner, sidebar) = (self.shared.corner(), self.shared.sidebar());
         if self.shared.shown(Role::Caption) && self.layer(Role::Caption).is_some() {
-            let r = layer_rect(Role::Caption, win, corner);
+            let r = layer_rect(Role::Caption, win, corner, sidebar);
             if at.x >= r.x && at.y < r.y + r.h {
                 return Role::Caption;
             }
@@ -815,7 +877,7 @@ impl Runner {
             if !self.shared.shown(role) || self.layer(role).is_none() {
                 continue;
             }
-            let r = pill_rect(role, win, corner);
+            let r = pill_rect(role, win, corner, sidebar);
             let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
             if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
                 return role;
@@ -826,7 +888,7 @@ impl Runner {
 
     fn local(&self, role: Role, at: LogicalPosition) -> LogicalPosition {
         let Some(win) = self.logical_window() else { return at };
-        let (o, _) = place(role, win, self.shared.corner());
+        let (o, _) = place(role, win, self.shared.corner(), self.shared.sidebar());
         LogicalPosition::new(at.x - o.x, at.y - o.y)
     }
 
@@ -879,7 +941,7 @@ impl Runner {
     }
 
     fn animating(&self) -> bool {
-        self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.shown(r)) && (l.window.has_active_animations() || l.dirty.get()))
+        self.shared.sidebar.get().moving(Instant::now()) || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.shown(r)) && (l.window.has_active_animations() || l.dirty.get()))
     }
 }
 
@@ -973,7 +1035,7 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
 }
 
 /// The smallest window, logical px.
-const MIN_SIZE: (f64, f64) = (860.0, 560.0);
+const MIN_SIZE: (f64, f64) = (1000.0, 560.0);
 
 /// The window's first size, logical px: 1280 by 820, made smaller to fit a smaller screen (`screen`, where
 /// the system says) with room for its taskbar and the window's frame, never under [`MIN_SIZE`].
@@ -1390,17 +1452,43 @@ mod tests {
 
     #[test]
     fn pills_centre_in_the_window_and_stop_at_their_width() {
-        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0), SIDE);
+        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0), SIDE, 0.0);
         assert_eq!((wide.x, wide.w, wide.h), ((1600.0 - PILL_MAX_W) / 2.0, PILL_MAX_W, PLAYER_H));
         assert_eq!(wide.y + wide.h + PLAYER_BOTTOM, 900.0);
-        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE);
+        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE, 0.0);
         assert_eq!((narrow.x, narrow.w), (SIDE, 900.0 - 2.0 * SIDE));
         let corner = CAPTION_W + CAPTION_GAP;
-        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner);
+        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner, 0.0);
         assert_eq!((top.x + top.w / 2.0, top.y, top.h), (640.0, TOP_Y, TOP_H));
-        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner);
-        let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner);
+        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner, 0.0);
+        let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner, 0.0);
         assert!(tight.x >= corner && tight.x + tight.w + CAPTION_GAP <= caption.x, "clear of the corners");
+    }
+
+    #[test]
+    fn beside_the_sidebar_the_pills_centre_on_the_page() {
+        let wide = pill_rect(Role::Player, LogicalSize::new(1440.0, 900.0), SIDE, 352.0);
+        assert_eq!((wide.x, wide.w), ((1088.0 - PILL_MAX_W) / 2.0, PILL_MAX_W));
+        let window = LogicalSize::new(1000.0, 700.0);
+        let player = pill_rect(Role::Player, window, SIDE, 352.0);
+        assert_eq!((player.x, player.w), (SIDE, 648.0 - 2.0 * SIDE));
+        let corner = CAPTION_W + CAPTION_GAP;
+        let top = pill_rect(Role::Top, window, corner, 352.0);
+        let clear = if cfg!(target_os = "macos") { corner } else { SIDE };
+        assert_eq!((top.x, top.w), (clear, 648.0 - 2.0 * clear), "the caption buttons stand over the sidebar");
+    }
+
+    #[test]
+    fn the_sidebar_slides_to_its_width_and_stops() {
+        let t = Instant::now();
+        let sliding = Sidebar { from: 0.0, to: 352.0, since: Some(t) };
+        assert_eq!(sliding.at(t), 0.0);
+        let half = sliding.at(t + SLIDE / 2);
+        assert!(half > 176.0 && half < 352.0, "slowing as it ends: {half}");
+        assert!(sliding.moving(t + SLIDE / 2));
+        assert_eq!(sliding.at(t + SLIDE), 352.0);
+        assert!(!sliding.moving(t + SLIDE));
+        assert_eq!(Sidebar { since: None, ..sliding }.at(t), 352.0, "at once");
     }
 
     #[test]
@@ -1429,16 +1517,17 @@ mod tests {
     #[test]
     fn a_fade_runs_from_the_windows_edge_to_a_reach_past_the_pill() {
         let window = LogicalSize::new(1280.0, 800.0);
-        let bottom = fade_of(Role::Player, window, SIDE);
-        let pill = pill_rect(Role::Player, window, SIDE);
+        let bottom = fade_of(Role::Player, window, SIDE, 0.0);
+        let pill = pill_rect(Role::Player, window, SIDE, 0.0);
         assert_eq!(bottom.strip.y + bottom.strip.h, 800.0);
         assert!(!bottom.top);
         // The pill's outer side is `at` of the way up the strip's height from where the ramp begins.
         let from_top_of_strip = pill.y - bottom.strip.y;
         assert!((from_top_of_strip - (EDGE_REACH + FADE_PAD)).abs() < 1e-3, "{from_top_of_strip}");
         assert!((bottom.at - EDGE_REACH / bottom.strip.h).abs() < 1e-6);
-        let top = fade_of(Role::Top, window, SIDE);
+        let top = fade_of(Role::Top, window, SIDE, 0.0);
         assert!(top.top && top.strip.y == 0.0);
+        assert_eq!(fade_of(Role::Top, window, SIDE, 352.0).strip.w, 1280.0 - 352.0, "the sidebar unfaded");
     }
 
     #[test]

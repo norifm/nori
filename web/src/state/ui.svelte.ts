@@ -92,6 +92,9 @@ class Ui {
   pane = $state<Pane | null>(null);
   /** On a wide screen, the sheet beside the pages and what it shows; closed while null. */
   side = $state<Pane | null>(null);
+  /** The window is wide enough for the side sheet to be the sidebar at its edge, beside the page, rather than
+   * float over it: as wide as the desktop's least window. */
+  docks = $state(matchMedia("(min-width: 1000px)").matches);
   /** The lyrics' source and timing, over the player. */
   lyricsInfo = $state(false);
   /** The colors a page about one cover lends the page and the chrome (`coverLook`'s), and who lent them. */
@@ -106,6 +109,7 @@ class Ui {
 
   constructor() {
     matchMedia("(min-width: 720px)").addEventListener("change", (e) => (this.wide = e.matches));
+    matchMedia("(min-width: 1000px)").addEventListener("change", (e) => (this.docks = e.matches));
     addEventListener("popstate", () => (this.#full = !!history.state?.full));
     // Reloaded on the full player's step: nothing is open over the page it was taken on.
     if (history.state?.full) history.back();
