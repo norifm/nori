@@ -156,8 +156,8 @@ impl Client {
             Picked::Songs => song_use(&c, now),
         };
         let Ok(used) = used else { return candidates };
+        let names: Vec<String> = candidates.iter().map(|k| k.text().into_owned()).collect();
         let mut named: HashMap<String, ItemKey> = candidates.into_iter().map(|k| (k.text().into_owned(), k)).collect();
-        let names: Vec<String> = named.keys().cloned().collect();
         rank(names, &used, now, seed_now()).into_iter().filter_map(|n| named.remove(&n)).collect()
     }
 
@@ -434,6 +434,20 @@ pub(crate) mod tests {
         // getSimilarSongs2 takes only an artist's id on gonic.
         assert!(fake.asked.lock()[0].0.contains("getSimilarSongs?") && fake.asked.lock()[0].0.contains("id=af-q"), "{:?}", fake.asked.lock());
         assert_eq!((got.picked, got.picks()), (Some(Picked::Songs), vec!["s2".to_string(), "s1".into()]));
+    }
+
+    #[test]
+    fn similar_songs_keep_the_servers_order() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.core.session.register(vec![song("so-seed", "al0")]);
+        let offered: Vec<String> = (0..20).map(|i| format!("so-{i}")).collect();
+        fake.answer(&songs_json(&offered.iter().map(|id| (id.as_str(), "x")).collect::<Vec<_>>()));
+        queued(&c, &["so-seed"], 0);
+        let got: Vec<String> = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs.into_iter().map(|s| s.id).collect();
+        // The first is drawn from the top three; the rest follow in the server's order.
+        assert!(offered[..3].contains(&got[0]), "{got:?}");
+        let rest: Vec<String> = offered.iter().filter(|id| **id != got[0]).take(SONGS - 1).cloned().collect();
+        assert_eq!(got[1..], rest[..]);
     }
 
     #[test]
