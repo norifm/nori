@@ -1708,7 +1708,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
     on!(ui.on_import_playlist_file, h, |a| a.import_playlist_file());
     on!(ui.on_import_list_chosen, h, |a, i| a.import_list_chosen(i as usize));
-    on!(ui.on_import_create, h, |a| a.import_create());
+    on!(ui.on_import_create, h, |a, name| a.import_create(name.trim()));
     on!(ui.on_import_row_clicked, h, |a, i| a.stand_ins_open(i as usize));
     on!(ui.on_stand_in_search, h, |a, query| a.stand_ins_search(query.trim().to_string()));
     on!(ui.on_stand_in_picked, h, |a, i| a.stand_in_chosen(Some(i as usize)));
@@ -4656,11 +4656,15 @@ impl App {
         self.review_shown();
     }
 
-    /// The import made a playlist of the songs chosen; Back goes to the playlists.
-    fn import_create(&mut self) {
+    /// The import made a playlist named `name` of the songs chosen; Back goes to the playlists.
+    fn import_create(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
         let Some(review) = self.review.take().filter(|r| r.review.ready()) else { return };
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
-        let (name, songs) = (review.title(), review.review.chosen());
+        self.ui().set_import_naming(false);
+        let (name, songs) = (name.to_string(), review.review.chosen());
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-create", move || {
             tx.send(match handle.playlist_make(name.clone(), songs) {

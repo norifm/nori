@@ -1585,6 +1585,8 @@ pub enum Target {
     StandIn { row: usize, songs: Vec<Song> },
     /// The words row `row`'s stand-ins are searched by.
     StandInSearch(usize),
+    /// The name of the playlist the import shown makes.
+    ImportName,
     /// The name of a new group of saved profiles `onto` and then `id`.
     GroupWith { onto: String, id: String },
     Device,
@@ -1739,7 +1741,7 @@ impl Target {
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
             Target::ImportFile => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(Cmd::ImportFile),
             // The app keeps these itself.
-            Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) => None,
+            Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
@@ -2501,14 +2503,18 @@ impl App {
         None
     }
 
-    /// The import made a playlist of the songs chosen, once every song was looked for.
+    /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with.
     fn import_create(&mut self) {
         let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
-        if !r.ready() {
-            return;
+        if r.ready() {
+            self.overlay = Some(Overlay::Input { title: crate::text::new_playlist().into(), text: crate::text::import_name(&r.list), secret: false, target: Target::ImportName });
         }
-        let (name, songs) = (crate::text::import_name(&r.list), r.chosen());
-        self.cmds.push(Cmd::NewPlaylist { name, songs });
+    }
+
+    /// The import made a playlist named `name` of the songs chosen.
+    fn import_named(&mut self, name: String) {
+        let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
+        self.cmds.push(Cmd::NewPlaylist { name, songs: r.chosen() });
         self.back();
     }
 
@@ -4354,6 +4360,7 @@ impl App {
                         }
                         Target::PlaylistLink if !typed.trim().is_empty() => self.open_import(Load::Loading, Some(typed.trim().to_string())),
                         Target::StandInSearch(row) => self.stand_ins(row, typed.trim().to_string()),
+                        Target::ImportName if !typed.trim().is_empty() => self.import_named(typed.trim().to_string()),
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });

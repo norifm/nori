@@ -1,8 +1,8 @@
 <script lang="ts">
   // An import under review, as Android's page: the list read (a link's, by the core) or picked (a file's),
   // each song as the core found it a page at a time (state/imports, which goes on while another page
-  // shows), a click on one offering what may stand in for it or leaving it out; then Create playlist makes
-  // the playlist of those chosen.
+  // shows), a click on one offering what may stand in for it or leaving it out; then Create playlist asks its
+  // name, the list's to start with, and makes the playlist of those chosen.
   import { ask } from "../rpc";
   import { imports, importChoose, importClose } from "../state/imports.svelte";
   import { changePlaylist } from "../state/menus";
@@ -26,8 +26,9 @@
   const name = $derived(list ? W.importName(list.name) : "");
 
   async function create() {
-    if (await changePlaylist({ kind: "createPlaylist", name, songs: chosen })) {
-      ui.say(W.playlistCreated(name));
+    const named = await ui.ask(W.newPlaylist, name);
+    if (named && (await changePlaylist({ kind: "createPlaylist", name: named, songs: chosen }))) {
+      ui.say(W.playlistCreated(named));
       importClose();
       go("playlists");
     }

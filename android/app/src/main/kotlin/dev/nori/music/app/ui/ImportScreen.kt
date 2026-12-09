@@ -39,12 +39,13 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     LaunchedEffect(source) { if (source != null) vm.open(source) else if (!vm.opened) nav.back() }
     val load by vm.ui.collectAsStateWithLifecycle()
     var reviewing by remember { mutableStateOf<Int?>(null) }
+    var naming by remember { mutableStateOf(false) }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
         val name = remember(review.list) { say.importName(review.list) }
         val chosen = review.chosen
         Column {
             LargeTitle(name) {
-                TextAction(say.createPlaylist, { actions.saveImported(name, chosen); vm.close(); nav.back() }, enabled = !review.matching && chosen.isNotEmpty())
+                TextAction(say.createPlaylist, { naming = true }, enabled = !review.matching && chosen.isNotEmpty())
             }
             if (review.matching) {
                 Caption(say.importFinding(review.looked, review.picks.size, review.secondsLeft), Modifier.padding(horizontal = Space.gutter), caps = false)
@@ -61,6 +62,9 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
                     ImportRow(review.list.songs[i], pick, { vm.cover(it, CoverSize.ROW) }) { reviewing = i }
                 }
             }
+        }
+        NoriDialog(naming, { naming = false }) {
+            NewPlaylistDialog(name, { naming = false }) { named -> naming = false; actions.saveImported(named, chosen); vm.close(); nav.back() }
         }
         val at = reviewing
         NoriSheet(at != null, { reviewing = null }) {

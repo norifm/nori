@@ -654,7 +654,6 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     var creating by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
@@ -681,14 +680,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         ActionRow(say.importFromLink, Iconoir.Globe, { importing = false; link = ""; linking = true })
         ActionRow(say.importFromFile, Iconoir.Download, { importing = false; pickFile.launchPicker(arrayOf("*/*")) }, divider = false)
     }
-    NoriDialog(creating, { creating = false }) {
-        AlertCard(
-            title = { Text(say.newPlaylist) },
-            text = { FormField(name, { name = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (name.isNotBlank()) { vm.create(name.trim()); creating = false } }) },
-            confirmButton = { TextAction(say.create, { vm.create(name.trim()); creating = false }, enabled = name.isNotBlank()) },
-            dismissButton = { TextAction(say.cancel, { creating = false }) },
-        )
-    }
+    NoriDialog(creating, { creating = false }) { NewPlaylistDialog("", { creating = false }) { vm.create(it); creating = false } }
     NoriDialog(linking, { linking = false }) {
         val start = { linking = false; nav.playlistImport(dev.nori.music.data.ImportSource.Link(link.trim())) }
         AlertCard(
@@ -703,7 +695,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val tools: @Composable () -> Unit = {
         GroupCard(Modifier.padding(bottom = LIST_GAP)) {
             if (smart) GroupRow(say.smartPlaylists, { nav.librarySection(LibrarySection.SMART) }, icon = Iconoir.MagicWand, chevron = true)
-            GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus)
+            GroupRow(say.newPlaylist, { creating = true }, icon = Iconoir.Plus)
             // An import's songs are found in the index or by the profile's search, which every profile has.
             GroupRow(say.importPlaylist, { importing = true }, icon = Iconoir.Download, divider = false)
         }
@@ -926,4 +918,17 @@ private fun Downloads(actions: ActionsViewModel) {
             }
         }
     }
+}
+
+/** A new playlist's name asked, [name] in the field to start with; [onCreate] takes it trimmed. */
+@Composable
+internal fun NewPlaylistDialog(name: String, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    var text by remember { mutableStateOf(name) }
+    val create = { if (text.isNotBlank()) onCreate(text.trim()) }
+    AlertCard(
+        title = { Text(say.newPlaylist) },
+        text = { FormField(text, { text = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = create) },
+        confirmButton = { TextAction(say.create, create, enabled = text.isNotBlank()) },
+        dismissButton = { TextAction(say.cancel, onDismiss) },
+    )
 }

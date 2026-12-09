@@ -176,8 +176,25 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
         present(ask, animated: true)
     }
 
+    /// Asks the new playlist's name, the list's to start with, and makes it.
     private func create() {
-        let name = Say.importName(review["name"] as? String)
+        let ask = UIAlertController(title: Say.newPlaylist, message: nil, preferredStyle: .alert)
+        ask.view.tintColor = .black
+        let listed = Say.importName(review["name"] as? String)
+        ask.addTextField { field in
+            field.text = listed
+            field.placeholder = Say.name
+            field.returnKeyType = .done
+        }
+        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+        ask.addAction(UIAlertAction(title: Say.create, style: .default) { [weak self] _ in
+            let name = ask.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
+            if !name.isEmpty { self?.create(named: name) }
+        })
+        present(ask, animated: true)
+    }
+
+    private func create(named name: String) {
         off({ name.withCString { takeAction(nori_ios_import_create($0)) } as Result<Bool, BridgeFailure> }) { [weak self] result in
             switch result {
             case .success:

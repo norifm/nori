@@ -5381,6 +5381,11 @@ fn an_import_is_reviewed_before_its_playlist_is_made() {
 
     let create = hit_rect(&a, Hit::Button(Button::CreateImport));
     click(&mut a, create.x, create.y);
-    assert_eq!(a.cmds.last(), Some(&Cmd::NewPlaylist { name: "Road trip".into(), songs: vec![one, two] }));
+    assert!(draw(&mut a, 120, 30).contains("Road trip▏"), "its name asked, the list's to start with");
+    for c in " 2".chars() {
+        key(&mut a, KeyCode::Char(c));
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::NewPlaylist { name: "Road trip 2".into(), songs: vec![one, two] }));
     assert!(a.page().is_none(), "back where the import began");
 }

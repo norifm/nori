@@ -9899,7 +9899,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9909,6 +9909,7 @@ export component AppWindow inherits Window {
         root.details-open = false;
         root.picker-open = false;
         root.rename-open = false;
+        root.import-naming = false;
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
@@ -10026,7 +10027,10 @@ export component AppWindow inherits Window {
     in property <bool> import-can-create;
     // The share of its songs looked for while they are, else -1.
     in property <float> import-progress: -1;
-    callback import-create();
+    // Create playlist asks the new playlist's name, the list's to start with.
+    in-out property <bool> import-naming;
+    in-out property <string> import-name;
+    callback import-create(string);
     callback import-row-clicked(int);
     // What may stand in for one song of it: the list's words, the search's, its songs (`stand-in-busy`
     // while they come).
@@ -12081,7 +12085,10 @@ export component AppWindow inherits Window {
                                     y: (parent.height - self.height) / 2;
                                     text: L10n.t("Create playlist");
                                     icon: Icons.plus;
-                                    clicked => { root.import-create(); }
+                                    clicked => {
+                                        root.import-name = root.import-title;
+                                        root.import-naming = true;
+                                    }
                                 }
                             }
                             HorizontalLayout {
@@ -14908,6 +14915,34 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Rename");
                     clicked => { root.rename-playlist(root.asked-playlist-id, root.rename-name); }
+                }
+            }
+        }
+
+        if root.import-naming: Dialog {
+            title: L10n.t("New playlist");
+            dismissed => { root.import-naming = false; }
+            Field {
+                height: 34px;
+                border-radius: 8px;
+                clip: true;
+                icon: Icons.edit-pencil;
+                placeholder: L10n.t("Name");
+                text <=> root.import-name;
+                init => { self.take-focus(); }
+                accepted => { root.import-create(root.import-name); }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Cancel");
+                    clicked => { root.import-naming = false; }
+                }
+                Capsule {
+                    text: L10n.t("Create");
+                    clicked => { root.import-create(root.import-name); }
                 }
             }
         }
