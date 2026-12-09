@@ -228,7 +228,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.Playlist?>(null) }
     var renaming by remember { mutableStateOf<dev.nori.music.ffi.model.Playlist?>(null) }
     DeleteQuestion(deleting, { it.name }, { actions.deletePlaylist(it) }, { deleting = null })
-    renaming?.let { p -> RenameDialog(p.name, p.name, { renaming = null }) { name -> actions.renamePlaylist(p, name); renaming = null } }
+    NoriDialog(renaming, { renaming = null }) { p -> RenameDialog(p.name, p.name, { renaming = null }) { name -> actions.renamePlaylist(p, name); renaming = null } }
     NoriSheet(card, onDismiss) { card ->
         val (title, line, art) = when (card) {
             is CardItem.OfAlbum -> Triple(card.album.name, card.album.subtitle, card.album.coverArt)
