@@ -15,11 +15,8 @@ tools/check.sh web                                  # CI's wasm clippy of both w
 tools/check.sh ipod                                 # the iPod crate alone: its host without the desktop parts
 tools/check.sh android                              # queued debug APK with incremental optimized Rust
 tools/device-check.sh smoke                         # lease one device from NORI_E2E_DEVICES
-python3 tools/rust.py test --workspace               # optional Bazel native tests; shared worktree cache
-python3 tools/rust.py test -p nori-player            # Bazel tests for one crate, with workspace features
-python3 tools/rust.py build -p nori-desktop          # optional Bazel native desktop build
-python3 tools/rust.py run -p nori-cli                # optional Bazel terminal client
-cargo test -p nori-player --test pipeline    # player end to end on a virtual clock
+python3 tools/rust.py test --workspace              # optional Bazel native tests, cached across worktrees
+cargo test -p nori-player --test pipeline           # player end to end on a virtual clock
 cargo +nightly check -p nori-player -p nori-model -p nori-remote -p nori-sink-protocol --no-default-features --target riscv32imafc-unknown-none-elf  # still no_std
 ./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a    # Kotlin compiles (this Mac's emulator is arm64)
 ./gradlew :app:assembleDebug -PrustTargets=arm64-v8a         # debug APK for the emulator
@@ -44,18 +41,12 @@ parts the iPod leaves out; if it reaches Android, `tools/check.sh android`, `too
 `--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
 run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
 never straight to cargo: two at once make the machine swap. Worktrees building at the same time each
-use their own `target/`: a shared `CARGO_TARGET_DIR` hands one worktree's crates to another, since Cargo
-hashes path crates the same in each.
-Device scripts lease their emulator; `tools/device-check.sh` allocates from `NORI_E2E_DEVICES`.
-Multiple emulators are supported, with isolated fixture accounts and ports. See docs/developers/building.md.
+use their own `target/`; a shared one mixes their crates. Device scripts lease their emulator from
+`NORI_E2E_DEVICES` (docs/developers/building.md).
 
-The optional Bazel wrapper generates BUILD files from Cargo manifests and Cargo.lock and queues heavy
-work automatically. Use it for cached native checks across worktrees; Cargo remains useful for local
-edits. Passing Bazel tests may be cached; execute them again with
-`tools/check.sh bazel test //crates/... --nocache_test_results`.
-Cargo handles doctests, and Cargo/Gradle handle mobile
-builds and releases. After manifest changes, run `python3 tools/bazel/generate.py`; generated BUILD
-files are not edited by hand. See the native Rust Bazel section in docs/developers/building.md.
+Bazel is optional, for cached native checks; its BUILD files are generated from the Cargo manifests
+(`python3 tools/bazel/generate.py` after a manifest change), never edited by hand. Cargo and Gradle do
+doctests, mobile builds and releases. See docs/developers/building.md.
 
 ## Layout
 
@@ -166,10 +157,8 @@ the owner asked to save, research and plans (`docs/research/plugins.md` is the p
   (`NORI_BLESS=1` only for an intended change).
 - Every optional feature sits behind a `StoredPrefs` switch; off, it costs nothing (no init, listener,
   socket or audio processor).
-- No feature depends on a central nori service, domain or hosted page: what devices share goes through
-  the user's own server (their octo-fiesta). The one exception is the sync server for remote control and
-  jams: it carries information only, never songs, end-to-end encrypted, and settings turn it off or
-  point it at another.
+- nori is self-hostable: no feature depends on a central nori service, domain or hosted page. What
+  devices share goes through the user's own server (their octo-fiesta).
 
 ## Design: Nori Seasons
 
@@ -209,19 +198,15 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
   reading past the core's quick-load time: its placeholders (`sketch`, in quiet ink, shaped as its items)
   shimmer while they show, with Motion Full only, and its answer fades in over them. nori's Motion setting
   (not the system's) turns flourishes into direct changes.
-- A value that arrives in steps (a mix being planned, a song measured, a page filling) shows once it is
-  final and stays for that item: the core publishes only the final value, and nothing half-measured or
-  stray flashes first (a page's `sketch` placeholders are the one stand-in).
-- Song and content lists (an album, a playlist, History, Genres) are rows on the page's paper, hairlines
-  at most. Rows grouped on a plate are only for settings-like pages, as Android groups them.
-- Remote control, jams and listening along take the shapes Spotify and Apple Music use: they live in the
-  player, the queue and the device picker (a strip, a header, chips), never on pages of their own.
+- A value that arrives in steps (a mix being planned, a page filling) shows once it is final and then
+  stays; nothing half-done flashes first. The `sketch` placeholders are the one stand-in.
+- Song and content lists are rows on the page's paper, hairlines at most. Rows grouped on a plate are
+  only for settings-like pages.
 
 ## Code
 
-- Use American English in all new or edited prose, comments, documentation, and user-facing text.
-  Preserve existing code identifiers, protocol values, and quoted strings.
-
+- American English in new prose, comments, docs and user-facing text; existing identifiers, protocol
+  values and quoted strings stay as they are.
 - Comments are short and factual: what a thing is, or why a non-obvious choice was made. No history, no
   restating the code, no describing what the code doesn't do. Prefer a clear name over a comment.
 - Names are plain and descriptive; test names are short and state the behaviour.
@@ -239,13 +224,11 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - Entries and streams are identified by index or sequence, not by content ids.
 - No abstraction with one implementation or caller, no dead code, no unused `pub`, no copied blocks.
 - Touch only what the task needs; prefer the change that removes code while keeping the behaviour.
-- nori never crashes. Every path that can fail (an unwrap, an index, a uniffi call that throws in a
-  Kotlin coroutine, data an older nori stored, a damaged database) is handled where it fails, with a
-  test; a damaged database recovers the rows it still can by itself. A path that truly can't fail says
-  why in one line. Don't stop at "can't reproduce": suspect upgrades from older stored data.
-- A bug inside a feature is fixed inside it; never remove the feature, or a part users see, to make the
-  bug go away. Before working around a missing capability, find what removed it (`git log -S`) and
-  question that. A fix that must take away visible behavior needs the owner's yes first.
+- nori doesn't crash. A path that can fail (an unwrap, an index, a uniffi call throwing in a Kotlin
+  coroutine, data an older nori stored, a damaged database) is handled where it fails, with a test; a
+  damaged database recovers what rows it can. A path that can't fail says why in one line.
+- A bug inside a feature is fixed inside it, not by removing the feature or what users see of it.
+  Removing visible behavior needs the owner's yes.
 
 ## Tests
 
@@ -260,8 +243,7 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
   that wakes the engine outside a command goes through `Virtual::woke_engine`.
 - Device scripts wait with `wait_for`/`wait_until` (tools/e2e-lib.sh), never fixed sleeps.
 - CLI screens: ratatui TestBackend (`cargo test -p nori-cli`; `NORI_TUI_DUMP=dir` dumps screens).
-- Desktop checks on the SSH PC run in Xvfb. Scope launches, clicks and screenshots to that display;
-  keep the owner's desktop and audio output free by using a private audio sink.
+- Unattended desktop checks run in Xvfb with a private audio sink, never on someone's screen or speakers.
 
 ## Performance
 
@@ -284,9 +266,8 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
   server download them. The next song in the queue plays anyway, so the engine fetches it ahead whatever
   it is; songs further ahead are never a provider's. Provider items are never indexed.
 - Use raw Material widgets (`Button`, `FilterChip`, `OutlinedTextField`, `Divider`) in screens; use the
-  shapes in the app's `ui/Design.kt`. No liquid-glass imitation on Android; nothing animates unless the
-  user touched it, a newer answer moves a page's items or a loading page's placeholders shimmer; measure
-  before adding blur or per-frame effects.
+  shapes in the app's `ui/Design.kt`. No liquid-glass imitation on Android; measure before adding blur or
+  per-frame effects.
 
 ## Builds and releases
 
@@ -297,44 +278,31 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - `./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a`: F-Droid's build, the release (same id) without Stripe or
   the updater, one ABI per APK; its recipe is `packaging/fdroid/`, its listing `fastlane/` (docs/developers/building.md).
 - `tools/app.sh` drives a debug build over adb (`open`, `play`, `do`, `set`, `state`).
-- `tools/release.sh` is the whole release, step by step. The changelog comes from `feat`/`fix`/`perf`
-  commit subjects, so write those for users. Signing key `nori-release.jks` +
-  `keystore.properties` (gitignored); losing it breaks updates. The key is never rotated.
-- A release goes out only when the owner asks for it, and through CI: the guided `tools/release.sh` up
-  to its commit, which it pushes for the Full release workflow (`release.yml`) to build and publish;
-  never build and publish from a local machine. A minor release (new features) first passes every e2e
-  suite in full, an upgrade from the last release on the emulator, and a run of every client.
+- A release goes out when the owner asks for one. The guided `tools/release.sh` writes and commits it,
+  and the Full release workflow (`release.yml`) builds and publishes it. The changelog comes from
+  `feat`/`fix`/`perf` commit subjects, so write those for users. A release with new features first
+  passes the full e2e suites, an upgrade from the last release, and a run of every client.
 
 ## Commits
 
 One line, conventional: `<type>: <what is different now>`, type in `feat fix perf refactor docs build
 test chore`, lowercase, no full stop, under 72 chars. No body and no `Co-Authored-By`, even if your tool
-asks for one; a commit that settles an issue may end its subject with `(fixes #34)` or carry a `Closes #34`
-/ `Fixes #34` trailer so GitHub auto-closes it. One commit per piece of work. Fixing your own unpushed work:
+asks for one. A commit that settles an issue ends its subject with `(fixes #34)`. One commit per piece
+of work. Fixing your own unpushed work:
 amend it into the commit it fixes; never stack "fix the fix" commits. Small finished work (a fix, docs) goes
 straight to master as one commit; a big feature, or work that takes many commits, goes through a PR,
 squash-merged only after the owner approves the merge. Work that is one commit never gets a PR.
 
-A PR's description is for a person reading it: plain sentences on what changes for the user and why,
-the issues it settles, the clients it reaches and the checks run, filled into the template
-(`.github/pull_request_template.md`). No internal jargon, file dumps or walls of bullets, and no
-"Generated with" or "Co-Authored-By" lines, even if your tool asks for one. A change people can see
-carries screenshots: before and after on each client it reaches, and Android's screen as the reference.
-They go on an orphan branch `<branch>-screenshots`, linked by commit SHA
-(`raw.githubusercontent.com/norifm/nori/<sha>/<file>.png`), never by branch name, since GitHub caches
-images by URL; delete that branch once the PR is merged. A client nobody could run (the iPod with no
-device) gets no screenshots, not another client's in its place.
+A PR's description is for a person: plain sentences on what changes for users and why, filled into
+`.github/pull_request_template.md`, with every issue it settles on its own line (`Closes #12`,
+`Fixes #34`; `Refs #56` for one it only helps). No jargon, file dumps or walls of bullets, and no
+"Generated with" or "Co-Authored-By" lines. A change people can see carries before and after
+screenshots of each client it reaches, Android's as the reference. They go on an orphan branch
+`<branch>-screenshots`, linked by commit SHA (`raw.githubusercontent.com/norifm/nori/<sha>/<file>.png`)
+since GitHub caches images by URL, and that branch goes once the PR is merged. A client nobody could run
+gets no screenshots, not another client's in its place.
 
-A branch of many small commits (fixes, tests, follow-ups to one piece of work) lands on master as one
-squashed commit, through its PR when it has one: never fast-forward or rebase the pile onto master.
-
-Squash-merging a PR: the subject is the PR's title with its number, `feat: <what> (#81)`. The PR's
-description names every issue it settles, one per line (`Closes #12`, `Fixes #34`; `Refs #56` for one it
-only helps), and the squash commit's body is those lines alone, so GitHub links and closes them. A commit
-straight to master that settles an issue ends its subject with `(fixes #34)`. Remove the branch once
-merged.
-
-Every PR lands through GitHub's own squash merge of that PR (`gh pr merge <n> --squash`), a
-contributor's too: GitHub then shows it merged and keeps the contributor as its author. Fixes, a rebase
-or conflict resolution go onto the PR's own branch first (a fork's PR takes pushes from maintainers);
-never rebuild a PR's commit by hand, push it to master yourself, and close the PR afterwards.
+A PR, a contributor's too, lands as one commit through GitHub's squash merge (`gh pr merge <n>
+--squash`), which keeps the contributor as author: its subject is the title and number,
+`feat: <what> (#81)`, its body the issue lines alone. Fixes and rebases go onto the PR's branch first; a
+fork's PR takes pushes from maintainers. Remove the branch once merged.
