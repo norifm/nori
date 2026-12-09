@@ -1022,6 +1022,9 @@
     <string name="jam_note_home_only">Guests can’t reach your server: it works only on your home network. They can still ask for songs.</string>
     <string name="jam_note_sharing_off">Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.</string>
     <string name="jam_note_no_answer">Your server didn’t answer a guest. Guests can still ask for songs.</string>
+    <string name="jam_note_same_network_only">Only guests on your network can listen: these songs play through this device. Others can still ask for songs.</string>
+    <string name="jam_note_no_plugin">A guest doesn’t have this library’s plugin. They can still ask for songs.</string>
+    <string name="jam_note_needs_plugin">To listen along away from the host’s network, install %1$s from your plugin repositories.</string>
     <string name="jam_skipped_here">Skipped here</string>
     <!-- Home: the Continue card and the mix cards. -->
     <string name="continue_label">Continue</string>

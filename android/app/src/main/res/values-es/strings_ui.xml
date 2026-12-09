@@ -968,6 +968,9 @@
     <string name="jam_note_home_only">Los invitados no pueden acceder a tu servidor: solo funciona en tu red doméstica. Aún pueden pedir canciones.</string>
     <string name="jam_note_sharing_off">Los invitados no pueden reproducir tus canciones: activa el uso compartido en Navidrome. Aún pueden pedir canciones.</string>
     <string name="jam_note_no_answer">Tu servidor no respondió a un invitado. Los invitados aún pueden pedir canciones.</string>
+    <string name="jam_note_same_network_only">Solo los invitados en tu red pueden escuchar: estas canciones se reproducen a través de este dispositivo. Los demás aún pueden pedir canciones.</string>
+    <string name="jam_note_no_plugin">Un invitado no tiene el complemento de esta biblioteca. Aún puede pedir canciones.</string>
+    <string name="jam_note_needs_plugin">Para escuchar fuera de la red del anfitrión, instala %1$s desde tus repositorios de complementos.</string>
     <string name="jam_skipped_here">Omitida aquí</string>
     <string name="continue_label">Continuar</string>
     <string name="resume">Reanudar</string>

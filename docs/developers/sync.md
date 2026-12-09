@@ -449,29 +449,33 @@ its host for 5 minutes (the host left the room and did not come back) ends the j
 The host's songs reach each guest the first way that works:
 
 1. The guest is on the host's network: it streams through the host's device. The host opens its LAN
-   door for the jam and says its addresses and an invite in `JamMusic::door`; the guest joins it once
-   and asks `noriRemote.source` for each song. A profile whose songs have no address (a server's
+   door for the jam and says its addresses and an invite in `JamMusic::door`; the guest joins it once,
+   as its id in the room, and asks `noriRemote.source` for each song. The door lets in only a guest
+   the jam has let in; sending a guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
    stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
    ranges.
 2. The guest has its own account on the host's server: it streams with it.
 3. A Subsonic host's Navidrome shares the current and next song publicly (`jam-share.md`), or a plugin
-   host says the addresses its plugin resolves (`HostAddress`): the guest plays those.
+   host says the addresses its plugin resolves (`HostAddress`): the guest plays those. The host
+   resolves them on a thread of the jam's own, one song after another, never the remote's.
 4. The plugin runs on the guest's device too (`GuestLookup`, or `HostAddress` as a fallback): the guest
-   looks the song up with it. A guest without it sees `JamView::needs_plugin`; it installs the plugin
-   only from the default repository or one it added.
+   looks the song up with it. A guest without it sees `JamView::needs_plugin`, the plugin's name as the
+   host says it in `JamPlugin::name`; it installs the plugin only from the default repository or one
+   it added.
 5. None: the guest only asks for songs.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.
 
 The first guest that can't get the music tells the host why (`Unreachable`: the server only works at
-home, sharing is off, no answer, only the host's network, or no plugin). The host shows it to its listeners through `JamView::guests`;
+home, sharing is off, no answer, only the host's network, or no plugin). The host shows it to its listeners through `JamView::guests`,
+unless every guest let in listens through its door;
 `JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
 skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
 
 Each client draws a jam from `JamView` the same way. `JamView::note` is the one line under the jam's header,
-the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, or for the
-host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
+the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, the host's
+plugin needed away from its network, or for the host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
 me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
 The start sheet sets Ask me first, listening along and remote songs before the jam starts; the client
 sets them on the jam it just opened, before anyone has the invite.

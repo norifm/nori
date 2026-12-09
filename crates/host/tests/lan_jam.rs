@@ -313,9 +313,40 @@ fn synced(hub: &nori_sync::hub::Hub, sim: &Arc<nori_tasks::Native>, dir: &nori_t
     (settings, sync)
 }
 
+/// A device away from the host's network: nothing answers at a door.
+struct Away(Arc<Patient>);
+
+#[async_trait::async_trait]
+impl Transport for Away {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        Away::reached(&url)?;
+        self.0.get(url, timeout_ms).await
+    }
+
+    async fn send(&self, e: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        Away::reached(&e.url)?;
+        self.0.send(e).await
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        self.0.network()
+    }
+}
+
+impl Away {
+    fn reached(url: &str) -> Result<(), nori_core::transport::TransportError> {
+        match url.contains("/rest/noriRemote.") {
+            true => Err(nori_core::transport::TransportError::Failed { kind: nori_core::transport::FailureKind::Connect, detail: None }),
+            false => Ok(()),
+        }
+    }
+}
+
 /// A plugin profile's jam meets on the sync server like any other: guests on the host's network play
-/// its songs through the host's device, and a guest without the plugin hears it would need it away
-/// from there.
+/// its songs through the host's device; away from it, a guest looks each song up with its own copy of
+/// the plugin, and one without it hears it would need it, while the host hears why it can't listen.
 #[test]
 fn a_plugin_profiles_jam_meets_on_the_sync_server() {
     let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("plugin-jam-sync").unwrap()));
@@ -324,7 +355,7 @@ fn a_plugin_profiles_jam_meets_on_the_sync_server() {
     let (host_settings, host_sync) = synced(&hub, &sim, &host_dir, Some(profile.clone()));
     let host_client = client(nori_host::db_path(host_dir.path()), profile, host_settings);
     let (ops, _received) = mpsc::channel();
-    let (changes, _host_changed) = mpsc::channel();
+    let (changes, host_changed) = mpsc::channel();
     let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(host_sync));
     let link = block_on(host.clone().jam_open()).unwrap().unwrap();
     assert!(matches!(nori_remote::parse_invite(&link), Some(nori_remote::Invite::Sync { .. })), "not a LAN jam: {link}");
@@ -334,29 +365,40 @@ fn a_plugin_profiles_jam_meets_on_the_sync_server() {
     host_client.session().register(vec![song.clone()]);
     host_client.session().set(vec![nori_core::Keyed::key(&song)], Some(0), false, None);
 
-    let guest = |name: &str, with_plugin: bool| {
+    let guest = |name: &str, with_plugin: bool, away: bool| {
         let dir = nori_testdir::TempDir::new("plugin-jam-guest");
         let (settings, sync) = synced(&hub, &sim, &dir, None);
         let JamJoin::Joined { pass } = block_on(remote::jam_join(Patient::new(), settings.clone(), None, link.clone(), name.into())).unwrap() else { panic!("joined") };
         let profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
         let path = nori_host::db_path(dir.path());
         let kinds = if with_plugin { kinds(&dir.path().join("own"), settings.clone()) } else { nori_core::providers::Kinds::builtin() };
-        let client = client_with(kinds, path, profile, settings, Patient::new());
+        let net: Arc<dyn Transport> = if away { Arc::new(Away(Patient::new())) } else { Patient::new() };
+        let client = client_with(kinds, path, profile, settings, net);
         let (ops, _) = mpsc::channel();
         let (changes, changed) = mpsc::channel();
         let remote = device(client.clone(), RemoteMe { name: name.into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(sync));
         remote.clone().watch(true);
         (dir, client, remote, changed)
     };
-    for (name, with_plugin) in [("Pia", true), ("Gus", false)] {
-        let (_dir, client, remote, changed) = guest(name, with_plugin);
+    // (guest, the plugin on its device, away from the host's network, where it streams from)
+    let cases = [
+        ("Pia", true, false, Some("https://allowed.example/song/test-blue")),
+        ("Gus", false, false, Some("https://allowed.example/song/test-blue")),
+        ("Ola", true, true, Some("https://allowed.example/song/test-blue")),
+        ("Abe", false, true, None),
+    ];
+    for (name, with_plugin, away, streams) in cases {
+        let (_dir, client, remote, changed) = guest(name, with_plugin, away);
         wait(&changed, || remote.jam_view().is_some_and(|v| v.members.len() >= 2 && v.queue.is_some()));
         let needs = remote.jam_view().unwrap().needs_plugin;
-        assert_eq!(needs.is_some(), !with_plugin, "{name} needs the plugin: {needs:?}");
+        assert_eq!(needs.as_deref(), (!with_plugin).then_some("Test"), "{name} needs the plugin, by its name");
         let target = client.resolve_now(&nori_core::Keyed::key(&song)).unwrap();
         let resolver = client.stream_resolver().expect("a guest resolves through the jam");
-        let url = resolver.resolve(&target.url).expect("a song the jam plays").unwrap();
-        assert_eq!(url, "https://allowed.example/song/test-blue", "{name} gets the URL the host's plugin gives");
+        let url = resolver.resolve(&target.url).and_then(Result::ok);
+        assert_eq!(url.as_deref(), streams, "where {name} streams from");
+        if streams.is_none() {
+            wait(&host_changed, || host.jam_view().is_some_and(|v| v.guests == nori_core::remote::JamGuests::Unreachable { why: nori_remote::wire::Unreachable::NoPlugin }));
+        }
         remote.stop();
     }
     host.stop();

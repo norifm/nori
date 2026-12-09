@@ -31,6 +31,8 @@ struct Fake {
     /// Its long playlist's reads, and what holds each after its first part until the test lets it go.
     long_reads: Mutex<u32>,
     long_held: Mutex<Option<futures_channel::oneshot::Receiver<()>>>,
+    /// What each address resolved waits on until the test lets it go.
+    resolves_held: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 
 /// Signed out, its favorites are kept on this device.
@@ -204,7 +206,7 @@ impl Provider for Fake {
     }
 
     fn resolver(&self, _: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
-        Some(Arc::new(Opens))
+        Some(Arc::new(Opens(self.resolves_held.clone())))
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
@@ -248,10 +250,13 @@ impl std::future::Future for Moment {
     }
 }
 
-struct Opens;
+struct Opens(Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>);
 
 impl ResolveStream for Opens {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
+        if let Some(held) = self.0.lock().as_ref() {
+            let _ = held.recv();
+        }
         address.strip_prefix("fake:").map(|id| Ok(format!("https://fake.example/{id}")))
     }
 
@@ -265,6 +270,14 @@ pub(crate) const WIDE: usize = 150;
 
 pub(crate) fn source(db: String, id: &str) -> Arc<Client> {
     tests::fake_in(db, id).0
+}
+
+/// A client over the fake provider whose addresses resolve only once the sender returned is dropped.
+pub(crate) fn resolving_held() -> (Arc<Client>, std::sync::mpsc::Sender<()>) {
+    let (c, fake) = tests::fake_in(String::new(), "fake");
+    let (release, held) = std::sync::mpsc::channel();
+    *fake.resolves_held.lock() = Some(held);
+    (c, release)
 }
 
 /// [`source`], its account's favorites the songs `hearts`.

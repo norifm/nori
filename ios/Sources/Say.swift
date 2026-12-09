@@ -1053,11 +1053,13 @@ enum Say {
     static var jamPausedHere: String { L("Paused here · Jam still playing") }
     static func waitingFor(_ host: String) -> String { LF("Waiting for %@", host) }
     /// The line under a guest's jam, by `nori_ios_jam` note code.
-    static func jamNote(_ code: Int, host: String) -> String? {
+    static func jamNote(_ code: Int, host: String, plugin: String) -> String? {
         switch code {
         case 1: return L("Waiting for the host to let you in")
         case 2: return L("The host is gone. The jam ends in 5 minutes unless they come back.")
         case 3: return LF("Paused by %@", host)
+        // Plugins can't run on the iPod: none to install.
+        case 4: return LF("Away from the host’s network, its songs need %@, a plugin, which can’t run here. You can still ask for songs.", plugin)
         default: return nil
         }
     }

@@ -3218,7 +3218,9 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
 
 /// A guest on the host's network streams the host's songs through the host's device first, whatever
 /// the host plays from (here a server whose address carries the host's account): the host's device
-/// fetches each part with its own account and serves it; a song the jam doesn't play it refuses.
+/// fetches each part with its own account and serves it; a song the jam doesn't play it refuses. The
+/// host's server, home only, keeps no guest from listening while every guest is at its door; one sent
+/// out is shut out of the door.
 #[test]
 fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
     let relay = Relay::new();
@@ -3242,6 +3244,12 @@ fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
     let other = gus.client.stream_resolver().unwrap().resolve("jam-song:0/s1").unwrap().unwrap().replace("id=s1", "id=elsewhere");
     assert_ne!(ask(other, "0-9").status, 206, "a song the jam doesn't play is refused");
     assert!(gus.remote.jam_view().is_some_and(|v| v.unplayable.is_empty()));
+    host.until("every guest listens at the door", |r| r.jam_view().filter(|v| v.guests == JamGuests::Listen));
+    let gus_id = gus.remote.jam_view().unwrap().you;
+    let at_door = gus.client.stream_resolver().unwrap().resolve("jam-song:0/s1").unwrap().unwrap();
+    host.remote.clone().jam_act(Op::Kick { member: gus_id });
+    host.until("Gus out", |r| r.jam_view().filter(|v| v.members.len() == 1));
+    assert_eq!(ask(at_door, "0-9").status, 401, "sent out, Gus is shut out of the host's door");
     relay.close();
 }
 

@@ -2225,9 +2225,9 @@ fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here()
     assert!(s.contains("The host is gone") && !s.contains("Waiting for the host"), "{s}");
     let j = a.devices.jam.as_mut().unwrap();
     j.host_gone = false;
-    j.needs_plugin = Some("fm.nori.test".into());
+    j.needs_plugin = Some("Tunes".into());
     let s = draw(&mut a, 160, 30);
-    assert!(s.contains("install the host's plugin"), "{s}");
+    assert!(s.contains("install Tunes from your plugin"), "{s}");
     a.devices.jam.as_mut().unwrap().needs_plugin = None;
     let skipped = a.queue.as_ref().unwrap().songs[1].id.clone();
     a.devices.jam.as_mut().unwrap().unplayable = vec![skipped];
