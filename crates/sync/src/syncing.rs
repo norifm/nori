@@ -23,9 +23,10 @@ use crate::link::{Ended, Link, RoomState, SocketId, Sockets};
 use crate::pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused};
 use crate::presence::{Pings, Presence, Reach};
 use crate::profile::{Here, NeededPlugin, SignInCheck};
+use crate::jam::{JamHeard, JamRoom};
 use crate::keys::RoomName;
 use crate::nearby::{self, Nearby, NearbyAnnouncement, NearbyDevice, NearbyTxt};
-use crate::room::{Heard, Refusal, Relay};
+use crate::room::{Heard, Refusal, Relay, RoomKind};
 use crate::session::{Elsewhere, Open, Outcome, RemoteHeard, Session, SyncEvent};
 use crate::sync_server;
 
@@ -220,6 +221,20 @@ impl Pair {
     }
 }
 
+/// The jam this device hosts or is a guest in, and its connection to the jam's server.
+struct InJam {
+    link: Link,
+    room: RoomName,
+    jam: Arc<dyn JamRoom>,
+    /// The host's device keeps its connection while paused in the background, for as long as a phone
+    /// holds it, with keep-alives of its own.
+    hosting: bool,
+    /// Let go while paused in the background.
+    resting: bool,
+    /// The jam was told it is in the room.
+    entered: bool,
+}
+
 /// Sync while it runs.
 struct Running {
     tasks: Arc<dyn Tasks>,
@@ -227,13 +242,18 @@ struct Running {
     unix_offset: i64,
     paired: Option<Paired>,
     pair: Option<Pair>,
+    jam: Option<InJam>,
     /// Tells the timer task to end.
     stop: Arc<AtomicBool>,
 }
 
 impl Running {
     fn links(&self) -> impl Iterator<Item = &Link> {
-        self.paired.iter().map(|p| &p.link).chain(self.pair.iter().map(Pair::link))
+        self.paired.iter().map(|p| &p.link).chain(self.pair.iter().map(Pair::link)).chain(self.jam.iter().map(|j| &j.link))
+    }
+
+    fn idle(&self) -> bool {
+        self.paired.is_none() && self.pair.is_none() && self.jam.is_none()
     }
 }
 
@@ -265,6 +285,7 @@ enum Tell {
     Event(SyncEvent),
     Changed,
     Remote(Arc<dyn RemoteRoom>, ToRemote),
+    Jam(Arc<dyn JamRoom>, JamHeard),
     Announce(Arc<dyn Nearby>, Option<NearbyAnnouncement>),
     Browse(Arc<dyn Nearby>, bool),
 }
@@ -287,6 +308,8 @@ pub struct Syncing {
     /// When a keep-alive is due while they ride on the audio's wake-ups (executor clock); i64::MAX when
     /// they do not.
     woken_ping_at: AtomicI64,
+    /// A jam is attached: it hears the audio's wakes ([`JamHeard::Woke`]).
+    jam_wakes: AtomicBool,
     me: Weak<Syncing>,
 }
 
@@ -305,6 +328,7 @@ impl Syncing {
             wake: Arc::default(),
             profiles_changed: AtomicBool::new(false),
             woken_ping_at: AtomicI64::new(i64::MAX),
+            jam_wakes: AtomicBool::new(false),
             me: me.clone(),
         });
         // The client is told nothing yet: it has no sync to read until this returns.
@@ -342,7 +366,7 @@ impl Syncing {
         // `f` may have started sync on an executor of its own.
         let now = Syncing::now(&inner);
         self.pump(&mut inner, now, &mut tells);
-        if inner.running.as_ref().is_some_and(|r| r.paired.is_none() && r.pair.is_none()) {
+        if inner.running.as_ref().is_some_and(Running::idle) {
             self.stop(&mut inner);
         }
         Syncing::tell_remote(&mut inner, &mut tells);
@@ -351,6 +375,7 @@ impl Syncing {
             tells.push(Tell::Changed);
         }
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
+        self.jam_wakes.store(inner.running.as_ref().is_some_and(|r| r.jam.is_some()), Ordering::Relaxed);
         let woke = self.next_due(&inner) != due;
         drop(inner);
         if woke {
@@ -364,7 +389,7 @@ impl Syncing {
     fn start(&self, inner: &mut Inner) {
         let tasks = (self.executor)();
         let now = tasks.now_us();
-        let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, stop: Arc::default() };
+        let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, jam: None, stop: Arc::default() };
         let (me, wake, stop) = (self.me.clone(), self.wake.clone(), running.stop.clone());
         tasks.spawn(Box::pin(timers(me, tasks.clone(), wake, stop)));
         let me = self.me.clone();
@@ -414,15 +439,21 @@ impl Syncing {
         let pings = p.pings() == Pings::Timer;
         let link_due = |l: &Link| [l.due_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
         let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), p.let_go_at()].into_iter().flatten().min());
-        [session, r.pair.as_ref().and_then(|pair| link_due(pair.link()))].into_iter().flatten().min()
+        let jam = r.jam.as_ref().filter(|j| !j.resting).and_then(|j| {
+            let ping = jam_pings(p, j).then(|| j.link.ping_at()).flatten();
+            [j.link.due_at(), ping, p.let_go_at()].into_iter().flatten().min()
+        });
+        [session, jam, r.pair.as_ref().and_then(|pair| link_due(pair.link()))].into_iter().flatten().min()
     }
 
     fn woken_ping(&self, inner: &Inner) -> i64 {
-        let Some(paired) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting) else { return i64::MAX };
         if inner.presence.pings() != Pings::Woken {
             return i64::MAX;
         }
-        paired.link.ping_at().unwrap_or(i64::MAX)
+        let Some(r) = inner.running.as_ref() else { return i64::MAX };
+        let paired = r.paired.as_ref().filter(|p| !p.resting).map(|p| &p.link);
+        let jam = r.jam.as_ref().filter(|j| !j.resting).map(|j| &j.link);
+        paired.into_iter().chain(jam).filter_map(Link::ping_at).min().unwrap_or(i64::MAX)
     }
 
     /// What is due now: connecting again, keep-alives on a timer, letting go, telling the group of
@@ -435,8 +466,19 @@ impl Syncing {
             let p = &inner.presence;
             for link in running.links() {
                 link.tick();
+            }
+            for link in running.paired.iter().map(|p| &p.link).chain(running.pair.iter().map(Pair::link)) {
                 if p.pings() == Pings::Timer {
                     link.keep_alive();
+                }
+            }
+            if let Some(j) = running.jam.as_mut().filter(|j| !j.resting) {
+                if jam_pings(p, j) {
+                    j.link.keep_alive();
+                }
+                if !p.wants(now) {
+                    j.link.leave_all();
+                    j.resting = true;
                 }
             }
             let unix_ms = (now + running.unix_offset) / 1000;
@@ -593,6 +635,28 @@ impl Syncing {
                 any = true;
                 self.pairing_heard(running, presence, pairing, h, now);
             }
+            if let Some(j) = running.jam.as_mut() {
+                for h in j.link.heard() {
+                    any = true;
+                    if let Some(told) = jam_heard(h, now) {
+                        j.entered |= matches!(told, JamHeard::Entered { .. });
+                        tells.push(Tell::Jam(j.jam.clone(), told));
+                    }
+                }
+                if j.entered && (j.resting || j.link.room(&j.room) != Some(RoomState::Open)) {
+                    j.entered = false;
+                    let refused = match j.link.room(&j.room) {
+                        Some(RoomState::Waiting { refused, .. }) => refused,
+                        Some(RoomState::Stopped(refused)) => Some(refused),
+                        _ => None,
+                    };
+                    tells.push(Tell::Jam(j.jam.clone(), JamHeard::Out { refused }));
+                }
+                if !j.resting && !presence.reconnects() && matches!(j.link.room(&j.room), Some(RoomState::Waiting { .. })) {
+                    j.link.leave_all();
+                    j.resting = true;
+                }
+            }
             if !any {
                 break;
             }
@@ -700,9 +764,16 @@ impl Syncing {
     pub fn settings_changed(&self) {
         self.with(|s, inner, _| {
             let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.pair.is_some()));
+            let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner),
-                (false, true) => s.stop(inner),
+                (false, true) if !jam => s.stop(inner),
+                (false, true) => {
+                    // The jam stays; only sync stops.
+                    let r = inner.running.as_mut().expect("running");
+                    r.paired.take().iter().for_each(|p| p.link.leave_all());
+                    r.pair.take().iter().for_each(|p| p.link().leave_all());
+                }
                 _ => {}
             }
         });
@@ -738,14 +809,19 @@ impl Syncing {
     /// Cheap when none is due, as it is called on every wake of the audio.
     pub fn woke(&self) {
         let at = self.woken_ping_at.load(Ordering::Relaxed);
-        if at == i64::MAX {
+        if at == i64::MAX && !self.jam_wakes.load(Ordering::Relaxed) {
             return;
         }
-        self.with(|_, inner, now| {
+        let jam = self.with(|_, inner, now| {
             if now >= at {
                 inner.running.iter().flat_map(|r| r.paired.as_ref()).for_each(|p| p.link.keep_alive());
+                inner.running.iter().flat_map(|r| r.jam.as_ref()).for_each(|j| j.link.keep_alive());
             }
+            inner.running.as_ref().and_then(|r| r.jam.as_ref()).map(|j| j.jam.clone())
         });
+        if let Some(jam) = jam {
+            jam.heard(JamHeard::Woke);
+        }
     }
 
     pub fn state(&self) -> SyncState {
@@ -1079,6 +1155,59 @@ impl Syncing {
 }
 
 impl Syncing {
+    /// Enters jam room `room` on sync server `server` for `jam`, which hears what is said there, sync
+    /// starting for it if it does not run, paired or not. `hosting`: this device hosts it, and holds its
+    /// connection paused in the background as long as a phone holds one, with keep-alives about once a
+    /// minute. Replaces the jam entered before.
+    pub fn jam_open(&self, server: String, room: RoomName, hosting: bool, jam: Arc<dyn JamRoom>) {
+        self.with(|s, inner, _| {
+            if inner.running.is_none() {
+                s.start(inner);
+            }
+            let now = Syncing::now(inner);
+            let resting = !inner.presence.wants(now);
+            let running = inner.running.as_mut().expect("started");
+            if let Some(old) = running.jam.take() {
+                old.link.leave_all();
+            }
+            let link = Link::new(server, s.sockets.clone(), s.sockets_made.clone(), now, now + running.unix_offset);
+            if !resting {
+                link.join(&room, RoomKind::Jam);
+            }
+            running.jam = Some(InJam { link, room, jam, hosting, resting, entered: false });
+        });
+    }
+
+    /// Says `payload` (sealed) in the jam's room, to member `to` or everyone else; false when it cannot go:
+    /// not in the room now.
+    pub fn jam_say(&self, to: Option<u32>, payload: Vec<u8>) -> bool {
+        self.with(|_, inner, _| {
+            let Some(j) = inner.running.as_ref().and_then(|r| r.jam.as_ref()).filter(|j| !j.resting && j.link.room(&j.room) == Some(RoomState::Open)) else { return false };
+            let to = to.map_or(crate::room::To::Everyone, |m| crate::room::To::Member(crate::room::Member(m)));
+            j.link.send(&j.room, to, payload);
+            true
+        })
+    }
+
+    /// Asks the sync server's clock in the jam's room; the jam hears it as [`JamHeard::Clock`].
+    pub fn jam_time(&self) {
+        self.with(|_, inner, _| {
+            if let Some(j) = inner.running.as_ref().and_then(|r| r.jam.as_ref()).filter(|j| !j.resting) {
+                j.link.ask_time(&j.room);
+            }
+        });
+    }
+
+    /// Leaves the jam's room, if it is `jam`'s.
+    pub fn jam_close(&self, jam: &Arc<dyn JamRoom>) {
+        self.with(|_, inner, _| {
+            let Some(r) = inner.running.as_mut() else { return };
+            if r.jam.as_ref().is_some_and(|j| Arc::ptr_eq(&j.jam, jam)) {
+                r.jam.take().iter().for_each(|j| j.link.leave_all());
+            }
+        });
+    }
+
     /// Starts a pairing that `begin` sets up, sync starting for it if it does not run.
     fn pair_begin(&self, begin: impl FnOnce(&Syncing, &Running, i64) -> Option<Pair>) {
         self.with(|s, inner, _| {
@@ -1108,6 +1237,10 @@ impl Syncing {
             p.resting = false;
             p.session.connect(&p.link);
         }
+        if let Some(j) = inner.running.as_mut().and_then(|r| r.jam.as_mut()).filter(|j| j.resting && wants) {
+            j.resting = false;
+            j.link.join(&j.room, RoomKind::Jam);
+        }
     }
 
     fn tell(&self, tells: Vec<Tell>) {
@@ -1124,9 +1257,28 @@ impl Syncing {
                 Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
                 Tell::Remote(room, ToRemote::Elsewhere) => room.elsewhere(),
+                Tell::Jam(jam, heard) => jam.heard(heard),
             }
         }
     }
+}
+
+/// Whether a jam's connection sends keep-alives of its own now: whenever a group's would, and on the
+/// host's phone paused in the background too, while it holds the connection.
+fn jam_pings(p: &Presence, j: &InJam) -> bool {
+    p.pings() == Pings::Timer || (j.hosting && p.pings() == Pings::None)
+}
+
+/// What a jam's room said, as the jam hears it; None for what is not the jam's (a kept copy).
+fn jam_heard(heard: Heard, now: i64) -> Option<JamHeard> {
+    Some(match heard {
+        Heard::Joined { me, members, .. } => JamHeard::Entered { me: me.0, members: members.into_iter().map(|m| m.0).collect() },
+        Heard::Arrived { member, .. } => JamHeard::Arrived { member: member.0 },
+        Heard::Left { member, .. } => JamHeard::Left { member: member.0 },
+        Heard::Message { from, payload, .. } => JamHeard::Said { from: from.0, payload },
+        Heard::Time { ms, rtt_us, .. } => JamHeard::Clock { offset_us: ms * 1000 - now, rtt_us },
+        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } => return None,
+    })
 }
 
 /// The timer task: sleeps until the next thing due, or until something changes what that is.

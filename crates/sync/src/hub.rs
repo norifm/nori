@@ -34,6 +34,8 @@ enum Clock {
     Moved(i64),
     /// The device's own, for a test that runs in real time.
     Real,
+    /// A simulated executor's Unix time, moving as the test moves that executor.
+    Of(Arc<dyn Tasks>),
 }
 
 impl Default for Clock {
@@ -58,9 +60,10 @@ struct State {
 
 impl State {
     fn now_ms(&self) -> i64 {
-        match self.clock {
-            Clock::Moved(ms) => ms,
+        match &self.clock {
+            Clock::Moved(ms) => *ms,
             Clock::Real => nori_time::unix_ms(),
+            Clock::Of(tasks) => tasks.unix_ms(),
         }
     }
 
@@ -106,6 +109,11 @@ impl Hub {
     /// A server whose clock is the device's, for a test that runs in real time.
     pub fn real_time() -> Hub {
         Hub(Arc::new(Mutex::new(State { clock: Clock::Real, ..State::default() })))
+    }
+
+    /// A server whose clock is `tasks`'s, so devices on that executor read time move as it moves.
+    pub fn on(tasks: Arc<dyn Tasks>) -> Hub {
+        Hub(Arc::new(Mutex::new(State { clock: Clock::Of(tasks), ..State::default() })))
     }
 
     pub fn link(&self) -> HubLink {
@@ -397,7 +405,11 @@ impl Sockets for HubSockets {
     fn open(&self, id: SocketId, url: String) {
         self.opened.fetch_add(1, Ordering::Relaxed);
         let (path, query) = url.split_once("/room/").expect("a room's address").1.split_once('?').expect("a query");
-        let kind = if query.contains("kind=meeting") { RoomKind::Meeting } else { RoomKind::Group };
+        let kind = match () {
+            _ if query.contains("kind=meeting") => RoomKind::Meeting,
+            _ if query.contains("kind=jam") => RoomKind::Jam,
+            _ => RoomKind::Group,
+        };
         let room = RoomName::parse(path).expect("a room's name");
         let link = self.hub.link();
         link.join(&room, kind);
