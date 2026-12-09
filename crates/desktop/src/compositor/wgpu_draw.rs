@@ -718,6 +718,7 @@ mod tests {
     use super::*;
 
     slint::slint! {
+        #[edition = "1.19"]
         export component CoverWindow inherits Window {
             width: 256px; height: 256px;
             in-out property <int> revision;
@@ -1044,6 +1045,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn a_layer_takes_the_logical_size_of_a_new_scale() {
         slint::slint! {
+            #[edition = "1.19"]
             export component RoomWindow inherits Window {
                 out property <length> room: root.width;
             }
@@ -1175,6 +1177,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn layer_pixels_survive_first_sampling_and_redraw() {
         slint::slint! {
+            #[edition = "1.19"]
             export component TestWindow inherits Window {
                 in-out property <color> colour;
                 in-out property <image> picture;

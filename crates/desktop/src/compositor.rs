@@ -117,11 +117,11 @@ impl WindowAdapter for Layer {
 /// Only the layer under the pointer gets pointer events, and one leaving it goes back to the default first,
 /// so the last cursor asked for is the one under the pointer.
 impl i_slint_core::window::WindowAdapterInternal for Layer {
-    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) {
-        use i_slint_core::cursor::MouseCursorInner;
+    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
+        use i_slint_core::cursor::{MouseCursorHandling, MouseCursorInner};
         use i_slint_core::items::BuiltInMouseCursor as Slint;
         use winit::window::CursorIcon;
-        let Some(window) = self.shared.upgrade().and_then(|s| s.window.borrow().clone()) else { return };
+        let Some(window) = self.shared.upgrade().and_then(|s| s.window.borrow().clone()) else { return MouseCursorHandling::Platform };
         let icon = match cursor {
             MouseCursorInner::BuiltIn(Slint::Pointer) => CursorIcon::Pointer,
             MouseCursorInner::BuiltIn(Slint::Text) => CursorIcon::Text,
@@ -132,6 +132,7 @@ impl i_slint_core::window::WindowAdapterInternal for Layer {
             _ => CursorIcon::Default,
         };
         window.set_cursor(icon);
+        MouseCursorHandling::Platform
     }
 }
 
@@ -1483,10 +1484,19 @@ mod tests {
     }
 
     slint::slint! {
+        #[edition = "1.19"]
         export component GlideWindow inherits Window {
             width: 100px; height: 100px;
+            in property <bool> shelves;
             out property <length> scroll-y: flick.content-y;
-            flick := Flickable { content-height: 100000px; Rectangle { height: 100000px; } }
+            flick := Flickable {
+                content-height: 100000px;
+                Rectangle { height: 100000px; }
+                // Rows that scroll sideways, as the home page's shelves do, under the pointer wherever the page is.
+                if root.shelves: VerticalLayout {
+                    for i in 1000: Flickable { height: 100px; content-width: 1000px; Rectangle { width: 1000px; } }
+                }
+            }
         }
     }
 
@@ -1515,18 +1525,26 @@ mod tests {
         let ui = GlideWindow::new().unwrap();
         ui.show().unwrap();
         touchpad(&ui, 0.0, -30.0, Started);
-        assert_eq!(ui.get_scroll_y(), -30.0);
+        let first = ui.get_scroll_y();
+        assert!(first < 0.0, "the first motion moves the list, less Slint's drag threshold: {first}");
         tick(8);
         touchpad(&ui, 0.0, -30.0, Moved);
-        assert_eq!(ui.get_scroll_y(), -60.0, "fingers move the list at once, no animation behind them");
+        assert_eq!(ui.get_scroll_y(), first - 30.0, "fingers move the list at once, no animation behind them");
     }
 
     #[test]
     fn fingers_on_the_pad_stop_a_glide() {
+        for shelves in [false, true] {
+            fingers_stop_a_glide(shelves);
+        }
+    }
+
+    fn fingers_stop_a_glide(shelves: bool) {
         use winit::event::TouchPhase::*;
         testing_platform();
         use slint::ComponentHandle;
         let ui = GlideWindow::new().unwrap();
+        ui.set_shelves(shelves);
         ui.show().unwrap();
         touchpad(&ui, 0.0, -40.0, Started);
         for _ in 0..5 {
@@ -1538,12 +1556,12 @@ mod tests {
         tick(50);
         let gliding = ui.get_scroll_y();
         tick(50);
-        assert!(ui.get_scroll_y() < gliding, "a fling glides on");
+        assert!(ui.get_scroll_y() < gliding, "a fling glides on (shelves: {shelves})");
         // A hold (hold.rs) is a gesture's start with no motion.
         touchpad(&ui, 0.0, 0.0, Started);
         let held = ui.get_scroll_y();
         tick(500);
-        assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed");
+        assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed (shelves: {shelves})");
     }
 
     #[cfg(target_os = "linux")]
@@ -1568,6 +1586,7 @@ mod tests {
     #[test]
     fn wheel_scroll_moves_over_time() {
         slint::slint! {
+            #[edition = "1.19"]
             export component ScrollWindow inherits Window {
                 width: 100px; height: 100px;
                 out property <length> scroll-y: flick.content-y;

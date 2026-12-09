@@ -31,10 +31,10 @@ nori-desktop-ui = { path = "../desktop-ui" }
 parking_lot = "0.12"
 nori-sign-in-window = { path = "../sign-in-window" }
 # Slint with Skia on wgpu; layers are composited by compositor.rs.
-slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
 # Phase-preserving wheel events use Slint's backend API.
-i-slint-core = { version = "=1.18.1", default-features = false }
-i-slint-renderer-skia = { version = "=1.18.1", default-features = false, features = ["unstable-wgpu-30"] }
+i-slint-core = { version = "=1.19.1", default-features = false }
+i-slint-renderer-skia = { version = "=1.19.1", default-features = false, features = ["unstable-wgpu-30"] }
 # compositor.rs: winit window and events, pollster for GPU setup, arboard for the clipboard
 # (smithay-clipboard on Wayland).
 winit = "0.30"
@@ -42,7 +42,7 @@ winit = "0.30"
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 pollster = "0.4"
 # Slint's Skia version, for measuring lyric text in sung.rs.
-skia-safe = "0.153.3"
+skia-safe = "0.157.0"
 arboard = { version = "3", default-features = false }
 # The system's folder picker, for a local profile's folders (GTK's on Linux, which the sign-in window
 # links already).
@@ -83,7 +83,7 @@ naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
 # The test plugin, for its menu actions and device rows.
 nori-plugins = { path = "../plugins", features = ["testing"] }
 nori-testdir = { path = "../testdir" }
-i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-skia"] }
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-skia"] }
 # The search page's states saved as pictures (search_tests.rs).
 png = "0.18"
 # The catalog, read by the Spanish screens test (words.rs).

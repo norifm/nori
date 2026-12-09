@@ -219,7 +219,10 @@ impl Gpu {
                             &skia_safe::Paint::default(),
                         );
                     }
-                    context.flush_and_submit_surface(&mut surface, None);
+                    if context.flush_and_submit_surface(&mut surface, None).is_err() {
+                        failed = true;
+                        continue;
+                    }
                     *mosaic = Mosaic::Ready(i_slint_renderer_skia::image_from_skia(
                         surface.image_snapshot(),
                     ));
@@ -1106,6 +1109,7 @@ mod tests {
         }))
         .unwrap();
         slint::slint! {
+            #[edition = "1.19"]
             export component TestWindow inherits Window {
                 in property <color> colour;
                 in property <image> picture;

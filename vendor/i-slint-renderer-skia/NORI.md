@@ -1,4 +1,4 @@
-Based on i-slint-renderer-skia 1.18.1 from crates.io. Upstream licenses are in LICENSES.
+Based on i-slint-renderer-skia 1.19.1 from crates.io. Upstream licenses are in LICENSES.
 
 Changes marked NORI expose owned Skia image conversion, the wgpu 30 resource-cache budget,
 and rendering offscreen layers through a shared OpenGL context. OpenGL context access supports
@@ -17,8 +17,9 @@ holds its last frame repaints only what changed (`SkiaWGPU30Renderer::retained`,
 A wgpu texture with no native one (wgpu could not make it, its memory full) is left out of a frame:
 the crate's import panicked, which lost the frame.
 
-A Path fills by its `fill-rule`: the crate built every path nonzero, so an even-odd shape (the stamp
-book's seals, their inner border) filled solid.
+Direct3D 12 wraps a texture in the state wgpu left it in (a render target to draw into, a pixel shader
+resource to sample), not PRESENT: Skia's barriers from a state the texture wasn't in left wgpu's record
+of it wrong.
 
 This crate is a workspace member so Bazel resolves its local source without absolute path repositories.
 Two style lints allow the existing upstream rendering callback signatures.
