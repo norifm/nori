@@ -995,6 +995,9 @@
     <string name="jam_note_home_only">Goście nie mają dostępu do twojego serwera: działa tylko w sieci domowej. Nadal mogą prosić o utwory.</string>
     <string name="jam_note_sharing_off">Goście nie mogą odtwarzać twoich utworów: włącz udostępnianie w Navidrome. Nadal mogą prosić o utwory.</string>
     <string name="jam_note_no_answer">Twój serwer nie odpowiedział gościowi. Goście nadal mogą prosić o utwory.</string>
+    <string name="jam_note_same_network_only">Słuchać mogą tylko goście w twojej sieci: te utwory grają przez to urządzenie. Pozostali nadal mogą prosić o utwory.</string>
+    <string name="jam_note_no_plugin">Gość nie ma wtyczki tej biblioteki. Nadal może prosić o utwory.</string>
+    <string name="jam_note_needs_plugin">Aby słuchać razem poza siecią gospodarza, zainstaluj %1$s ze swoich repozytoriów wtyczek.</string>
     <string name="jam_skipped_here">Pominięty tutaj</string>
     <string name="continue_label">Kontynuuj</string>
     <string name="resume">Wznów</string>

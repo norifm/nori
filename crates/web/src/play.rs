@@ -887,11 +887,12 @@ impl Nori {
     }
 }
 
-/// A jam's note as the page words it: `{ kind, host?, why? }`, the core's `JamNote`.
+/// A jam's note as the page words it: `{ kind, host?, why?, plugin? }`, the core's `JamNote`.
 fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
     use nori_core::remote::JamNote;
     match note {
         JamNote::Paused { host } => json!({ "kind": "Paused", "host": host }),
+        JamNote::NeedsPlugin { plugin } => json!({ "kind": "NeedsPlugin", "plugin": plugin }),
         JamNote::Unreachable { why } => json!({ "kind": "Unreachable", "why": format!("{why:?}") }),
         n => json!({ "kind": format!("{n:?}") }),
     }

@@ -223,8 +223,11 @@ struct Jam {
     let playing: Bool
     /// Paused here while the jam plays on: play joins it again.
     let pausedHere: Bool
-    /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host.
+    /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host,
+    /// 4 away from the host's network its songs need `plugin`.
     let note: Int
+    /// The host's plugin, by name, this iPod would need away from the host's network.
+    let plugin: String
     /// The host's songs this iPod can't get, by id: skipped here.
     let unplayable: Set<String>
     /// Who knocks under Ask me first, for this iPod to let in while it is an admin.
@@ -242,6 +245,7 @@ struct Jam {
         playing = d["playing"] as? Bool ?? false
         pausedHere = d["pausedHere"] as? Bool ?? false
         note = d["note"] as? Int ?? 0
+        plugin = d["plugin"] as? String ?? ""
         unplayable = Set(d["unplayable"] as? [String] ?? [])
         knocking = (d["knocking"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
     }

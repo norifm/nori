@@ -2405,7 +2405,7 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
         JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn't answer a guest. Guests can still ask for songs.").into(),
         JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.").into(),
         JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn't have this library's plugin. They can still ask for songs.").into(),
-        JamNote::NeedsPlugin { .. } => tr("To listen along away from the host's network, install the host's plugin from your plugin repositories.").into(),
+        JamNote::NeedsPlugin { plugin } => tr("To listen along away from the host's network, install {plugin} from your plugin repositories.").replace("{plugin}", plugin),
     }
 }
 

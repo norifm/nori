@@ -446,8 +446,11 @@ private fun JamNoteLine(j: JamView, quiet: ColorProducer, modifier: Modifier = M
                 Unreachable.HOME_ONLY -> R.string.jam_note_home_only
                 Unreachable.SHARING_OFF -> R.string.jam_note_sharing_off
                 Unreachable.NO_ANSWER -> R.string.jam_note_no_answer
+                Unreachable.SAME_NETWORK_ONLY -> R.string.jam_note_same_network_only
+                Unreachable.NO_PLUGIN -> R.string.jam_note_no_plugin
             },
         )
+        is JamNote.NeedsPlugin -> words(R.string.jam_note_needs_plugin, note.plugin)
     }
     LookText(said, quiet, modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
 }

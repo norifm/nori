@@ -13,7 +13,7 @@ pub enum JamNote {
     HostGone,
     /// The host, named, paused the jam.
     Paused { host: String },
-    /// A guest away from the host's network needs the host's plugin, by id, to listen along.
+    /// A guest away from the host's network needs the host's plugin, by name, to listen along.
     NeedsPlugin { plugin: String },
     /// Hosting: nothing of this profile's plays on another device, so guests only ask for songs.
     RequestsOnly,
@@ -88,6 +88,7 @@ mod tests {
             waiting: false,
             host_gone: false,
             unplayable: Vec::new(),
+            needs_plugin: None,
         }
     }
 
@@ -97,11 +98,14 @@ mod tests {
             v.queue.as_mut().unwrap().playing = false;
             v
         };
-        let cases: [(&str, JamView, Option<JamNote>); 7] = [
+        let needs = |v: JamView| JamView { needs_plugin: Some("Tunes".into()), ..v };
+        let cases: [(&str, JamView, Option<JamNote>); 9] = [
             ("a guest, playing", view(false), None),
             ("a guest, paused", paused(view(false)), Some(JamNote::Paused { host: "HOST".into() })),
             ("waiting outside, paused", JamView { waiting: true, ..paused(view(false)) }, Some(JamNote::Waiting)),
             ("host gone, paused", JamView { host_gone: true, ..paused(view(false)) }, Some(JamNote::HostGone)),
+            ("a guest away without the plugin", needs(view(false)), Some(JamNote::NeedsPlugin { plugin: "Tunes".into() })),
+            ("paused, without the plugin", paused(needs(view(false))), Some(JamNote::Paused { host: "HOST".into() })),
             ("hosting, paused", paused(view(true)), None),
             ("hosting, requests only", JamView { guests: JamGuests::RequestsOnly, ..view(true) }, Some(JamNote::RequestsOnly)),
             (

@@ -789,16 +789,19 @@ export const W = localized({
   jamLetIn: "Let in",
   jamSkippedHere: "Skipped here",
   /** The line under the jam's header, by the core's `JamNote`. */
-  jamNote: (n: { kind: string; host?: string; why?: string }) => {
+  jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
     switch (n.kind) {
       case "Waiting": return t("Waiting for the host to let you in");
       case "HostGone": return t("The host is gone. The jam ends in 5 minutes unless they come back.");
       case "Paused": return tf("Paused by %1$s", n.host ?? "");
+      case "NeedsPlugin": return tf("To listen along away from the host’s network, install %1$s from your plugin repositories.", n.plugin ?? "");
       case "RequestsOnly": return t("Guests can only ask for songs: this library’s songs don’t play on their devices.");
       case "Unreachable":
         switch (n.why) {
           case "HomeOnly": return t("Guests can’t reach your server: it works only on your home network. They can still ask for songs.");
           case "SharingOff": return t("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.");
+          case "SameNetworkOnly": return t("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.");
+          case "NoPlugin": return t("A guest doesn’t have this library’s plugin. They can still ask for songs.");
           default: return t("Your server didn’t answer a guest. Guests can still ask for songs.");
         }
       default: return "";

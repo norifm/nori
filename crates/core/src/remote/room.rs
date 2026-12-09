@@ -151,7 +151,11 @@ impl Remote {
             let mut hosted = Hosted::new(jam, link.clone());
             hosted.door = self.open_jam_door(&mut i);
             hosted.plugin = match self.client.core.kind() {
-                ServerKind::Plugin { id } => Some(wire::JamPlugin { streams: self.client.core.kinds.read().guest_streams(&id), id }),
+                ServerKind::Plugin { id } => {
+                    let kinds = self.client.core.kinds.read();
+                    let name = kinds.plugin_name(ServerKind::Plugin { id: id.clone() }, "en".into()).unwrap_or_else(|| id.clone());
+                    Some(wire::JamPlugin { streams: kinds.guest_streams(&id), name, id })
+                }
                 _ => None,
             };
             i.host = HostJam::Hosting(Box::new(hosted));
@@ -293,6 +297,9 @@ impl Remote {
 
     /// Where this profile's guests stand with its music: `hosted`'s, or a jam started here.
     pub(super) fn guests(&self, hosted: Option<&Hosted>) -> JamGuests {
+        if hosted.is_some_and(Hosted::all_at_door) {
+            return JamGuests::Listen;
+        }
         if let Some(why) = hosted.and_then(|h| h.unreachable.or(h.unshared)) {
             return JamGuests::Unreachable { why };
         }
@@ -368,8 +375,19 @@ impl Remote {
     /// gives it; it goes to them with the jam's state.
     #[cfg(not(target_arch = "wasm32"))]
     fn address_for_guests(self: &Arc<Self>, seq: u64, song: Song) {
+        use nori_tasks::Tasks;
+        let resolving = {
+            let mut i = self.inner.lock();
+            let Some(h) = i.hosted_mut() else { return };
+            if h.resolving.is_none() {
+                h.resolving = nori_tasks::Native::new("nori-jam-addresses").inspect_err(|e| crate::alog::info(&format!("remote: no thread to resolve the jam's addresses: {e}"))).ok().map(Arc::new);
+            }
+            let Some(resolving) = h.resolving.clone() else { return };
+            resolving
+        };
         let me = self.clone();
-        self.spawn(async move {
+        // The provider blocks while it resolves: on a thread of the jam's own, one song after another.
+        resolving.spawn(Box::pin(async move {
             let state = match crate::providers::hosted::answer_source(&me.client, crate::Keyed::key(&song), 0, false) {
                 Ok(source) => Shared::Ready { url: source.url, cover: None, parts: source.parts },
                 Err(e) => {
@@ -382,7 +400,7 @@ impl Remote {
                 me.inner.lock().unsaid = true;
                 me.publish();
             }
-        });
+        }));
     }
 
     /// A browser has no plugins.
@@ -785,7 +803,7 @@ impl Remote {
         let addresses = door.addresses.iter().filter_map(|a| a.strip_prefix("http://")?.parse().ok());
         let near = lan::door_order(addresses, &nets).into_iter().filter(|a| nets.iter().any(|n| n.holds(a.ip())));
         let Ok(nonce) = lan::new_secret() else { return DoorWay::Out };
-        let join = lan::target("noriRemote.join", &[("name".into(), self.me.name.clone()), ("nonce".into(), nonce.clone())]);
+        let join = lan::target("noriRemote.join", &[("name".into(), self.me.name.clone()), ("member".into(), self.id.clone()), ("nonce".into(), nonce.clone())]);
         for address in near {
             let target = lan::signed(&door.invite, "GET", &join, b"", self.tasks.unix_ms());
             let base = format!("http://{address}");

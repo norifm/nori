@@ -91,6 +91,7 @@
 "AutoMix's analysis changed in this update." = "El análisis de AutoMix cambió en esta actualización.";
 "Automatic" = "Automático";
 "Autumn" = "Otoño";
+"Away from the host’s network, its songs need %@, a plugin, which can’t run here. You can still ask for songs." = "Fuera de la red del anfitrión, sus canciones necesitan %@, un complemento que no funciona aquí. Aún puedes pedir canciones.";
 "BPM" = "BPM";
 "Back" = "Atrás";
 "Back in mixes" = "De nuevo en los mixes";
