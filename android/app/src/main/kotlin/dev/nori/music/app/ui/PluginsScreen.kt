@@ -296,7 +296,7 @@ fun PluginRepos(vm: PluginsViewModel) {
         Spacer(Modifier.height(Space.section + LocalChromeInset.current))
     }
     AddRepoSheet(vm, adding) { adding = false }
-    renaming?.let { r -> RenameDialog(r.called(), r.called(), { renaming = null }) { name -> vm.renameRepo(r.url, name); renaming = null } }
+    NoriDialog(renaming, { renaming = null }) { r -> RenameDialog(r.called(), r.called(), { renaming = null }) { name -> vm.renameRepo(r.url, name); renaming = null } }
 }
 
 /** Why an install was refused, under what it was asked from. */
