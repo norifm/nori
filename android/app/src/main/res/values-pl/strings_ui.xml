@@ -941,16 +941,14 @@
     <string name="jam_asked_by">Prośba od %1$s</string>
     <string name="jam_added_by">Dodano przez %1$s</string>
     <string name="jam_failed">Nie udało się rozpocząć wspólnego słuchania.</string>
-    <string name="jam_relay_missing">Serwer nie obsługuje przekaźnika wspólnego słuchania. Skonfiguruj octo-fiesta przed serwerem, aby korzystać z tej funkcji.</string>
+    <string name="jam_no_sync_server">Wspólne słuchanie odbywa się na serwerze synchronizacji. Włącz synchronizację w ustawieniach.</string>
     <string name="jam_invalid_invite">Nieprawidłowy link do wspólnego słuchania.</string>
     <string name="jam_native_required">Otwórz sesję wspólnego słuchania w sieci lokalnej w aplikacji nori.</string>
-    <string name="jam_invalid_reply">Przekaźnik wspólnego słuchania zwrócił nieprawidłową odpowiedź.</string>
     <string name="plugin_menu_unavailable">Wtyczka jest niedostępna.</string>
     <string name="plugin_menu_failed">Wtyczka nie mogła wykonać czynności.</string>
     <string name="jam_join_failed">Nie udało się dołączyć do wspólnego słuchania</string>
     <string name="jam_own">To Twoja sesja wspólnego słuchania</string>
     <string name="jam_invite_ended">Sesja wspólnego słuchania się zakończyła</string>
-    <string name="jam_starting">Rozpoczynanie wspólnego słuchania…</string>
     <string name="search_is_the_way_in">Tutaj nic nie jest zapisywane. Wyszukaj utwory, albumy i wykonawców, których chcesz posłuchać.</string>
     <string name="home_closed_to_guests">Serwer gospodarza nie udostępnia jeszcze biblioteki gościom. Wyszukiwanie nadal działa.</string>
     <string name="jam_leave">Opuść</string>
@@ -962,7 +960,6 @@
     <string name="jam_playing_here">Odtwarzanie tutaj</string>
     <string name="jam_paused_here">Tutaj wstrzymano · wspólne słuchanie trwa</string>
     <string name="jam_along_host_off">Gospodarz nie zezwala teraz gościom na słuchanie. Nadal możesz prosić o utwory.</string>
-    <string name="jam_along_server_off">Serwer nie zezwala gościom na słuchanie. Nadal możesz prosić o utwory.</string>
     <string name="jam_along_refused">Utwory gospodarza nie grają na tym urządzeniu, bo jest w innej sieci. Nadal możesz prosić o utwory.</string>
     <string name="jam_let_listen">Zezwalaj gościom na wspólne słuchanie</string>
     <string name="jam_let_listen_line">Na własnych telefonach słyszą to samo co Ty, w tym samym czasie</string>
@@ -971,7 +968,7 @@
     <string name="jam_asked">Wysłano do gospodarza prośbę o „%1$s”</string>
     <string name="jam_asked_mark">Poproszono</string>
     <string name="jam_too_many">Osiągnięto limit utworów oczekujących we wspólnym słuchaniu</string>
-    <string name="jam_unsupported">Serwer nie obsługuje jeszcze wspólnego słuchania. Przed serwerem potrzebne jest octo-fiesta z obsługą nori.</string>
+    <string name="jam_unsupported">Utwory z tej biblioteki nie grają na innych urządzeniach, więc nie może ona prowadzić wspólnego słuchania.</string>
     <string name="continue_label">Kontynuuj</string>
     <string name="resume">Wznów</string>
     <string name="offer_place">%1$s · %2$d z %3$d</string>

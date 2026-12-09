@@ -67,8 +67,7 @@ function jamFailed(error: unknown, joining: boolean): string {
   switch (e.kind) {
     case "browserLan": return t("Local network jams require the nori app.");
     case "invalidInvite": return t("That is not a jam invite. Paste the whole link the host sent you.");
-    case "unsupportedRelay": return t("This server does not support the nori jam relay.");
-    case "invalidRelayReply": return t("The Jam relay returned an invalid reply.");
+    case "noSyncServer": return t("Jams meet on the sync server. Turn on sync in Settings.");
     case "remoteOff": return t("Turn on remote control and jams in Settings.");
     default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the jam."));
   }
@@ -776,7 +775,6 @@ export const W = localized({
   jamPeople: "People",
   jamEnd: "End Jam",
   jamLeave: "Leave Jam",
-  jamStarting: "Starting",
   jamUnavailable: "Jams need the relay on your server (octo-fiesta in front of it).",
   jamFailed,
   jamOwn: "That is your own Jam.",

@@ -960,10 +960,9 @@ fn note(n: &Note) -> Value {
 
 fn jam_error(e: JamError) -> JsValue {
     let kind = match &e {
-        JamError::UnsupportedRelay => "unsupportedRelay",
+        JamError::NoSyncServer => "noSyncServer",
         JamError::InvalidInvite => "invalidInvite",
         JamError::BrowserLan => "browserLan",
-        JamError::InvalidReply => "invalidRelayReply",
         JamError::Local { .. } => "localJam",
         JamError::Request { error } => return error_value(net_failure(error)),
     };

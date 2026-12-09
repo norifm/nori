@@ -1,20 +1,19 @@
-//! Remote control and jams through the core's public calls, against a relay kept in memory that answers
-//! as octo-fiesta's hub does (rooms, held polls, jam invites, guests acting with the host's rights): two
-//! devices of one account controlling each other, and a jam with a host, an admin and a guest.
+//! Remote control and jams through the core's public calls, against a sync server kept in memory and
+//! doors on this machine: devices of one account controlling each other, and a jam with a host, an
+//! admin and guests.
 
 use nori_core::ItemKey;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::task::{Poll, Waker};
-use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
 use nori_core::client::{Client, NetProfile, Starrable};
 use nori_core::library::StarsShown;
-use nori_core::remote::{jam_join, Controls, Press, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
+use nori_core::remote::{jam_join, Controls, Press, JamGuests, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
 use nori_core::race::{LyricsPick, LyricsShown};
@@ -23,77 +22,11 @@ use nori_core::sync::{Came, Here, PairingView, Plays, ProfilesSynced, Reach as S
 use nori_sync::hub::HubSockets;
 use nori_core::{Core, ServerConfig, Song};
 use nori_model::LyricsTiming;
-use nori_remote::wire::{Answer, Body, DeviceKind, DeviceState, Event, GroupSaid, Member, Op, Outgoing, Refusal, Role, Room};
+use nori_remote::wire::{Body, DeviceKind, DeviceState, GroupSaid, Member, Op, Refusal, Role, Unreachable};
 use nori_tasks::{Busy, Native, Tasks};
 use parking_lot::Mutex;
 
 const SERVER: &str = "http://octo:5274";
-
-/// Who a request is from, as the relay's checks find it.
-#[derive(Clone)]
-enum Caller {
-    Account(String),
-    /// A jam member, by room and member id.
-    Guest(String, String),
-    /// Someone holding an invite, not yet a member.
-    Invited(String),
-}
-
-#[derive(Default)]
-struct RoomState {
-    jam: bool,
-    /// The host's user and device, for a jam.
-    host: Option<(String, String)>,
-    members: Vec<Member>,
-    /// (seq, from, to, body).
-    events: Vec<(u64, String, Option<String>, Body)>,
-    /// The seq of its last change: a held poll wakes only for a room it listens to.
-    touched: u64,
-}
-
-/// Marks room `room` changed at `seq`.
-fn room_touched(hub: &mut Hub, room: &str, seq: u64) {
-    if let Some(r) = hub.rooms.get_mut(room) {
-        r.touched = seq;
-    }
-}
-
-/// The rooms a poll by `caller` from device `dev` listens to: its account's and the jams it hosts, or a
-/// guest's jam.
-fn listened(hub: &Hub, caller: &Caller, dev: &str) -> Vec<String> {
-    match caller {
-        Caller::Account(user) => {
-            let hosted = hub.rooms.iter().filter(|(_, r)| r.host.as_ref().is_some_and(|(u, d)| u == user && d == dev)).map(|(id, _)| id.clone());
-            std::iter::once(format!("u:{user}")).chain(hosted).collect()
-        }
-        Caller::Guest(room, _) => vec![room.clone()],
-        Caller::Invited(_) => Vec::new(),
-    }
-}
-
-#[derive(Default)]
-struct Hub {
-    seq: u64,
-    rooms: HashMap<String, RoomState>,
-    /// Invite keys and member keys: (room, member id; None for an invite).
-    keys: HashMap<String, (String, Option<String>)>,
-    /// Every endpoint asked, with its id parameter.
-    asked: Vec<String>,
-    closed: bool,
-    /// The devices whose held polls wait for news, once for each.
-    parked: Vec<String>,
-}
-
-/// Device `dev`'s held poll, while it waits for news.
-struct Parked<'a>(&'a Relay, String);
-
-impl Drop for Parked<'_> {
-    fn drop(&mut self) {
-        let mut hub = self.0.hub.lock();
-        let at = hub.parked.iter().position(|d| *d == self.1).unwrap();
-        hub.parked.swap_remove(at);
-    }
-}
 
 /// A device's queue over `settings`, its wall clock standing still: an undo is offered however slow the
 /// machine.
@@ -104,60 +37,31 @@ fn queue(settings: Arc<nori_core::settings_store::Settings>) -> Arc<nori_queue::
 /// When a test starts on its simulated clock, µs.
 const START_US: i64 = 1_000_000_000_000;
 
-/// The relay in front of a server whose library is a few songs.
+/// A server whose library is a few songs, the sync server, and the network between the devices.
 struct Relay {
     /// Itself, for what reaches it after the device gave up on the request.
     me: Weak<Relay>,
     /// Idle connections to each door by port, kept alive as a platform's HTTP client keeps them (a
     /// connection each would leave the machine's ports waiting to close).
     lan: Mutex<HashMap<u16, Vec<BufReader<std::net::TcpStream>>>>,
-    /// Where the relay's and every device's remote work runs, on a clock the test moves.
+    /// Where every device's remote work runs, on a clock the test moves.
     sim: Arc<Native>,
     devices: Mutex<Vec<Weak<Remote>>>,
-    hub: Mutex<Hub>,
-    /// Held polls waiting for news; dropping one gives it up, as a cancelled request.
-    waiting: Mutex<Vec<Waker>>,
-    next: AtomicU64,
-    /// A plain Navidrome: no `noriRemote.*` at all.
-    absent: std::sync::atomic::AtomicBool,
-    /// A device whose clock reads this much ahead (µs), and whose sends reach the relay late: see
-    /// [`Relay::lagging`].
-    lagging: Mutex<Option<(String, i64, bool)>>,
-    /// Sends of the lagging device so far.
-    lagged: AtomicU64,
+    /// Every endpoint asked, with its id parameter.
+    asked: Mutex<Vec<String>>,
     /// A door's poll answers come back 250 ms late.
     door_late: std::sync::atomic::AtomicBool,
-    /// The server cannot be reached; held polls fail once woken.
-    down: std::sync::atomic::AtomicBool,
-    /// Lets jam guests stream the host's queue (listening along).
-    along: std::sync::atomic::AtomicBool,
-    /// Tells its time at `nori/time`; its clock reads [`SERVER_SKEW_US`] ahead.
-    time: std::sync::atomic::AtomicBool,
-    /// The next relay clock answer arrives this late.
-    first_time_delay_ms: AtomicU64,
-    /// The lagging device's answers to time exchanges reach the relay this late, ms (0: as its other sends).
-    answers_late: AtomicU64,
-    /// Closing a jam goes unanswered: the request is lost on the way.
-    lose_closes: std::sync::atomic::AtomicBool,
-    /// Opening a jam takes a while, each one asked a little less than the one before, so their answers
-    /// come back in the reverse order.
-    opens_late: std::sync::atomic::AtomicBool,
-    opens: AtomicU64,
-    /// Polls with no `since` are not answered: no device has its first answer.
-    first_answers_held: std::sync::atomic::AtomicBool,
     /// Requests to doors are refused, as by a device gone from the network; those under way still answer.
     doors_refuse: std::sync::atomic::AtomicBool,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
     /// LRCLIB's answer for any song.
     lrclib: Mutex<Option<String>>,
-    /// The sync server my devices meet at.
+    /// The sync server devices meet at.
     sync: nori_sync::hub::Hub,
     /// Each account's devices' syncs, the first made first: one group each.
     groups: Mutex<HashMap<String, Vec<Arc<Syncing>>>>,
 }
-
-const SERVER_SKEW_US: i64 = 9_000_000;
 
 fn decode(v: &str) -> String {
     let b = v.as_bytes();
@@ -175,329 +79,26 @@ fn decode(v: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn json(v: impl serde::Serialize) -> Vec<u8> {
-    serde_json::to_vec(&v).unwrap()
-}
-
-fn subsonic_error(message: &str) -> Vec<u8> {
-    format!(r#"{{"subsonic-response":{{"status":"failed","error":{{"code":40,"message":"{message}"}}}}}}"#).into_bytes()
-}
-
-/// What a jam guest's key may ask: reading the library through the host's account, and the jam.
-const GUEST_ENDPOINTS: &[&str] = &["ping", "search3", "getCoverArt", "getSong", "getAlbum", "getArtist", "noriRemote.poll", "noriRemote.send", "noriRemote.leave"];
-
 impl Relay {
     fn new() -> Arc<Relay> {
-        Relay::made(false)
-    }
-
-    fn absent() -> Arc<Relay> {
-        Relay::made(true)
-    }
-
-    fn made(absent: bool) -> Arc<Relay> {
-        Arc::new_cyclic(|me| Relay {
-            me: me.clone(),
-            lan: Mutex::default(),
-            sim: Arc::new(Native::simulated("nori-remote-test", START_US).unwrap()),
-            devices: Mutex::default(),
-            hub: Mutex::default(), waiting: Mutex::default(), next: AtomicU64::new(1), absent: absent.into(), lagging: Mutex::new(None), lagged: AtomicU64::new(0), door_late: Default::default(), down: Default::default(), along: std::sync::atomic::AtomicBool::new(true), time: Default::default(), first_time_delay_ms: Default::default(), answers_late: AtomicU64::new(0), lose_closes: Default::default(), opens_late: Default::default(), opens: AtomicU64::new(0), first_answers_held: Default::default(), doors_refuse: Default::default(), metered: Default::default(), lrclib: Default::default(), sync: nori_sync::hub::Hub::new(START_US / 1000), groups: Mutex::default() })
-    }
-
-    /// Device `dev`'s times read `skew_us` ahead as the relay passes them on. Its states reach the relay
-    /// 250 ms late; its other sends every other one at once, the rest 60 to 170 ms late.
-    fn lag(&self, dev: &str, skew_us: i64) {
-        *self.lagging.lock() = Some((dev.to_string(), skew_us, true));
-    }
-
-    /// Device `dev`'s times read `skew_us` ahead as the relay passes them on; its sends go at once.
-    fn skew(&self, dev: &str, skew_us: i64) {
-        *self.lagging.lock() = Some((dev.to_string(), skew_us, false));
-    }
-
-    /// The lagging device's send `body`, as it reaches the relay (late) and with its clock read ahead.
-    async fn lagged(&self, dev: &str, body: Option<String>) -> Option<String> {
-        let Some((skew, slow)) = self.lagging.lock().as_ref().filter(|(d, ..)| d == dev).map(|(_, s, l)| (*s, *l)) else { return body };
-        let mut out: Outgoing = serde_json::from_str(body.as_deref()?).unwrap();
-        let k = self.lagged.fetch_add(1, Ordering::Relaxed);
-        let answers = self.answers_late.load(Ordering::Relaxed);
-        let late = match &out.body {
-            _ if out.state.is_some() => 250,
-            Some(Body::Clock { .. }) if answers > 0 => answers,
-            _ if k % 2 == 1 => 0,
-            _ => 60 + k * 53 % 110,
-        };
-        if slow {
-            self.sim.sleep(Duration::from_millis(late)).await;
-        }
-        if let Some(at) = out.state.as_mut().and_then(|s| s.at_us.as_mut()) {
-            *at += skew;
-        }
-        // The relay's clock less the device's, as its own clock reads.
-        if let Some(server) = out.state.as_mut().and_then(|s| s.server_us.as_mut()) {
-            *server -= skew;
-        }
-        if let Some(Body::Clock { t2, t3, .. }) = &mut out.body {
-            *t2 += skew;
-            *t3 += skew;
-        }
-        Some(serde_json::to_string(&out).unwrap())
-    }
-
-    fn key(&self) -> String {
-        format!("k{}", self.next.fetch_add(1, Ordering::Relaxed))
+        let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
+        let sync = nori_sync::hub::Hub::on(sim.clone());
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
-        self.hub.lock().asked.clone()
-    }
-
-    /// Whether device `dev` has a poll waiting for news.
-    fn parked(&self, dev: &str) -> bool {
-        self.hub.lock().parked.iter().any(|d| d == dev)
+        self.asked.lock().clone()
     }
 
     /// How many times `endpoint` was asked.
     fn asked_for(&self, endpoint: &str) -> usize {
-        self.hub.lock().asked.iter().filter(|a| a.split(' ').next() == Some(endpoint)).count()
-    }
-
-    /// The jams it keeps open.
-    fn jams(&self) -> usize {
-        self.hub.lock().rooms.values().filter(|r| r.jam).count()
+        self.asked.lock().iter().filter(|a| a.split(' ').next() == Some(endpoint)).count()
     }
 
     fn close(&self) {
-        self.down.store(true, Ordering::Relaxed);
-        {
-            let mut hub = self.hub.lock();
-            hub.closed = true;
-            self.wake();
-        }
         let devices = std::mem::take(&mut *self.devices.lock());
         for device in devices.into_iter().filter_map(|d| d.upgrade()) {
             device.stop();
-        }
-    }
-
-    /// Lists device `id` in ann's room with `state`; None as the relay lists a device that polled and has
-    /// said nothing since.
-    fn list(&self, id: &str, state: Option<DeviceState>) {
-        let mut hub = self.hub.lock();
-        let room = hub.rooms.entry("u:ann".into()).or_default();
-        match room.members.iter_mut().find(|m| m.id == id) {
-            Some(m) => m.state = state,
-            None => room.members.push(Member { id: id.into(), name: id.into(), kind: DeviceKind::Phone, state }),
-        }
-        hub.seq += 1;
-        let seq = hub.seq;
-        room_touched(&mut hub, "u:ann", seq);
-        self.wake();
-    }
-
-    /// Starts afresh, as after a restart: every room and key is gone, and held polls answer.
-    fn restart(&self) {
-        let mut hub = self.hub.lock();
-        hub.rooms.clear();
-        hub.keys.clear();
-        self.wake();
-    }
-
-    /// The server cannot be reached (`down`), or can again.
-    fn go_down(&self, down: bool) {
-        let _hub = self.hub.lock();
-        self.down.store(down, Ordering::Relaxed);
-        self.wake();
-    }
-
-    /// Answers the polls with no `since` held until now, and those to come.
-    fn release_first_answers(&self) {
-        let _hub = self.hub.lock();
-        self.first_answers_held.store(false, Ordering::Relaxed);
-        self.wake();
-    }
-
-    /// Until first answers are no longer held, or the relay closed or went down.
-    async fn first_answer(&self) {
-        std::future::poll_fn(|cx| {
-            let hub = self.hub.lock();
-            if !self.first_answers_held.load(Ordering::Relaxed) || hub.closed || self.down.load(Ordering::Relaxed) {
-                return Poll::Ready(());
-            }
-            self.waiting.lock().push(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
-    }
-
-    /// Wakes the held polls; called with the hub locked.
-    fn wake(&self) {
-        self.waiting.lock().drain(..).for_each(Waker::wake);
-    }
-
-    /// An account device's poll says whether it serves: it joins or leaves the account's room as the poll
-    /// arrives, before any hold.
-    fn arrived(&self, p: &HashMap<String, String>) {
-        let (Some(user), Some(dev), false) = (p.get("u"), p.get("dev"), self.absent.load(Ordering::Relaxed)) else { return };
-        let mut hub = self.hub.lock();
-        let room = hub.rooms.entry(format!("u:{user}")).or_default();
-        let listed = room.members.iter().position(|m| m.id == *dev);
-        match (listed, p.get("serve").map(String::as_str) == Some("1")) {
-            (None, true) => {
-                let kind = serde_json::from_value(serde_json::Value::String(p["kind"].clone())).unwrap_or_default();
-                room.members.push(Member { id: dev.clone(), name: p["name"].clone(), kind, state: None });
-            }
-            (Some(at), false) => {
-                room.members.remove(at);
-                hub.asked.push(format!("left {dev}"));
-            }
-            _ => return,
-        }
-        hub.seq += 1;
-        let seq = hub.seq;
-        room_touched(&mut hub, &format!("u:{user}"), seq);
-        self.wake();
-    }
-
-    /// A held poll's wait: until there is news after `since` in one of `rooms`, or the relay closed or
-    /// went down.
-    async fn news(&self, since: u64, rooms: &[String], dev: &str) {
-        let mut parked = None;
-        std::future::poll_fn(|cx| {
-            let mut hub = self.hub.lock();
-            if rooms.iter().any(|r| hub.rooms.get(r).is_none_or(|s| s.touched > since)) || hub.closed || self.down.load(Ordering::Relaxed) {
-                return Poll::Ready(());
-            }
-            if parked.is_none() {
-                hub.parked.push(dev.to_string());
-                parked = Some(Parked(self, dev.to_string()));
-            }
-            self.waiting.lock().push(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
-    }
-
-    fn caller(&self, endpoint: &str, p: &HashMap<String, String>) -> Result<Caller, Vec<u8>> {
-        if let Some(user) = p.get("u") {
-            return Ok(Caller::Account(user.clone()));
-        }
-        let key = p.get("apiKey").and_then(|k| k.strip_prefix("nori-jam-")).ok_or_else(|| subsonic_error("no credentials"))?;
-        match self.hub.lock().keys.get(key) {
-            Some((room, None)) if endpoint == "noriRemote.join" => Ok(Caller::Invited(room.clone())),
-            Some((room, Some(member))) if GUEST_ENDPOINTS.contains(&endpoint) => Ok(Caller::Guest(room.clone(), member.clone())),
-            _ => Err(subsonic_error("not for a jam guest")),
-        }
-    }
-
-    fn answer(&self, endpoint: &str, p: &HashMap<String, String>, body: Option<&str>) -> Vec<u8> {
-        if self.absent.load(Ordering::Relaxed) && endpoint.starts_with("noriRemote.") {
-            return br#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Unknown endpoint"}}}"#.to_vec();
-        }
-        let caller = match self.caller(endpoint, p) {
-            Ok(c) => c,
-            Err(e) => return e,
-        };
-        let dev = p.get("dev").cloned().unwrap_or_default();
-        let mut hub = self.hub.lock();
-        let bump = |hub: &mut Hub, room: &str| {
-            hub.seq += 1;
-            let seq = hub.seq;
-            room_touched(hub, room, seq);
-            self.wake();
-        };
-        match (endpoint, &caller) {
-            ("noriRemote.poll", _) => {
-                let me = match &caller {
-                    Caller::Account(_) => dev.clone(),
-                    Caller::Guest(_, member) => member.clone(),
-                    Caller::Invited(_) => unreachable!(),
-                };
-                let rooms = listened(&hub, &caller, &dev);
-                let since = p.get("since").and_then(|s| s.parse::<u64>().ok());
-                let mine = |hub: &Hub| -> Vec<Event> {
-                    rooms
-                        .iter()
-                        .filter_map(|r| hub.rooms.get(r).map(|state| (r, state)))
-                        .flat_map(|(r, state)| state.events.iter().map(move |e| (r, e)))
-                        .filter(|(_, (seq, from, to, _))| since.is_some_and(|s| *seq > s) && *from != me && to.as_ref().is_none_or(|t| *t == me))
-                        .map(|(r, (seq, from, _, body))| Event { seq: *seq, room: r.clone(), from: from.clone(), body: body.clone() })
-                        .collect()
-                };
-                let answer = Answer {
-                    seq: hub.seq,
-                    you: me.clone(),
-                    rooms: rooms.iter().filter_map(|r| hub.rooms.get(r).map(|s| Room { room: r.clone(), jam: s.jam, members: s.members.clone() })).collect(),
-                    events: mine(&hub),
-                    along: self.along.load(Ordering::Relaxed),
-                    time: self.time.load(Ordering::Relaxed),
-                };
-                json(answer)
-            }
-            ("noriRemote.send", _) => {
-                let out: Outgoing = serde_json::from_str(body.unwrap_or("{}")).unwrap();
-                let (room, from) = match &caller {
-                    Caller::Account(user) => (out.room.clone().unwrap_or(format!("u:{user}")), dev.clone()),
-                    Caller::Guest(room, member) => (room.clone(), member.clone()),
-                    Caller::Invited(_) => unreachable!(),
-                };
-                let seq = hub.seq + 1;
-                let state = hub.rooms.entry(room.clone()).or_default();
-                if let Some(s) = out.state {
-                    // A device publishing in its account's room serves, polled or not yet.
-                    if !state.jam && !state.members.iter().any(|m| m.id == from) {
-                        let kind = serde_json::from_value(serde_json::Value::String(p["kind"].clone())).unwrap_or_default();
-                        state.members.push(Member { id: from.clone(), name: p["name"].clone(), kind, state: None });
-                    }
-                    match state.members.iter_mut().find(|m| m.id == from) {
-                        Some(m) => m.state = Some(s),
-                        None => return subsonic_error("not a member"),
-                    }
-                }
-                if let Some(b) = out.body {
-                    state.events.push((seq, from, out.to, b));
-                }
-                bump(&mut hub, &room);
-                json(serde_json::json!({ "seq": seq }))
-            }
-            ("noriRemote.open", Caller::Account(user)) => {
-                let (room, invite) = (format!("j{}", self.key()), self.key());
-                let host = Member { id: dev.clone(), name: p["name"].clone(), kind: DeviceKind::Phone, state: None };
-                hub.rooms.insert(room.clone(), RoomState { jam: true, host: Some((user.clone(), dev)), members: vec![host], ..Default::default() });
-                hub.keys.insert(invite.clone(), (room.clone(), None));
-                bump(&mut hub, &room);
-                json(serde_json::json!({ "room": room, "invite": invite }))
-            }
-            ("noriRemote.join", Caller::Invited(room)) => {
-                let (member, key) = (format!("m{}", self.key()), self.key());
-                hub.keys.insert(key.clone(), (room.clone(), Some(member.clone())));
-                hub.rooms.get_mut(room).unwrap().members.push(Member { id: member.clone(), name: p["name"].clone(), kind: DeviceKind::Guest, state: None });
-                bump(&mut hub, room);
-                json(serde_json::json!({ "room": room, "member": member, "key": key }))
-            }
-            ("noriRemote.close", Caller::Account(_)) => {
-                let room = p["room"].clone();
-                hub.rooms.remove(&room);
-                hub.keys.retain(|_, (r, _)| *r != room);
-                bump(&mut hub, &room);
-                json(serde_json::json!({}))
-            }
-            ("noriRemote.leave", Caller::Guest(room, member)) => {
-                let (room, member) = (room.clone(), member.clone());
-                hub.keys.retain(|_, (r, m)| !(*r == room && m.as_deref() == Some(member.as_str())));
-                hub.rooms.get_mut(&room).unwrap().members.retain(|m| m.id != member);
-                bump(&mut hub, &room);
-                json(serde_json::json!({}))
-            }
-            ("noriRemote.kick", Caller::Account(_)) => {
-                let (room, member) = (p["room"].clone(), p["member"].clone());
-                hub.keys.retain(|_, (r, m)| !(*r == room && m.as_deref() == Some(member.as_str())));
-                hub.rooms.get_mut(&room).unwrap().members.retain(|m| m.id != member);
-                bump(&mut hub, &room);
-                json(serde_json::json!({}))
-            }
-            ("ping" | "star" | "unstar", _) => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
-            _ => subsonic_error("not here"),
         }
     }
 }
@@ -510,7 +111,7 @@ impl Transport for Relay {
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
         if request.url.starts_with("http://127.0.0.1:") {
-            self.hub.lock().asked.push(format!("lan {}", request.url));
+            self.asked.lock().push(format!("lan {}", request.url));
             if self.doors_refuse.load(Ordering::Relaxed) {
                 return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("refused".into()) });
             }
@@ -522,64 +123,20 @@ impl Transport for Relay {
             }
             return answer;
         }
-        let unreachable = || Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("unreachable".into()) });
         if let Some(body) = self.lrclib.lock().clone().filter(|_| request.url.starts_with("https://lrclib.net/api/get")) {
             return Ok(TransportResponse { status: 200, body: body.into_bytes(), headers: Vec::new() });
         }
-        if self.down.load(Ordering::Relaxed) {
-            return unreachable();
-        }
-        if let Some(t1) = request.url.strip_prefix(&format!("{SERVER}/nori/time?t1=")).filter(|_| self.time.load(Ordering::Relaxed)) {
-            self.hub.lock().asked.push("nori/time".into());
-            let now = self.sim.now_us() + SERVER_SKEW_US;
-            let body = Body::Clock { t1: t1.parse().unwrap(), t2: now, t3: now };
-            let delay = self.first_time_delay_ms.swap(0, Ordering::Relaxed);
-            if delay > 0 {
-                self.sim.sleep(Duration::from_millis(delay)).await;
-            }
-            return Ok(TransportResponse { status: 200, body: json(body), headers: Vec::new() });
-        }
-        let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")).filter(|_| !self.down.load(Ordering::Relaxed)) else {
-            return unreachable();
+        let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")) else {
+            return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("unreachable".into()) });
         };
         let (endpoint, query) = rest.split_once('?').unwrap_or((rest, ""));
         let params: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), decode(v))).collect();
-        if endpoint == "noriRemote.close" && self.lose_closes.load(Ordering::Relaxed) {
-            self.hub.lock().asked.push("lost close".into());
-            return unreachable();
-        }
-        if endpoint == "noriRemote.open" && self.opens_late.load(Ordering::Relaxed) {
-            let k = self.opens.fetch_add(1, Ordering::Relaxed);
-            self.hub.lock().asked.push("open waits".into());
-            self.sim.sleep(Duration::from_millis(300 - 50 * k.min(5))).await;
-        }
-        self.hub.lock().asked.push(format!("{endpoint} {} {}", params.get("id").map_or("", String::as_str), params.get("dev").map_or("", String::as_str)));
-        if endpoint == "noriRemote.poll" {
-            self.arrived(&params);
-            if !params.contains_key("since") {
-                self.first_answer().await;
-                if self.down.load(Ordering::Relaxed) {
-                    return unreachable();
-                }
-            }
-            if let (Some(since), Some("1")) = (params.get("since").and_then(|s| s.parse().ok()), params.get("hold").map(String::as_str)) {
-                // The rooms it listens to as it arrives: a jam opened meanwhile is not one of them. A key
-                // no longer known is refused at once.
-                if let Ok(c) = self.caller(endpoint, &params) {
-                    let dev = params.get("dev").map_or("", String::as_str);
-                    let rooms = listened(&self.hub.lock(), &c, dev);
-                    self.news(since, &rooms, dev).await;
-                }
-                if self.down.load(Ordering::Relaxed) {
-                    return unreachable();
-                }
-            }
-        }
-        let json = match endpoint {
-            "noriRemote.send" => self.lagged(params.get("dev").map_or("", String::as_str), request.json).await,
-            _ => request.json,
+        self.asked.lock().push(format!("{endpoint} {} {}", params.get("id").map_or("", String::as_str), params.get("dev").map_or("", String::as_str)));
+        let body = match endpoint {
+            "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
+            _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
         };
-        Ok(TransportResponse { status: 200, body: self.answer(endpoint, &params, json.as_deref()), headers: Vec::new() })
+        Ok(TransportResponse { status: 200, body, headers: Vec::new() })
     }
 
     fn address_changed(&self) {}
@@ -669,7 +226,7 @@ impl Relay {
 }
 
 /// A port of this machine where nothing answers: bound by this process for its whole run, never
-/// accepting, so no test's door takes it; the relay meets a refused connection there.
+/// accepting, so no test's door takes it; a request meets a refused connection there.
 fn nowhere() -> std::net::SocketAddr {
     static HELD: std::sync::OnceLock<std::net::TcpListener> = std::sync::OnceLock::new();
     HELD.get_or_init(|| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).local_addr().unwrap()
@@ -742,10 +299,15 @@ fn joined(relay: &Arc<Relay>, link: String, name: String) -> nori_core::remote::
     }
 }
 
-/// Moves the test's clock until `ready`, for what does not tell a device's change notices (the relay's
-/// own state).
+/// Moves the test's clock until `ready`, for what does not tell a device's change notices.
 fn eventually(relay: &Relay, what: &str, ready: impl Fn() -> bool) {
     relay.sim.until(what, || ready().then_some(()));
+}
+
+/// The sync server's room of the jam `link` invites to.
+fn room_of(link: &str) -> nori_sync::RoomName {
+    let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a jam on the sync server: {link}") };
+    nori_sync::JamSeal::joining(&key, &host).unwrap().room()
 }
 
 struct Device {
@@ -940,6 +502,32 @@ impl Device {
         Device { sim: relay.sim.clone(), core, client, remote, ops, ended, group, _dir: dir }
     }
 
+    /// A device of no account that joined the jam `link` invites to as `name`: its guest profile open,
+    /// its sync never paired.
+    fn guest(relay: &Arc<Relay>, link: impl Into<String>, name: &str) -> Device {
+        let pass = joined(relay, link.into(), name.into());
+        let profile = SavedServer { id: "guest".into(), kind: pass.kind, url: pass.url.clone(), api_key: pass.api_key, ..Default::default() };
+        let dir = nori_testdir::TempDir::new("remote-guest");
+        let settings = nori_core::settings_store::Settings::new();
+        let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
+        settings.put(prefs);
+        let session = queue(settings);
+        let net = HubSockets::new(&relay.sync, Some(relay.sim.clone()));
+        let sim = relay.sim.clone();
+        let syncing = Syncing::new(session.settings.clone(), net.clone(), Arc::new(Synced), SyncReach::Computer, Box::new(move || sim.clone() as Arc<dyn Tasks>));
+        net.tell(&syncing);
+        let core = Core::new(String::new(), "remote".into(), session).unwrap();
+        core.configure_profile(profile).unwrap();
+        let client = Client::new(core.clone(), relay.clone(), Default::default());
+        client.set_profile(NetProfile { url: pass.url, ..Default::default() });
+        let (ops_to, ops) = channel();
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let (me, player, shown) = (RemoteMe { name: name.into(), kind: DeviceKind::Guest }, Arc::new(Player(Mutex::new(ops_to))), Arc::new(Shown(ended.clone())));
+        let remote = Remote::with_tasks(client.clone(), me, player, shown, None, Some(syncing.clone()), relay.sim.clone());
+        relay.devices.lock().push(Arc::downgrade(&remote));
+        Device { sim: relay.sim.clone(), core, client, remote, ops, ended, group: Some((syncing, net)), _dir: Some(dir) }
+    }
+
     fn account(relay: &Arc<Relay>, kind: DeviceKind, name: &str) -> Device {
         Device::new(relay, ann(), kind, name)
     }
@@ -1123,8 +711,7 @@ fn the_destination_ranks_mirror_cast_and_here() {
     assert_eq!(destination(Some(phone.remote.clone()), speaker()), Destination::Mirroring { device: "Desk".into() });
     let link = opened(&desk);
     assert_eq!(destination(Some(desk.remote.clone()), None), Destination::Here { hosting: true });
-    let pass = joined(&relay, link, "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    let gus = Device::guest(&relay, link, "Gus");
     assert_eq!(destination(Some(gus.remote.clone()), None), Destination::Guest);
     relay.close();
 }
@@ -1160,7 +747,7 @@ fn only_the_device_playing_shows_a_song() {
 #[test]
 fn a_seal_on_another_sources_song_reaches_that_source() {
     // A profile of several sources reaches other devices over the LAN alone.
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(Arc::new(Announced::default())));
@@ -1264,26 +851,9 @@ fn active_discovery_resumes_while_the_app_stays_on_screen() {
     relay.close();
 }
 
-/// A guest leaving at once and again as its session closes says so once.
-#[test]
-fn leaving_a_jam_twice_tells_the_relay_once() {
-    let relay = Relay::new();
-    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-    desk.playing(&["s1"], 0);
-    desk.remote.clone().serve(true);
-    let pass = joined(&relay, opened(&desk), "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
-    gus.remote.clone().jam_leave();
-    gus.remote.clone().jam_leave();
-    eventually(&relay, "the leave heard", || relay.asked_for("noriRemote.leave") > 0);
-    relay.sim.pass(Duration::from_secs(5));
-    assert_eq!(relay.asked_for("noriRemote.leave"), 1);
-    relay.close();
-}
-
 #[test]
 fn active_discovery_uses_lan_without_a_relay() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(announced.clone()));
     desk.playing(&["s1", "s2"], 1);
@@ -1345,9 +915,6 @@ fn clients_over_one_app_database_are_devices_of_their_own() {
         d.remote.clone().serve(true);
     }
     phone.remote.clone().watch(true);
-    for id in &ids {
-        relay.list(id, Some(DeviceState { playing: false, ..Default::default() }));
-    }
     phone.until("the three", |r| (r.devices().len() == 3).then_some(()));
     phone.remote.clone().send(terminal.remote.id(), Op::Pause);
     assert_eq!(terminal.told(), Op::Pause);
@@ -1517,12 +1084,12 @@ fn a_jam_takes_requests_through_its_host() {
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
-    assert!(link.starts_with("http://octo:5274/nori/jam#s=http%3A%2F%2Focto%3A5274&k="), "{link}");
+    assert!(link.starts_with("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=") && link.contains("&h="), "{link}");
+    assert_eq!(host.remote.jam_start(), JamStart::Hosting);
+    assert_eq!(host.sim.run("started again", host.remote.clone().jam_open()).unwrap(), None, "one jam at a time");
 
     let guest_of = |name: &str| {
-        let pass = joined(&relay, link.clone(), name.into());
-        assert_eq!(pass.url, SERVER);
-        let d = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, name);
+        let d = Device::guest(&relay, link.clone(), name);
         d.remote.clone().watch(true);
         d
     };
@@ -1532,8 +1099,10 @@ fn a_jam_takes_requests_through_its_host() {
     let view = gus.until("the host's queue", |r| r.jam_view().filter(|v| v.queue.is_some() && v.members.len() == 3));
     assert!(!view.hosting);
     assert_eq!(view.queue.unwrap().entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
-    let roles: Vec<(String, Role)> = view.members.iter().map(|m| (m.name.clone(), m.role)).collect();
-    assert_eq!(roles, [("Host".to_string(), Role::Host), ("Gus".into(), Role::Guest), ("Dee".into(), Role::Guest)]);
+    // The guests enter on their own threads: either may be heard first.
+    let mut roles: Vec<(String, Role)> = view.members.iter().map(|m| (m.name.clone(), m.role)).collect();
+    roles.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(roles, [("Dee".to_string(), Role::Guest), ("Gus".into(), Role::Guest), ("Host".into(), Role::Host)]);
     let dee_id = view.members.iter().find(|m| m.name == "Dee").unwrap().id.clone();
 
     // The host makes Dee an admin.
@@ -1587,6 +1156,7 @@ fn a_jam_takes_requests_through_its_host() {
     assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed);
 
     host.remote.clone().jam_close();
+    assert_eq!(host.remote.jam_start(), JamStart::Offered);
     assert!(host.remote.jam_added().is_empty(), "no jam, no names");
     assert!(host.remote.jam_view().is_none(), "the host is in no jam once it ended it");
 
@@ -1611,27 +1181,6 @@ fn a_host_that_stops_serving_still_shows_its_jams_queue() {
     let watcher = Puppet::new(&relay, "watcher");
     host.remote.clone().serve(true);
     eventually(&relay, "the host's state said again", || watcher.heard.lock().iter().any(|s| matches!(s, GroupSaid::Here { member, .. } if member.id == host.remote.id() && member.state.is_some())));
-    relay.close();
-}
-
-#[test]
-fn a_jam_opened_while_a_poll_is_held_hears_its_first_request() {
-    let relay = Relay::new();
-    let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    host.playing(&["s1"], 0);
-    // The devices sheet is open: a poll of the account's room is held when the jam opens from it.
-    host.remote.clone().watch(true);
-    eventually(&relay, "the held poll", || !relay.waiting.lock().is_empty());
-    let link = opened(&host);
-
-    // A guest asks at once, before anything else happens in the account's room.
-    let pass = joined(&relay, link, "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
-    gus.remote.clone().watch(true);
-    gus.until("the host's state", |r| r.jam_view().filter(|v| v.queue.is_some()));
-    gus.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), title: "S2".into(), ..Default::default() } });
-    let asked = host.until("Gus's request", |r| r.jam_view().and_then(|v| v.pending.first().cloned()));
-    assert_eq!((asked.from_name.as_str(), asked.song.id.as_str()), ("Gus", "s2"));
     relay.close();
 }
 
@@ -1663,7 +1212,7 @@ fn out_of_sight_on_mobile_data_a_paused_device_hears_its_group() {
 
 #[test]
 fn library_discovery_follows_the_foreground_while_playing() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.remote.clone().serve(true);
@@ -1679,7 +1228,7 @@ fn library_discovery_follows_the_foreground_while_playing() {
 
 #[test]
 fn nearby_favorites_update_without_playback_commands() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.remote.clone().serve(true);
@@ -1712,7 +1261,7 @@ fn nearby_favorites_update_without_playback_commands() {
 
 #[test]
 fn nearby_devices_need_no_server() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let ann = |password: &str| ServerConfig { url: SERVER.into(), user: "ann".into(), password: password.into(), ..Default::default() };
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann("pw"), DeviceKind::Phone, "Phone", Some(announced.clone()));
@@ -1785,7 +1334,7 @@ fn nearby_devices_need_no_server() {
 /// the device mirrored through it stays mirrored while its door answers, and goes once it does not.
 #[test]
 fn a_mirrored_door_whose_announcement_went_stays_while_it_answers() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.playing(&["s1", "s2"], 0);
@@ -1814,7 +1363,7 @@ fn a_mirrored_door_whose_announcement_went_stays_while_it_answers() {
 /// A door whose announcement went that nothing follows leaves the devices at once.
 #[test]
 fn a_door_whose_announcement_went_leaves_the_picker_once_closed() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.remote.clone().serve(true);
@@ -1828,69 +1377,6 @@ fn a_door_whose_announcement_went_leaves_the_picker_once_closed() {
     assert!(desk.remote.devices().iter().all(|d| d.nearby), "nearby while the open picker follows it");
     desk.remote.clone().watch(false);
     assert!(desk.remote.devices().iter().all(|d| !d.nearby), "no longer nearby once nothing follows it, listed through the group");
-    relay.close();
-}
-
-#[test]
-fn a_server_without_the_relay_is_asked_again_only_by_a_picker() {
-    let relay = Relay::absent();
-    let dir = nori_testdir::TempDir::new("remote-no-relay");
-    let phone = Device::kept(&relay, &dir, DeviceKind::Phone, "Phone");
-    phone.until("the answer", |r| (r.jam_start() == JamStart::Unsupported).then_some(()));
-    let asked = || relay.asked().iter().filter(|a| a.starts_with("noriRemote.")).count();
-    assert_eq!(asked(), 1, "one probe");
-    assert_eq!(phone.remote.jam_start(), JamStart::Unsupported, "every screen says the server lacks the relay");
-
-    // Serving, watching and playing go on without the relay; a jam is refused before anything is asked.
-    phone.playing(&["s1"], 0);
-    phone.remote.clone().watch(true);
-    phone.until("the picker's probe", |_| (asked() == 2).then_some(()));
-    phone.remote.clone().serve(true);
-    phone.remote.clone().watch(false);
-    phone.remote.clone().serve(false);
-    phone.remote.clone().send("elsewhere".into(), Op::Pause);
-    assert!(matches!(relay.sim.run("a request", phone.remote.clone().jam_open()), Err(nori_core::remote::JamError::UnsupportedRelay)));
-    assert_eq!(asked(), 2, "nothing more asked of a server that has no relay");
-    assert!(phone.remote.jam_view().is_none());
-}
-
-#[test]
-fn a_picker_opened_asks_again_whether_the_server_relays() {
-    let relay = Relay::absent();
-    let dir = nori_testdir::TempDir::new("remote-no-relay");
-    let phone = Device::kept(&relay, &dir, DeviceKind::Phone, "Phone");
-    phone.until("the answer", |r| (r.jam_start() == JamStart::Unsupported).then_some(()));
-    let asked = || relay.asked().iter().filter(|a| a.starts_with("noriRemote.")).count();
-
-    phone.remote.clone().watch(true);
-    phone.until("asked again", |_| (asked() == 2).then_some(()));
-    phone.remote.clone().watch(false);
-    assert_eq!(phone.remote.jam_start(), JamStart::Unsupported);
-
-    // The server gained the relay: the next opening finds it, and the picker follows the account's devices.
-    relay.absent.store(false, Ordering::Relaxed);
-    phone.remote.clone().watch(true);
-    phone.until("the relay", |r| (r.jam_start() == JamStart::Offered).then_some(()));
-    assert_eq!(phone.remote.jam_start(), JamStart::Offered);
-    phone.until("polling", |_| (phone.polls(&relay) >= 3).then_some(()));
-    relay.close();
-}
-
-/// A picker opened again while the last opening's answer is still on its way asks once more after it.
-#[test]
-fn a_picker_opened_during_an_answer_asks_again() {
-    let relay = Relay::absent();
-    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
-    phone.until("the answer", |r| (r.jam_start() == JamStart::Unsupported).then_some(()));
-    let asked = || relay.asked().iter().filter(|a| a.starts_with("noriRemote.")).count();
-
-    relay.first_answers_held.store(true, Ordering::Relaxed);
-    phone.remote.clone().watch(true);
-    eventually(&relay, "asked again", || asked() == 2);
-    phone.remote.clone().watch(false);
-    phone.remote.clone().watch(true);
-    relay.release_first_answers();
-    eventually(&relay, "asked for the second opening", || asked() == 3);
     relay.close();
 }
 
@@ -1945,13 +1431,6 @@ fn a_mirrored_device_out_of_sight_is_asked_nothing() {
     assert_eq!(desk.billed(), said, "the desk said nothing");
     desk.remote.clone().sight(Sight::Screen);
     relay.close();
-}
-
-impl Device {
-    /// Polls this device has asked of the relay.
-    fn polls(&self, relay: &Relay) -> usize {
-        relay.asked().iter().filter(|a| a.starts_with("noriRemote.poll") && a.ends_with(&self.remote.id())).count()
-    }
 }
 
 #[test]
@@ -2397,7 +1876,7 @@ fn a_stopped_remote_lets_go_of_everything() {
     desk.remote.clone().pick(Some(phone_id.clone()));
     desk.until("the phone mirrored", |r| r.active());
     let desk_id = desk.remote.id();
-    let asked = || relay.asked().into_iter().filter(|a| (a.starts_with("noriRemote.poll") && a.ends_with(&desk_id)) || (a.starts_with("lan ") && a.contains(&format!("dev={desk_id}")) && !a.contains("noriRemote.send"))).collect::<Vec<_>>();
+    let asked = || relay.asked().into_iter().filter(|a| a.starts_with("lan ") && a.contains(&format!("dev={desk_id}")) && !a.contains("noriRemote.send")).collect::<Vec<_>>();
     desk.until("a held poll at the door", |_| asked().iter().any(|a| a.contains("since=")).then_some(()));
 
     // Its held polls are given up at once, not waited out.
@@ -2597,8 +2076,7 @@ fn a_jam_guest_shows_the_hosts_lyrics() {
     host.core.analysis_finish(&nori_core::Keyed::key(&song), measured).unwrap().expect("measured");
     host.remote.clone().played(Playing { playing: true, position_ms: 5_000, ..Default::default() });
     let link = opened(&host);
-    let pass = joined(&relay, link, "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    let gus = Device::guest(&relay, link, "Gus");
     gus.remote.clone().watch(true);
     gus.until("the host's song", |r| r.jam_playing());
 
@@ -2766,23 +2244,16 @@ fn casting_through_a_device_sends_this_ones_music() {
     }
 }
 
-/// A relay that tells its time: a jam's host and its guests each learn its clock, and a guest plays the
-/// host's place by it, however late the host's words and answers reach it (a guest's own exchanges with
-/// the host come out as lopsided as those delays).
+/// A jam's host and its guests each learn the sync server's clock in the jam's room, and a guest plays
+/// the host's place by it.
 #[test]
-fn jam_guests_listen_along_by_the_relays_clock() {
+fn jam_guests_listen_along_by_the_sync_servers_clock() {
     let relay = Relay::new();
-    relay.time.store(true, Ordering::Relaxed);
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    // The host's clock reads four seconds behind the guest's; its words reach the relay late, and its
-    // answers to the guest's time exchanges all a fifth of a second late.
-    relay.lag(&host.remote.id(), -4_000_000);
-    relay.answers_late.store(200, Ordering::Relaxed);
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
-    let pass = joined(&relay, link, "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    let gus = Device::guest(&relay, link, "Gus");
     let leads = Arc::new(Leads::default());
     gus.remote.follow_with(Some(leads.clone()));
     gus.remote.clone().listen(true);
@@ -2796,75 +2267,28 @@ fn jam_guests_listen_along_by_the_relays_clock() {
     let now = relay.sim.now_us();
     let off = l.ms + (now - l.at_us) as f64 / 1000.0 * l.rate - (30_000.0 + (now - said) as f64 / 1000.0 * 1.25);
     assert!(off.abs() <= 5.0, "the guest plays {off:.1} ms off the host: {l:?}, said {said}, now {now}");
-    assert!(relay.asked().iter().filter(|a| *a == "nori/time").count() >= 2 * nori_remote::clock::BURST, "each learned the relay's clock");
     relay.close();
 }
 
 #[test]
 fn a_guest_starts_with_the_settled_clock() {
     let relay = Relay::new();
-    relay.time.store(true, Ordering::Relaxed);
     let host = Device::account(&relay, DeviceKind::Desktop, "Host");
     host.playing(&["s1"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
-    host.until("the host's clock burst", |_| (relay.asked().iter().filter(|a| *a == "nori/time").count() >= nori_remote::clock::BURST).then_some(()));
+    // The host's burst of time exchanges is over within three seconds.
+    relay.sim.pass(Duration::from_secs(3));
     let said = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 30_000, rate: 1.0, index: Some(0), ..Default::default() });
-    let pass = joined(&relay, link, "Phone".into());
-    let guest = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Phone");
+    let guest = Device::guest(&relay, link, "Phone");
     let leads = Arc::new(Leads::default());
     guest.remote.follow_with(Some(leads.clone()));
-    relay.first_time_delay_ms.store(160, Ordering::Relaxed);
     guest.remote.clone().listen(true);
     guest.until("the first playback lead", |_| leads.0.lock().iter().flatten().next().cloned());
     let first = leads.0.lock().iter().flatten().next().cloned().expect("the first lead");
     let off = first.ms + (said - first.at_us) as f64 / 1000.0 - 30_000.0;
     assert!(off.abs() < 5.0, "the first lead starts {off:.1} ms off the host");
-    relay.close();
-}
-
-/// A guest listening along before its host says where it plays waits for the host's word, not on a timer.
-#[test]
-fn a_guest_waits_for_its_hosts_clock_without_waking() {
-    let relay = Relay::new();
-    let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    let link = opened(&host);
-    host.remote.clone().jam_along(true);
-    host.playing(&["s1"], 0);
-    host.remote.clone().played(Playing { playing: true, position_ms: 30_000, rate: 1.0, index: Some(0), volume: None, ..Default::default() });
-    let pass = joined(&relay, link, "Gus".into());
-    // The guest's first poll goes unanswered: it does not know its host yet.
-    relay.first_answers_held.store(true, Ordering::Relaxed);
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
-    let leads = Arc::new(Leads::default());
-    gus.remote.follow_with(Some(leads.clone()));
-    gus.remote.clone().listen(true);
-    relay.sim.settle();
-    assert!(relay.sim.waits().iter().all(|w| *w > Duration::from_secs(1)), "timers wait {:?}", relay.sim.waits());
-
-    relay.release_first_answers();
-    gus.until("the host's place", |_| leads.last().flatten());
-    relay.close();
-}
-
-/// The relay still lists a device from before it restarted, by its own id: it neither lists nor follows
-/// itself.
-#[test]
-fn a_device_never_follows_itself() {
-    let relay = Relay::new();
-    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
-    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-    let me = phone.remote.id();
-    let before = nori_remote::wire::DeviceState { playing: true, index: Some(0), ..Default::default() };
-    relay.hub.lock().rooms.entry("u:ann".into()).or_default().members.push(Member { id: me.clone(), name: "Phone".into(), kind: DeviceKind::Phone, state: Some(before) });
-    desk.remote.clone().serve(true);
-    phone.remote.clone().serve(true);
-    phone.remote.clone().watch(true);
-    phone.until("the desk", |r| r.devices().into_iter().find(|d| d.name == "Desk"));
-    assert!(phone.remote.devices().iter().all(|d| d.id != me), "not listed");
-    phone.remote.clone().pick(Some(me));
-    assert!(phone.remote.active().is_none(), "not followed");
     relay.close();
 }
 
@@ -2888,15 +2312,11 @@ impl Leads {
 fn jam_guests_listen_along_where_the_host_is_heard() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    // The host's clock reads four seconds behind the guests'. (Its clock learned through late words is
-    // nori-remote's clock.rs and the engine's along.rs.)
-    relay.skew(&host.remote.id(), -4_000_000);
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
     let guest_of = |name: &str| {
-        let pass = joined(&relay, link.clone(), name.into());
-        let d = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, name);
+        let d = Device::guest(&relay, link.clone(), name);
         let leads = Arc::new(Leads::default());
         d.remote.follow_with(Some(leads.clone()));
         d.remote.clone().listen(true);
@@ -2920,9 +2340,7 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
         let off = l.ms + (now - l.at_us) as f64 / 1000.0 * l.rate - (30_000.0 + (now - said) as f64 / 1000.0 * 1.25);
         assert!(off.abs() <= 10.0, "the guest plays {off:.1} ms off the host");
     }
-    // A word reaching them a quarter second late: their pages (the seek bar, the lyrics) show the place
-    // heard, not where it was as the word arrived.
-    relay.lag(&host.remote.id(), -4_000_000);
+    // Their pages (the seek bar, the lyrics) show the place heard.
     let said = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 40_000, rate: 1.25, index: Some(0), volume: None, ..Default::default() });
     for g in [&gus, &dee] {
@@ -2931,7 +2349,6 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
         let off = m.position_at(now) as f64 - (40_000.0 + (now - said) as f64 / 1000.0 * 1.25);
         assert!(off.abs() <= 10.0, "the guest shows the host's place {off:.1} ms off");
     }
-    relay.skew(&host.remote.id(), -4_000_000);
 
     // The host stops letting its guests listen along: they stop. The view and the follower are told
     // one after the other, so the wait is for both.
@@ -2942,11 +2359,14 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
     host.remote.clone().jam_along(true);
     gus.until("listening again", |r| r.jam_view().filter(|v| v.listening == Listening::Playing));
 
-    // A server that does not let guests stream: unavailable, the jam itself still there.
-    relay.along.store(false, Ordering::Relaxed);
-    host.remote.clone().played(Playing { playing: false, position_ms: 31_000, rate: 1.25, index: Some(0), volume: None, ..Default::default() });
-    let view = gus.until("the server's no, nothing to follow", |r| r.jam_view().filter(|v| v.listening == Listening::ServerOff && gus_leads.last() == Some(None)));
-    assert_eq!(view.members.len(), 3);
+    // No account of Gus's own on the host's server, and no share (this server shares nothing): the
+    // song is skipped here while it plays there, the jam itself still there, and the host is told why.
+    let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
+    assert!(matches!(resolver.resolve("jam-song:0/s1"), Some(Err(_))));
+    let view = gus.until("the song skipped here", |r| r.jam_view().filter(|v| v.unplayable == ["s1"] && gus_leads.last() == Some(None)));
+    assert_eq!((view.members.len(), view.listening), (3, Listening::Playing));
+    let view = host.until("the guests' trouble", |r| r.jam_view().filter(|v| v.guests != JamGuests::Listen));
+    assert_eq!(view.guests, JamGuests::Unreachable { why: Unreachable::HomeOnly }, "the host's server answers on its home network only");
     gus.remote.clone().listen(false);
     assert_eq!(gus.remote.jam_view().map(|v| v.listening), Some(Listening::Watching));
     relay.close();
@@ -2959,8 +2379,7 @@ fn a_guest_leaving_its_jam_stops_playing_along_at_once() {
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
-    let pass = joined(&relay, link, "Gus".into());
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    let gus = Device::guest(&relay, link, "Gus");
     let leads = Arc::new(Leads::default());
     gus.remote.follow_with(Some(leads.clone()));
     gus.remote.clone().listen(true);
@@ -2977,7 +2396,7 @@ fn a_guest_leaving_its_jam_stops_playing_along_at_once() {
 }
 
 /// Its own invite, to the jam open or one it ended (also after the app started again), changes nothing
-/// and asks nothing; anyone's ended jam is told apart from a failure by the relay's answer.
+/// and asks nothing.
 #[test]
 fn a_device_knows_its_own_jams_invites_and_ended_ones() {
     let dir = nori_testdir::TempDir::new("remote-invites");
@@ -2994,74 +2413,10 @@ fn a_device_knows_its_own_jams_invites_and_ended_ones() {
     host.remote.clone().stop();
     let again = Device::kept(&relay, &dir, DeviceKind::Phone, "Host");
     assert_eq!(join(&again, &link), JamJoin::Ended, "after the app started again");
-    assert_eq!(relay.asked_for("noriRemote.join"), 0, "the relay was not asked");
     assert!(again.remote.jam_view().is_none());
 
     let desks = opened(&desk);
     assert!(matches!(join(&again, &desks), JamJoin::Joined { .. }), "another device of the account may join");
-    desk.remote.clone().jam_close();
-    eventually(&relay, "the desk's jam closed", || relay.jams() == 0);
-    assert_eq!(join(&again, &desks), JamJoin::Ended);
-    relay.close();
-}
-
-/// The relay's clock, its wall clock reads counted.
-struct WallCounted {
-    sim: Arc<Native>,
-    reads: AtomicU64,
-}
-
-impl Tasks for WallCounted {
-    fn spawn(&self, task: nori_tasks::Task) {
-        self.sim.spawn(task)
-    }
-
-    fn sleep(&self, after: Duration) -> nori_tasks::Sleep {
-        self.sim.sleep(after)
-    }
-
-    fn now_us(&self) -> i64 {
-        self.sim.now_us()
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        self.sim.unix_ms()
-    }
-
-    fn waiting(&self) -> Option<Box<dyn Send>> {
-        self.sim.waiting()
-    }
-
-    fn deadline(&self, after: Duration, due: Box<dyn FnOnce() + Send>) -> nori_tasks::Deadline {
-        self.sim.deadline(after, due)
-    }
-
-    fn block_on(&self, waited: std::pin::Pin<&mut (dyn Future<Output = ()> + Send + '_)>) {
-        self.sim.block_on(waited)
-    }
-}
-
-/// A join through the relay carries the relay's key, no signature: the joiner's wall clock is not read,
-/// so nothing it waits on before asking can age one.
-#[test]
-fn a_relay_join_reads_no_wall_clock() {
-    let relay = Relay::new();
-    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-    let link = opened(&desk);
-    let core = Core::new(String::new(), "remote".into(), queue(Arc::default())).unwrap();
-    core.configure(ann()).unwrap();
-    let client = Client::new(core.clone(), relay.clone(), Default::default());
-    client.set_profile(NetProfile { url: SERVER.into(), ..Default::default() });
-    let (ops, _) = channel();
-    let clock = Arc::new(WallCounted { sim: relay.sim.clone(), reads: AtomicU64::new(0) });
-    let me = RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone };
-    let remote = Remote::with_tasks(client, me, Arc::new(Player(Mutex::new(ops))), Arc::new(Shown(Arc::default())), None, None, clock.clone());
-    let before = clock.reads.load(Ordering::SeqCst);
-    let joined = relay.sim.run("a request", jam_join(relay.clone(), core.session.settings.clone(), Some(remote.clone()), link, "Me".into())).unwrap();
-    assert!(matches!(joined, JamJoin::Joined { .. }), "{joined:?}");
-    assert_eq!(clock.reads.load(Ordering::SeqCst), before, "wall clock reads for the join");
-    remote.stop();
     relay.close();
 }
 
@@ -3111,94 +2466,10 @@ fn a_lan_join_is_signed_as_each_door_is_asked() {
     relay.close();
 }
 
-/// A jam whose close did not reach the relay is still listed in this device's polls: it is closed again,
-/// never shown as a jam this device is in.
-#[test]
-fn a_jam_ended_while_the_relay_missed_it_is_closed_again() {
-    let relay = Relay::new();
-    let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    host.playing(&["s1"], 0);
-    host.remote.clone().watch(true);
-    opened(&host);
-    relay.lose_closes.store(true, Ordering::Relaxed);
-    host.remote.clone().jam_close();
-    eventually(&relay, "the close lost", || relay.asked().iter().any(|a| a == "lost close"));
-    relay.lose_closes.store(false, Ordering::Relaxed);
-
-    // News at the relay: the host's held poll answers, the jam still listed in it.
-    relay.list("other", None);
-    eventually(&relay, "the jam closed at the relay", || relay.jams() == 0);
-    assert!(host.remote.jam_view().is_none(), "no jam shown");
-    relay.close();
-}
-
-/// Start pressed again and again while the relay is slow to open: one jam is asked for, and once it is
-/// ended none comes back.
-#[test]
-fn a_jam_is_started_once_and_stays_ended() {
-    let dir = nori_testdir::TempDir::new("remote-starts");
-    let relay = Relay::new();
-    let host = Device::kept(&relay, &dir, DeviceKind::Phone, "Host");
-    host.playing(&["s1"], 0);
-    host.remote.clone().watch(true);
-    eventually(&relay, "the held poll", || !relay.waiting.lock().is_empty());
-    relay.opens_late.store(true, Ordering::Relaxed);
-    let starts: Vec<_> = (0..5).map(|_| spawned(&relay.sim, host.remote.clone().jam_open())).collect();
-    eventually(&relay, "the start asked", || relay.asked().iter().any(|a| a == "open waits"));
-    assert_eq!(host.remote.jam_start(), JamStart::Starting);
-    eventually(&relay, "every start answered", || starts.iter().all(|s| s.lock().is_some()));
-    let links: Vec<_> = starts.into_iter().map(|s| s.lock().take().unwrap().unwrap()).collect();
-    assert_eq!(links.iter().flatten().count(), 1, "{links:?}");
-    assert_eq!(relay.asked_for("noriRemote.open"), 1);
-    assert_eq!(host.remote.jam_start(), JamStart::Hosting);
-
-    host.remote.clone().jam_close();
-    relay.list("other", None);
-    eventually(&relay, "no jam at the relay", || relay.jams() == 0);
-    assert!(host.remote.jam_view().is_none());
-    assert_eq!(host.remote.jam_start(), JamStart::Offered);
-    relay.close();
-}
-
-/// Ended while the relay was still opening it: the jam it opens is closed again, and none is hosted.
-#[test]
-fn ending_a_jam_being_started_cancels_it() {
-    let relay = Relay::new();
-    let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    relay.opens_late.store(true, Ordering::Relaxed);
-    let start = spawned(&relay.sim, host.remote.clone().jam_open());
-    eventually(&relay, "the start asked", || relay.asked().iter().any(|a| a == "open waits"));
-    host.remote.clone().jam_close();
-    eventually(&relay, "the start answered", || start.lock().is_some());
-    assert_eq!(start.lock().take().unwrap().unwrap(), None);
-    assert!(host.remote.jam_view().is_none());
-    eventually(&relay, "its jam closed at the relay", || relay.jams() == 0);
-    relay.close();
-}
-
-/// A jam's host shows in it once it hears commands: a guest's time exchanges sent before would be lost.
-#[test]
-fn a_jam_host_shows_once_it_hears_its_guests() {
-    let relay = Relay::new();
-    relay.first_answers_held.store(true, Ordering::Relaxed);
-    let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    host.playing(&["s1"], 0);
-    opened(&host);
-    let shown = || relay.hub.lock().rooms.values().filter(|r| r.jam).flat_map(|r| &r.members).any(|m| m.id == host.remote.id() && m.state.is_some());
-    // Its state changes, and would have reached the jam's room by now.
-    host.remote.clone().played(Playing { playing: false, position_ms: 7_000, ..Default::default() });
-    relay.sim.pass(Duration::from_secs(1));
-    assert!(!shown(), "shown before its first answer");
-    relay.release_first_answers();
-    eventually(&relay, "the host shown", shown);
-    relay.close();
-}
-
 /// A guest of `host`'s jam `link`, listening along: its leads.
 fn listening_guest(relay: &Arc<Relay>, host: &Device, link: String) -> (Device, Arc<Leads>) {
     host.remote.clone().jam_along(true);
-    let pass = joined(relay, link, "Gus".into());
-    let gus = Device::new(relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    let gus = Device::guest(relay, link, "Gus");
     let leads = Arc::new(Leads::default());
     gus.remote.follow_with(Some(leads.clone()));
     gus.remote.clone().listen(true);
@@ -3224,8 +2495,9 @@ fn a_guest_follows_its_host_resuming_after_a_pause() {
 
 #[test]
 fn a_guest_hears_its_jam_end_and_stops_playing_along() {
-    // Ended by the host, this guest sent out by it, or forgotten by the relay (its key no longer signs in).
-    for how in ["closed", "kicked", "restarted"] {
+    // Ended by the host, this guest sent out by it, or the host gone for 5 minutes (the sync server out of
+    // reach).
+    for how in ["closed", "kicked", "gone"] {
         let relay = Relay::new();
         let host = Device::account(&relay, DeviceKind::Phone, "Host");
         host.playing(&["s1", "s2"], 0);
@@ -3238,7 +2510,13 @@ fn a_guest_hears_its_jam_end_and_stops_playing_along() {
                 host.until("its guest", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.id == you)));
                 host.remote.clone().jam_act(Op::Kick { member: you });
             }
-            _ => relay.restart(),
+            _ => {
+                relay.sync.wall(true);
+                host.group.as_ref().unwrap().1.drop_all();
+                relay.sim.pass(Duration::from_secs(4 * 60));
+                assert!(gus.ended.lock().is_empty(), "the host may come back for 5 minutes");
+                assert!(gus.remote.jam_view().is_some_and(|v| v.host_gone));
+            }
         }
         gus.until(&format!("the end, {how}"), |_| (!gus.ended.lock().is_empty()).then_some(()));
         assert_eq!(*gus.ended.lock(), [Some("Host".to_string())], "{how}");
@@ -3247,6 +2525,9 @@ fn a_guest_hears_its_jam_end_and_stops_playing_along() {
         gus.remote.clone().stop();
         assert_eq!(gus.ended.lock().len(), 1, "told once");
         assert!(host.ended.lock().is_empty(), "the host was in no one's jam");
+        if how == "gone" {
+            host.until("the host's jam over too", |r| r.jam_view().is_none().then_some(()));
+        }
         relay.close();
     }
 }
@@ -3256,25 +2537,27 @@ fn a_guest_profile_opened_after_its_jam_ended_hears_so_at_once() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let link = opened(&host);
-    let pass = joined(&relay, link, "Gus".into());
     host.remote.clone().jam_close();
-    eventually(&relay, "the jam closed at the relay", || relay.jams() == 0);
-    // The app opens again on the guest profile: its first look at the jam finds it gone.
-    let gus = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Gus");
+    // The app opens on the guest profile: no host in the jam's room, which ends once it has been empty
+    // of one for 5 minutes.
+    let gus = Device::guest(&relay, link, "Gus");
     gus.remote.clone().watch(true);
+    relay.sim.pass(Duration::from_secs(4 * 60));
+    assert!(gus.ended.lock().is_empty());
     gus.until("the end", |_| (!gus.ended.lock().is_empty()).then_some(()));
     assert_eq!(*gus.ended.lock(), [None], "no host was ever seen");
     relay.close();
 }
 
 #[test]
-fn a_guest_leaves_at_once_with_the_relay_down() {
+fn a_guest_leaves_at_once_offline() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     let (gus, leads) = listening_guest(&relay, &host, link);
-    relay.go_down(true);
+    relay.sync.wall(true);
+    gus.group.as_ref().unwrap().1.drop_all();
     gus.remote.clone().jam_leave();
     assert_eq!(leads.last(), Some(None), "its music stops here at once");
     gus.remote.clone().stop();
@@ -3292,8 +2575,7 @@ fn jam_controls_reach_by_role() {
     let link = opened(&host);
     host.remote.clone().jam_along(true);
     let guest_of = |name: &str| {
-        let pass = joined(&relay, link.clone(), name.into());
-        let d = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, name);
+        let d = Device::guest(&relay, link.clone(), name);
         d.remote.follow_with(Some(Arc::new(Leads::default())));
         d.remote.clone().listen(true);
         d.remote.clone().played(Playing { playing: true, position_ms: 30_000, index: Some(0), ..Default::default() });
@@ -3411,8 +2693,7 @@ fn a_jam_pick_is_asked_or_sent_by_role() {
     let link = opened(&host);
     host.remote.clone().jam_along(true);
     let guest_of = |name: &str| {
-        let pass = joined(&relay, link.clone(), name.into());
-        let d = Device::new(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, name);
+        let d = Device::guest(&relay, link.clone(), name);
         d.remote.follow_with(Some(Arc::new(Leads::default())));
         d.remote.clone().listen(true);
         d
@@ -3464,12 +2745,6 @@ fn a_jam_and_playing_on_another_device_exclude_each_other() {
     relay.close();
 }
 
-/// Settles, then checks a timer with `left` to go waits.
-fn waiting(sim: &Native, what: &str, left: Duration) {
-    sim.settle();
-    assert!(sim.waits().contains(&left), "{what}: timers wait {:?}", sim.waits());
-}
-
 /// Stops `d`'s remote, which must not wait for time.
 fn stop(d: &Device) {
     let at = d.sim.now_us();
@@ -3478,90 +2753,27 @@ fn stop(d: &Device) {
     assert_eq!(d.sim.now_us(), at, "stopping waited, timers {:?}", d.sim.waits());
 }
 
-/// `f` started on the test's executor; its output once it ends.
-fn spawned<T: Send + 'static>(sim: &Native, f: impl Future<Output = T> + Send + 'static) -> Arc<Mutex<Option<T>>> {
-    let out = Arc::new(Mutex::new(None));
-    let to = out.clone();
-    sim.spawn(Box::pin(async move { *to.lock() = Some(f.await) }));
-    out
-}
-
-/// The relay a jam screen polls: a poll that failed waits twice as long each time, until the network is
-/// back.
 #[test]
-fn a_failed_poll_waits_longer_each_time_until_the_network_is_back() {
+fn leaving_a_jam_leaves_nothing_waiting() {
     let relay = Relay::new();
-    relay.first_answers_held.store(true, Ordering::Relaxed);
-    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
     let sim = &relay.sim;
-    phone.playing(&["s1"], 0);
-    phone.remote.clone().watch(true);
-    let polls = || relay.asked_for("noriRemote.poll");
-    // Its first poll fails once everything here is said: nothing changes while it rests.
-    eventually(&relay, "the first poll at the relay", || polls() == 1);
-    relay.go_down(true);
-    waiting(sim, "the retry", Duration::from_secs(30));
-    relay.go_down(false);
-    relay.release_first_answers();
-    sim.pass(Duration::from_secs(29));
-    assert_eq!(sim.waits(), [Duration::from_secs(1)], "only the retry waits");
-    assert_eq!(polls(), 1, "not asked again before its time");
-    sim.pass(Duration::from_secs(1));
-    eventually(&relay, "asked again", || polls() > 1);
-
-    // Down for good: each failed poll waits twice as long as the last, up to 5 min, and a change here
-    // does not ask early.
-    relay.go_down(true);
-    for secs in [30, 60, 120, 240, 300, 300] {
-        waiting(sim, "the retry", Duration::from_secs(secs));
-        phone.remote.clone().played(Playing { playing: true, position_ms: secs as i64 * 1_000, ..Default::default() });
-        waiting(sim, "the same retry after a change", Duration::from_secs(secs));
-        sim.pass(Duration::from_secs(secs));
-    }
-    phone.remote.network_back();
-    waiting(sim, "the first wait again once the network is back", Duration::from_secs(30));
-    relay.go_down(false);
-    let asked = polls();
-    phone.remote.network_back();
-    eventually(&relay, "answered again", || polls() > asked + 1);
-
-    // Down again after an answer: the wait starts over, and the network coming back asks at once.
-    relay.go_down(true);
-    waiting(sim, "the retry after that", Duration::from_secs(30));
-    relay.go_down(false);
-    let asked = polls();
-    phone.remote.network_back();
-    eventually(&relay, "asked again once the network is back", || polls() > asked);
-    relay.close();
-}
-
-#[test]
-fn leaving_gives_up_the_held_poll_and_leaves_nothing_waiting() {
-    let relay = Relay::new();
-    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
-    let sim = &relay.sim;
-    phone.playing(&["s1"], 0);
-    phone.remote.clone().watch(true);
-    let id = phone.remote.id();
-    eventually(&relay, "the held poll", || relay.parked(&id));
-    phone.remote.clone().watch(false);
-    eventually(&relay, "its poll no longer held", || !relay.parked(&id));
-    assert!(sim.waits().is_empty(), "no timer waits: {:?}", sim.waits());
-
-    // A jam guest's leave goes, and stopping gives up the rest at once.
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    let pass = joined(&relay, opened(&host), "Bo".into());
-    let guest = Device::with(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Bo", None, queue(Arc::default()));
+    let link = opened(&host);
+    let room = room_of(&link);
+    let guest = Device::guest(&relay, link, "Bo");
     guest.remote.clone().watch(true);
-    guest.until("the jam", |r| r.jam_view());
+    guest.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    guest.remote.clone().jam_leave();
     guest.remote.clone().jam_leave();
     stop(&guest);
-    assert_eq!(relay.asked_for("noriRemote.leave"), 1);
-    assert!(sim.waits().is_empty(), "no timer waits: {:?}", sim.waits());
+    host.until("the guest gone", |r| r.jam_view().filter(|v| v.members.len() == 1));
+    assert_eq!(relay.sync.members(&room), 1);
     assert_eq!(Arc::strong_count(&guest.remote), 1, "no task of the remote runs");
-    phone.remote.clone().stop();
-    phone.remote.sent();
-    assert_eq!(Arc::strong_count(&phone.remote), 1, "no task of the remote runs");
+    host.remote.clone().stop();
+    host.remote.sent();
+    sim.settle();
+    assert_eq!(relay.sync.members(&room), 0, "the host left the room");
+    assert_eq!(Arc::strong_count(&host.remote), 1, "no task of the remote runs");
     relay.close();
 }
 
@@ -3583,12 +2795,12 @@ fn sends_reach_the_device_in_the_order_made() {
     relay.close();
 }
 
-/// Playback moved from the phone to the desk, and pulled from the phone by the desk, through the relay
-/// and through the doors: the desk is told the queue with no timer run out (the clock never moves).
+/// Playback moved from the phone to the desk, and pulled from the phone by the desk, through the group's
+/// room and through the doors: the desk is told the queue with no timer run out (the clock never moves).
 #[test]
 fn a_hand_over_reaches_the_device_without_waiting() {
-    for (case, nearby, pull) in [("handed, relay", false, false), ("pulled, relay", false, true), ("handed, door", true, false), ("pulled, door", true, true)] {
-        let relay = if nearby { Relay::absent() } else { Relay::new() };
+    for (case, nearby, pull) in [("handed, group", false, false), ("pulled, group", false, true), ("handed, door", true, false), ("pulled, door", true, true)] {
+        let relay = Relay::new();
         let made = |kind, name: &str| {
             let announced = Arc::new(Announced::default());
             let d = Device::with(&relay, ann(), kind, name, nearby.then(|| announced.clone() as Arc<dyn Discovery>), queue(Arc::default()));
@@ -3692,7 +2904,7 @@ fn an_hour_of_listening_watched_costs_a_message_a_song() {
 /// A command the nearby door does not take reaches the device through the group's room.
 #[test]
 fn a_command_the_door_does_not_take_goes_through_the_group() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.playing(&["s1", "s2"], 0);
@@ -3773,7 +2985,7 @@ fn a_state_costs_nothing_when_no_device_needs_the_server_for_it() {
 /// refuses them.
 #[test]
 fn profiles_sync_through_the_door_when_the_server_refuses() {
-    let relay = Relay::absent();
+    let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     phone.remote.clone().serve(true);
@@ -3835,5 +3047,51 @@ fn a_device_that_lets_go_of_a_door_hears_through_the_group() {
     relay.sim.pass(Duration::from_secs(1));
     phone.remote.clone().played(at(20_000, true));
     desk.until("the phone's latest word", |r| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state).filter(|s| s.position_ms == 20_000));
+    relay.close();
+}
+
+/// Under "Ask me first" a guest waits, unheard, until the host or an admin lets it in; turned off,
+/// everyone waiting is in.
+#[test]
+fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let dee = Device::guest(&relay, link.clone(), "Dee");
+    let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
+    host.remote.clone().jam_act(Op::Promote { member: dee_id, admin: true });
+    host.remote.clone().jam_ask_first(true);
+
+    let gus = Device::guest(&relay, link.clone(), "Gus");
+    let view = gus.until("Gus waiting", |r| r.jam_view().filter(|v| v.waiting));
+    assert_eq!(view.members.len(), 2, "not in");
+    gus.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), ..Default::default() } });
+    assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed, "a guest waiting asks for nothing");
+    let knocking = dee.until("Gus at the door", |r| r.jam_view().and_then(|v| v.knocking.first().cloned()));
+    dee.remote.clone().jam_act(Op::Admit { member: knocking.id, accept: true });
+    gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
+
+    let bo = Device::guest(&relay, link, "Bo");
+    bo.until("Bo waiting", |r| r.jam_view().filter(|v| v.waiting));
+    host.remote.clone().jam_ask_first(false);
+    bo.until("Bo in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 4));
+    relay.close();
+}
+
+/// A guest with an account of its own on the host's server streams the host's songs with it.
+#[test]
+fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let gus = Device::guest(&relay, link, "Gus");
+    let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
+    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    gus.until("the host's queue", |r| r.jam_view()?.queue);
+    let url = gus.client.stream_resolver().expect("a guest resolves its streams").resolve("jam-song:160/s1").expect("resolved").expect("a way");
+    assert!(url.starts_with(&format!("{SERVER}/rest/stream")) && url.contains("u=gus") && url.contains("id=s1") && url.contains("maxBitRate=160"), "{url}");
+    assert!(gus.remote.jam_view().is_some_and(|v| v.unplayable.is_empty()));
     relay.close();
 }

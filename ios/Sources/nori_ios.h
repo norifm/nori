@@ -709,9 +709,8 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_JAM_JOINED 1
 #define NORI_JAM_ENDED 2
 #define NORI_JAM_INVALID_INVITE 3
-#define NORI_JAM_UNSUPPORTED_RELAY 4
+#define NORI_JAM_NO_SYNC_SERVER 4
 #define NORI_JAM_BROWSER_LAN 5
-#define NORI_JAM_INVALID_REPLY 6
 #define NORI_JAM_LOCAL 7
 #define NORI_JAM_OWN 8
 

@@ -917,16 +917,14 @@
     <string name="jam_asked_by">Preguntado por %1$s</string>
     <string name="jam_added_by">Añadido por %1$s</string>
     <string name="jam_failed">No se pudo iniciar la Jam.</string>
-    <string name="jam_relay_missing">El servidor no admite Jams remotas. Configura octo-fiesta delante de tu servidor para usarlas.</string>
+    <string name="jam_no_sync_server">Las Jams se reúnen en el servidor de sincronización. Activa la sincronización en Ajustes.</string>
     <string name="jam_invalid_invite">El enlace de invitación a la Jam no es válido.</string>
     <string name="jam_native_required">Abre esta Jam de la red local en la aplicación de nori.</string>
-    <string name="jam_invalid_reply">El servidor de enlace de la Jam devolvió una respuesta no válida.</string>
     <string name="plugin_menu_unavailable">El complemento no está disponible.</string>
     <string name="plugin_menu_failed">El complemento no pudo completar la acción.</string>
     <string name="jam_join_failed">No se pudo entrar en la Jam</string>
     <string name="jam_own">Es tu propia Jam</string>
     <string name="jam_invite_ended">La Jam ha terminado</string>
-    <string name="jam_starting">Iniciando la Jam…</string>
     <string name="search_is_the_way_in">Nada se guarda aquí: buscar canciones, álbumes y artistas para tocar.</string>
     <string name="home_closed_to_guests">El servidor del host no comparte su biblioteca con los huéspedes todavía. Buscar todavía funciona.</string>
     <string name="jam_leave">Salir</string>
@@ -938,7 +936,6 @@
     <string name="jam_playing_here">Sonando aquí</string>
     <string name="jam_paused_here">En pausa aquí · La Jam sigue sonando</string>
     <string name="jam_along_host_off">El anfitrión no deja que los invitados escuchen ahora mismo. Todavía puedes pedir canciones.</string>
-    <string name="jam_along_server_off">Este servidor no deja que los invitados escuchen. Todavía puedes pedir canciones.</string>
     <string name="jam_along_refused">Las canciones del anfitrión no se pueden reproducir aquí porque está en otra red. Puedes seguir pidiendo canciones.</string>
     <string name="jam_let_listen">Deje que los invitados escuchen</string>
     <string name="jam_let_listen_line">Escuchan la música en sus propios teléfonos, en el paso con los suyos</string>
@@ -947,7 +944,7 @@
     <string name="jam_asked">Preguntó al anfitrión para “%1$s”</string>
     <string name="jam_asked_mark">Solicitado</string>
     <string name="jam_too_many">Has alcanzado el máximo de canciones pendientes en la Jam</string>
-    <string name="jam_unsupported">Tu servidor aún no admite Jams. Para usarlas, pon delante octo-fiesta con compatibilidad con nori.</string>
+    <string name="jam_unsupported">Las canciones de esta biblioteca no suenan en otros dispositivos, así que no puede alojar una Jam.</string>
     <string name="continue_label">Continuar</string>
     <string name="resume">Reanudar</string>
     <string name="offer_place">%1$s · %2$d de %3$d</string>

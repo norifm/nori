@@ -82,7 +82,7 @@
     {#if j.start === "Unsupported"}
       <p class="sub">{W.jamUnavailable}</p>
     {:else if j.start !== "Unavailable"}
-      <PanelRow icon="community" title={j.start === "Starting" ? W.jamStarting : W.jamStart} id="jam-start" disabled={j.start === "Starting"} onclick={act(() => ask("jam_open"))} />
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" onclick={act(() => ask("jam_open"))} />
     {/if}
     <PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />
   {/if}

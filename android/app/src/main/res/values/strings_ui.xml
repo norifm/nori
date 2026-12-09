@@ -970,16 +970,14 @@
     <string name="jam_asked_by">Asked by %1$s</string>
     <string name="jam_added_by">Added by %1$s</string>
     <string name="jam_failed">Could not start the Jam.</string>
-    <string name="jam_relay_missing">The server does not support the Jam relay. Set up octo-fiesta in front of the server to use relay Jams.</string>
+    <string name="jam_no_sync_server">Jams meet on the sync server. Turn on sync in Settings.</string>
     <string name="jam_invalid_invite">This Jam invitation link is invalid.</string>
     <string name="jam_native_required">Open this local network Jam in the nori app.</string>
-    <string name="jam_invalid_reply">The Jam relay returned an invalid reply.</string>
     <string name="plugin_menu_unavailable">The plugin is unavailable.</string>
     <string name="plugin_menu_failed">The plugin could not complete the action.</string>
     <string name="jam_join_failed">Couldn’t join the Jam</string>
     <string name="jam_own">That’s your own Jam</string>
     <string name="jam_invite_ended">This Jam has ended</string>
-    <string name="jam_starting">Starting the Jam…</string>
     <string name="search_is_the_way_in">Nothing is kept here: search for songs, albums and artists to play.</string>
     <string name="home_closed_to_guests">The host’s server doesn’t share its library with guests yet. Search still works.</string>
     <string name="jam_leave">Leave</string>
@@ -992,7 +990,6 @@
     <!-- A jam guest paused its own listening; play joins the jam again. -->
     <string name="jam_paused_here">Paused here · Jam still playing</string>
     <string name="jam_along_host_off">The host isn’t letting guests listen along right now. You can still ask for songs.</string>
-    <string name="jam_along_server_off">This server doesn’t let guests listen along. You can still ask for songs.</string>
     <string name="jam_along_refused">The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.</string>
     <string name="jam_let_listen">Let guests listen along</string>
     <string name="jam_let_listen_line">They hear the music on their own phones, in step with yours</string>
@@ -1001,7 +998,7 @@
     <string name="jam_asked">Asked the host for “%1$s”</string>
     <string name="jam_asked_mark">Asked</string>
     <string name="jam_too_many">You have as many songs waiting as a Jam allows</string>
-    <string name="jam_unsupported">Your server doesn’t support Jams yet. They need octo-fiesta with nori support in front of it.</string>
+    <string name="jam_unsupported">Songs from this library don’t play on other devices, so it can’t host a jam.</string>
     <!-- Home: the Continue card and the mix cards. -->
     <string name="continue_label">Continue</string>
     <string name="resume">Resume</string>

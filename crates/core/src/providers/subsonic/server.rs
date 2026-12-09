@@ -137,6 +137,22 @@ async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url
     }
 }
 
+fn stream_params(id: String, max_bit_rate: u32, format: String) -> Vec<(String, String)> {
+    let mut p = vec![("id".to_string(), id)];
+    if max_bit_rate > 0 {
+        p.push(("maxBitRate".into(), max_bit_rate.to_string()));
+    }
+    if !format.is_empty() {
+        p.push(("format".into(), format));
+    }
+    p
+}
+
+/// Song `id`'s stream at saved `profile`'s server at most `kbps` (0: as it is), signed with its account.
+pub(crate) fn own_stream_url(profile: &crate::settings::SavedServer, id: String, kbps: u32) -> String {
+    crate::server_config(profile).server().url("stream", &stream_params(id, kbps, String::new()))
+}
+
 /// A write queued while the server was unreachable.
 pub(crate) struct PendingCall {
     pub row_id: i64,
@@ -176,14 +192,7 @@ impl Core {
     /// `max_bit_rate` 0 and empty `format` mean the original file. A transcode comes without a length:
     /// with `estimateContentLength`, Navidrome cuts one that comes out larger than its estimate.
     pub(super) fn stream_url(&self, id: String, max_bit_rate: u32, format: String) -> String {
-        let mut p = vec![("id".to_string(), id)];
-        if max_bit_rate > 0 {
-            p.push(("maxBitRate".into(), max_bit_rate.to_string()));
-        }
-        if !format.is_empty() {
-            p.push(("format".into(), format));
-        }
-        self.server.read().url("stream", &p)
+        self.server.read().url("stream", &stream_params(id, max_bit_rate, format))
     }
 
     /// Points requests at another address of the same server (LAN vs WAN) without touching the index.

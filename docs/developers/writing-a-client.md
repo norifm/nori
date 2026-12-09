@@ -346,7 +346,7 @@ The client notices the event. The engine and the core decide what follows.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
 - **A long pause.** The engine releases its output and sends `Event::LongPause`; play opens it again.
   The paused song keeps its media session and notification until the user closes them. Paused that
-  long with the app out of sight, the core's `Remote` stops polling the relay (the LAN door stays open);
+  long with the app out of sight, the core's `Remote` stops polling a LAN jam's host (the LAN door stays open);
   playing, or the app coming on screen, polls again. The client tells it only what it already does:
   `played` and `sight`.
 

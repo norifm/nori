@@ -128,7 +128,7 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
 export type Jam = {
-  start: "Offered" | "Starting" | "Hosting" | "Unsupported" | "Unavailable";
+  start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;
   link: string | null;

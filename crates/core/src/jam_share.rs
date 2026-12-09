@@ -2,15 +2,16 @@
 //! playlist and one public share of it, with no account. The jam's host drives it ([`JamShare`]): each
 //! song that joins the queue is added to the playlist, and guests are told its public address and
 //! cover address ([`JamShareEvent`]). A provider's song (octo-fiesta's `ext-` id) the host accepted is
-//! added the same way, which makes octo-fiesta fetch it into the library first. The share's expiry is
-//! extended while the jam runs, and the end deletes the share and the playlist. A jam the app never
+//! added the same way, which makes octo-fiesta fetch it into the library first. The share expires 30
+//! minutes ahead and is extended only on the audio's wakes while the jam runs, so a host that died
+//! leaves it open no longer; and the end deletes the share and the playlist. A jam the app never
 //! ended (it died) is cleaned up when the profile next opens ([`Client::clean_jam_leftovers`]).
 //!
 //! A profile that never hosts a jam pays nothing: no timer, no request, one local read when it opens.
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use futures_util::future::{select, Either};
@@ -28,11 +29,12 @@ use crate::Song;
 /// What a jam's playlist is named with; nori's lists of playlists leave such playlists out.
 const JAM_PLAYLIST: &str = "nori-jam-";
 
-/// How long the share lasts from its start or its last extension.
-const LASTS: Duration = Duration::from_secs(4 * 3600);
-/// How often the share is extended while the jam runs: well before it expires, so an address a guest
-/// holds (its token carries the share's expiry as it was) outlives the next one it is told.
-const EXTEND_EVERY: Duration = Duration::from_secs(3600);
+/// How long the share lasts from its start or its last extension: a host that died leaves it open no
+/// longer.
+const LASTS: Duration = Duration::from_secs(30 * 60);
+/// How long after its last extension an audio wake extends the share again: well before it expires, so
+/// an address a guest holds (its token carries the share's expiry as it was) outlives the next one.
+const EXTEND_AFTER: Duration = Duration::from_secs(10 * 60);
 /// What adding a provider's song may take: octo-fiesta fetches it, then waits up to 120 s for the
 /// library scan, which it starts at most once per 30 s.
 const PREPARE_MS: u32 = 150_000;
@@ -127,6 +129,10 @@ struct Shared {
     state: Mutex<State>,
     ended: AtomicBool,
     told: Notify,
+    /// When the share was made or last extended, on the tasks' clock (µs); an extension runs while
+    /// `extending`.
+    extended_us: AtomicI64,
+    extending: AtomicBool,
 }
 
 #[derive(Default)]
@@ -161,7 +167,7 @@ fn gone_ok(r: NetResult<()>) -> NetResult<()> {
 
 impl Client {
     /// Starts a jam's share: a playlist named `nori-jam-<short hash>` and one public share of it, which
-    /// lasts a few hours and is extended on `tasks`' clock while it runs. `heard` is told what becomes
+    /// lasts 30 minutes and is extended on the audio's wakes while it runs ([`JamShare::woke`]). `heard` is told what becomes
     /// of each song added.
     pub async fn start_jam_share(self: &Arc<Self>, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>) -> Result<JamShare, ShareError> {
         let navidrome = self.navidrome().await?;
@@ -190,8 +196,9 @@ impl Client {
             state: Default::default(),
             ended: AtomicBool::new(false),
             told: Notify::default(),
+            extended_us: AtomicI64::new(tasks.now_us()),
+            extending: AtomicBool::new(false),
         });
-        tasks.spawn(Box::pin(shared.clone().extend()));
         Ok(JamShare { shared })
     }
 
@@ -238,6 +245,21 @@ impl JamShare {
             let shared = self.shared.clone();
             self.shared.tasks.spawn(Box::pin(async move { shared.take_out(&id).await }));
         }
+    }
+
+    /// The audio woke the host's device while the jam runs: the share is extended if its last
+    /// extension is [`EXTEND_AFTER`] old. Nothing else extends it, so it lives only while music plays.
+    pub fn woke(&self) {
+        let s = &self.shared;
+        let due = s.tasks.now_us() - s.extended_us.load(Ordering::Relaxed) >= EXTEND_AFTER.as_micros() as i64;
+        if !due || s.ended() || s.extending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let shared = self.shared.clone();
+        self.shared.tasks.spawn(Box::pin(async move {
+            shared.extend().await;
+            shared.extending.store(false, Ordering::Release);
+        }));
     }
 
     /// Ends the share: nothing more is added, told or extended, and the share and the playlist are
@@ -386,17 +408,12 @@ impl Shared {
         if self.ended() {
             return;
         }
-        // The playlist's songs and the share's addresses are in one order; songs octo-fiesta adds
-        // meanwhile only come at the end.
-        let read = match self.client.playlist_song_ids(&self.playlist).await {
-            Ok(ids) => self.client.shared_paths(&self.share).await.map(|paths| (ids, paths)),
-            Err(e) => Err(e),
-        };
-        let (ids, paths) = match read {
-            Ok(read) => read,
+        let paths = match self.client.shared_paths(&self.share).await {
+            Ok(paths) => paths,
             Err(e) => return crate::alog::info(&format!("jam share: not read: {e}")),
         };
-        let at: HashMap<&str, &str> = ids.iter().map(String::as_str).zip(paths.iter().map(String::as_str)).collect();
+        // Each address names the song it streams: guests are told an address only for its own song.
+        let at: HashMap<String, &str> = paths.iter().filter_map(|p| Some((shared_song(p)?, p.as_str()))).collect();
         let unknown = self.state.lock().fetch.is_none();
         if let (true, Some(first)) = (unknown, paths.first()) {
             self.learn_fetch(first).await;
@@ -442,15 +459,28 @@ impl Shared {
         }
     }
 
-    /// Extends the share every [`EXTEND_EVERY`] until it ends, and tells the new addresses.
-    async fn extend(self: Arc<Self>) {
-        while self.unless_ended(self.tasks.sleep(EXTEND_EVERY)).await.is_some() {
-            match self.client.extend_share(self.navidrome, &self.share, &self.name, expiry()).await {
-                Ok(()) => self.refresh().await,
-                Err(e) => crate::alog::info(&format!("jam share: not extended: {e:?}")),
+    /// Extends the share to [`LASTS`] from now and tells the new addresses.
+    async fn extend(&self) {
+        match self.unless_ended(self.client.extend_share(self.navidrome, &self.share, &self.name, expiry())).await {
+            Some(Ok(())) => {
+                self.extended_us.store(self.tasks.now_us(), Ordering::Relaxed);
+                self.refresh().await;
             }
+            Some(Err(e)) => crate::alog::info(&format!("jam share: not extended: {e:?}")),
+            None => {}
         }
     }
+}
+
+/// The library song a share's address streams: Navidrome's address ends in a token whose claims name
+/// it (`id`); None for an address that does not say.
+fn shared_song(path: &str) -> Option<String> {
+    use base64::Engine;
+    let token = path.rsplit('/').next()?;
+    let claims = token.split('.').nth(1)?;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    claims.get("id")?.as_str().map(str::to_string)
 }
 
 #[cfg(test)]

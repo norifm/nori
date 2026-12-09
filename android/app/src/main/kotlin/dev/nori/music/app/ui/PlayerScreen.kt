@@ -3050,14 +3050,10 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
         val j = jam
-        val start by remote.jamStarting.collectAsStateWithLifecycle()
         if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
         else if (state.jamGuest) {
             if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        } else if (start == dev.nori.music.ffi.JamStart.STARTING) Text(
-            words(dev.nori.music.app.R.string.jam_starting), Modifier.padding(vertical = 8.dp),
-            color = look.color(CoverLook.ON_VARIANT), style = MaterialTheme.typography.bodyMedium,
-        )
+        }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.

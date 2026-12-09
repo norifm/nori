@@ -19,6 +19,7 @@ use crate::transport::{NetError, Transport};
 use crate::Core;
 
 pub use server::login_check;
+pub(crate) use server::own_stream_url;
 pub use sharing::ShareError;
 pub(crate) use sharing::{Navidrome, Share};
 

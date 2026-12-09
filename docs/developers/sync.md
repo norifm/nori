@@ -23,6 +23,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
+| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`) |
 | `profile.rs` | A profile as it travels, and whose sign-in goes where |
 | `book.rs` | The merge: sync identities, the order of changes, removal markers |
 
@@ -359,6 +360,55 @@ The web client has no door: it always goes through the server.
 Android 17 asks the user before an app reaches the local network. The app asks once the phone is paired
 (`sync/LocalNetwork.kt`), and a pairing screen asks when it opens. Refused, mDNS finds nothing and doors
 do not answer, so everything goes through the server.
+
+## Jams
+
+A jam on a Subsonic profile meets in a room of its own on the sync server, so its guests need no
+account, no pairing and no octo-fiesta. A jam on any other profile (plugins, local files, a group) keeps
+to the host's LAN door. The room is in `crates/sync/src/jam.rs` and `Syncing::jam_open`; what its members
+say is `JamSaid` (`crates/remote/src/wire.rs`), and the core's side is `crates/core/src/remote/room.rs`.
+
+### The invite and the keys
+
+The host makes a jam key and an ed25519 key pair. The jam key names the room and seals every message in
+it. The invite link carries the server, the jam key and the host's public key (`nori://jam?s=…&k=…&h=…`,
+or the web page with the same after `#`), short enough for the QR code. The host signs what it says
+with its private key, and a guest believes only what the pinned public key signed: a guest can't speak
+as the host. The server reads nothing.
+
+A guest opens the invite as a profile of its own (`nori-jam-room`), with no sign-in, and enters the room.
+The core joins the room when that profile's remote starts.
+
+### Who decides
+
+The host keeps the jam's state (members, requests, the queue) and says it to everyone, signed, whenever
+it changes. A guest says `Hello` when it enters or the host does, and sends its requests to the host,
+which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
+and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
+(`Op::Admit`). Only the host enforces it: a guest waiting gets no queue pages.
+
+### Presence
+
+Nothing runs on a device that is not in a jam. The host's room keeps its connection on the audio's
+wakes, as a paired device does. Paused with the app out of sight, the host sends its own keep-alive
+about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
+its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
+
+### How a guest gets the music
+
+The host's songs reach each guest the first way that works:
+
+1. The guest has its own account on the host's server: it streams with it.
+2. The host's Navidrome shares the current and next song publicly (`jam-share.md`): the guest plays the
+   share's addresses.
+3. Neither: the guest only asks for songs.
+
+The first guest that can't get the music tells the host why (`Unreachable`: the server only works at
+home, sharing is off, or no answer). The host shows it to its listeners through `JamView::guests`;
+`JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
+skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
+
+The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
 
 ## What a client does
 
