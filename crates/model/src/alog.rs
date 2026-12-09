@@ -200,6 +200,13 @@ pub enum CrashEvent<'a> {
     HangDumped(&'a str),
     /// The hung app's dump was not written: Windows' error code.
     HangDumpFailed(u32),
+    /// The UI thread has not got back to its events for `seconds`, while `phase`
+    /// ([`nori_host::desktop::watch::watch_stalls`]).
+    UiStalled { phase: &'static str, seconds: u64 },
+    /// The UI thread got back to its events after a stall of `seconds`, while `phase`.
+    UiResumed { phase: &'static str, seconds: u64 },
+    /// The app had not ended `seconds` after its window closed: it ends at once.
+    EndHung(u64),
     /// The GPU chosen to draw on, as its driver names it.
     Gpu { name: &'a str, api: &'a str, kind: &'a str, driver: &'a str },
     /// The highest-performance GPU is the lowest-power one: one GPU, already tried.
@@ -257,6 +264,9 @@ pub fn crash(event: CrashEvent<'_>) {
         }
         HangDumped(file) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang's threads were dumped to {file}")),
         HangDumpFailed(code) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang could not be dumped: error {code}")),
+        UiStalled { phase, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("The window has not answered for {seconds} s, {phase}")),
+        UiResumed { phase, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("The window answers again after {seconds} s, {phase}")),
+        EndHung(seconds) => return journal(JournalKind::Crash, wall_ms(), &format!("Still ending {seconds} s after the window closed: ended at once")),
         Gpu { name, api, kind, driver } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {name} ({api}, {kind}, driver {driver})")),
         SameGpu => "The highest-performance GPU is the one already tried: skipped",
         GpuStage(stage) => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {stage:?}")),

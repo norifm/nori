@@ -443,6 +443,14 @@ impl Compositor {
         }
     }
 
+    /// Has the UI thread answer the stall watch's ping ([`nori_host::desktop::watch::running`]).
+    pub fn pinger(&self) -> impl Fn() + Send + 'static {
+        let proxy = self.0.proxy.clone();
+        move || {
+            let _ = proxy.send_event(Wake::Call(Box::new(nori_host::desktop::watch::pong)));
+        }
+    }
+
     /// Puts `text` on the system clipboard, where it stays after the call.
     pub fn copy(&self, text: String) -> Result<(), String> {
         self.0.with_clipboard(|c| c.set_text(text))
@@ -1075,6 +1083,12 @@ impl ApplicationHandler<Wake> for Runner {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // Gone at once: what is left to do (the queue kept, the audio stopped, the database written) shows
+        // no window that stops answering, and an end that hangs is cut short.
+        if let Some(window) = self.shared.window.borrow().as_ref() {
+            window.set_visible(false);
+        }
+        nori_host::desktop::watch::ending();
         self.shared.clipboard.borrow_mut().take();
         #[cfg(target_os = "linux")]
         self.holds.take();
