@@ -32,21 +32,9 @@ pub fn cover_stand_ins(px: u32) -> Vec<u32> {
     SIZES.into_iter().rev().filter(|&s| s < own).collect()
 }
 
-/// Whether cover id `id` (up to the next `&`) is an octo-fiesta provider's: `ext-...` or
-/// `pl-<provider>-<id>`. Navidrome's own playlist covers (`pl-<id>_<timestamp>`) are not.
+/// Whether cover id `id` (up to the next `&`) is an octo-fiesta provider's ([`crate::is_provider_id`]).
 fn provider_cover_id(id: &str) -> bool {
-    let id = id.split('&').next().unwrap_or(id);
-    if id.starts_with("ext-") {
-        return true;
-    }
-    let Some(rest) = id.strip_prefix("pl-") else { return false };
-    if rest.contains('_') {
-        return false;
-    }
-    match rest.split_once('-') {
-        Some((provider, _)) => !provider.is_empty() && provider.bytes().all(|b| b.is_ascii_lowercase()),
-        None => false,
-    }
+    crate::is_provider_id(id.split('&').next().unwrap_or(id))
 }
 
 /// Cover sizes, URL parts and cache budgets, read once by the client, which builds URLs itself from
