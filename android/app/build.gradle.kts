@@ -106,8 +106,8 @@ android {
             matchingFallbacks += "release"
         }
         // F-Droid's: the release, its id and all, with nothing non-free in it (no Stripe: Support pays on its
-        // web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to install). Built
-        // reproducibly from a tag, so F-Droid can ship the release's own signed APK and updates stay seamless.
+        // web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to install). F-Droid
+        // builds it from a tag and signs it with its own key. Plugin updates wait for the user there.
         create("fdroid") {
             initWith(getByName("release"))
             buildConfigField("boolean", "STORE", "true")

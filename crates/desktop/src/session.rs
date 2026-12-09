@@ -177,8 +177,8 @@ pub enum Msg {
     PluginOffers(nori_plugins::Offers),
     /// A repo added from what was typed, or why not.
     RepoAdded(nori_plugins::RepoAdd),
-    /// Plugins updated on their own: each one's id and new version.
-    PluginsUpdated(Vec<(String, String)>),
+    /// Plugin updates found: installed, or waiting for the user.
+    PluginsUpdated(nori_plugins::Looked),
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control, changed.
     PluginsChanged,
     /// A backup saved, or why not.

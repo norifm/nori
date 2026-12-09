@@ -478,13 +478,13 @@ impl Runner {
         self.member.clone().or_else(|| self.session.as_ref().map(|s| s.account().clone()))
     }
 
-    /// Updates the plugins once a day. Called once the session (or the sign-in) is up, which ends the
+    /// Looks for plugin updates once a day. Called once the session (or the sign-in) is up, which ends the
     /// start for safe mode.
     fn update_plugins(&self) {
         self.root.plugins().host.started();
         let tx = self.tx.clone();
-        self.root.update_plugins(move |updated| {
-            let _ = tx.send(Msg::Updated(updated));
+        self.root.update_plugins(move |looked| {
+            let _ = tx.send(Msg::Updated(looked));
         });
     }
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Whether a store installed this build: the app's store build types set it. Plugin updates then wait for the user. -->
+    <bool name="store_build">false</bool>
+</resources>

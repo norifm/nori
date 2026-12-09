@@ -1,5 +1,5 @@
 //! A profile whose plugin an older nori installed, built for its plugin API: it waits while the plugin
-//! is updated, then opens with the update.
+//! is updated, then opens with the update; where updates ask, it waits for the user.
 
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ fn a_profile_waits_for_its_plugins_update_then_opens_with_it() {
 
     let version = plugins.installed()[0].manifest.version.clone();
     kinds.set_transport(Arc::new(Served(repo_offering(repo, &version))));
-    assert_eq!(block_on(plugins.update(0)).len(), 1);
+    assert_eq!(block_on(plugins.update(0)).updated.len(), 1);
     assert_eq!(kinds.waits(profile.clone()), None, "the update runs: the profile opens");
 
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings))).unwrap();
@@ -60,4 +60,32 @@ fn a_profile_waits_for_its_plugins_update_then_opens_with_it() {
     let client = Client::new(core, nori_http::Http::new(), Default::default());
     let Page::Artists { v } = block_on(client.read_now(Read::ArtistIndex)).unwrap() else { panic!("artists") };
     assert_eq!(v.len(), 2, "its library reads through the update");
+}
+
+/// A build a store installed: plugin updates wait for the user.
+struct Store;
+
+impl nori_plugins::Side for Store {
+    fn stored(&self, _: &str) -> Option<nori_plugins::Value> {
+        None
+    }
+    fn effective(&self, _: &str) -> Option<nori_plugins::Value> {
+        None
+    }
+    fn laid(&self, _: &str) {}
+    fn status(&self, _: &str, _: &str, _: &str, _: &[String]) {}
+    fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
+    fn notice(&self, _: &str, _: bool, _: &str, _: &[String]) {}
+    fn asks_before_updates(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn where_updates_ask_the_profile_waits_for_the_user_to_update_its_plugin() {
+    let dir = nori_testdir::TempDir::new("profile-update-asked");
+    installed_by_an_older_nori(&dir.join("plugins"), Some("https://own.example/index.json"), false);
+    let kinds = Kinds::with_plugins(nori_plugins::Plugins::open(dir.join("plugins"), Arc::new(Store)));
+    let profile = SavedServer { id: "p".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
+    assert_eq!(kinds.waits(profile), Some(ProfileWait::UpdateByUser));
 }

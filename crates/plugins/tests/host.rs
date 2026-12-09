@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use nori_net::transport::{Exchange, HttpHeader, HttpMethod, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::testing::{fixture, FIXTURE, SECOND};
-use nori_plugins::{LastExit, Plugins, Refusal, SafeStart, Side, Stopped, Value};
+use nori_plugins::{LastExit, Looked, Plugins, Refusal, SafeStart, Side, Stopped, Value};
 
 /// Counts this thread's allocations while `COUNTING` is on.
 struct Counting;
@@ -106,6 +106,7 @@ struct Session {
     on_laid: Mutex<Option<Told>>,
     all_off: Mutex<bool>,
     last_exit: Option<nori_plugins::LastExit>,
+    asks_before_updates: bool,
 }
 
 impl Side for Session {
@@ -131,6 +132,9 @@ impl Side for Session {
     }
     fn last_exit(&self) -> nori_plugins::LastExit {
         self.last_exit.unwrap_or(nori_plugins::LastExit::Unknown)
+    }
+    fn asks_before_updates(&self) -> bool {
+        self.asks_before_updates
     }
 }
 
@@ -570,7 +574,7 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     let version = listed[0].manifest.version.clone();
     *session.web.serves.lock().unwrap() = nori_plugins::testing::repo_offering(repo, &version);
     plugins.set_transport(Some(session.web.clone()));
-    let updated = nori_tasks::block_on(plugins.update(0));
+    let updated = nori_tasks::block_on(plugins.update(0)).updated;
     assert_eq!(updated.iter().map(|u| (u.id.as_str(), u.to.as_str())).collect::<Vec<_>>(), [(ID, version.as_str())]);
     let now = plugins.installed();
     assert!(now[0].runs_here() && now[0].held && now[0].enabled, "still held, still on");
@@ -612,19 +616,43 @@ fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
 
     let day = 24 * 60 * 60 * 1000;
     assert!(plugins.updates_due(day), "never looked");
-    assert!(nori_tasks::block_on(plugins.update(day)).is_empty(), "nothing newer from its own repo; the other's 9.0.0 is not its");
+    assert_eq!(nori_tasks::block_on(plugins.update(day)), Looked::default(), "nothing newer from its own repo; the other's 9.0.0 is not its");
     assert!(!plugins.updates_due(day + day / 2), "looked within the day");
     assert!(plugins.updates_due(2 * day));
 
     serve(&["0.3.0", "0.1.0"]);
     plugins.hold(ID.into(), true);
-    assert!(nori_tasks::block_on(plugins.update(2 * day)).is_empty(), "held");
+    assert_eq!(nori_tasks::block_on(plugins.update(2 * day)), Looked::default(), "held");
     plugins.hold(ID.into(), false);
     session.web.asked.lock().unwrap().clear();
-    let done = nori_tasks::block_on(plugins.update(3 * day));
+    let done = nori_tasks::block_on(plugins.update(3 * day)).updated;
     assert_eq!(done.iter().map(|u| (u.from.as_str(), u.to.as_str())).collect::<Vec<_>>(), vec![("0.1.0", "0.3.0")]);
     let asked = session.web.asked.lock().unwrap().clone();
     assert!(asked.contains(&"https://own.example/t-0.3.0.noriplugin".to_string()) && !asked.iter().any(|u| u.contains("other.example/t-")), "{asked:?}");
+}
+
+/// A build a store installed downloads no plugin code the user didn't choose: an update, even one a
+/// plugin built for an older API needs to run, waits for them, and the latter is looked for daily.
+#[test]
+fn where_updates_ask_the_user_they_wait_uninstalled() {
+    let dir = nori_testdir::TempDir::new("plugins-ask");
+    let repo = "https://own.example/index.json";
+    nori_plugins::testing::installed_by_an_older_nori(dir.path(), Some(repo), false);
+    let session = Arc::new(Session { asks_before_updates: true, ..Session::default() });
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    let version = plugins.installed()[0].manifest.version.clone();
+    *session.web.serves.lock().unwrap() = nori_plugins::testing::repo_offering(repo, &version);
+    plugins.set_transport(Some(session.web.clone()));
+    let day = 24 * 60 * 60 * 1000;
+    assert!(plugins.updates_due(day), "never looked");
+
+    let looked = nori_tasks::block_on(plugins.update(day));
+    assert_eq!((looked.updated.len(), looked.waiting.iter().map(|u| (u.id.as_str(), u.to.as_str())).collect::<Vec<_>>()), (0, vec![(ID, version.as_str())]));
+    assert!(!session.web.asked.lock().unwrap().iter().any(|u| u.ends_with(".noriplugin")), "no package fetched");
+    assert!(!plugins.installed()[0].runs_here(), "the old one stays");
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    assert_eq!(offer.state, nori_plugins::OfferState::Update, "offered as its update, though numbered as it is");
+    assert!(!plugins.updates_due(day + 1), "looked for daily, not at each start");
 }
 
 #[test]
@@ -989,7 +1017,7 @@ fn an_update_brings_back_no_plugin_removed_while_it_was_fetched() {
     *session.web.serves.lock().unwrap() = nori_plugins::testing::repo_offering(repo, "9.0.0");
     let removing = Arc::downgrade(&plugins);
     *session.web.on_package.lock().unwrap() = Some(Box::new(move || removing.upgrade().unwrap().uninstall(ID.into())));
-    assert!(nori_tasks::block_on(plugins.update(0)).is_empty());
+    assert_eq!(nori_tasks::block_on(plugins.update(0)), Looked::default());
     assert!(plugins.installed().is_empty() && !dir.path().join(ID).exists(), "still removed");
 }
 

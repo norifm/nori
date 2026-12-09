@@ -124,11 +124,14 @@ Get plugins lists what the repos offer on a page per category, which a plugin's 
 
 A repo can sign each version with its author's ed25519 key. The first signed version a user installs
 pins that key, and every later version must be signed with it. nori updates each plugin from the repo it
-came from, at most once a day, unless the user keeps its version.
+came from, at most once a day, unless the user keeps its version. A build a store installed (F-Droid,
+Flathub, Nix) downloads no code the user didn't choose: it looks for the updates daily but installs none.
+It says which plugins have one, and the user updates them in Settings › Plugins (`Side::asks_before_updates`).
 
 A plugin is built for one plugin API version, which is 8 in this nori. A plugin that opens no pipes is
 built for API 7, which this nori also runs. A nori with another API version lists the plugin but does
-not run it until its repo has a build for that API.
+not run it until its repo has a build for that API and it is updated: at once, or in a store's build by
+the user.
 
 ## Next steps
 

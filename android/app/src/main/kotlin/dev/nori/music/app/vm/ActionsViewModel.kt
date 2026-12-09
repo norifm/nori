@@ -171,9 +171,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }.getOrDefault(song)
     }
 
-    // Plugins updated from their repos as the app came to the front, said quietly.
-    // Only words what it is handed: nothing here throws.
-    init { viewModelScope.launch { nori.plugins.updated.collect { done -> done.forEach { (name, u) -> _messages.trySend(say.pluginUpdated(name, u.to)) } } } }
+    // Plugins updated from their repos as the app came to the front, or updates waiting for the user, said
+    // quietly. Only words what it is handed: nothing here throws.
+    init {
+        viewModelScope.launch { nori.plugins.updated.collect { done -> done.forEach { (name, u) -> _messages.trySend(say.pluginUpdated(name, u.to)) } } }
+        viewModelScope.launch { nori.plugins.waiting.collect { names -> _messages.trySend(say.pluginsWaiting(names)) } }
+    }
 
     internal fun attempt(done: String?, block: suspend () -> Unit) = viewModelScope.launch {
         try {

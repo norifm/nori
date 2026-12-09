@@ -147,6 +147,11 @@ pub trait Side: Send + Sync {
     fn all_off(&self) -> bool {
         false
     }
+    /// Whether a plugin's update waits for the user: a build a store installed (F-Droid, Flathub, Nix)
+    /// downloads no code they didn't choose.
+    fn asks_before_updates(&self) -> bool {
+        false
+    }
     /// The folders a plugin's pipes are looked for in, in order, on Linux and macOS.
     fn pipe_folders(&self) -> Vec<std::path::PathBuf> {
         crate::pipes::folders()

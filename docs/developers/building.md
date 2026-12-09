@@ -191,8 +191,13 @@ screenshots, written by hand. `tools/fdroid.py` makes its `changelogs/<versionCo
 `CHANGELOG.md`: one per ABI for the last three releases, each under F-Droid's 500-byte limit.
 `tools/changelog.py --release` and `tools/check.sh changed` write them. A release checks they match.
 
+F-Droid's policy forbids downloading executable code without the user's consent, so the `fdroid` build
+type sets the `store_build` resource (`src/fdroid/res`), and plugin updates wait for the user there
+(docs/developers/plugins.md).
+
 The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
-set, or the binary under `/nix/store`) and check for no updates there either.
+set, or the binary under `/nix/store`). There they check for no updates of their own, and plugin updates
+wait for the user too.
 
 ## The perf build
 

@@ -206,6 +206,7 @@ class PluginHost(
         }
         override fun buttonsChanged() { _buttonsChanged.tryEmit(Unit) }
         override fun lastExit(): LastExit = previousExit(context)
+        override fun asksBeforeUpdates(): Boolean = context.resources.getBoolean(dev.nori.music.core.R.bool.store_build)
         override fun asset(id: String, name: String, state: AssetState) {
             _assets.update { all -> all + (id to all[id].orEmpty().map { a -> if (a.name == name) a.copy(state = state) else a }) }
         }
@@ -400,14 +401,20 @@ class PluginHost(
     /** Plugins updated from their repos, each with its name. */
     val updated: SharedFlow<List<Pair<String, Updated>>> = _updated
 
-    /** Updates the plugins from their repos, if it is time to ask them. Called as the app comes to the front. */
+    private val _waiting = MutableSharedFlow<List<String>>(extraBufferCapacity = 1)
+    /** The names of plugins whose updates wait for the user: in a build a store installed. */
+    val waiting: SharedFlow<List<String>> = _waiting
+
+    /** Looks for plugin updates in their repos, if it is time to ask them, and installs those that don't wait for the user. Called as the app comes to the front. */
     suspend fun updateIfDue() = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!plugins.updatesDue(now)) return@withContext
-        val done = plugins.update(now)
-        if (done.isEmpty()) return@withContext
-        refresh()
-        _updated.tryEmit(done.map { u -> (_names.value[u.id] ?: u.id) to u })
+        val looked = plugins.update(now)
+        if (looked.updated.isNotEmpty()) {
+            refresh()
+            _updated.tryEmit(looked.updated.map { u -> (_names.value[u.id] ?: u.id) to u })
+        }
+        if (looked.waiting.isNotEmpty()) _waiting.tryEmit(looked.waiting.map { u -> _names.value[u.id] ?: u.id })
     }
 
     /** Why plugins are off at this start, with the names of those that stopped nori; null after the first ask. */

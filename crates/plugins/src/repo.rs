@@ -178,13 +178,22 @@ pub struct Version {
     pub signature: Option<String>,
 }
 
-/// A plugin updated.
+/// A plugin's update: its version before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Updated {
     pub id: String,
     pub from: String,
     pub to: String,
+}
+
+/// What looking for plugin updates came to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct Looked {
+    pub updated: Vec<Updated>,
+    /// Updates found that wait for the user ([`Plugins::asks_before_updates`]).
+    pub waiting: Vec<Updated>,
 }
 
 /// Why a repo couldn't be read.
@@ -280,7 +289,8 @@ impl Plugins {
 
 impl Plugins {
     /// Sets where each of `offers` stands against what is installed now, for offers read before an
-    /// install, update or removal.
+    /// install, update or removal. One installed that can't run here takes any version of its repo's
+    /// as its update, as [`Plugins::update`] does.
     pub fn offers_stand(&self, offers: &mut [Offer]) {
         let installed = self.installed();
         for o in offers {
@@ -288,7 +298,7 @@ impl Plugins {
             o.installed = here.map(|i| i.manifest.version.clone());
             o.state = match here {
                 None => OfferState::New,
-                Some(i) if i.repo.as_ref() == Some(&o.repo.url) && o.versions.first().is_some_and(|v| older(&i.manifest.version, &v.version)) => OfferState::Update,
+                Some(i) if i.repo.as_ref() == Some(&o.repo.url) && o.versions.first().is_some_and(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) => OfferState::Update,
                 Some(_) => OfferState::Installed,
             };
         }
@@ -433,27 +443,35 @@ impl Plugins {
     }
 
     /// Whether a day has passed since updates were last looked for, at `now_ms` (device ms), or a plugin
-    /// built for another API waits for its update.
+    /// built for another API waits for its update (unless updates wait for the user).
     pub fn updates_due(&self, now_ms: i64) -> bool {
-        now_ms - self.checked_ms() >= UPDATE_EVERY_MS || now_ms < self.checked_ms() || self.installed().iter().any(|i| !i.runs_here())
+        now_ms - self.checked_ms() >= UPDATE_EVERY_MS
+            || now_ms < self.checked_ms()
+            || (!self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
     }
 
-    /// Updates each plugin not held to the newest version its own repo offers; what was updated. One
-    /// built for another API, which can't run here, takes the newest this host runs, held or not.
-    pub async fn update(&self, now_ms: i64) -> Vec<Updated> {
+    /// Looks for the newest version of each plugin not held that its own repo offers, and installs
+    /// them, unless they wait for the user ([`Plugins::asks_before_updates`]). One built for another
+    /// API, which can't run here, takes the newest this host runs, held or not.
+    pub async fn update(&self, now_ms: i64) -> Looked {
         let offers = self.offers().await;
         self.keep_checked(now_ms);
-        let mut done = Vec::new();
+        let mut looked = Looked { updated: Vec::new(), waiting: Vec::new() };
         for i in self.installed().into_iter().filter(|i| !i.held || !i.runs_here()) {
             let Some(repo) = &i.repo else { continue };
             let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && o.repo.url == *repo).and_then(|o| o.versions.first());
             let Some(v) = newest.filter(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) else { continue };
+            let update = Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() };
+            if self.asks_before_updates() {
+                looked.waiting.push(update);
+                continue;
+            }
             match self.fetch_and_install(v.clone(), Turned::Refused, None).await {
-                Ok(_) => done.push(Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() }),
+                Ok(_) => looked.updated.push(update),
                 Err(e) => nori_model::alog::info(&format!("plugin {}: not updated to {}: {e}", i.manifest.id, v.version)),
             }
         }
-        done
+        looked
     }
 }
 

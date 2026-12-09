@@ -5656,7 +5656,7 @@ impl App {
     fn update_plugins(&self) {
         self.root.plugins().host.started();
         let tx = self.tx.clone();
-        self.root.update_plugins(move |updated| tx.send(Msg::PluginsUpdated(updated)));
+        self.root.update_plugins(move |looked| tx.send(Msg::PluginsUpdated(looked)));
     }
 
     /// Sets a plugin's row, or switches the plugin or its version's hold, to `v`.
@@ -6651,9 +6651,14 @@ impl App {
                 }
             }
             Msg::Restored(Err(f)) => self.welcome_restore(&words::backup_failed(&f), true, false),
-            Msg::PluginsUpdated(updated) => {
-                let named: Vec<(String, String)> = updated.into_iter().map(|(id, to)| (self.plugged.cards.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone()), to)).collect();
-                self.say(&words::plugins_updated(&named), false);
+            Msg::PluginsUpdated(looked) => {
+                let name = |id: String| self.plugged.cards.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone());
+                let said = if looked.waiting.is_empty() {
+                    words::plugins_updated(&looked.updated.into_iter().map(|u| (name(u.id), u.to)).collect::<Vec<_>>())
+                } else {
+                    words::plugins_waiting(&looked.waiting.into_iter().map(|u| name(u.id)).collect::<Vec<_>>())
+                };
+                self.say(&said, false);
                 self.plugins_read();
             }
             Msg::PluginSignIn { plugin, profile, url } => {

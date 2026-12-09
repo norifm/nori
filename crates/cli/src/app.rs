@@ -2950,9 +2950,14 @@ impl App {
                     self.slots.status = status;
                 }
             }
-            Msg::Updated(updated) => {
-                let named: Vec<(String, String)> = updated.into_iter().map(|(id, to)| (self.settings.own.plugins.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone()), to)).collect();
-                self.say(crate::text::plugins_updated(&named), false);
+            Msg::Updated(looked) => {
+                let name = |id: String| self.settings.own.plugins.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone());
+                let said = if looked.waiting.is_empty() {
+                    crate::text::plugins_updated(&looked.updated.into_iter().map(|u| (name(u.id), u.to)).collect::<Vec<_>>())
+                } else {
+                    crate::text::plugins_waiting(&looked.waiting.into_iter().map(|u| name(u.id)).collect::<Vec<_>>())
+                };
+                self.say(said, false);
                 self.cmds.push(Cmd::Plugin(PluginCmd::Read));
             }
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),

@@ -54,7 +54,7 @@ pub use bluetooth::{Bluetooth, BtDevice, BtFailure};
 pub use devices::{controlled_on_output, next_noise, output_device, Battery, ControlledDevice, Noise};
 pub use safe::{LastExit, SafeStart, Stopped};
 pub use readme::ReadmeBlock;
-pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_display_name, provider_offers, repo_called, updates_waiting, AddedRepos, Offer, OfferState, Offers, Repo, RepoAdd, RepoFailure, RepoProblem, Updated, Version, OFFICIAL};
+pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_display_name, provider_offers, repo_called, updates_waiting, AddedRepos, Looked, Offer, OfferState, Offers, Repo, RepoAdd, RepoFailure, RepoProblem, Updated, Version, OFFICIAL};
 pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
@@ -311,6 +311,11 @@ impl Plugins {
     /// Whether the user's switch turns every plugin off.
     pub fn all_off(&self) -> bool {
         self.side.all_off()
+    }
+
+    /// Whether a plugin's update waits for the user ([`Side::asks_before_updates`]).
+    pub fn asks_before_updates(&self) -> bool {
+        self.side.asks_before_updates()
     }
 
     /// The plugins that run now: those on, unless every plugin is off (the switch, or a safe start).

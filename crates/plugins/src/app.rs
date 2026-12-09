@@ -54,6 +54,8 @@ pub trait Client: Send + Sync {
     fn buttons_changed(&self);
     /// How nori's run before ended, where the platform tells (Android's exit reasons).
     fn last_exit(&self) -> crate::LastExit;
+    /// Whether a plugin's update waits for the user ([`Side::asks_before_updates`]).
+    fn asks_before_updates(&self) -> bool;
 }
 
 struct App {
@@ -190,6 +192,10 @@ impl Side for App {
 
     fn last_exit(&self) -> crate::LastExit {
         self.client.last_exit()
+    }
+
+    fn asks_before_updates(&self) -> bool {
+        self.client.asks_before_updates()
     }
 }
 

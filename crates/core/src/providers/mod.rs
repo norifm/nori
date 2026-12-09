@@ -616,6 +616,8 @@ pub enum ProfileWait {
     /// Its plugin, built for another nori's plugin API, updated to a version this one runs (looked for
     /// at once: [`nori_plugins::Plugins::updates_due`]).
     Update,
+    /// The same, in a build where the user updates it ([`nori_plugins::Plugins::asks_before_updates`]).
+    UpdateByUser,
     /// Its plugin, installed, turned on.
     TurnOn,
     /// The switch over every plugin turned back on.
@@ -767,7 +769,7 @@ impl Kinds {
             let has = |list: Vec<nori_plugins::Installed>| list.iter().any(|i| i.manifest.id == id);
             return match p.installed().into_iter().find(|i| i.manifest.id == id) {
                 None => Some(ProfileWait::Install),
-                Some(i) if !i.runs_here() => Some(ProfileWait::Update),
+                Some(i) if !i.runs_here() => Some(if p.asks_before_updates() { ProfileWait::UpdateByUser } else { ProfileWait::Update }),
                 Some(_) if has(p.running()) => None,
                 Some(_) if p.all_off() => Some(ProfileWait::PluginsOn),
                 Some(_) => Some(ProfileWait::TurnOn),

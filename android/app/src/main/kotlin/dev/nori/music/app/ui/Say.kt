@@ -605,6 +605,8 @@ class Say(private val r: Resources) {
     fun pluginUnit(value: String, unit: String): String = r.getString(R.string.plugins_unit, value, unit)
     fun pluginSection(plugin: String, section: String): String = r.getString(R.string.plugins_section, plugin, section)
     fun pluginUpdated(name: String, to: String): String = r.getString(R.string.plugins_updated, name, to)
+    /** Plugins whose updates wait for the user, by [names]. */
+    fun pluginsWaiting(names: List<String>): String = r.getString(R.string.plugins_waiting, names.joinToString(", "))
     val pluginVersions: String get() = r.getString(R.string.plugins_versions)
     val pluginKeepVersion: String get() = r.getString(R.string.plugins_keep_version)
     val pluginSource: String get() = r.getString(R.string.plugins_source)
@@ -645,6 +647,7 @@ class Say(private val r: Resources) {
         when (wait) {
             dev.nori.music.ffi.ProfileWait.INSTALL -> R.string.profile_waits_install
             dev.nori.music.ffi.ProfileWait.UPDATE -> R.string.profile_waits_update
+            dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> R.string.profile_waits_update_by_user
             dev.nori.music.ffi.ProfileWait.TURN_ON -> R.string.profile_waits_turn_on
             dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> R.string.profile_waits_plugins_on
             dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> R.string.profile_waits_no_plugins
@@ -657,6 +660,7 @@ class Say(private val r: Resources) {
         when (wait) {
             dev.nori.music.ffi.ProfileWait.INSTALL -> R.string.profile_unavailable_install
             dev.nori.music.ffi.ProfileWait.UPDATE -> R.string.profile_unavailable_update
+            dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> R.string.profile_unavailable_update_by_user
             dev.nori.music.ffi.ProfileWait.TURN_ON -> R.string.profile_unavailable_turn_on
             dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> R.string.profile_unavailable_plugins_on
             dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> R.string.profile_unavailable_no_plugins
@@ -667,6 +671,7 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.ProfileWait.INSTALL -> r.getString(R.string.profile_wait_install, name)
         dev.nori.music.ffi.ProfileWait.TURN_ON -> r.getString(R.string.profile_wait_turn_on, name)
         dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> r.getString(R.string.profile_wait_plugins_on)
+        dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> r.getString(R.string.profile_wait_update, name)
         dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> null
     }
     val addProfile: String get() = r.getString(R.string.settings_add_server)

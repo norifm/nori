@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- F-Droid installs this build: plugin updates wait for the user (android/core's store.xml). -->
+    <bool name="store_build">true</bool>
+</resources>

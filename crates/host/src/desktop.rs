@@ -235,17 +235,18 @@ impl Root {
         Ok(())
     }
 
-    /// Updates the plugins at most once a day, off this thread, through the open profile's connection;
-    /// `done` hears each plugin updated and its new version, when any was.
-    pub fn update_plugins(&self, done: impl FnOnce(Vec<(String, String)>) + Send + 'static) {
+    /// Looks for plugin updates at most once a day, off this thread, through the open profile's
+    /// connection, and installs them unless they wait for the user; `done` hears what came of it, when
+    /// any was found.
+    pub fn update_plugins(&self, done: impl FnOnce(nori_plugins::Looked) + Send + 'static) {
         let host = self.plugins().host.clone();
         if !host.updates_due(nori_time::unix_ms()) {
             return;
         }
         crate::spawn("nori-plugin-update", move || {
-            let updated = block_on(host.update(nori_time::unix_ms()));
-            if !updated.is_empty() {
-                done(updated.into_iter().map(|u| (u.id, u.to)).collect());
+            let looked = block_on(host.update(nori_time::unix_ms()));
+            if looked != nori_plugins::Looked::default() {
+                done(looked);
             }
         });
     }
@@ -565,6 +566,9 @@ impl nori_plugins::Client for Watched {
     fn buttons_changed(&self) {}
     fn last_exit(&self) -> nori_plugins::LastExit {
         nori_plugins::LastExit::Unknown
+    }
+    fn asks_before_updates(&self) -> bool {
+        crate::store_build()
     }
 }
 

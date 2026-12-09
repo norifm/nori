@@ -37,7 +37,7 @@ fn main() {
 
 /// Callback methods that answer without an error type: Kotlin answers from its own state, or answers
 /// every failure the platform can produce itself (Bluetooth's permission taken back: no devices).
-const KOTLIN_ANSWERS: [&str; 6] = ["Transport::network", "Client::sign_in", "Client::last_exit", "Bluetooth::connected", "Bluetooth::gatt_mtu", "Bluetooth::gatt_services"];
+const KOTLIN_ANSWERS: [&str; 7] = ["Transport::network", "Client::sign_in", "Client::last_exit", "Client::asks_before_updates", "Bluetooth::connected", "Bluetooth::gatt_mtu", "Bluetooth::gatt_services"];
 
 // NORI: a Kotlin callback that throws is a panic in the generated code unless its method's error type takes
 // `UnexpectedUniFFICallbackError`. A method that answers nothing logs the failure and returns; one that

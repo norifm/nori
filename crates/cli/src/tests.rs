@@ -3243,8 +3243,11 @@ fn a_repo_plugins_page_holds_and_lists_its_versions() {
     select_row(&mut a, |r| matches!(r, Row::Action { detail, .. } if detail == "2026-10-01"));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Get(0, 0))), "its sheet comes before installing");
-    a.handle(Msg::Updated(vec![("dev.example.gain".into(), "2.0.0".into())]));
+    let gain = || vec![nori_plugins::Updated { id: "dev.example.gain".into(), from: "1.0.0".into(), to: "2.0.0".into() }];
+    a.handle(Msg::Updated(nori_plugins::Looked { updated: gain(), waiting: Vec::new() }));
     assert!(matches!(&a.note, Some((t, false, _)) if t == "Updated Gain to 2.0.0"), "{:?}", a.note);
+    a.handle(Msg::Updated(nori_plugins::Looked { updated: Vec::new(), waiting: gain() }));
+    assert!(matches!(&a.note, Some((t, false, _)) if t == "Updates waiting in Settings › Plugins: Gain"), "{:?}", a.note);
 }
 
 /// What plugins say back to the host, kept.
@@ -3274,6 +3277,9 @@ impl nori_plugins::Client for Heard {
     fn buttons_changed(&self) {}
     fn last_exit(&self) -> nori_plugins::LastExit {
         nori_plugins::LastExit::Unknown
+    }
+    fn asks_before_updates(&self) -> bool {
+        false
     }
 }
 

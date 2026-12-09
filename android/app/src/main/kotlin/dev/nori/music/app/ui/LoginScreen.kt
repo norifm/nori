@@ -663,7 +663,7 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
                 say.profileWaitAction(name, wait)?.let { action ->
                     PillButton(action, null, {
                         when (wait) {
-                            dev.nori.music.ffi.ProfileWait.INSTALL -> installing = true
+                            dev.nori.music.ffi.ProfileWait.INSTALL, dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> installing = true
                             dev.nori.music.ffi.ProfileWait.TURN_ON -> plugins.turn(id, true)
                             dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> plugins.allOff(vm, false)
                             dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> {}

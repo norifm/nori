@@ -335,6 +335,7 @@ pub fn profile_waits(name: &str, wait: nori_core::providers::ProfileWait) -> Str
     match wait {
         W::Install => tr("This profile plays from {name}, a plugin that isn’t installed.").replace("{name}", name),
         W::Update => tr("This profile plays from {name}, a plugin being updated for this version of nori.").replace("{name}", name),
+        W::UpdateByUser => tr("This profile plays from {name}, a plugin with an update for this version of nori in Settings › Plugins.").replace("{name}", name),
         W::TurnOn => tr("This profile plays from {name}, a plugin that’s off.").replace("{name}", name),
         W::PluginsOn => tr("This profile plays from {name}, a plugin, and plugins are off.").replace("{name}", name),
         W::NoPlugins => tr("This profile plays from {name}, a plugin, which can’t run here.").replace("{name}", name),
@@ -591,6 +592,11 @@ pub fn plugins_safe(safe: &nori_plugins::SafeStart, names: &[String]) -> String 
 pub fn plugins_updated(updated: &[(String, String)]) -> String {
     let each: Vec<String> = updated.iter().map(|(name, to)| message(tr("{name} to {to}"), &[("name", name.to_string()), ("to", to.to_string())])).collect();
     tr("Updated {value}").replace("{value}", &each.join(", "))
+}
+
+/// Plugins whose updates wait for the user, by name.
+pub fn plugins_waiting(names: &[String]) -> String {
+    tr("Updates waiting in Settings › Plugins: {value}").replace("{value}", &names.join(", "))
 }
 
 /// A plugin's level at its step: whole numbers for whole steps.

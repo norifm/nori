@@ -126,8 +126,8 @@ pub enum Msg {
     Offers(nori_plugins::Offers),
     /// A repo added from what was typed, or why not.
     RepoAdded(nori_plugins::RepoAdd),
-    /// Plugins updated on their own: each one's id and new version.
-    Updated(Vec<(String, String)>),
+    /// Plugin updates found: installed, or waiting for the user.
+    Updated(nori_plugins::Looked),
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control,
     /// changed: read them again.
     PluginsChanged,
@@ -206,7 +206,7 @@ impl Msg {
             Msg::PickedInstalled { plugin, on } => format!("plugin picked: {plugin} on: {on}"),
             Msg::Preview(r) => format!("plugin preview: {:?}", r.as_ref().map(|p| &p.card.id)),
             Msg::Slots { song, info, status } => format!("plugins on {song}: {} info groups, {} status lines", info.len(), status.len()),
-            Msg::Updated(u) => format!("{} plugins updated", u.len()),
+            Msg::Updated(u) => format!("{} plugins updated, {} waiting", u.updated.len(), u.waiting.len()),
             Msg::PluginsChanged => "plugins changed".into(),
             Msg::PluginSignIn { plugin, .. } => format!("plugin {plugin} asks to sign in"),
             Msg::BackedUp(r) => format!("backed up: {r:?}"),

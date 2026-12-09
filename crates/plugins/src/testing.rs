@@ -39,6 +39,9 @@ impl crate::Client for Quiet {
     fn last_exit(&self) -> crate::LastExit {
         crate::LastExit::Unknown
     }
+    fn asks_before_updates(&self) -> bool {
+        false
+    }
 }
 
 /// Marks `plugins` as calling plugin `id` from now on, as when nori stops in one of its calls.
