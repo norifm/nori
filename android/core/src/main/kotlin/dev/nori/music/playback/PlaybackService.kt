@@ -1246,11 +1246,28 @@ class PlaybackService : MediaLibraryService() {
         // hands back.
         player.pause()
         controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong())
+        readyForCar()
         scope.launch {
             dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
             // The records it corrected are the ones the page's queue copied: read again where the core's revision moved.
             onQueueSet?.invoke()
         }
+    }
+
+    /** Cars connected now (Android Auto, Android Automotive): the session's controllers they are, on the main thread. */
+    private val cars = mutableSetOf<MediaSession.ControllerInfo>()
+
+    /**
+     * With a car connected, a restored queue waits for play prepared, paused at its song: a car
+     * opens on its now playing, and keeps it, only while the session says paused; an idle player is
+     * nothing playing to it (media3 says STATE_NONE), and it shows its home, now playing gone. Without a car it
+     * stays idle, so a start shows no notification until play.
+     */
+    private fun readyForCar() {
+        if (cars.isEmpty() || shown !== controls) return
+        if (player.playbackState != Player.STATE_IDLE || player.mediaItemCount == 0 || player.playerError != null || player.playWhenReady) return
+        dev.nori.music.NoriLog.i("session: a car is connected: the queue waits prepared at song ${player.currentMediaItemIndex}")
+        controls.prepare()
     }
 
     /**
@@ -1380,6 +1397,12 @@ class PlaybackService : MediaLibraryService() {
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(commands).build()
         }
 
+        override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (!session.isAutoCompanionController(controller) && !session.isAutomotiveController(controller)) return
+            cars.add(controller)
+            readyForCar()
+        }
+
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             dev.nori.music.logged("session command ${command.customAction}") {
                 if (command.customAction == CMD_SLEEP) {
@@ -1434,6 +1457,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
             if (controller.packageName != packageName) dev.nori.music.NoriLog.i("session: ${controller.packageName} disconnects")
             tuning(controller, false)
+            cars.remove(controller)
         }
 
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, items: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> {
