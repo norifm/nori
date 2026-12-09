@@ -1,7 +1,9 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATE_PRESENT, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET, ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_STANDARD_MULTISAMPLE_QUALITY_PATTERN;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -20,10 +22,14 @@ unsafe fn wrap_dx12_texture(
     color_type: skia_safe::ColorType,
     color_space: skia_safe::ColorSpace,
 ) -> Option<skia_safe::Surface> {
+    // NORI: The state the resource is in: wgpu made it a render target before this (the swap chain's
+    // clear pass, `WGPUSurface::transition_to_color_target`). Skia records each barrier from the state it
+    // is told, so told PRESENT it moved the texture from a state it wasn't in, and left it a render target
+    // that wgpu, believing it still sampled, then sampled with no barrier.
     let texture_info = skia_safe::gpu::d3d::TextureResourceInfo {
         resource,
         alloc: None,
-        resource_state: D3D12_RESOURCE_STATE_PRESENT,
+        resource_state: D3D12_RESOURCE_STATE_RENDER_TARGET,
         format: dxgi_format,
         sample_count: 1,
         level_count: 1,
@@ -104,10 +110,13 @@ pub unsafe fn import_dx12_texture(
             _ => return None,
         };
 
+        // NORI: `flush_and_submit` has wgpu move the texture to its sampled state (pixel and non-pixel
+        // shader resource) before Skia's work runs. Told the pixel shader part, all Skia samples with, Skia
+        // adds no barrier of its own, and the texture stays in the state wgpu records.
         let texture_info = skia_safe::gpu::d3d::TextureResourceInfo {
             resource,
             alloc: None,
-            resource_state: D3D12_RESOURCE_STATE_PRESENT,
+            resource_state: D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             format: dxgi_texture_format,
             sample_count: 1,
             level_count: 1,

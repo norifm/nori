@@ -234,6 +234,7 @@ impl SkiaWGPU30Renderer {
 
         let gr_context = &mut surface.gr_context.borrow_mut();
 
+        surface.transition_to_color_target(texture);
         let mut skia_surface =
             surface.backend.make_surface(gr_context, texture).ok_or_else(|| {
                 PlatformError::from("Failed to wrap WGPU texture as Skia render target")
