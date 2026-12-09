@@ -64,7 +64,7 @@ const heard = (page) => page.evaluate(async () => (await window.nori.heard?.())?
 
 const syncState = (page) => json(page, "sync_state");
 
-/** Pairs browser `b` into browser `a`'s group of devices: `a` shows its code, `b` takes it and confirms, `a` joins. */
+/** Pairs browser `a` into browser `b`'s group of devices: `a`, the new device, shows its code; `b` takes it and confirms; `a` joins. */
 async function pair(a, b) {
   await ask(a, "sync_code");
   await until(a, async () => !!JSON.parse(await window.ask("sync_state")).code);
@@ -105,7 +105,7 @@ if (!only || only.includes("playon")) {
   await pair(host, guest);
   // A browser opened while another device plays shows that playback, and its Pause reaches it.
   const late = await open("late");
-  await pair(host, late);
+  await pair(late, host);
   await until(late, async () => !!JSON.parse(await window.ask("now"))?.device, null, 30000).catch(() => {});
   const follows = (await json(late, "now")).device;
   await ask(late, "toggle");
