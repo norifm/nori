@@ -33,6 +33,7 @@ GLYPHS = {
     "FilterList": ("filter-list", "regular", False),
     "ScanQrCode": ("scan-qr-code", "regular", False),
     "Plus": ("plus", "regular", False),
+    "Pin": ("pin", "regular", False),
     "Minus": ("minus", "regular", False),
     "Check": ("check", "regular", False),
     "Menu": ("menu", "regular", False),

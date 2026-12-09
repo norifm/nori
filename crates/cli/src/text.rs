@@ -1466,6 +1466,7 @@ pub mod hints {
     pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
     pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "filter"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
+    pub const ALL: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "kind"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const OFFER: Hints = &[("enter", "resume"), ("d", "close"), ("/", "search"), ("1-9", "go"), ("?", "keys")];
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
@@ -1706,6 +1707,7 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Edit(nori_core::menus::PlaylistEdit::MoveDown) => tr("Move down").into(),
         MenuAct::Edit(nori_core::menus::PlaylistEdit::Remove) => tr("Remove from playlist").into(),
         MenuAct::RenamePlaylist => tr("Rename").into(),
+        MenuAct::LibraryPin(on) => if *on { pin() } else { unpin() }.into(),
         MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
         MenuAct::Plugin(e, _) => e.label.clone(),
     }
@@ -2456,6 +2458,56 @@ pub fn indexed(t: &nori_core::IngestStats) -> String {
 /// The first `c` on History: a second clears it.
 pub fn history_clear_again() -> &'static str {
     tr("Press c again to clear the history")
+}
+
+pub fn on() -> &'static str {
+    tr("On")
+}
+pub fn off() -> &'static str {
+    tr("Off")
+}
+
+/// The favorite songs' line on the Library's All list.
+pub fn favorite_songs() -> &'static str {
+    tr("Favorite songs")
+}
+
+pub fn library_sort(sort: nori_core::browse::LibrarySort) -> &'static str {
+    use nori_core::browse::LibrarySort;
+    match sort {
+        LibrarySort::Recent => tr("Played"),
+        LibrarySort::ByName => tr("Name"),
+    }
+}
+
+/// The kind the All list is narrowed to, over it.
+pub fn library_kind(kind: nori_core::browse::LibraryKind) -> &'static str {
+    use nori_core::browse::LibraryKind;
+    match kind {
+        LibraryKind::Playlists => tr("Playlists"),
+        LibraryKind::Albums => tr("Albums"),
+        LibraryKind::Artists => tr("Artists"),
+    }
+}
+
+/// What an item on the All list is, beside its name.
+pub fn library_item_kind(kind: nori_core::browse::LibraryKind) -> &'static str {
+    use nori_core::browse::LibraryKind;
+    match kind {
+        LibraryKind::Playlists => tr("Playlist"),
+        LibraryKind::Albums => tr("Album"),
+        LibraryKind::Artists => tr("Artist"),
+    }
+}
+
+pub fn pinned() -> &'static str {
+    tr("Pinned")
+}
+pub fn pin() -> &'static str {
+    tr("Pin")
+}
+pub fn unpin() -> &'static str {
+    tr("Unpin")
 }
 
 #[cfg(test)]

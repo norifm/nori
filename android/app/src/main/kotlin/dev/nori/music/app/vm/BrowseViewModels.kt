@@ -6,6 +6,12 @@ import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.LibraryFacets
 import dev.nori.music.ffi.library.LibraryFilter
+import dev.nori.music.ffi.library.LibraryKind
+import dev.nori.music.ffi.library.LibraryList
+import dev.nori.music.ffi.library.LibrarySort
+import dev.nori.music.ffi.library.librarySortKept
+import dev.nori.music.ffi.library.librarySortSaved
+import dev.nori.music.ffi.library.librarySorts
 import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.library.albumSortKept
 import dev.nori.music.ffi.library.albumSortSaved
@@ -440,7 +446,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     }
 }
 
-private fun emptyLibraryFilter() = LibraryFilter(null, 0u, 0u, null, null, null, null)
+internal fun emptyLibraryFilter() = LibraryFilter(null, 0u, 0u, null, null, null, null)
 
 /**
  * The album grid: one sort order at a time, pages appended as the list nears its end; with [favorites],
@@ -624,6 +630,43 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
     // list at once rather than when the server's new answer arrives.
     @OptIn(ExperimentalCoroutinesApi::class)
     val starred: StateFlow<Load<Starred>> = eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.asLoad()
+}
+
+/**
+ * The Library's All list: the account's playlists and favorites as one list (the core's `library_list`), in an
+ * order, narrowed to a [kind] or not, the pinned on top. Read again on every star, playlist change and pin.
+ */
+class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
+    private val _sort = MutableStateFlow(librarySortSaved(nori.settings.value.listPrefs))
+    val sort: StateFlow<LibrarySort> = _sort
+    private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.LIBRARY))
+    val reversed: StateFlow<Boolean> = _reversed
+    private val _kind = MutableStateFlow<LibraryKind?>(null)
+    val kind: StateFlow<LibraryKind?> = _kind
+
+    fun pick(s: LibrarySort) {
+        val sorts = librarySorts()
+        val picked = sortPicked(SortPick(sorts.indexOf(_sort.value).toUInt(), _reversed.value), sorts.indexOf(s).toUInt(), true)
+        _sort.value = s
+        _reversed.value = picked.reversed
+        val kept = librarySortKept(s)
+        val turned = sortReversedKept(SortedList.LIBRARY, picked.reversed)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
+    }
+
+    /** Narrows the list to [k], or widens it again when it is narrowed to [k] already. */
+    fun narrow(k: LibraryKind) { _kind.value = if (_kind.value == k) null else k }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val list: StateFlow<Load<LibraryList>> = combine(
+        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u)) },
+        combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() }.catch { emit(emptyList()) },
+        combine(_sort, _reversed, _kind, ::Triple),
+        nori.settings.prefs.map { listOf(it.libraryPinnedPlaylists, it.libraryPinnedAlbums, it.libraryPinnedArtists) }.distinctUntilChanged(),
+    ) { starred, playlists, (s, rev, k), _ ->
+        // Ordered by the core off the main thread: asking it there would open the profile on it.
+        nori.core.libraryList(starred, playlists, k, s, rev)
+    }.flowOn(Dispatchers.IO).asLoad()
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {

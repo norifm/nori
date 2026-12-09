@@ -1343,6 +1343,7 @@ impl Runner {
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
             Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
             Cmd::Pin(id, at, on) => s.core.pin_playlist(id, at, on),
+            Cmd::LibraryPin(item, on) => s.core.pin_to_library(item, on),
             Cmd::Pick(device) => {
                 if let Some(r) = s.remote() {
                     r.pick(device);
