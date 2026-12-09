@@ -49,6 +49,17 @@ impl Default for Clock {
 /// Picks the messages the server loses, by their payload.
 type Lost = dyn FnMut(&[u8]) -> bool + Send;
 
+/// What a dishonest server does with a message from member `from`, by its payload.
+type Misroute = dyn FnMut(u32, &[u8]) -> Misrouted + Send;
+
+/// How a dishonest server passes a message on: as from member `from`, and to everyone in the room
+/// whoever it was sent to when `to_everyone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Misrouted {
+    pub from: u32,
+    pub to_everyone: bool,
+}
+
 #[derive(Default)]
 struct State {
     clock: Clock,
@@ -61,6 +72,7 @@ struct State {
     wall: bool,
     /// Which messages the server loses, by their payload.
     losing: Option<Box<Lost>>,
+    misrouting: Option<Box<Misroute>>,
     /// The devices whose sockets hand on what they hear by themselves.
     running: Vec<Weak<HubSockets>>,
 }
@@ -126,6 +138,11 @@ impl Hub {
     /// The server loses each message `lost` picks by its payload from now on.
     pub fn lose(&self, lost: impl FnMut(&[u8]) -> bool + Send + 'static) {
         self.0.lock().unwrap().losing = Some(Box::new(lost));
+    }
+
+    /// The server passes each message on as `misroute` says from now on.
+    pub fn misroute(&self, misroute: impl FnMut(u32, &[u8]) -> Misrouted + Send + 'static) {
+        self.0.lock().unwrap().misrouting = Some(Box::new(misroute));
     }
 
     pub fn link(&self) -> HubLink {
@@ -239,7 +256,16 @@ impl Relay for HubLink {
             return;
         }
         let Some(r) = s.rooms.get(room) else { return };
-        let Some(from) = r.members.iter().find(|(_, l)| *l == self.link).map(|(m, _)| *m) else { return };
+        let Some(mut from) = r.members.iter().find(|(_, l)| *l == self.link).map(|(m, _)| *m) else { return };
+        let mut to = to;
+        if let Some(misroute) = s.misrouting.as_mut() {
+            let m = misroute(from.0, &payload);
+            from = Member(m.from);
+            if m.to_everyone {
+                to = To::Everyone;
+            }
+        }
+        let Some(r) = s.rooms.get(room) else { return };
         let targets: Vec<usize> = r.members.iter().filter(|(m, l)| *l != self.link && (to == To::Everyone || to == To::Member(*m))).map(|(_, l)| *l).collect();
         for link in targets {
             s.tell(link, Heard::Message { room: room.clone(), from, payload: payload.clone() });

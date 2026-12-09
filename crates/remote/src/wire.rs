@@ -608,10 +608,10 @@ pub enum Unreachable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum JamSaid {
-    /// A guest is here, as `member`, whose id is its key; it says so each time the host says it is
-    /// here. `proof` signs its number in the room and the host's session with that key (nori-sync's
-    /// `JamGuest::proof`).
-    Hello { member: Box<Member>, proof: String },
+    /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
+    /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
+    /// `GuestLock`).
+    Hello { member: Box<Member>, lock: String },
     /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
     Command { id: u64, op: Box<Op> },
     Read { id: u64, read: HostRead },
@@ -624,8 +624,9 @@ pub enum JamSaid {
     /// The host is here, in the session its signature names: to everyone when it enters the room, to
     /// each one that enters after it.
     Here,
-    /// The host's playback and the jam, sealed with the key of `epoch` (nori-sync's `JamEpoch`), to everyone.
-    Members { epoch: u64, state: String },
+    /// The host's playback and the jam, to everyone: the state follows this word as bytes, sealed with
+    /// the key of `epoch` (nori-sync's `JamEpoch`).
+    Members { epoch: u64 },
     /// What a guest waiting to be let in sees of the jam, to it alone.
     State { state: Box<DeviceState> },
     /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.

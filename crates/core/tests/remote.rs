@@ -3332,11 +3332,11 @@ impl nori_sync::JamRoom for RoomTold {
     }
 }
 
-/// One in a jam's room by its invite alone, speaking there by hand.
+/// One in a jam's room by its invite alone, speaking there by hand with a guest key of its own.
 struct Intruder {
     syncing: Arc<Syncing>,
     seal: nori_sync::JamSeal,
-    room: nori_sync::RoomName,
+    key: nori_sync::JamGuest,
     told: Arc<RoomTold>,
     sim: Arc<Native>,
 }
@@ -3352,7 +3352,7 @@ impl Intruder {
         let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
         let told = Arc::new(RoomTold(Mutex::new(Vec::new())));
         syncing.jam_open(server, seal.room(), false, told.clone());
-        let intruder = Intruder { syncing, room: seal.room(), seal, told, sim: relay.sim.clone() };
+        let intruder = Intruder { syncing, seal, key: nori_sync::JamGuest::default(), told, sim: relay.sim.clone() };
         intruder.me();
         intruder
     }
@@ -3367,33 +3367,49 @@ impl Intruder {
         self.told.0.lock().iter().filter_map(|h| if let nori_sync::JamHeard::Said { from, payload } = h { Some((*from, payload.clone())) } else { None }).collect()
     }
 
-    /// Everything it can read of what it heard: what opens with the invite, and what opens with the keys
-    /// it was told among it.
+    /// Everything it can read of what it heard: what opens with the invite and its lock, and the states
+    /// that open with the keys it was told among it.
     fn read(&self) -> String {
-        let plain: Vec<serde_json::Value> = self.heard().iter().filter_map(|(_, p)| serde_json::from_slice(&self.seal.open(p)?.0).ok()).collect();
-        let keys: Vec<nori_sync::JamEpoch> = plain.iter().filter_map(|v| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
-        let opened = plain.iter().filter_map(|v| v.get("state")?.as_str()).flat_map(|s| keys.iter().filter_map(|k| k.open(s))).map(|b| String::from_utf8_lossy(&b).into_owned());
-        plain.iter().map(|v| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
+        let words: Vec<(serde_json::Value, Vec<u8>)> = self.heard().iter().filter_map(|(_, p)| said_and_tail(&self.seal.open(p)?.0)).collect();
+        let keys: Vec<nori_sync::JamEpoch> = words.iter().filter_map(|(v, _)| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
+        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).map(|b| String::from_utf8_lossy(&b).into_owned());
+        words.iter().map(|(v, _)| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
     }
 
     fn say(&self, to: Option<u32>, payload: Vec<u8>) {
         assert!(self.syncing.jam_say(to, payload), "said");
     }
 
+    /// Says `said` signed with its own key.
     fn tell(&self, said: serde_json::Value) {
-        self.say(None, self.seal.seal(said.to_string().as_bytes(), self.me()));
+        self.tell_as(&self.key, self.me(), said);
+    }
+
+    /// Says `said` signed with `guest`'s key, as member `me`, in the host's session now.
+    fn tell_as(&self, guest: &nori_sync::JamGuest, me: u32, said: serde_json::Value) {
+        self.say(None, self.seal.seal_guest(said.to_string().as_bytes(), me, guest, self.session()));
     }
 
     /// The host's session, from the newest of its words heard.
     fn session(&self) -> nori_sync::JamSession {
-        self.sim.until("the host's word", || self.heard().iter().rev().find_map(|(_, p)| Some(self.seal.open(p)?.1?.session)))
+        self.sim.until("the host's word", || self.heard().iter().rev().find_map(|(_, p)| match self.seal.open(p)?.1 {
+            nori_sync::Signed::Host(s) => Some(s.session),
+            nori_sync::Signed::Guest { .. } => None,
+        }))
     }
 
-    /// Says it is guest `guest`, as a guest proves it, named `name`.
+    /// Says it is guest `guest`, named `name`.
     fn hello(&self, guest: &nori_sync::JamGuest, name: &str) {
         let member = serde_json::json!({ "id": guest.id(), "name": name, "kind": "guest", "state": null });
-        self.tell(serde_json::json!({ "t": "hello", "member": member, "proof": guest.proof(&self.room, self.me(), self.session()) }));
+        self.tell_as(guest, self.me(), serde_json::json!({ "t": "hello", "member": member, "lock": self.seal.lock_text() }));
     }
+}
+
+/// A word said in a jam's room as JSON, and the bytes that follow it.
+fn said_and_tail(plain: &[u8]) -> Option<(serde_json::Value, Vec<u8>)> {
+    let mut words = serde_json::Deserializer::from_slice(plain).into_iter::<serde_json::Value>();
+    let said = words.next()?.ok()?;
+    Some((said, plain[words.byte_offset()..].to_vec()))
 }
 
 /// Every message the sync server passes from now on, as the server sees it.
@@ -3411,7 +3427,7 @@ fn tapped(relay: &Relay) -> Arc<Mutex<Vec<Vec<u8>>>> {
 fn hellos(link: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
     let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
-    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| signed.is_none() && String::from_utf8_lossy(&plain).contains(r#""t":"hello""#))).cloned().collect()
+    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| matches!(signed, nori_sync::Signed::Guest { .. }) && String::from_utf8_lossy(&plain).contains(r#""t":"hello""#))).cloned().collect()
 }
 
 /// The songs the device's player was told to add, since last asked.
@@ -3488,15 +3504,21 @@ fn a_guest_whose_key_was_lost_asks_for_it_again() {
     let link = opened(&host);
     let Some(nori_core::remote::Invite::Sync { key, host: signer, .. }) = nori_core::remote::parse_invite(&link) else { panic!("not a sync jam") };
     let seal = nori_sync::JamSeal::joining(&key, &signer).unwrap();
-    let keys = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let told = keys.clone();
-    relay.sync.lose(move |p| {
-        let key = seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains(r#""t":"key""#));
-        key && told.fetch_add(1, Ordering::Relaxed) == 0
+    // What the host tells Gus alone (its key) opens only with Gus's lock: each is lost until Gus asks.
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heard = asked.clone();
+    relay.sync.lose(move |p| match seal.open(p) {
+        Some((plain, _)) => {
+            if String::from_utf8_lossy(&plain).contains(r#""t":"noKey""#) {
+                heard.store(true, Ordering::Relaxed);
+            }
+            false
+        }
+        None => !heard.load(Ordering::Relaxed),
     });
     let gus = Device::guest(&relay, link, "Gus");
     gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
-    assert_eq!(keys.load(Ordering::Relaxed), 2, "the key, lost, then told again");
+    assert!(asked.load(Ordering::Relaxed), "the key, lost, then asked for");
     relay.close();
 }
 
@@ -3534,6 +3556,32 @@ fn only_guests_let_in_read_the_jams_state() {
     relay.close();
 }
 
+/// A guest sent out while the host is away from the room reads nothing the host says once back.
+#[test]
+fn a_guest_sent_out_while_the_host_was_away_reads_nothing_after() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let room = room_of(&link);
+    let mallory = Intruder::new(&relay, &link);
+    let key = nori_sync::JamGuest::default();
+    mallory.hello(&key, "Mallory");
+    host.until("Mallory in", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    eventually(&relay, "Mallory, let in, reads the queue", || mallory.read().contains(r#""S1""#));
+
+    relay.sync.wall(true);
+    host.group.as_ref().unwrap().1.drop_all();
+    eventually(&relay, "the host away", || relay.sync.members(&room) == 1);
+    host.remote.clone().jam_act(Op::Kick { member: key.id() });
+    relay.sync.wall(false);
+    eventually(&relay, "the host back", || relay.sync.members(&room) == 2);
+    host.playing(&["s4"], 0);
+    relay.sim.pass(Duration::from_secs(2));
+    assert!(!mallory.read().contains(r#""S4""#), "sent out, Mallory reads nothing new");
+    relay.close();
+}
+
 /// The host's earlier word said again by another in the room rolls nothing back, and moves no guest's
 /// way to the host.
 #[test]
@@ -3545,7 +3593,7 @@ fn a_hosts_word_said_again_by_another_is_dropped() {
     let mallory = Intruder::new(&relay, &link);
     let gus = Device::guest(&relay, link, "Gus");
     gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
-    let earlier: Vec<Vec<u8>> = mallory.heard().into_iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(_, s)| s.is_some())).map(|(_, p)| p).collect();
+    let earlier: Vec<Vec<u8>> = mallory.heard().into_iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(_, s)| matches!(s, nori_sync::Signed::Host(_)))).map(|(_, p)| p).collect();
     assert!(!earlier.is_empty(), "the host spoke");
     host.core.session.set(vec![ItemKey::own("s1".to_string()), ItemKey::own("s2".to_string())], Some(1), false, None);
     host.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(1), ..Default::default() });
@@ -3557,6 +3605,84 @@ fn a_hosts_word_said_again_by_another_is_dropped() {
     host.until("Gus's request reaches the host", |r| r.jam_view().filter(|v| v.pending.len() == 1));
     let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains("\"command\""))).count();
     assert_eq!(commands, 0, "Gus's way to the host stays the host's");
+    relay.close();
+}
+
+/// The guest number a word in a jam's room was signed as, by guest key `id`, opened with the invite `link`.
+fn signed_by(link: &str, payload: &[u8]) -> Option<(String, u32)> {
+    let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
+    match nori_sync::JamSeal::joining(&key, &host).unwrap().open(payload)?.1 {
+        nori_sync::Signed::Guest { id, signed } => Some((id, signed.by)),
+        nori_sync::Signed::Host(_) => None,
+    }
+}
+
+/// The server can make no word an admin's: not one another signed, said as the admin's number, nor the
+/// admin's own said again.
+#[test]
+fn a_word_the_server_makes_an_admins_is_dropped() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let mallory = Intruder::new(&relay, &link);
+    let seen = tapped(&relay);
+    let dee = Device::guest(&relay, link.clone(), "Dee");
+    let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
+    host.remote.clone().jam_act(Op::Promote { member: dee_id.clone(), admin: true });
+    dee.until("Dee an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.role == Role::Admin)));
+    dee.remote.clone().jam_act(Op::Request { song: Song { id: "s7".into(), ..Default::default() } });
+    assert_eq!(host.until("Dee's song", |_| Some(added(&host)).filter(|a| !a.is_empty())), ["s7"]);
+    let dee_n = seen.lock().iter().find_map(|p| signed_by(&link, p).filter(|(id, _)| *id == dee_id)).expect("Dee spoke").1;
+    let dee_words: Vec<Vec<u8>> = seen.lock().iter().filter(|p| signed_by(&link, p).is_some_and(|(id, _)| id == dee_id)).cloned().collect();
+
+    let mallory_n = mallory.me();
+    relay.sync.misroute(move |from, _| nori_sync::hub::Misrouted { from: if from == mallory_n { dee_n } else { from }, to_everyone: false });
+    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 9, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }) }).unwrap();
+    mallory.tell_as(&mallory.key, dee_n, request("s8"));
+    mallory.tell(request("s9"));
+    dee_words.into_iter().for_each(|p| mallory.say(None, p));
+    relay.sim.pass(Duration::from_secs(2));
+    assert_eq!(added(&host), Vec::<String>::new(), "nothing asked as Dee");
+    relay.close();
+}
+
+/// What the host tells one guest alone (the jam's key, its door) reads nowhere else, wherever the
+/// server passes it.
+#[test]
+fn what_the_host_tells_one_guest_reads_nowhere_else() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let mallory = Intruder::new(&relay, &link);
+    relay.sync.misroute(|from, _| nori_sync::hub::Misrouted { from, to_everyone: true });
+    let gus = Device::guest(&relay, link, "Gus");
+    gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
+    relay.sim.pass(Duration::from_secs(2));
+    let read = mallory.read();
+    assert!(!read.contains(r#""S1""#) && !read.contains(r#""t":"key""#) && !read.contains(r#""t":"door""#), "{read}");
+    relay.close();
+}
+
+/// A queue whose songs take nearly a whole message reaches the guests; one larger leaves out the songs
+/// farthest from the one playing.
+#[test]
+fn a_large_jam_state_reaches_the_guests_its_far_songs_left_out_past_a_message() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let long = |n: usize, len: usize| (0..60).map(|i| format!("s{i}-{}", "x".repeat(len))).take(n).collect::<Vec<_>>();
+    let ids = long(60, 600);
+    host.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+    let link = opened(&host);
+    let gus = Device::guest(&relay, link, "Gus");
+    let queue = gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
+    assert_eq!(queue.entries.len(), 41, "every song sent");
+
+    let ids = long(60, 1_500);
+    host.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 5);
+    let queue = gus.until("the larger queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(5)));
+    assert!(queue.entries.len() < 46 && queue.entries.iter().any(|e| e.index == 5), "{} songs", queue.entries.len());
     relay.close();
 }
 

@@ -24,7 +24,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
-| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`); the key its state is sealed with (`JamEpoch`) |
+| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`) and lock (`GuestLock`); the key its state is sealed with (`JamEpoch`) |
 | `profile.rs` | A profile as it travels, and whose sign-in goes where |
 | `book.rs` | The merge: sync identities, each profile's versions, conflicts, removal markers |
 
@@ -439,19 +439,26 @@ The server numbers each connection in the room and delivers a message addressed 
 that connection. It numbers from the start again once the room empties, and it sees every message, so
 the keys treat it as an attacker. Each time the host enters the room it starts a session with a random
 nonce (`JamSession`) and forgets which guest each number was. Each word the host signs names its own
-number, its session and the next of a sequence that only grows for the jam's life (`HostSigned`); a
+number, its session and the next of a sequence that only grows for the jam's life (`SignedAs`); a
 guest drops a word whose number is not the connection that sent it, or that is not newer than the last
-it took. Another in the room can't say the host's earlier words again: no state rolls back, and no
+it took. The host takes each word and queues its message under one lock, so its words leave in the
+order of their sequence. Another in the room can't say the host's earlier words again: no state rolls back, and no
 guest's way to the host moves. A new connection takes the first signed word it hears, so one that gets
 the host's old number can show it a stale state until the host's next word, which is newer.
 
 A guest is an ed25519 key of its own (`JamGuest`), kept in the app database beside its device id, so
-it is the same member when it comes back; its member id is the public key. Its `Hello` carries a
-signature over the room, its number there and the host's session, which holds on no other connection,
-nor on one the server numbers alike after the room empties or the host comes back. The host binds the
-connection to that id only when the signature holds in its session now, and roles, admission and being
-sent out go with the id: no one with the invite, nor the server, takes another guest's place or the
-epoch key told to it.
+it is the same member when it comes back; its member id is the public key. It signs every word it
+says with that key over the room, its number there, the host's session and a sequence of its own that
+only grows, so a word holds on no other connection, nor on one the server numbers alike after the
+room empties or the host comes back. The host binds a number to an id by the `Hello` that id signed in
+its session now, and takes from that number only words the same key signed, newer than the last:
+the server can't make one guest's word another's (an admin's request), nor say a guest's word again.
+Roles, admission and being sent out go with the id. The `Hello` also names the guest's lock
+(`GuestLock`, an X25519 key made each time it enters the room), and what the host tells one guest
+alone (the epoch key, its door key, the pages it reads) is sealed to that lock with HPKE, inside the
+host's signature: wherever the server passes it, no one else with the invite reads it, nor takes the
+epoch key told to another. A word named to one guest goes only to the number that guest has now: an
+answer that took long, its guest gone, is said to no one.
 
 On Android an invite on the public sync server (`https://sync.norifm.com/jam`) opens nori directly: an
 App Link the server verifies with its `/.well-known/assetlinks.json`, which names the release key (it
@@ -464,10 +471,12 @@ The core joins the room when that profile's remote starts.
 ### Who decides
 
 The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
-to the whole room (`JamSaid::Members`), sealed again with the jam's epoch key (`JamEpoch`). Each guest
+to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
+jam's epoch key (`JamEpoch`). A state larger than the server's message (`JAM_MOST`) leaves out the
+songs farthest from the one playing until it fits; guests page the rest. Each guest
 let in is told that key in a message addressed to it alone (`JamSaid::Key`); when the host sends a
-guest out, it makes a new key and tells it to the rest, so what a guest sent out still holds opens
-nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no
+guest out, and each time it enters the room again, it makes a new key and tells it to the rest, so
+what a guest sent out still holds opens nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no
 state. A guest that hears state sealed with a key it lacks (the server refused or lost its `Key`) asks
 for it (`JamSaid::NoKey`), at most every 30 seconds for one epoch, and reads that state once it
 comes. The host says `JamSaid::Here` to the room when it enters and to each one that enters after it; a
