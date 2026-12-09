@@ -261,8 +261,9 @@ tools/device-check.sh audio --only tuning,restart
   (`tools/feature-e2e.sh`) before you look for it.
 - A device that goes away for more than 30 s, such as an emulator that crashed, stops the run with a
   message. A restart of adbd (`adb root`) is shorter and does not stop it.
-- The jam checks need an octo-fiesta relay on `localhost:5274`. `tools/jam-server.sh` starts one from the
-  octo-fiesta checkout beside this one, or the one `NORI_OCTO_ROOT` names.
+- The jam checks meet on the self-hosted sync server of the nori-sync checkout beside this one, or the
+  one `NORI_SYNC_ROOT` names. They build it and start it on a free port that the phone reaches through
+  `adb reverse` (`sync_server_open` in `tools/feature-e2e.sh`, which `sync` uses too).
 - The `remote` and `youtube-music` sections run the terminal app as the other device, in tmux.
   `host_peer` (`tools/e2e-lib.sh`) starts it, always with `--silent-output`, so no sound card opens.
 
@@ -406,8 +407,10 @@ Some sections need more than the emulator:
 - `group-headers` starts two `tools/header-proxy.py` in front of the local Navidrome, on free ports. One
   lets through only requests with the header `X-Nori-Verify: secret`; the other refuses any request with it.
   Their logs are `build/e2e/<serial>/group-headers-h.log` and `group-headers-p.log`.
-- `jam` needs the relay from `tools/jam-server.sh`. Its guests are `tools/jam-guest.py`, and its host is
-  `tools/jam-host.py`. `NORI_JAM_ADMINS=1` makes every guest an admin.
+- `jam` starts that sync server. Its guests and the host of the jam the phone joins are `nori-cli --sync`
+  peers on this computer (`jam_peer_start`), driven line by line through their `jam` commands
+  (`crates/cli/src/sync_control.rs`); their answers are in `build/e2e/<serial>/jam/<name>.log`. The host
+  plays from the fixture Navidrome as `localhost:4533`, which the phone reaches through `adb reverse`.
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the
@@ -580,13 +583,12 @@ The checks time sound to tens of milliseconds. On a computer where other work bu
 `python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
 line's tap and a crossfade miss their times or run dry.
 
-Two more scripts need the relay. Start it, then serve the client through it:
+Two more scripts need a sync server (`tools/sync-check.sh --web <url>` starts one and runs `jam.mjs`):
 
 ```sh
-tools/jam-server.sh
-python3 web/serve.py --port 8081 --server http://localhost:5274
-node web/check/jam.mjs http://localhost:8081/                 # Play On and a jam between two browser profiles
-node web/check/shots.mjs http://localhost:8081/ <folder>      # screenshots of both layouts in Day, Night, Midnight and two seasons
+python3 web/serve.py --port 8081 --server http://localhost:4533
+node web/check/jam.mjs http://localhost:8081/ <sync server>            # Play On and a jam between two browser profiles
+node web/check/shots.mjs http://localhost:8081/ <folder> <sync server> # screenshots of both layouts in Day, Night, Midnight and two seasons
 ```
 
 `node web/check/plugins.mjs <url>` checks the plugin host in the browser. Its default address is

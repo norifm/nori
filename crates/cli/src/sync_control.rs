@@ -2,7 +2,8 @@
 //! (tools/sync-check.sh). It reads one command per line on stdin and answers each with one line on
 //! stdout; what sync tells on its own (events, changed profiles) comes as lines starting with `told`.
 //! `open` opens the profile in use as the terminal client does, with remote control on and silent, so
-//! the device plays, serves and controls the group's other devices.
+//! the device plays, serves and controls the group's other devices. `jam` hosts a jam on the sync server or
+//! joins one as a guest named `--name`, and acts in it as a screen would.
 //!
 //! ```text
 //! nori-cli --sync --data DIR [--name NAME] [--phone]
@@ -18,9 +19,10 @@ use nori_core::sync::{Came, Here, PairingView, ProfilesSynced, Reach, SyncClient
 use nori_host::desktop::Root;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, reset, keep-copy on|off, profiles, \
-add <name> <url> <user> <password>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
-foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, now, \
-remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+add <name> <url> <user> <password>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
+foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
+enqueue <query>, now, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+jam host, jam join <link>, jam view, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
 /// Prints a line at once, whichever thread says it.
@@ -143,6 +145,11 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 }
                 profiles(&settings)
             }
+            // A setting by its stored name, as a screen sets it.
+            ["set", key, value] => match settings.edit_by_name(key, value) {
+                Some(_) => format!("set {key}"),
+                None => format!("set unknown {key}"),
+            },
             ["sync", w] => {
                 settings.change(|p| StoredPrefs { sync: on(Some(w)), ..p.clone() });
                 syncing.settings_changed();
@@ -192,7 +199,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
             ["jams"] => format!("jams {}", syncing.nearby_jams().iter().map(|j| format!("{}={}", j.host, j.link)).collect::<Vec<_>>().join(",")),
             ["open"] => {
                 session = None;
-                match open_session(&root, &syncing) {
+                match open_session(&root, &syncing, &name) {
                     Ok(s) => {
                         session = Some(s);
                         format!("open {}", settings.with_prefs(|p| p.active_server().map(|s| s.name.clone())).flatten().unwrap_or_default())
@@ -201,18 +208,44 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 }
             }
             // As a search typed and answered by the server.
-            ["play", query @ ..] => match session.as_ref().and_then(|s| s.search_server_now(s.search_typed(&query.join(" ")).query, |e| e.to_string())) {
-                Some(nori_core::search::SearchView { answer: nori_core::search::SearchShown::Found { result }, .. }) if !result.songs.is_empty() => {
-                    let s = session.as_ref().expect("open");
-                    s.play(result.songs.clone(), 0, false, None);
-                    format!("play {}", result.songs.len())
+            ["play", query @ ..] => match session.as_ref().map(|s| (s, found(s, query))) {
+                Some((s, songs)) if !songs.is_empty() => {
+                    s.play(songs.clone(), 0, false, None);
+                    format!("play {}", songs.len())
                 }
                 _ => "play nothing".into(),
+            },
+            // The first song found, at the end of the queue.
+            ["enqueue", query @ ..] => match session.as_ref().map(|s| (s, found(s, query))) {
+                Some((s, songs)) if !songs.is_empty() => {
+                    s.enqueue(songs[..1].to_vec(), false);
+                    format!("enqueue {}", songs[0].title)
+                }
+                _ => "enqueue nothing".into(),
             },
             ["now"] => session.as_ref().map_or("now closed".into(), |s| now(&s.now())),
             ["remote", rest @ ..] => match session.as_ref().and_then(|s| s.remote()) {
                 Some(r) => remote(&r, rest),
                 None => "remote off".into(),
+            },
+            // Joined, the guest's profile opens as a screen opens it.
+            ["jam", "join", link] => match nori_host::jam_join(root.http(), &settings, link.to_string(), &name, session.as_ref().and_then(|s| s.remote())) {
+                Ok(pass) => {
+                    nori_host::jam_joined(&settings, pass, "Jam");
+                    session = None;
+                    match open_session(&root, &syncing, &name) {
+                        Ok(s) => {
+                            session = Some(s);
+                            "jam joined".into()
+                        }
+                        Err(e) => format!("jam failed: {e}"),
+                    }
+                }
+                Err(e) => format!("jam failed: {e:?}"),
+            },
+            ["jam", rest @ ..] => match session.as_ref().and_then(|s| s.remote()) {
+                Some(r) => jam(&r, rest),
+                None => "jam off".into(),
             },
             _ => format!("unknown: {HELP}"),
         };
@@ -226,14 +259,23 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
     Ok(())
 }
 
-/// The profile in use opened as the terminal client opens it, remote control on, the music silent.
-fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>) -> Result<crate::backend::Session, String> {
+/// The songs the server finds for `query`, as a search typed and answered there.
+fn found(s: &crate::backend::Session, query: &[&str]) -> Vec<nori_core::Song> {
+    match s.search_server_now(s.search_typed(&query.join(" ")).query, |e| e.to_string()) {
+        Some(nori_core::search::SearchView { answer: nori_core::search::SearchShown::Found { result }, .. }) => result.songs,
+        _ => Vec::new(),
+    }
+}
+
+/// The profile in use opened as the terminal client opens it, as device `name`, remote control on, the
+/// music silent.
+fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>, name: &str) -> Result<crate::backend::Session, String> {
     let settings = &root.app.settings;
     settings.change(|p| StoredPrefs { remote_control: true, ..p.clone() });
     let profile = settings.with_prefs(|p| p.active_server().cloned()).flatten().ok_or("no profile")?;
     // What the session tells a screen goes nowhere: these commands ask instead.
     let (tx, _) = std::sync::mpsc::channel();
-    let o = crate::backend::Open { root, profile, output: nori_host::desktop::Output::Card(None), images: false, offline: false, mpris: None, sync: Some(syncing.clone()), tx };
+    let o = crate::backend::Open { root, profile, output: nori_host::desktop::Output::Card(None), images: false, offline: false, mpris: None, sync: Some(syncing.clone()), name: name.into(), tx };
     let s = crate::backend::Session::open(o)?;
     s.set_volume(0.0);
     s.in_sight(true);
@@ -291,6 +333,64 @@ fn remote(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
         },
         _ => format!("unknown: {HELP}"),
     }
+}
+
+/// A jam command's answer: the host's (host, accept, admins, along, end) or a guest's (ask, view, end).
+fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
+    use nori_core::remote::wire::{Op, Role};
+    let guests = || r.jam_view().map(|v| v.members.into_iter().filter(|m| m.role != Role::Host).collect::<Vec<_>>()).unwrap_or_default();
+    match words {
+        ["host"] => match crate::backend::block_on(r.clone().jam_open()) {
+            Ok(Some(link)) => format!("jam link {link}"),
+            Ok(None) => "jam none".into(),
+            Err(e) => format!("jam failed: {e:?}"),
+        },
+        ["view"] => r.jam_view().map_or("jam none".into(), |v| jam_line(&v, &r.jam_added())),
+        ["ask", id, title @ ..] => {
+            r.clone().jam_act(Op::Request { song: nori_core::Song { id: id.to_string(), title: title.join(" "), ..Default::default() } });
+            "jam asked".into()
+        }
+        ["accept"] => {
+            let pending = r.jam_view().map(|v| v.pending).unwrap_or_default();
+            for p in &pending {
+                r.clone().jam_act(Op::Decide { request: p.request, accept: true });
+            }
+            format!("jam accepted {}", pending.len())
+        }
+        ["admins", w] => {
+            let members = guests();
+            for m in &members {
+                r.clone().jam_act(Op::Promote { member: m.id.clone(), admin: *w == "on" });
+            }
+            format!("jam admins {}", members.len())
+        }
+        ["along", w] => {
+            r.clone().jam_along(*w == "on");
+            "jam along".into()
+        }
+        ["end"] => {
+            match r.jam_view().is_some_and(|v| v.hosting) {
+                true => r.clone().jam_close(),
+                false => r.clone().jam_leave(),
+            }
+            "jam ended".into()
+        }
+        _ => format!("unknown: {HELP}"),
+    }
+}
+
+/// A jam as a line: its host, members with their roles, requests waiting, and the host's queue with who
+/// added each song; `waiting` while this guest waits to be let in.
+fn jam_line(v: &nori_core::remote::JamView, added: &std::collections::HashMap<String, String>) -> String {
+    let host = v.members.iter().find(|m| m.role == nori_core::remote::wire::Role::Host).map_or("-", |m| m.name.as_str());
+    let members: Vec<String> = v.members.iter().map(|m| format!("{}:{:?}", m.name, m.role)).collect();
+    let pending: Vec<String> = v.pending.iter().map(|p| format!("{} from {}", p.song.title, p.from_name)).collect();
+    let queue = v.queue.as_ref().map(|q| q.entries.iter().map(|e| match added.get(&e.id) {
+        Some(by) => format!("{} by {by}", e.title),
+        None => e.title.clone(),
+    }).collect::<Vec<_>>().join("|")).unwrap_or_default();
+    let playing = v.queue.as_ref().and_then(|q| q.index.and_then(|i| q.entries.iter().find(|e| e.index == i)).map(|e| format!("{} {}", if q.playing { "playing" } else { "paused" }, e.title))).unwrap_or_else(|| "-".into());
+    format!("jam host={host} members={} pending={} queue={queue} now={playing}{}", members.join(","), pending.join("|"), if v.waiting { " waiting" } else { "" })
 }
 
 /// The pairing as a line: a code shows its link, a question its words.

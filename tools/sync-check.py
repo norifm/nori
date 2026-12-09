@@ -10,12 +10,15 @@ the server and sees both come back when it starts again, and makes a third devic
 room, which it shows as a refusal. Two more pair both ways round: each shows its code once and takes the
 other's once. Then two paired terminals with a profile of the fixture Navidrome
 (tools/dev-server.sh, on localhost:4533) play and control each other: through the server, and directly
-once the server is gone; a profile that does not sync offers no device. With --android SERIAL it pairs
+once the server is gone; a profile that does not sync offers no device. A terminal then hosts a jam there
+that two others join, ask in and leave. With --android SERIAL it pairs
 the app on that device (its debug build, driven by tools/app.sh) into a group, syncs a profile with it,
 and controls it from a terminal and back. With --web URL it runs web/check/sync.mjs against the web client
 served there (web/serve.py beside the fixture Navidrome), which pairs a browser with terminals both ways
-round; --shots DIR keeps its screenshots. It stops everything it started.
+round, and web/check/jam.mjs, where two browsers play on each other and jam; --shots DIR keeps sync.mjs's
+screenshots. It stops everything it started.
 """
+import json
 import os
 import queue
 import re
@@ -26,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -231,6 +235,7 @@ def main():
             desk, laptop = Device(cli, work / "desk", "Desk"), Device(cli, work / "laptop", "Laptop")
             devices += [desk, laptop]
             check_remote(desk, laptop, remote, address)
+            check_jam(cli, address, work, devices)
             if android:
                 laptop.quit()
                 check_android(android, desk, remote, address, work / "desk")
@@ -264,7 +269,8 @@ def check_both_ways(cli, server_binary, work, devices):
 
 
 def check_web(cli, server_binary, work, url, shots):
-    """The browser at `url` pairs with terminals both ways round (web/check/sync.mjs)."""
+    """The browser at `url` pairs with terminals both ways round (web/check/sync.mjs); two browsers there
+    play on each other and jam (web/check/jam.mjs)."""
     server = Server(server_binary, free_port(), work / "server-web", members=10)
     server.start()
     try:
@@ -272,6 +278,8 @@ def check_web(cli, server_binary, work, url, shots):
             Path(shots).mkdir(parents=True, exist_ok=True)
         ran = subprocess.run(["node", str(HERE.parent / "web/check/sync.mjs"), url, cli, f"http://127.0.0.1:{server.port}", *([shots] if shots else [])], timeout=600)
         check("the browser pairs and syncs with terminals (web/check/sync.mjs)", ran.returncode == 0)
+        ran = subprocess.run(["node", str(HERE.parent / "web/check/jam.mjs"), url, f"http://127.0.0.1:{server.port}"], timeout=900)
+        check("two browsers play on each other and jam (web/check/jam.mjs)", ran.returncode == 0)
     finally:
         server.stop()
 
@@ -318,6 +326,44 @@ def check_remote(desk, laptop, server, address):
     check("both come back to the server", desk.until("back", 60, "state", "Connected") and laptop.until("back", 60, "state", "Connected"))
     laptop.ask("local Records")
     check("a profile that does not sync offers no device", desk.until("the laptop gone", 30, "remote devices", r"^remote devices $"))
+
+
+def check_jam(cli, address, work, devices):
+    """A terminal hosts a jam on the server, playing the fixture's songs; two terminals join it with its
+    link: one's request is accepted into the host's queue, the other's is refused while remote songs are
+    off; an admin's word reaches the host, one that leaves is gone from it, and the end reaches the other."""
+    host, gus, dee = Device(cli, work / "jam-host", "Mac Host"), Device(cli, work / "gus", "Gus"), Device(cli, work / "dee", "Dee")
+    devices += [host, gus, dee]
+    host.ask(f"server {address}")
+    host.ask("set autoFill OFF")
+    host.ask("add Home http://localhost:4533 admin admin")
+    host.ask("open")
+    host.ask("play Long Track 04")
+    host.ask("enqueue Long Track 05")
+    link = re.match(r"^jam link (\S+)$", host.ask("jam host"))
+    check("a terminal hosts a jam on the sync server", link and link.group(1).startswith(f"{address}/jam#s="))
+    if not link:
+        return
+    check("a guest joins with its link", gus.ask(f"jam join {link.group(1)}") == "jam joined")
+    check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
+    check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
+    found = json.load(urllib.request.urlopen("http://localhost:4533/rest/search3?u=admin&p=admin&v=1.16.1&c=e2e&f=json&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two", timeout=10))
+    gus.ask(f"jam ask {found['subsonic-response']['searchResult3']['song'][0]['id']} Far Song Two")
+    check("its request reaches the host", host.until("the request", 20, "jam view", r"pending=Far Song Two from Gus "))
+    host.ask("jam accept")
+    check("accepted, the guest sees it in the queue, by it", gus.until("accepted", 20, "jam view", r"Far Song Two by Gus"))
+    dee.ask(f"jam join {link.group(1)}")
+    dee.until("the queue", 20, "jam view", r"queue=Long")
+    dee.ask("jam ask ext-e2e-refused Refused provider request")
+    check("a provider's song is refused while remote songs are off", not host.until("no provider request", 5, "jam view", r"Refused provider request"))
+    host.ask("jam admins on")
+    check("the host makes its guests admins", gus.until("admin", 20, "jam view", r"Gus:Admin"))
+    gus.ask("jam end")
+    check("a guest that leaves is gone from the host", host.until("Gus gone", 20, "jam view", r"members=Mac Host:Host,Dee:Admin "))
+    host.ask("jam end")
+    check("the host's end reaches the guests", dee.until("over", 20, "jam view", r"^jam none$"))
+    for d in (host, gus, dee):
+        d.quit()
 
 
 def app(serial, *words):

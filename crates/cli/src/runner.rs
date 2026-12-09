@@ -316,6 +316,7 @@ impl Runner {
             offline: self.o.offline,
             mpris: self.mpris.clone(),
             sync: Some(self.sync.clone()),
+            name: nori_host::device_name(),
             tx: self.tx.clone(),
         };
         match Session::open(o) {

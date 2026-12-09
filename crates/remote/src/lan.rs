@@ -24,6 +24,12 @@ pub fn member_secret(invite: &str, nonce: &str) -> String {
     hex(&hmac(invite.as_bytes(), format!("nori-jam-member:{nonce}").as_bytes()))
 }
 
+/// What a sync-server jam's guest `member` joins its host's door with: derived from the door's secret,
+/// which never leaves the host, and sent to that guest alone.
+pub fn door_key(door_secret: &str, member: &str) -> String {
+    hex(&hmac(door_secret.as_bytes(), format!("nori-jam-door:{member}").as_bytes()))
+}
+
 /// The secret in a temporary YouTube LAN jam profile.
 pub fn guest_secret(api_key: &str) -> Option<&str> {
     api_key.strip_prefix("nori-jam-lan-")

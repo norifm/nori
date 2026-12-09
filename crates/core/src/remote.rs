@@ -2399,18 +2399,19 @@ impl Remote {
 
     /// Ends the jam this device hosts.
     pub fn jam_close(self: Arc<Self>) {
-        let room = {
+        let (room, share) = {
             let mut i = self.inner.lock();
             let HostJam::Hosting(h) = std::mem::take(&mut i.host) else { return };
-            if let Some(share) = h.share.clone() {
-                self.spawn(async move {
-                    if let Err(e) = share.end().await {
-                        crate::alog::info(&format!("remote: the jam's share stays until the profile opens again: {e}"));
-                    }
-                });
-            }
-            h.jam.room
+            (h.jam.room, h.share)
         };
+        // Spawned unlocked: spawning reads the remote's state.
+        if let Some(share) = share {
+            self.spawn(async move {
+                if let Err(e) = share.end().await {
+                    crate::alog::info(&format!("remote: the jam's share stays until the profile opens again: {e}"));
+                }
+            });
+        }
         self.show_nearby();
         self.retime();
         self.hear_plans();
@@ -3516,16 +3517,17 @@ impl Remote {
     }
 
     /// Opens this device's door to a sync-server jam's guests on its network, who stream through it
-    /// first; what they join it with. Who is in the jam is the room's: the door only answers asks.
+    /// first; where it is. Who is in the jam is the room's: the door only answers asks, and each guest
+    /// joins it with the key told to it alone ([`Remote::tell_door_key`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn open_jam_door(self: &Arc<Self>, i: &mut Inner) -> Option<wire::JamDoor> {
         let ips = door_ips();
-        let invite = lan::new_secret().ok().filter(|_| !ips.is_empty())?;
+        let secret = lan::new_secret().ok().filter(|_| !ips.is_empty())?;
         if i.door.is_none() { i.door = self.open_door(); }
         let door = i.door.as_ref()?;
         let addresses = ips.iter().map(|ip| format!("http://{}", std::net::SocketAddr::new(*ip, door.port()))).collect();
         let (admits, came, asks) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
-        door.open_room_jam(invite.clone(), Box::new(move |id| {
+        door.open_room_jam(secret, Box::new(move |id| {
             admits.upgrade().is_some_and(|remote| remote.inner.lock().hosted().is_some_and(|h| h.jam.role(By::Member(id)).is_some()))
         }), Box::new(move |listed| {
             let Some(remote) = came.upgrade() else { return };
@@ -3534,7 +3536,7 @@ impl Remote {
             }
             remote.shown.changed();
         }), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
-        Some(wire::JamDoor { addresses, invite })
+        Some(wire::JamDoor { addresses })
     }
 
     /// A browser opens no door.

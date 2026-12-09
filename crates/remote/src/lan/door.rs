@@ -119,6 +119,7 @@ impl Shared {
 }
 
 struct LanJam {
+    /// A LAN jam's invite; a sync-server jam's door secret, which only the host holds.
     invite: String,
     revoked: HashSet<String>,
     members: Vec<(String, Member)>,
@@ -169,10 +170,17 @@ impl Door {
     }
 
     /// Opens the door to a sync-server jam's guests on this network, who only ask through it: each joins
-    /// as its id in the jam's room while `admits` it, so [`Door::kick`] by that id shuts it out.
-    pub fn open_room_jam(&self, invite: String, admits: Box<Admits>, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
-        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(Box::new(|_, _| {})), changed: Arc::from(changed), asker: Arc::new(asker), admits: Some(Arc::from(admits)) });
+    /// as its id in the jam's room, signed with that id's [`Door::guest_key`], while `admits` it, so
+    /// [`Door::kick`] by that id shuts it out.
+    pub fn open_room_jam(&self, secret: String, admits: Box<Admits>, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
+        *self.shared.jam.lock() = Some(LanJam { invite: secret, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(Box::new(|_, _| {})), changed: Arc::from(changed), asker: Arc::new(asker), admits: Some(Arc::from(admits)) });
         self.change(|_| {});
+    }
+
+    /// What the sync-server jam's guest `member` joins with, for the host to tell that guest alone; None
+    /// without such a jam.
+    pub fn guest_key(&self, member: &str) -> Option<String> {
+        self.shared.jam.lock().as_ref().filter(|j| j.admits.is_some()).map(|j| super::door_key(&j.invite, member))
     }
 
     pub fn close_jam(&self) {
@@ -407,26 +415,34 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
     if path == "/rest/noriRemote.join" {
         let mut jams = s.jam.lock();
         let Some(jam) = jams.as_mut() else { return Some(("401 Unauthorized", "{}".into())) };
-        if !s.signed_with(&jam.invite, method, target, body) || jam.members.len() >= 32 {
+        // A sync-server jam's guest joins as its id in the room, with the key only it was told.
+        let member = match jam.admits {
+            Some(_) => match query(target, "member").and_then(crate::decode) {
+                Some(id) => Some(id),
+                None => return Some(("400 Bad Request", "{}".into())),
+            },
+            None => None,
+        };
+        let joins_with = |jam: &LanJam| member.as_ref().map_or_else(|| jam.invite.clone(), |id| super::door_key(&jam.invite, id));
+        if !s.signed_with(&joins_with(jam), method, target, body) || jam.members.len() >= 32 {
             return Some(("401 Unauthorized", "{}".into()));
         }
         let Some(nonce) = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) else { return Some(("400 Bad Request", "{}".into())) };
-        let secret = super::member_secret(&jam.invite, nonce);
+        let secret = super::member_secret(&joins_with(jam), nonce);
         if jam.revoked.contains(&secret) { return Some(("401 Unauthorized", "{}".into())); }
         if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", "{}".into())); }
-        let id = match jam.admits.clone() {
-            Some(admits) => {
-                let Some(id) = query(target, "member").and_then(crate::decode) else { return Some(("400 Bad Request", "{}".into())) };
+        let id = match (jam.admits.clone(), member.clone()) {
+            (Some(admits), Some(id)) => {
                 // Asked unlocked: the host holds its own lock while it tells the door.
                 drop(jams);
                 if !admits(&id) { return Some(("401 Unauthorized", "{}".into())); }
                 jams = s.jam.lock();
                 id
             }
-            None => super::tag("guest", &secret),
+            _ => super::tag("guest", &secret),
         };
         // The jam may have closed, opened anew or sent the member out meanwhile.
-        let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&j.invite, nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
+        let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&joins_with(j), nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
         jam.members.push((secret.clone(), Member { id, name, kind: crate::wire::DeviceKind::Guest, state: None }));
         let changed = jam.changed.clone();
@@ -998,18 +1014,25 @@ mod tests {
         let told = source.clone();
         door.open_room_jam("invite-secret".into(), Box::new(move |id| admits.lock().contains(id)), Box::new(move |m| *listed.lock() = m), Box::new(move |_| Ok(Told::Source(told.clone()))));
         let port = door.port();
-        let join = |member: &str, nonce: &str| request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&member={member}&nonce={nonce}"), "").0;
+        let signed_join = |with: &str, member: &str, nonce: &str| request(port, with, "GET", &format!("/rest/noriRemote.join?name=Guest&member={member}&nonce={nonce}"), "").0;
+        let guest_key = |member: &str| door.guest_key(member).unwrap();
+        let join = |member: &str, nonce: &str| signed_join(&guest_key(member), member, nonce);
         let ask = |key: &str| request(port, key, "GET", &super::super::target("noriRemote.source", &[("id".into(), "a".into())]), "").0;
         let (first, again) = ("d".repeat(64), "e".repeat(64));
         assert_eq!(join("bob", &first), 401, "not in the jam");
+        assert_eq!(signed_join("invite-secret", "ann", &first), 401, "only with the key its host told it");
         assert_eq!(join("ann", &first), 200);
         assert_eq!(at_door.lock().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["ann"], "known by its id in the room");
-        let key = super::super::member_secret("invite-secret", &first);
+        let key = super::super::member_secret(&guest_key("ann"), &first);
         assert_eq!(ask(&key), 200);
+        in_jam.lock().extend(["bob".to_string(), "cy".to_string()]);
         in_jam.lock().remove("ann");
         door.kick("ann");
         assert_eq!(ask(&key), 401, "its key is revoked");
         assert_eq!(join("ann", &again), 401, "out of the jam, it cannot join anew");
+        assert_eq!(signed_join(&guest_key("ann"), "bob", &again), 401, "nor as another member, with its own key");
+        assert_eq!(signed_join(&guest_key("cy"), "bob", &again), 401, "a key opens the door to its own member alone");
+        assert_eq!(join("bob", &again), 200);
     }
 
     #[test]
