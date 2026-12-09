@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use nori_tasks::{Deadline, Tasks};
@@ -168,6 +168,8 @@ struct LanJam {
 /// thread of its own while it lasts, up to [`MAX_CONNECTIONS`].
 pub struct Door {
     port: u16,
+    /// Where a connection wakes the accepting thread: the door's own port.
+    wake: SocketAddr,
     shared: Arc<Shared>,
 }
 
@@ -180,7 +182,7 @@ impl Door {
         let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
-        Ok(Door { port, shared })
+        Ok(Door { port, wake: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), shared })
     }
 
     /// Who may control this device from now on; a jam's credentials stay as they are.
@@ -250,10 +252,14 @@ impl Drop for Door {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
         self.shared.inside.lock().ring();
-        // Wakes the accepting thread so it sees the door closed.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        // Wakes the accepting thread so it sees the door closed. Whoever closes it (a session ending, on
+        // the window's thread) waits no longer than WAKE_WAIT, though a firewall holds the connection.
+        let _ = TcpStream::connect_timeout(&self.wake, WAKE_WAIT);
     }
 }
+
+/// How long a closing door waits to reach its own port.
+const WAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the door waits, on its tasks' clock, after an accept that failed without taking a connection
 /// (the process is out of descriptors): accepting again at once would fail the same way.
@@ -752,6 +758,20 @@ mod tests {
             if guest { door.kick(&first.you); } else { door.set_access(Access::Account("new-paired-secret".into())); }
             assert_eq!(polled.join().unwrap().0, 401, "held poll is revoked, guest={guest}");
         }
+    }
+
+    /// A door that can't reach its own port to wake its thread still closes at once.
+    #[test]
+    fn a_door_closes_though_its_wake_never_connects() {
+        let mut door = Door::open(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), clock()).unwrap();
+        // TEST-NET-1: nothing answers there.
+        door.wake = SocketAddr::from(([192, 0, 2, 1], door.port));
+        let (closed, gone) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(door);
+            let _ = closed.send(());
+        });
+        assert_eq!(gone.recv_timeout(WAKE_WAIT * 5), Ok(()));
     }
 
     #[test]
