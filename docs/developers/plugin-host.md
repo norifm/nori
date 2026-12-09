@@ -125,7 +125,9 @@ on the core's transport there, so the core's executors never wait on a plugin.
   it opens, whether an add form is ready) waits `ANSWER_WAIT` at most, since the caller may be a
   window and a plugin compiling after an update is busy for longer. Without an answer by then, the form
   is ready and the profile opens with the rules of a plugin that says none. The session then waits for
-  the plugin's own (`Client::rules_settled`) and tells the client (`Said::Rules`).
+  the plugin's own (`Client::rules_settled`) and tells the client (`Said::Rules`). Its info (the
+  profiles menu, the add form) is asked as its first call; a look waits for the answer at most
+  `INFO_WAIT` after that ask, and until it comes reads as none.
 - **Callers that left.** A `call` whose caller has gone, such as a search typed over, is skipped when
   its turn comes. A call that already began stops waiting for its HTTP (`host::Caller`). Its requests
   on their way are dropped and answer with an error, and new ones are refused. The plugin returns

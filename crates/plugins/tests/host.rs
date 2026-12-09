@@ -238,6 +238,22 @@ fn a_provider_that_could_not_start_is_asked_its_info_again() {
     assert!(worker.provider_info().is_some_and(|said| said.is_some()), "asked again, it answered");
 }
 
+/// A provider still starting (compiling after an update, its start on the network) leaves its info
+/// unanswered for now: whoever asks (the window drawing the profiles) isn't held until it starts.
+#[test]
+fn a_provider_still_starting_answers_its_info_later() {
+    let dir = nori_testdir::TempDir::new("plugins-info-starting");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    plugins.install(&fixture("")).unwrap();
+    let worker = plugins.worker(ID).unwrap();
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its start is on the network");
+    let (reply, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || reply.send(worker.provider_info().is_none()));
+    assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true));
+}
+
 #[test]
 fn provider_info_returns_after_a_host_panic() {
     let dir = nori_testdir::TempDir::new("plugins-start-panic");
