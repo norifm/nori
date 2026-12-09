@@ -287,6 +287,7 @@ fn ann() -> ServerConfig {
 
 /// Opens a jam on `d`; its invite.
 fn opened(d: &Device) -> String {
+    d.lag();
     d.sim.run("a jam opened", d.remote.clone().jam_open()).unwrap().expect("a jam opened")
 }
 
@@ -542,6 +543,22 @@ impl Device {
         prefs.remote_control = true;
         settings.put(prefs);
         Device::with(relay, ann(), kind, name, None, queue(settings))
+    }
+
+    /// What it sends reaches the sync server late, in order, as over a slow mobile network: every third
+    /// frame a quarter second late, every other one at once, the rest 60 to 170 ms late. Its time
+    /// requests go at once, but wait behind what is still on its way, so some exchanges come out
+    /// lopsided.
+    fn lag(&self) {
+        let (_, net) = self.group.as_ref().expect("its sockets");
+        net.lag(|k, time| {
+            Duration::from_millis(match k as u64 {
+                _ if time => 0,
+                k if k % 3 == 0 => 250,
+                k if k % 2 == 1 => 0,
+                k => 60 + k * 53 % 110,
+            })
+        });
     }
 
     /// Moves the test's clock until `ready` gives a value.
@@ -1181,6 +1198,10 @@ fn a_host_that_stops_serving_still_shows_its_jams_queue() {
 
     // Serving again, the group hears its state anew though nothing but time moved.
     let watcher = Puppet::new(&relay, "watcher");
+    // The host's words reach the room late, so it may come in after the watcher said who it is: the
+    // watcher answers the host's question, as a device does.
+    eventually(&relay, "the host in the room", || watcher.heard.lock().iter().any(|s| matches!(s, GroupSaid::Here { member, .. } if member.id == host.remote.id())));
+    watcher.opened(&watcher.profile.clone());
     host.remote.clone().serve(true);
     eventually(&relay, "the host's state said again", || watcher.heard.lock().iter().any(|s| matches!(s, GroupSaid::Here { member, .. } if member.id == host.remote.id() && member.state.is_some())));
     relay.close();
@@ -2247,11 +2268,12 @@ fn casting_through_a_device_sends_this_ones_music() {
 }
 
 /// A jam's host and its guests each learn the sync server's clock in the jam's room, and a guest plays
-/// the host's place by it.
+/// the host's place by it, however late the host's words reach the server.
 #[test]
 fn jam_guests_listen_along_by_the_sync_servers_clock() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.lag();
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
@@ -2314,6 +2336,9 @@ impl Leads {
 fn jam_guests_listen_along_where_the_host_is_heard() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    // Its words reach the server late: their pages (the seek bar, the lyrics) show the place heard,
+    // not where it was as the word arrived.
+    host.lag();
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     host.remote.clone().jam_along(true);
@@ -2342,7 +2367,6 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
         let off = l.ms + (now - l.at_us) as f64 / 1000.0 * l.rate - (30_000.0 + (now - said) as f64 / 1000.0 * 1.25);
         assert!(off.abs() <= 10.0, "the guest plays {off:.1} ms off the host");
     }
-    // Their pages (the seek bar, the lyrics) show the place heard.
     let said = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 40_000, rate: 1.25, index: Some(0), volume: None, ..Default::default() });
     for g in [&gus, &dee] {
@@ -2540,6 +2564,8 @@ fn a_guest_profile_opened_after_its_jam_ended_hears_so_at_once() {
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let link = opened(&host);
     host.remote.clone().jam_close();
+    let room = room_of(&link);
+    eventually(&relay, "the host gone from the room", || relay.sync.members(&room) == 0);
     // The app opens on the guest profile: no host in the jam's room, which ends once it has been empty
     // of one for 5 minutes.
     let gus = Device::guest(&relay, link, "Gus");
@@ -2758,7 +2784,6 @@ fn stop(d: &Device) {
 #[test]
 fn leaving_a_jam_leaves_nothing_waiting() {
     let relay = Relay::new();
-    let sim = &relay.sim;
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let link = opened(&host);
     let room = room_of(&link);
@@ -2773,8 +2798,7 @@ fn leaving_a_jam_leaves_nothing_waiting() {
     assert_eq!(Arc::strong_count(&guest.remote), 1, "no task of the remote runs");
     host.remote.clone().stop();
     host.remote.sent();
-    sim.settle();
-    assert_eq!(relay.sync.members(&room), 0, "the host left the room");
+    eventually(&relay, "the host left the room", || relay.sync.members(&room) == 0);
     assert_eq!(Arc::strong_count(&host.remote), 1, "no task of the remote runs");
     relay.close();
 }

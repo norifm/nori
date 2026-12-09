@@ -307,14 +307,26 @@ pub struct HubSockets {
     runs: Option<Runs>,
     /// A delivery is on its way.
     pending: AtomicBool,
+    /// How late each frame sent reaches the server, by the frame's number and whether it asks the time.
+    lag: Mutex<Option<Lag>>,
+    /// What is on its way to the server, in the order sent, and when the last of it arrives (µs).
+    on_the_way: Mutex<(VecDeque<Late>, i64)>,
     me: Weak<HubSockets>,
+}
+
+type Lag = Box<dyn Fn(usize, bool) -> std::time::Duration + Send + Sync>;
+
+/// What a lagging device sent, still on its way to the server.
+enum Late {
+    Frame(SocketId, Vec<u8>),
+    Close(SocketId),
 }
 
 impl HubSockets {
     /// Sockets to `hub`; with `runs`, delivering by themselves on it once [`HubSockets::tell`] names
     /// their sync.
     pub fn new(hub: &Hub, runs: Option<Arc<dyn Tasks>>) -> Arc<HubSockets> {
-        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), me: me.clone() });
+        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), lag: Mutex::new(None), on_the_way: Mutex::default(), me: me.clone() });
         if net.runs.is_some() {
             hub.0.lock().unwrap().running.push(Arc::downgrade(&net));
         }
@@ -343,6 +355,43 @@ impl HubSockets {
                 net.deliver(&syncing);
             }
         }));
+    }
+
+    /// What these sockets send reaches the server `late` (by the frame's number, and whether it asks
+    /// the time), in the order sent, as over a slow network; closing waits behind it. Needs `runs`.
+    pub fn lag(&self, late: impl Fn(usize, bool) -> std::time::Duration + Send + Sync + 'static) {
+        assert!(self.runs.is_some(), "lag needs sockets that run by themselves");
+        *self.lag.lock().unwrap() = Some(Box::new(late));
+    }
+
+    /// `late` reaches the server after `after`, behind whatever is on its way already; given back when
+    /// nothing holds it up, to go at once.
+    fn on_its_way(&self, late: Late, after: std::time::Duration) -> Result<(), Late> {
+        let Some(Runs { tasks, .. }) = &self.runs else { return Err(late) };
+        let now = tasks.now_us();
+        let wait = {
+            let mut way = self.on_the_way.lock().unwrap();
+            if after.is_zero() && way.0.is_empty() {
+                return Err(late);
+            }
+            let due = way.1.max(now + after.as_micros() as i64);
+            way.0.push_back(late);
+            way.1 = due;
+            due - now
+        };
+        let me = self.me.clone();
+        let sleep = tasks.sleep(std::time::Duration::from_micros(wait as u64));
+        tasks.spawn(Box::pin(async move {
+            sleep.await;
+            let Some(net) = me.upgrade() else { return };
+            let next = net.on_the_way.lock().unwrap().0.pop_front();
+            match next {
+                Some(Late::Frame(id, frame)) => net.arrive(id, &frame),
+                Some(Late::Close(id)) => net.closed(id),
+                None => {}
+            }
+        }));
+        Ok(())
     }
 
     pub fn open_sockets(&self) -> usize {
@@ -431,10 +480,30 @@ impl Sockets for HubSockets {
     }
 
     fn send(&self, id: SocketId, frame: Vec<u8>) {
-        self.sent.fetch_add(1, Ordering::Relaxed);
+        let n = self.sent.fetch_add(1, Ordering::Relaxed);
+        let after = self.lag.lock().unwrap().as_ref().map_or(std::time::Duration::ZERO, |late| late(n, matches!(read_up(&frame), Up::Time(_))));
+        if let Err(Late::Frame(id, frame)) = self.on_its_way(Late::Frame(id, frame), after) {
+            self.arrive(id, &frame);
+        }
+    }
+
+    fn ping(&self, _: SocketId) {
+        self.pings.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn close(&self, id: SocketId) {
+        if self.on_its_way(Late::Close(id), std::time::Duration::ZERO).is_err() {
+            self.closed(id);
+        }
+    }
+}
+
+impl HubSockets {
+    /// Frame `frame` of socket `id` reaches the server.
+    fn arrive(&self, id: SocketId, frame: &[u8]) {
         let mut sockets = self.sockets.lock().unwrap();
         let Some(s) = sockets.get_mut(&id) else { return };
-        match read_up(&frame) {
+        match read_up(frame) {
             Up::SendAll(p) => s.link.send(&s.room, To::Everyone, p.to_vec()),
             Up::SendTo(m, p) => s.link.send(&s.room, To::Member(Member(m.into())), p.to_vec()),
             Up::Time(t1) => {
@@ -449,11 +518,8 @@ impl Sockets for HubSockets {
         self.hub.stir();
     }
 
-    fn ping(&self, _: SocketId) {
-        self.pings.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn close(&self, id: SocketId) {
+    /// Socket `id`'s close reaches the server.
+    fn closed(&self, id: SocketId) {
         let gone = self.sockets.lock().unwrap().remove(&id);
         if let Some(s) = gone {
             s.link.leave(&s.room);
