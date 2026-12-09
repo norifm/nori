@@ -154,6 +154,69 @@ mod again {
     }
 }
 
+/// The file a hang's threads are dumped to, in the crash journal's folder.
+#[cfg(windows)]
+const HANG_DUMP: &str = "nori-hang.dmp";
+/// Exit code of an app ended hung: Windows' `STATUS_POSSIBLE_DEADLOCK`, a crash to [`crashed`].
+#[cfg(windows)]
+const ENDED_HUNG: u32 = 0xC000_0194;
+
+/// Ends the app when a drawing step hangs ([`nori_core::recovery::watch_hangs`]), as a crash, so its
+/// watcher starts it again and the next run draws another way. On Windows the hang's threads are dumped
+/// to `logs` first, once the step is slow, for a report.
+pub fn end_hangs(logs: &std::path::Path) {
+    #[cfg(windows)]
+    let dump = logs.join(HANG_DUMP);
+    #[cfg(not(windows))]
+    let _ = logs;
+    nori_core::recovery::watch_hangs(move |hang| match hang {
+        nori_core::recovery::Hang::Slow(_) => {
+            #[cfg(windows)]
+            dump_threads(&dump);
+        }
+        nori_core::recovery::Hang::Stuck(_) => end_hung(),
+    });
+}
+
+/// Writes a minidump of this process (every thread's stack) to `path`, on a thread of its own: the
+/// dump suspends the hung thread, and must not hold up the watch if it hangs too.
+#[cfg(windows)]
+fn dump_threads(path: &std::path::Path) {
+    let path = path.to_owned();
+    let _ = std::thread::Builder::new().name("nori-hang-dump".into()).spawn(move || {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Diagnostics::Debug::{MiniDumpWithThreadInfo, MiniDumpWriteDump};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+        let file = match std::fs::File::create(&path) {
+            Ok(f) => f,
+            Err(e) => return nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumpFailed(e.raw_os_error().unwrap_or(0) as u32)),
+        };
+        // SAFETY: this process's own pseudo handle and id, and a file opened for writing that outlives the
+        // call; no exception or callbacks.
+        let written = unsafe {
+            MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file.as_raw_handle(), MiniDumpWithThreadInfo, std::ptr::null(), std::ptr::null(), std::ptr::null())
+        } != 0;
+        if written {
+            nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumped(HANG_DUMP));
+        } else {
+            nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumpFailed(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32));
+        }
+    });
+}
+
+/// Ends this process at once, as a crash its watcher starts again after. No exit handlers or library
+/// unloading run: those would wait on the hung thread's locks.
+fn end_hung() -> ! {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: this process's own pseudo handle.
+        unsafe { TerminateProcess(GetCurrentProcess(), ENDED_HUNG) };
+    }
+    // A signal the watcher (Linux) or the in-place restart (macOS) takes for a crash.
+    std::process::abort()
+}
+
 /// The times this run was started again after a crash in a row; 0 for the first run or an unwatched app.
 pub fn restarts() -> u32 {
     std::env::var(WATCHED).ok().and_then(|n| n.parse().ok()).unwrap_or(0)

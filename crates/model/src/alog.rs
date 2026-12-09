@@ -192,11 +192,40 @@ pub enum CrashEvent<'a> {
     StepEnded(Step),
     /// The last run ended inside this step: this one goes without it.
     StepSkipped(Step),
+    /// A drawing step has run this long: marked hung ([`crate::recovery::watch_hangs`]).
+    StepHung { step: Step, seconds: u64 },
+    /// A drawing step ran this long: the app ends, to be started again without it.
+    StepEndedHung { step: Step, seconds: u64 },
+    /// A dump of the hung app's threads was written to this file in the journal's folder.
+    HangDumped(&'a str),
+    /// The hung app's dump was not written: Windows' error code.
+    HangDumpFailed(u32),
+    /// The GPU chosen to draw on, as its driver names it.
+    Gpu { name: &'a str, api: &'a str, kind: &'a str, driver: &'a str },
+    /// The highest-performance GPU is the lowest-power one: one GPU, already tried.
+    SameGpu,
+    /// A stage of opening the GPU and drawing the first frame went by.
+    GpuStage(GpuStage),
+    /// Drawing failed at `what` (our words), with the graphics library's error.
+    GpuFailed { what: &'static str, error: &'a str },
     /// Started again by the app's watcher after it crashed, this many times in a row.
     Restarted(u32),
     Panic { location: Option<&'a Location<'a>>, backtrace: &'a Backtrace },
     /// A fault the OS raised (Windows' exception code), at `offset` into the module `module` names.
     NativeException { code: u32, module: Option<&'a str>, offset: usize },
+}
+
+/// The stages of opening the GPU and drawing the first frame, journaled so a hang shows where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuStage {
+    DeviceOpened,
+    WindowMade,
+    SurfaceMade,
+    SurfaceConfigured,
+    PipelinesMade,
+    FrameAcquired,
+    FrameRendered,
+    FramePresented,
 }
 
 /// How a run's first line in the crash journal starts, the desktop's and the terminal's.
@@ -222,6 +251,16 @@ pub fn crash(event: CrashEvent<'_>) {
         StepStarted(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Started {step:?}")),
         StepEnded(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Finished {step:?}")),
         StepSkipped(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Skipped {step:?}: the last run ended in it")),
+        StepHung { step, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("{step:?} still running after {seconds} s: marked hung")),
+        StepEndedHung { step, seconds } => {
+            return journal(JournalKind::Crash, wall_ms(), &format!("{step:?} hung for {seconds} s: the app ends to start again without it"));
+        }
+        HangDumped(file) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang's threads were dumped to {file}")),
+        HangDumpFailed(code) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang could not be dumped: error {code}")),
+        Gpu { name, api, kind, driver } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {name} ({api}, {kind}, driver {driver})")),
+        SameGpu => "The highest-performance GPU is the one already tried: skipped",
+        GpuStage(stage) => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {stage:?}")),
+        GpuFailed { what, error } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {what}: {}", redact_urls(error))),
         Restarted(times) => return journal(JournalKind::Crash, wall_ms(), &format!("Restarted after a crash ({times} in a row)")),
         Panic { location, backtrace } => {
             use std::fmt::Write as _;

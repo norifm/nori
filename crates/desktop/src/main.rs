@@ -115,6 +115,10 @@ fn run() -> Result<(), String> {
     if nori_core::recovery::skips(nori_core::recovery::Step::OpenGl) {
         unsafe { std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1") };
     }
+    // A drawing step that hangs ends the app, which its watcher starts again to draw another way. A test
+    // build runs unwatched.
+    #[cfg(not(feature = "test-control"))]
+    nori_host::desktop::watch::end_hangs(&data.join("logs"));
     if let Some(e) = unlocked {
         nori_core::alog::info(&format!("desktop: {} locks no files, so a second app may open on it: {e}", data.display()));
     }

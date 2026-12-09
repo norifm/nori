@@ -1025,11 +1025,13 @@ impl ApplicationHandler<Wake> for Runner {
                 return;
             }
         };
+        nori_core::alog::crash(nori_core::alog::CrashEvent::GpuStage(nori_core::alog::GpuStage::WindowMade));
         self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
         match Draw::new(&self.shared.gpu, window.clone(), &self.shared.proxy) {
             Ok(d) => self.draw = Some(d),
             Err(e) => {
                 nori_core::alog::info(&format!("the window cannot be drawn: {e}"));
+                nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the window cannot be drawn", error: &e });
                 el.exit();
                 return;
             }
@@ -1110,6 +1112,10 @@ impl ApplicationHandler<Wake> for Runner {
         match event {
             E::CloseRequested => el.exit(),
             E::Occluded(o) => {
+                if o {
+                    // Nothing is drawn while hidden, and the window's thread is not stuck.
+                    self.first_frame = None;
+                }
                 set_occluded(&self.shared, o);
                 redraw(&self.shared);
             }
@@ -1214,6 +1220,7 @@ impl ApplicationHandler<Wake> for Runner {
                 if !self.shared.frames.borrow_mut().begin(Instant::now()) { return; }
                 slint::platform::update_timers_and_animations();
                 if self.shared.occluded.get() {
+                    self.first_frame = None;
                     return;
                 }
                 let size = self.shared.size.get();
@@ -1229,8 +1236,15 @@ impl ApplicationHandler<Wake> for Runner {
                 let win = self.logical_window();
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
                     match d.frame(&self.shared, win) {
-                        Ok(()) => self.first_frame = None,
-                        Err(e) => nori_core::alog::info(&format!("the window was not drawn: {e}")),
+                        Ok(true) => self.first_frame = None,
+                        // Drawn again soon: the first frame is still coming, not hung.
+                        Ok(false) => self.first_frame.iter().for_each(nori_core::recovery::Running::renew),
+                        Err(e) => {
+                            nori_core::alog::info(&format!("the window was not drawn: {e}"));
+                            if self.first_frame.is_some() {
+                                nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the first frame was not drawn", error: &e });
+                            }
+                        }
                     }
                 }
             }
