@@ -88,7 +88,6 @@ mod tests {
             waiting: false,
             host_gone: false,
             unplayable: Vec::new(),
-            nearby: false,
             needs_plugin: None,
         }
     }

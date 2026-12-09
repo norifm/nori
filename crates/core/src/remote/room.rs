@@ -71,7 +71,10 @@ pub(super) struct RoomJam {
     pages: HashMap<u64, Option<HostPage>>,
     /// This guest told the host it could not get the songs.
     told_unreachable: bool,
-    /// How this guest reaches the host's door, by the door's invite.
+    /// What this guest joins the host's door with, as the host told it alone.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser reaches no door"))]
+    door_key: Option<String>,
+    /// How this guest reaches the host's door, by the key it joined with.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser reaches no door"))]
     door: Option<(String, DoorWay)>,
     /// The songs whose address from the host failed here, by id: this guest's plugin looks them up.
@@ -159,7 +162,7 @@ impl Remote {
                 _ => None,
             };
             i.host = HostJam::Hosting(Box::new(hosted));
-            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door: None, refused: HashSet::new() });
+            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() });
             i.unsaid = true;
         }
         // A jam plays here: what plays on another device comes back first.
@@ -223,7 +226,7 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             i.you = self.id.clone();
-            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door: None, refused: HashSet::new() });
+            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() });
         }
         group.jam_open(server, room, false, heard);
     }
@@ -574,7 +577,16 @@ impl Remote {
     fn guest_said(self: Arc<Self>, from: u32, said: JamSaid) {
         if let JamSaid::Hello { member } = said {
             let member = Member { kind: crate::remote::DeviceKind::Guest, state: None, ..*member };
-            self.inner.lock().room_jam.as_mut().map(|r| r.guests.insert(from, member));
+            let id = member.id.clone();
+            let first = self.inner.lock().room_jam.as_mut().is_some_and(|r| {
+                let first = !r.guests.iter().any(|(n, m)| *n != from && m.id == id);
+                r.guests.insert(from, member);
+                first
+            });
+            // Another in the room under the same id is not told its key.
+            if first {
+                self.tell_door_key(from, id);
+            }
             self.guests_changed();
             return;
         }
@@ -607,6 +619,19 @@ impl Remote {
         }
     }
 
+    /// Tells guest `member`, room member `to`, alone what it joins this host's door with.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn tell_door_key(&self, to: u32, member: String) {
+        let key = self.inner.lock().door.as_ref().and_then(|d| d.guest_key(&member));
+        if let Some(key) = key {
+            self.jam_tell(Some(to), &JamSaid::Door { to: member, key });
+        }
+    }
+
+    /// A browser opens no door.
+    #[cfg(target_arch = "wasm32")]
+    fn tell_door_key(&self, _: u32, _: String) {}
+
     /// The page a guest's read asks for, as the host's provider gives it.
     #[cfg(not(target_arch = "wasm32"))]
     async fn answer_read(&self, read: HostRead) -> Option<HostPage> {
@@ -637,6 +662,11 @@ impl Remote {
                     r.pages.insert(id, page);
                 }
                 self.answered.notify();
+            }
+            JamSaid::Door { to, key } if to == me => {
+                if let Some(r) = self.inner.lock().room_jam.as_mut() {
+                    r.door_key = Some(key);
+                }
             }
             JamSaid::Out { member } if member == me => self.jam_over(),
             JamSaid::End => self.jam_over(),
@@ -757,12 +787,18 @@ impl Remote {
     #[cfg(not(target_arch = "wasm32"))]
     fn through_host(&self, door: &wire::JamDoor, id: &str, kbps: u32) -> Option<HostSource> {
         use crate::transport::block_on;
-        let known = self.inner.lock().room_jam.as_ref()?.door.clone().filter(|(invite, _)| *invite == door.invite).map(|(_, way)| way);
+        let (with, known) = {
+            let i = self.inner.lock();
+            let r = i.room_jam.as_ref()?;
+            let with = r.door_key.clone()?;
+            let known = r.door.clone().filter(|(joined, _)| *joined == with).map(|(_, way)| way);
+            (with, known)
+        };
         let way = match known {
             Some(way) => way,
             None => {
-                let way = self.join_door(door);
-                self.inner.lock().room_jam.as_mut()?.door = Some((door.invite.clone(), way.clone()));
+                let way = self.join_door(door, &with);
+                self.inner.lock().room_jam.as_mut()?.door = Some((with.clone(), way.clone()));
                 way
             }
         };
@@ -776,7 +812,7 @@ impl Remote {
             // Gone from its network: the other ways from now on.
             Err(_) => {
                 if let Some(r) = self.inner.lock().room_jam.as_mut() {
-                    r.door = Some((door.invite.clone(), DoorWay::Out));
+                    r.door = Some((with, DoorWay::Out));
                 }
                 return None;
             }
@@ -795,9 +831,10 @@ impl Remote {
         None
     }
 
-    /// Joins the host's door at the first of its addresses on this device's networks that answers.
+    /// Joins the host's door with `with` at the first of its addresses on this device's networks that
+    /// answers.
     #[cfg(not(target_arch = "wasm32"))]
-    fn join_door(&self, door: &wire::JamDoor) -> DoorWay {
+    fn join_door(&self, door: &wire::JamDoor, with: &str) -> DoorWay {
         use nori_remote::lan;
         let nets = super::own_nets();
         let addresses = door.addresses.iter().filter_map(|a| a.strip_prefix("http://")?.parse().ok());
@@ -805,11 +842,11 @@ impl Remote {
         let Ok(nonce) = lan::new_secret() else { return DoorWay::Out };
         let join = lan::target("noriRemote.join", &[("name".into(), self.me.name.clone()), ("member".into(), self.id.clone()), ("nonce".into(), nonce.clone())]);
         for address in near {
-            let target = lan::signed(&door.invite, "GET", &join, b"", self.tasks.unix_ms());
+            let target = lan::signed(with, "GET", &join, b"", self.tasks.unix_ms());
             let base = format!("http://{address}");
             if let Ok(r) = crate::transport::block_on(self.client.transport.get(format!("{base}{target}"), JOIN_WAIT_MS)) {
                 if (200..300).contains(&r.status) {
-                    return DoorWay::In { base, key: lan::member_secret(&door.invite, &nonce) };
+                    return DoorWay::In { base, key: lan::member_secret(with, &nonce) };
                 }
             }
         }

@@ -454,9 +454,12 @@ its host for 5 minutes (the host left the room and did not come back) ends the j
 The host's songs reach each guest the first way that works:
 
 1. The guest is on the host's network: it streams through the host's device. The host opens its LAN
-   door for the jam and says its addresses and an invite in `JamMusic::door`; the guest joins it once,
-   as its id in the room, and asks `noriRemote.source` for each song. The door lets in only a guest
-   the jam has let in; sending a guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
+   door for the jam and says its addresses in `JamMusic::door`. Each guest that says hello is told,
+   in a message addressed to it alone (`JamSaid::Door`), its own key: `lan::door_key` of a secret only
+   the host holds and the guest's id in the room. The guest joins the door once, as that id and signed
+   with that key, and asks `noriRemote.source` for each song. Members' ids are no credential: a guest
+   sent out cannot join under another's. The door lets in only a guest the jam has let in; sending a
+   guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
    stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
    ranges.
 2. The guest has its own account on the host's server: it streams with it.

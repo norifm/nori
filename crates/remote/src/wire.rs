@@ -523,11 +523,9 @@ pub struct JamMusic {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct JamDoor {
-    /// Its addresses (`http://ip:port`), one per network of the host's.
+    /// Its addresses (`http://ip:port`), one per network of the host's. Each guest joins it with the key
+    /// the host tells it alone ([`JamSaid::Door`]).
     pub addresses: Vec<String>,
-    /// What a guest joins it with, as a LAN jam's invite carries it (`lan::member_secret` derives the
-    /// guest's key from it).
-    pub invite: String,
 }
 
 /// The plugin a jam's host plays from.
@@ -623,6 +621,8 @@ pub enum JamSaid {
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
     Page { to: String, id: u64, page: Option<HostPage> },
+    /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
+    Door { to: String, key: String },
     /// The host sent `member` out.
     Out { member: String },
     /// The host ended the jam.
@@ -632,7 +632,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::State { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::State { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 
@@ -766,7 +766,7 @@ mod tests {
         let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }) };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
-        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()], invite: "i".into() }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
+        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
         assert_eq!(old.music, None, "music a newer host wrote differently reads as none");
