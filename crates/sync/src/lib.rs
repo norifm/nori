@@ -28,7 +28,7 @@ mod words;
 
 pub use book::MergeOffer;
 pub use group::{paired, ResetNotice, Seen};
-pub use jam::{JamHeard, JamRoom, JamSeal};
+pub use jam::{guest_proves, HostSigned, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal};
 pub use keys::RoomName;
 pub use link::{Ended, SocketId, Sockets};
 pub use nearby::{nearby_service_type, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};

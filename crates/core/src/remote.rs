@@ -1689,6 +1689,8 @@ impl Inner {
 pub struct Remote {
     client: Arc<Client>,
     id: String,
+    /// A jam guest's key, whose public half is `id`.
+    guest: Option<nori_sync::JamGuest>,
     /// Keeps `id` this remote's until it stops.
     id_lock: Mutex<IdLock>,
     instance: Option<u64>,
@@ -1785,20 +1787,35 @@ fn kind_name(kind: DeviceKind) -> String {
 /// Device ids are kept in the app database, one for each copy of a kind of client running at once.
 /// The id of the first copy of `kind` over `settings`' app database that no running remote holds
 /// (`remoteDeviceId.desktop.0`, `.1`, ...), made the first time, and its lock. A fresh id while the
-/// database is not open; the first copy's when no lock file can be made.
-fn claim_device_id(settings: &Settings, kind: DeviceKind) -> (String, IdLock) {
-    let Some(db) = settings.app_db() else { return (nori_remote::new_id(), None) };
+/// database is not open; the first copy's when no lock file can be made. A jam guest's id is its key's
+/// public half, its private key kept beside the id's place.
+fn claim_device_id(settings: &Settings, kind: DeviceKind) -> (String, IdLock, Option<nori_sync::JamGuest>) {
+    let guest = |kept: Option<String>| kept.as_deref().and_then(nori_sync::JamGuest::from_text).unwrap_or_default();
+    let Some(db) = settings.app_db() else {
+        return match kind {
+            DeviceKind::Guest => {
+                let guest = guest(None);
+                (guest.id(), None, Some(guest))
+            }
+            _ => (nori_remote::new_id(), None, None),
+        };
+    };
     let name = kind_name(kind);
     let path = db.lock().path().filter(|p| !p.is_empty()).map(str::to_string);
     let (key, lock) = (0..)
         .map(|copy| format!("{SHARED_DEVICE_ID}.{name}.{copy}"))
         .find_map(|key| id_lock(path.as_deref(), &key).map(|lock| (key, lock)))
         .expect("a copy no remote holds");
-    let id = kept_device_id(&db.lock(), &key, kind != DeviceKind::Guest).unwrap_or_else(|e| {
-        crate::alog::info(&format!("remote: could not keep the device id: {e}"));
-        nori_remote::new_id()
-    });
-    (id, lock)
+    let kept = |key: &str, shared: bool, make: fn() -> String| {
+        kept_device_id(&db.lock(), key, shared, make).inspect_err(|e| crate::alog::info(&format!("remote: could not keep the device id: {e}"))).ok()
+    };
+    match kind {
+        DeviceKind::Guest => {
+            let guest = guest(kept(&format!("{key}.key"), false, || nori_sync::JamGuest::default().text()));
+            (guest.id(), lock, Some(guest))
+        }
+        _ => (kept(&key, true, nori_remote::new_id).unwrap_or_else(nori_remote::new_id), lock, None),
+    }
 }
 
 /// The lock of id `key` next to the app database at `db`; None while another remote holds it.
@@ -1827,15 +1844,16 @@ fn id_lock(_: Option<&str>, _: &str) -> Option<IdLock> {
     Some(None)
 }
 
-/// The id kept at `key`: made the first time, or the shared one taken over when `shared` allows.
-fn kept_device_id(c: &rusqlite::Connection, key: &str, shared: bool) -> rusqlite::Result<String> {
+/// The id kept at `key`: made by `make` the first time, or the shared one taken over when `shared`
+/// allows.
+fn kept_device_id(c: &rusqlite::Connection, key: &str, shared: bool, make: fn() -> String) -> rusqlite::Result<String> {
     use rusqlite::OptionalExtension;
     let tx = c.unchecked_transaction()?;
     if let Some(id) = tx.query_row("SELECT value FROM app_kv WHERE key=?1 AND value<>''", [key], |r| r.get::<_, String>(0)).optional()? {
         return Ok(id);
     }
     let taken = if shared { tx.query_row("DELETE FROM app_kv WHERE key=?1 AND value<>'' RETURNING value", [SHARED_DEVICE_ID], |r| r.get::<_, String>(0)).optional()? } else { None };
-    let id = taken.unwrap_or_else(nori_remote::new_id);
+    let id = taken.unwrap_or_else(make);
     tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [key, id.as_str()])?;
     tx.commit()?;
     Ok(id)
@@ -3105,7 +3123,7 @@ impl Remote {
     /// A remote whose work runs on `tasks`.
     pub fn with_tasks(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn Discovery>>, group: Option<Arc<Syncing>>, tasks: Arc<dyn Tasks>) -> Arc<Remote> {
         let settings = &client.core.session.settings;
-        let (id, id_lock) = claim_device_id(settings, me.kind);
+        let (id, id_lock, guest) = claim_device_id(settings, me.kind);
         // Persist once per process so delayed states stay ordered across restarts.
         let instance = settings.app_db().and_then(|db| {
             db.lock().query_row(
@@ -3115,7 +3133,7 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), answered: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), answered: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone() };

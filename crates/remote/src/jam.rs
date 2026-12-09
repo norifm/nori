@@ -203,6 +203,11 @@ impl Jam {
         &self.added
     }
 
+    /// Whether member `id` was sent out or turned away.
+    pub fn is_out(&self, id: &str) -> bool {
+        self.refused.contains(id)
+    }
+
     /// Those present who wait to be let in.
     pub fn knocking(&self) -> &[JamMember] {
         &self.knocking

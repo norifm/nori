@@ -1,8 +1,11 @@
 //! A jam on the sync server: its room, which anyone with the invite enters, unpaired. Every message is
-//! sealed with the invite's key; the host's are signed too, and a guest takes only what the invite's
-//! host key signed. Guests send their commands and reads to the host's device, which decides and says
-//! the jam's state to everyone. A guest plays the host's songs with its own account on the host's
-//! server, or from the jam's Navidrome share; a song it can get neither way is skipped here.
+//! sealed with the invite's key; the host's are signed too, naming its number in the room and its
+//! sequence, and a guest takes only what the invite's host key signed, from that number, newer than
+//! the last. A guest is its key: its hello proves it on its own connection, and its role and admission
+//! go with it. Guests send their commands and reads to the host's device, which decides and says the
+//! jam's state, sealed with a key it tells each guest it let in and makes anew when it sends one out.
+//! A guest plays the host's songs with its own account on the host's server, or from the jam's
+//! Navidrome share; a song it can get neither way is skipped here.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -11,7 +14,7 @@ use futures_util::future::select;
 use nori_remote::jam::GuestSource;
 use nori_remote::wire::{self, Body, DeviceState, HostPage, HostRead, HostSource, JamMusic, JamSaid, Member, Op, Outgoing, Room, Shared, SharedSong};
 use nori_remote::Invite;
-use nori_sync::{JamHeard, JamRoom, JamSeal};
+use nori_sync::{JamEpoch, JamHeard, JamRoom, JamSeal};
 use nori_time::Duration;
 
 use super::{note, songs_of_guest_state, GuestJam, Hosted, HostJam, JamError, Remote, Via};
@@ -61,8 +64,16 @@ pub(super) struct RoomJam {
     room: Arc<dyn JamRoom>,
     /// In the room now.
     pub(super) inside: bool,
+    /// This device's number in the room, since it last entered.
+    me: Option<u32>,
     /// The host's number in the room, once its signed word was heard (a guest's); this device's (the host's).
     host: Option<u32>,
+    /// The newest of the host's signed words heard (a guest's).
+    heard_seq: u64,
+    /// The key the jam's state is sealed with, and its epoch: the host's now, or the one told this guest.
+    epoch: Option<(u64, JamEpoch)>,
+    /// The guests told the epoch's key, by number and id (the host's).
+    keyed: HashSet<(u32, String)>,
     /// The guests that said who they are, by their number in the room (the host's).
     guests: HashMap<u32, Member>,
     /// Since when the host is gone, on this device's clock, and the timer that ends the jam then.
@@ -82,6 +93,16 @@ pub(super) struct RoomJam {
 }
 
 impl RoomJam {
+    fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
+        let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
+        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, epoch, keyed: HashSet::new(), guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() }
+    }
+
+    /// `said` as this device says it in the room; None before it is in.
+    fn sealed(&self, said: &JamSaid) -> Option<Vec<u8>> {
+        Some(self.seal.seal(&serde_json::to_vec(said).expect("what a jam says serializes"), self.me.filter(|_| self.inside)?))
+    }
+
     pub(super) fn hosts(&self) -> bool {
         self.seal.hosts()
     }
@@ -162,7 +183,7 @@ impl Remote {
                 _ => None,
             };
             i.host = HostJam::Hosting(Box::new(hosted));
-            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() });
+            i.room_jam = Some(RoomJam::new(seal, heard.clone()));
             i.unsaid = true;
         }
         // A jam plays here: what plays on another device comes back first.
@@ -226,7 +247,7 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             i.you = self.id.clone();
-            i.room_jam = Some(RoomJam { seal, room: heard.clone(), inside: false, host: None, guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() });
+            i.room_jam = Some(RoomJam::new(seal, heard.clone()));
         }
         group.jam_open(server, room, false, heard);
     }
@@ -234,9 +255,9 @@ impl Remote {
     /// Leaves the jam's room, after saying so when `say`: the host that it ends, a guest that it leaves.
     pub(super) fn leave_room(&self, say: bool) {
         let Some(r) = self.inner.lock().room_jam.take() else { return };
-        if say && r.inside {
-            let said = if r.hosts() { JamSaid::End } else { JamSaid::Bye };
-            self.out(super::Out::Jam { to: None, payload: r.seal.seal(&serde_json::to_vec(&said).expect("what a jam says serializes")) });
+        let said = if r.hosts() { JamSaid::End } else { JamSaid::Bye };
+        if let Some(payload) = r.sealed(&said).filter(|_| say) {
+            self.out(super::Out::Jam { to: None, payload });
         }
         self.out(super::Out::JamLeave(r.room));
         self.answered.notify();
@@ -245,33 +266,44 @@ impl Remote {
     /// Says `said` in the jam's room, to the member numbered `to` or everyone, sealed (and signed while
     /// hosting).
     pub(super) fn jam_tell(&self, to: Option<u32>, said: &JamSaid) {
-        let payload = {
-            let i = self.inner.lock();
-            let Some(r) = i.room_jam.as_ref().filter(|r| r.inside) else { return };
-            r.seal.seal(&serde_json::to_vec(said).expect("what a jam says serializes"))
-        };
+        let Some(payload) = self.inner.lock().room_jam.as_ref().and_then(|r| r.sealed(said)) else { return };
         self.out(super::Out::Jam { to, payload });
     }
 
-    /// Says the jam's `state` in its room: to everyone, or while some wait to be let in, to each one let
-    /// in, and to each one waiting only that it waits.
+    /// Says the jam's `state` in its room, sealed with the epoch's key: first that key to each guest let
+    /// in that was not told it, after a new key when one told it was sent out; and to each one waiting,
+    /// alone, only that it waits.
     pub(super) fn room_state(&self, state: DeviceState) {
-        let waiting: Option<Vec<(u32, bool)>> = {
-            let i = self.inner.lock();
-            let knocking = i.hosted().map(|h| h.jam.knocking()).filter(|k| !k.is_empty());
-            knocking.map(|k| {
-                let guests = i.room_jam.as_ref().map(|r| r.guests.iter()).into_iter().flatten();
-                guests.map(|(n, m)| (*n, k.iter().any(|w| w.id == m.id))).collect()
-            })
+        let (keys, waiting, said) = {
+            let mut guard = self.inner.lock();
+            let i = &mut *guard;
+            let (HostJam::Hosting(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
+            if r.keyed.iter().any(|(_, id)| h.jam.is_out(id)) {
+                let epoch = r.epoch.as_ref().map_or(0, |(n, _)| *n) + 1;
+                r.epoch = Some((epoch, JamEpoch::default()));
+                r.keyed.clear();
+            }
+            let Some((epoch, key)) = r.epoch.as_ref() else { return };
+            let mut keys = Vec::new();
+            let mut waiting = Vec::new();
+            for (n, m) in &r.guests {
+                if h.jam.knocking().iter().any(|k| k.id == m.id) {
+                    waiting.push(*n);
+                } else if h.jam.role(nori_remote::jam::By::Member(&m.id)).is_some() && r.keyed.insert((*n, m.id.clone())) {
+                    keys.push((*n, JamSaid::Key { to: m.id.clone(), epoch: *epoch, key: key.text() }));
+                }
+            }
+            let said = JamSaid::Members { epoch: *epoch, state: key.seal(&serde_json::to_vec(&state).expect("a state serializes")) };
+            (keys, waiting, said)
         };
-        let Some(guests) = waiting else {
-            return self.jam_tell(None, &JamSaid::State { state: Box::new(state) });
-        };
-        let outside = JamSaid::State { state: Box::new(nori_remote::jam::seen_waiting(&state)) };
-        let inside = JamSaid::State { state: Box::new(state) };
-        for (n, waits) in guests {
-            self.jam_tell(Some(n), if waits { &outside } else { &inside });
+        for (n, said) in keys {
+            self.jam_tell(Some(n), &said);
         }
+        if !waiting.is_empty() {
+            let outside = JamSaid::State { state: Box::new(nori_remote::jam::seen_waiting(&state)) };
+            waiting.into_iter().for_each(|n| self.jam_tell(Some(n), &outside));
+        }
+        self.jam_tell(None, &said);
     }
 
     /// Sends guest `member` out: the room's guests drop it, and the host hears it no more.
@@ -438,6 +470,7 @@ impl Remote {
                     let mut i = self.inner.lock();
                     let Some(r) = i.room_jam.as_mut() else { return };
                     r.inside = true;
+                    r.me = Some(me);
                     if hosting {
                         r.host = Some(me);
                         if r.gone.take().is_some() {
@@ -449,7 +482,7 @@ impl Remote {
                 if hosting {
                     self.publish();
                 } else {
-                    self.jam_tell(None, &JamSaid::Hello { member: Box::new(self.member()) });
+                    self.say_hello(None);
                     // A host not heard yet may have ended the jam already.
                     if self.inner.lock().room_jam.as_ref().is_some_and(|r| r.host.is_none()) {
                         self.host_gone();
@@ -460,7 +493,7 @@ impl Remote {
             JamHeard::Arrived { member } => {
                 // A host that comes in hears who is here.
                 if !hosting {
-                    self.jam_tell(Some(member), &JamSaid::Hello { member: Box::new(self.member()) });
+                    self.say_hello(Some(member));
                 }
             }
             JamHeard::Left { member } => {
@@ -494,6 +527,14 @@ impl Remote {
                     share.woke();
                 }
             }
+        }
+    }
+
+    /// Says this guest is here, to the member numbered `to` or everyone, proven on its connection.
+    fn say_hello(&self, to: Option<u32>) {
+        let proof = self.inner.lock().room_jam.as_ref().and_then(|r| Some(self.guest.as_ref()?.proof(&r.seal.room(), r.me?)));
+        if let Some(proof) = proof {
+            self.jam_tell(to, &JamSaid::Hello { member: Box::new(self.member()), proof });
         }
     }
 
@@ -562,32 +603,42 @@ impl Remote {
         let Some((plain, signed)) = opened else { return };
         let Ok(said) = serde_json::from_slice::<JamSaid>(&plain) else { return };
         // Only the invite's host signs, and a guest takes only what it signed.
-        if said.hosts() != signed || hosting == said.hosts() {
+        if said.hosts() != signed.is_some() || hosting == said.hosts() {
             return;
         }
-        if hosting {
-            self.guest_said(from, said);
-        } else {
+        let Some(signed) = signed else { return self.guest_said(from, said) };
+        // The host's word said again, or by another in the room, is dropped.
+        let fresh = self.inner.lock().room_jam.as_mut().is_some_and(|r| {
+            let fresh = signed.by == from && signed.seq > r.heard_seq;
+            if fresh {
+                r.heard_seq = signed.seq;
+            }
+            fresh
+        });
+        if fresh {
             self.host_here(from);
-            self.host_said(from, said);
+            self.host_said(said);
         }
     }
 
     /// A guest's word, to this host.
     fn guest_said(self: Arc<Self>, from: u32, said: JamSaid) {
-        if let JamSaid::Hello { member } = said {
+        if let JamSaid::Hello { member, proof } = said {
             let member = Member { kind: crate::remote::DeviceKind::Guest, state: None, ..*member };
             let id = member.id.clone();
-            let first = self.inner.lock().room_jam.as_mut().is_some_and(|r| {
-                let first = !r.guests.iter().any(|(n, m)| *n != from && m.id == id);
+            let proven = self.inner.lock().room_jam.as_mut().is_some_and(|r| {
+                if !nori_sync::guest_proves(&id, &r.seal.room(), from, &proof) {
+                    return false;
+                }
+                // The same guest on a new connection: its old one is no longer it.
+                r.guests.retain(|_, m| m.id != id);
                 r.guests.insert(from, member);
-                first
+                true
             });
-            // Another in the room under the same id is not told its key.
-            if first {
+            if proven {
                 self.tell_door_key(from, id);
+                self.guests_changed();
             }
-            self.guests_changed();
             return;
         }
         let Some(member) = self.inner.lock().room_jam.as_ref().and_then(|r| r.guests.get(&from).map(|m| m.id.clone())) else { return };
@@ -645,10 +696,21 @@ impl Remote {
     }
 
     /// The host's word, to this guest.
-    fn host_said(self: Arc<Self>, from: u32, said: JamSaid) {
+    fn host_said(self: Arc<Self>, said: JamSaid) {
         let me = self.id.clone();
         match said {
-            JamSaid::State { mut state } => self.took_state(from, &mut state),
+            JamSaid::State { mut state } => self.took_state(&mut state),
+            JamSaid::Members { epoch, state } => {
+                let opened = self.inner.lock().room_jam.as_ref().and_then(|r| r.epoch.as_ref().filter(|(n, _)| *n == epoch)?.1.open(&state));
+                if let Some(mut state) = opened.and_then(|s| serde_json::from_slice::<DeviceState>(&s).ok()) {
+                    self.took_state(&mut state);
+                }
+            }
+            JamSaid::Key { to, epoch, key } if to == me => {
+                if let (Some(r), Some(key)) = (self.inner.lock().room_jam.as_mut(), JamEpoch::from_text(&key)) {
+                    r.epoch = Some((epoch, key));
+                }
+            }
             JamSaid::Ack { to, id, refusal } if to == me => {
                 let now = self.now();
                 let host = self.inner.lock().jam_host_id();
@@ -675,7 +737,7 @@ impl Remote {
     }
 
     /// The host's state: the jam this guest shows, as one room with the host in it.
-    fn took_state(self: &Arc<Self>, _from: u32, state: &mut DeviceState) {
+    fn took_state(self: &Arc<Self>, state: &mut DeviceState) {
         if matches!(self.inner.lock().guest, GuestJam::Over) {
             return;
         }

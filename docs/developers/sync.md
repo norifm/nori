@@ -24,7 +24,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
-| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`) |
+| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`); the key its state is sealed with (`JamEpoch`) |
 | `profile.rs` | A profile as it travels, and whose sign-in goes where |
 | `book.rs` | The merge: sync identities, each profile's versions, conflicts, removal markers |
 
@@ -434,6 +434,18 @@ or the web page with the same after `#`), short enough for the QR code. The host
 with its private key, and a guest believes only what the pinned public key signed: a guest can't speak
 as the host. The server reads nothing.
 
+The server numbers each connection in the room, never reusing a number, and delivers a message
+addressed to a member only to that connection. Each word the host signs names its own number and the
+next of a sequence that only grows (`HostSigned`); a guest drops a word whose number is not the
+connection that sent it, or that is not newer than the last it took. Another in the room can't say the
+host's earlier words again: no state rolls back, and no guest's way to the host moves.
+
+A guest is an ed25519 key of its own (`JamGuest`), kept in the app database beside its device id, so
+it is the same member when it comes back; its member id is the public key. Its `Hello` carries a
+signature over the room and its number there, which holds on no other connection. The host binds the
+connection to that id only when the signature holds, and roles, admission and being sent out go with
+the id: no one with the invite takes another guest's place.
+
 On Android an invite on the public sync server (`https://sync.norifm.com/jam`) opens nori directly: an
 App Link the server verifies with its `/.well-known/assetlinks.json`, which names the release key (it
 also signs the nightly and F-Droid's build). Another server's invite opens its page, whose Open in nori
@@ -444,12 +456,16 @@ The core joins the room when that profile's remote starts.
 
 ### Who decides
 
-The host keeps the jam's state (members, requests, the queue) and says it to everyone, signed, whenever
-it changes. A guest says `Hello` when it enters or the host does, and sends its requests to the host,
+The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
+to the whole room (`JamSaid::Members`), sealed again with the jam's epoch key (`JamEpoch`). Each guest
+let in is told that key in a message addressed to it alone (`JamSaid::Key`); when the host sends a
+guest out, it makes a new key and tells it to the rest, so what a guest sent out still holds opens
+nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no
+state. A guest says `Hello` when it enters or the host does, and sends its requests to the host,
 which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
 and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
-(`Op::Admit`). Only the host enforces it: a guest waiting hears only that it waits and who decides
-(`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
+(`Op::Admit`). Only the host enforces it: a guest waiting is told, alone, only that it waits and who
+decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
 
 ### Presence
 

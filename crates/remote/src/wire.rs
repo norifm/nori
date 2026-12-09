@@ -603,12 +603,14 @@ pub enum Unreachable {
 
 /// What a jam's members say in its room on the sync server (crates/sync seals it with the jam's key; the
 /// host's words are signed with its key, which the invite pins). A guest says who it is, asks and
-/// reads; the host answers and says the jam's state to everyone when it changes. Nothing goes on a timer.
+/// reads; the host answers and says the jam's state when it changes: sealed with the key it told the
+/// guests let in, and to each one waiting only that it waits. Nothing goes on a timer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum JamSaid {
-    /// A guest is here, as `member`; it says so when it enters, and when the host does.
-    Hello { member: Box<Member> },
+    /// A guest is here, as `member`, whose id is its key; it says so when it enters, and when the host
+    /// does. `proof` signs its number in the room with that key (nori-sync's `JamGuest::proof`).
+    Hello { member: Box<Member>, proof: String },
     /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
     Command { id: u64, op: Box<Op> },
     Read { id: u64, read: HostRead },
@@ -616,8 +618,12 @@ pub enum JamSaid {
     Unreachable { why: Unreachable },
     /// A guest leaves the jam.
     Bye,
-    /// The host's playback and the jam, to everyone.
+    /// The host's playback and the jam, sealed with the key of `epoch` (nori-sync's `JamEpoch`), to everyone.
+    Members { epoch: u64, state: String },
+    /// What a guest waiting to be let in sees of the jam, to it alone.
     State { state: Box<DeviceState> },
+    /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.
+    Key { to: String, epoch: u64, key: String },
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
     Page { to: String, id: u64, page: Option<HostPage> },
@@ -632,7 +638,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::State { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 

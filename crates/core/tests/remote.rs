@@ -3268,9 +3268,8 @@ fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
     let bo_id = bo.remote.jam_view().unwrap().you;
     let base = &at_door[..at_door.find("/rest/").unwrap()];
     let param = |name: &str| decode(link.split(['#', '&']).find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap());
-    let seal = nori_sync::JamSeal::joining(&param("k"), &param("h")).unwrap();
     let join = nori_remote::lan::target("noriRemote.join", &[("name".into(), "Bo".into()), ("member".into(), bo_id), ("nonce".into(), "f".repeat(64))]);
-    for shared in [param("k"), param("h"), seal.door_secret()] {
+    for shared in [param("k"), param("h")] {
         let url = format!("{base}{}", nori_remote::lan::signed(&shared, "GET", &join, b"", relay.sim.unix_ms()));
         assert_eq!(ask(url, "0-9").status, 401, "Gus cannot join the door as Bo");
     }
@@ -3313,5 +3312,166 @@ fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
     let url = gus.client.stream_resolver().expect("a guest resolves its streams").resolve("jam-song:160/s1").expect("resolved").expect("a way");
     assert!(url.starts_with(&format!("{SERVER}/rest/stream")) && url.contains("u=gus") && url.contains("id=s1") && url.contains("maxBitRate=160"), "{url}");
     assert!(gus.remote.jam_view().is_some_and(|v| v.unplayable.is_empty()));
+    relay.close();
+}
+
+/// What a jam's room tells one there by hand.
+struct RoomTold(Mutex<Vec<nori_sync::JamHeard>>);
+
+impl nori_sync::JamRoom for RoomTold {
+    fn heard(&self, heard: nori_sync::JamHeard) {
+        self.0.lock().push(heard);
+    }
+}
+
+/// One in a jam's room by its invite alone, speaking there by hand.
+struct Intruder {
+    syncing: Arc<Syncing>,
+    seal: nori_sync::JamSeal,
+    room: nori_sync::RoomName,
+    told: Arc<RoomTold>,
+    sim: Arc<Native>,
+}
+
+impl Intruder {
+    fn new(relay: &Arc<Relay>, link: &str) -> Intruder {
+        let Some(nori_core::remote::Invite::Sync { server, key, host }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
+        let net = HubSockets::new(&relay.sync, Some(relay.sim.clone()));
+        let sim = relay.sim.clone();
+        let settings = nori_core::settings_store::Settings::new();
+        let syncing = Syncing::new(settings, net.clone(), Arc::new(Synced), SyncReach::Computer, Box::new(move || sim.clone() as Arc<dyn Tasks>));
+        net.tell(&syncing);
+        let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
+        let told = Arc::new(RoomTold(Mutex::new(Vec::new())));
+        syncing.jam_open(server, seal.room(), false, told.clone());
+        let intruder = Intruder { syncing, room: seal.room(), seal, told, sim: relay.sim.clone() };
+        intruder.me();
+        intruder
+    }
+
+    /// Its number in the room.
+    fn me(&self) -> u32 {
+        self.sim.until("in the room", || self.told.0.lock().iter().find_map(|h| if let nori_sync::JamHeard::Entered { me, .. } = h { Some(*me) } else { None }))
+    }
+
+    /// What it heard said, still sealed, by whom.
+    fn heard(&self) -> Vec<(u32, Vec<u8>)> {
+        self.told.0.lock().iter().filter_map(|h| if let nori_sync::JamHeard::Said { from, payload } = h { Some((*from, payload.clone())) } else { None }).collect()
+    }
+
+    /// Everything it can read of what it heard: what opens with the invite, and what opens with the keys
+    /// it was told among it.
+    fn read(&self) -> String {
+        let plain: Vec<serde_json::Value> = self.heard().iter().filter_map(|(_, p)| serde_json::from_slice(&self.seal.open(p)?.0).ok()).collect();
+        let keys: Vec<nori_sync::JamEpoch> = plain.iter().filter_map(|v| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
+        let opened = plain.iter().filter_map(|v| v.get("state")?.as_str()).flat_map(|s| keys.iter().filter_map(|k| k.open(s))).map(|b| String::from_utf8_lossy(&b).into_owned());
+        plain.iter().map(|v| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
+    }
+
+    fn say(&self, to: Option<u32>, payload: Vec<u8>) {
+        assert!(self.syncing.jam_say(to, payload), "said");
+    }
+
+    fn tell(&self, said: serde_json::Value) {
+        self.say(None, self.seal.seal(said.to_string().as_bytes(), self.me()));
+    }
+
+    /// Says it is guest `guest`, as a guest proves it, named `name`.
+    fn hello(&self, guest: &nori_sync::JamGuest, name: &str) {
+        let member = serde_json::json!({ "id": guest.id(), "name": name, "kind": "guest", "state": null });
+        self.tell(serde_json::json!({ "t": "hello", "member": member, "proof": guest.proof(&self.room, self.me()) }));
+    }
+}
+
+/// The songs the device's player was told to add, since last asked.
+fn added(d: &Device) -> Vec<String> {
+    d.ops.try_iter().filter_map(|op| if let Op::Add { songs, .. } = op { Some(songs) } else { None }).flatten().map(|s| s.id).collect()
+}
+
+/// A guest's id is its key: one in the room claiming an admin's id, or replaying the admin's word that
+/// it is here, takes nothing of the admin's.
+#[test]
+fn no_one_in_a_jams_room_takes_another_guests_place() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let mallory = Intruder::new(&relay, &link);
+    let dee = Device::guest(&relay, link.clone(), "Dee");
+    let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
+    host.remote.clone().jam_act(Op::Promote { member: dee_id.clone(), admin: true });
+    dee.until("Dee an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.role == Role::Admin)));
+    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }) }).unwrap();
+
+    let dee_hello = mallory.heard().into_iter().filter(|(from, p)| *from != 0 && mallory.seal.open(p).is_some_and(|(plain, signed)| signed.is_none() && String::from_utf8_lossy(&plain).contains("\"hello\""))).map(|(_, p)| p).next().expect("Dee's hello");
+    mallory.say(None, dee_hello);
+    mallory.tell(request("s8"));
+    mallory.tell(serde_json::json!({ "t": "hello", "member": { "id": dee_id, "name": "Dee", "kind": "guest", "state": null } }));
+    mallory.tell(request("s9"));
+    relay.sim.pass(Duration::from_secs(2));
+    assert_eq!(added(&host), Vec::<String>::new(), "nothing asked as Dee goes in");
+    assert_eq!(host.remote.jam_view().unwrap().members.len(), 2, "Mallory is no member");
+    dee.remote.clone().jam_act(Op::Request { song: Song { id: "s7".into(), ..Default::default() } });
+    assert_eq!(host.until("Dee's song", |_| Some(added(&host)).filter(|a| !a.is_empty())), ["s7"], "Dee still asks as an admin");
+    relay.close();
+}
+
+/// Only the guests let in read the jam's state: not one in the room that never said who it is, not one
+/// waiting, and not one sent out, from then on.
+#[test]
+fn only_guests_let_in_read_the_jams_state() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let silent = Intruder::new(&relay, &link);
+    let mallory = Intruder::new(&relay, &link);
+    let key = nori_sync::JamGuest::default();
+    mallory.hello(&key, "Mallory");
+    host.until("Mallory in", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    let _gus = Device::guest(&relay, link.clone(), "Gus");
+    host.until("Gus in", |r| r.jam_view().filter(|v| v.members.len() == 3));
+    eventually(&relay, "Mallory, let in, reads the queue", || mallory.read().contains(r#""S1""#));
+
+    host.remote.clone().jam_act(Op::Kick { member: key.id() });
+    host.until("Mallory out", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    host.playing(&["s3"], 0);
+    relay.sim.pass(Duration::from_secs(2));
+    host.remote.clone().jam_ask_first(true);
+    let _bo = Device::guest(&relay, link, "Bo");
+    host.until("Bo waits", |r| r.jam_view().filter(|v| !v.knocking.is_empty()));
+    relay.sim.pass(Duration::from_secs(2));
+    assert!(!silent.read().contains(r#""S1""#) && !silent.read().contains(r#""S3""#), "one that never said who it is reads nothing");
+    assert!(!mallory.read().contains(r#""S3""#), "sent out, Mallory reads nothing new");
+    mallory.hello(&key, "Mallory");
+    host.playing(&["s4"], 0);
+    relay.sim.pass(Duration::from_secs(2));
+    assert!(!mallory.read().contains(r#""S4""#), "sent out, it stays out");
+    relay.close();
+}
+
+/// The host's earlier word said again by another in the room rolls nothing back, and moves no guest's
+/// way to the host.
+#[test]
+fn a_hosts_word_said_again_by_another_is_dropped() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2"], 0);
+    let link = opened(&host);
+    let mallory = Intruder::new(&relay, &link);
+    let gus = Device::guest(&relay, link, "Gus");
+    gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
+    let earlier: Vec<Vec<u8>> = mallory.heard().into_iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(_, s)| s.is_some())).map(|(_, p)| p).collect();
+    assert!(!earlier.is_empty(), "the host spoke");
+    host.core.session.set(vec![ItemKey::own("s1".to_string()), ItemKey::own("s2".to_string())], Some(1), false, None);
+    host.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(1), ..Default::default() });
+    gus.until("the next song", |r| r.jam_view()?.queue.filter(|q| q.index == Some(1)));
+    earlier.into_iter().for_each(|p| mallory.say(None, p));
+    relay.sim.pass(Duration::from_millis(300));
+    assert_eq!(gus.remote.jam_view().and_then(|v| v.queue?.index), Some(1), "not rolled back");
+    gus.remote.clone().jam_act(Op::Request { song: Song { id: "s5".into(), ..Default::default() } });
+    host.until("Gus's request reaches the host", |r| r.jam_view().filter(|v| v.pending.len() == 1));
+    let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains("\"command\""))).count();
+    assert_eq!(commands, 0, "Gus's way to the host stays the host's");
     relay.close();
 }
