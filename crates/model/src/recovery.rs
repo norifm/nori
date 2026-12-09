@@ -4,13 +4,20 @@
 //! that calls into the system is tried again on the run after, and skipped until the app's version
 //! changes once it has crashed twice (a new build may fix it).
 //!
+//! A drawing step can also hang the app instead of crashing it (a GPU driver that never answers). Where
+//! [`watch_hangs`] runs, one that runs past [`SLOW`] is marked hung, and one past [`STUCK`] has the
+//! process ended; a run that ends in a hung step counts as [`STRIKES`] crashes, so the next run goes on to
+//! the next way of drawing at once.
+//!
 //! The state is global for the same reason as the log's: steps start on any thread, inside code that
 //! carries no handle (a window procedure, a decoder's thread).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::alog::{self, CrashEvent};
 
@@ -59,6 +66,27 @@ impl Step {
     fn once(self) -> bool {
         self == Step::RestoreQueue
     }
+
+    /// A step on the window's thread that only waits on the GPU's driver: one running past [`SLOW`] is
+    /// the app hung, not working.
+    fn drawing(self) -> bool {
+        matches!(self, Step::Wgpu | Step::OtherGpu | Step::OpenGl)
+    }
+}
+
+/// How long a drawing step runs before it is marked hung (it takes well under a second where drawing
+/// works): a run that ends in it now counts as hung.
+pub const SLOW: Duration = Duration::from_secs(10);
+/// How long a drawing step runs before the process is ended, so its watcher starts it again.
+pub const STUCK: Duration = Duration::from_secs(20);
+
+/// What [`watch_hangs`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hang {
+    /// A drawing step has run past [`SLOW`]; it is marked hung.
+    Slow(Step),
+    /// A drawing step has run past [`STUCK`]: the process should end.
+    Stuck(Step),
 }
 
 struct Marks {
@@ -66,17 +94,21 @@ struct Marks {
     version: String,
     /// The crashes in each step in this version, of steps not skipped once.
     crashes: Vec<(Step, u32)>,
-    /// Steps running now, the latest last.
-    running: Vec<Step>,
+    /// Steps running now, the latest last, with when they started where hangs are watched.
+    running: Vec<(Step, Option<Instant>)>,
+    /// Running steps that have run past [`SLOW`].
+    hung: Vec<Step>,
     /// Steps this run skips.
     skipped: Vec<Step>,
 }
 
 impl Marks {
     fn write(&mut self) {
+        let names = |steps: &mut dyn Iterator<Item = Step>| steps.map(|s| s.name()).collect::<Vec<_>>().join(" ");
         let crashes = self.crashes.iter().map(|(s, n)| format!("{}:{n}", s.name())).collect::<Vec<_>>().join(" ");
-        let running = self.running.iter().map(|s| s.name()).collect::<Vec<_>>().join(" ");
-        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\n", self.version);
+        let running = names(&mut self.running.iter().map(|(s, _)| *s));
+        let hung = names(&mut self.hung.iter().copied());
+        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\nhung {hung}\n", self.version);
         let written = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(text.as_bytes())).and_then(|()| self.file.set_len(text.len() as u64));
         if let Err(e) = written {
             alog::info(&format!("recovery: the marks were not written: {e}"));
@@ -85,13 +117,18 @@ impl Marks {
 }
 
 static MARKS: Mutex<Option<Marks>> = Mutex::new(None);
+/// Woken when a step starts, for [`watch_hangs`].
+static STARTED: Condvar = Condvar::new();
+/// Whether [`watch_hangs`] runs: only then are steps timed.
+static WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// What an earlier run left, read by a run of `version`: the crashes in each step in this version, that
-/// run's own counted (the step it ended in: the one entered last), and the steps this run skips.
+/// run's own counted (the step it ended in: the one entered last, as [`STRIKES`] when it had hung), and
+/// the steps this run skips.
 fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
     let mut lines = text.lines().map(|l| l.split_once(' ').unwrap_or((l, "")));
     let Some(("version", was)) = lines.next() else { return (Vec::new(), Vec::new()) };
-    let (mut crashes, mut ended_in) = (Vec::new(), None);
+    let (mut crashes, mut ended_in, mut hung) = (Vec::new(), None, Vec::new());
     for (key, rest) in lines {
         match key {
             "crashed" if was == version => {
@@ -99,13 +136,15 @@ fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
                 crashes.extend(counted.filter(|(s, _)| !s.once()));
             }
             "running" => ended_in = rest.split(' ').filter_map(Step::named).next_back(),
+            "hung" => hung = rest.split(' ').filter_map(Step::named).collect(),
             _ => {}
         }
     }
     if let Some(step) = ended_in.filter(|s| !s.once()) {
+        let strikes = if hung.contains(&step) { STRIKES } else { 1 };
         match crashes.iter_mut().find(|(s, _)| *s == step) {
-            Some((_, n)) => *n += 1,
-            None => crashes.push((step, 1)),
+            Some((_, n)) => *n += strikes,
+            None => crashes.push((step, strikes)),
         }
     }
     let mut skipped: Vec<Step> = crashes.iter().filter(|(_, n)| *n >= STRIKES).map(|(s, _)| *s).collect();
@@ -135,7 +174,7 @@ pub fn start(dir: &Path, version: &str) {
         alog::info(&format!("recovery: {step:?} is skipped, the last run ended in it"));
         alog::crash(CrashEvent::StepSkipped(step));
     }
-    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), skipped };
+    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), hung: Vec::new(), skipped };
     marks.write();
     *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(marks);
 }
@@ -147,12 +186,75 @@ pub fn step(step: Step) -> Option<Running> {
         if m.skipped.contains(&step) {
             return None;
         }
-        m.running.push(step);
+        let watched = WATCHED.load(Ordering::Relaxed) && step.drawing();
+        m.running.push((step, watched.then(Instant::now)));
         m.write();
+        if watched {
+            STARTED.notify_all();
+        }
     }
     drop(marks);
     alog::crash(CrashEvent::StepStarted(step));
     Some(Running(step))
+}
+
+/// Times the drawing steps from now on, on a thread of its own, and calls `on` once a step runs past
+/// [`SLOW`] (after marking it hung) and once past [`STUCK`]; the caller ends the process then. Once a
+/// process; nothing is watched before [`start`].
+pub fn watch_hangs(on: impl Fn(Hang) + Send + 'static) {
+    if WATCHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("nori-hang-watch".into()).spawn(move || {
+        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            let (found, next) = marks.as_mut().map_or((None, None), |m| m.overdue(now));
+            if let Some(hang) = found {
+                drop(marks);
+                match hang {
+                    Hang::Slow(step) => alog::crash(CrashEvent::StepHung { step, seconds: SLOW.as_secs() }),
+                    Hang::Stuck(step) => alog::crash(CrashEvent::StepEndedHung { step, seconds: STUCK.as_secs() }),
+                }
+                on(hang);
+                if matches!(hang, Hang::Stuck(_)) {
+                    return;
+                }
+                marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            marks = match next {
+                Some(at) => STARTED.wait_timeout(marks, at.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => STARTED.wait(marks).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    });
+    if let Err(e) = spawned {
+        alog::info(&format!("recovery: no watch for hangs: {e}"));
+    }
+}
+
+impl Marks {
+    /// The first hang among the running drawing steps at `now` (a step past [`SLOW`] is marked hung on
+    /// the way), else when to look again.
+    fn overdue(&mut self, now: Instant) -> (Option<Hang>, Option<Instant>) {
+        let mut next: Option<Instant> = None;
+        for &(step, started) in &self.running {
+            let Some(started) = started else { continue };
+            let ran = now.saturating_duration_since(started);
+            if ran >= STUCK {
+                return (Some(Hang::Stuck(step)), None);
+            }
+            if ran >= SLOW && !self.hung.contains(&step) {
+                self.hung.push(step);
+                self.write();
+                return (Some(Hang::Slow(step)), None);
+            }
+            let due = started + if self.hung.contains(&step) { STUCK } else { SLOW };
+            next = Some(next.map_or(due, |n| n.min(due)));
+        }
+        (None, next)
+    }
 }
 
 /// [`start`] for the Android app: its marks under `dir`, for this build.
@@ -191,10 +293,31 @@ impl Drop for Running {
         alog::crash(CrashEvent::StepEnded(self.0));
         let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = marks.as_mut() {
-            if let Some(at) = m.running.iter().rposition(|&s| s == self.0) {
+            if let Some(at) = m.running.iter().rposition(|&(s, _)| s == self.0) {
                 m.running.remove(at);
+                if !m.running.iter().any(|&(s, _)| s == self.0) {
+                    m.hung.retain(|&s| s != self.0);
+                }
                 m.write();
             }
+        }
+    }
+}
+
+impl Running {
+    /// The step is going on, not hung: it is timed from now (a first frame the surface asked to be drawn
+    /// again).
+    pub fn renew(&self) {
+        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = marks.as_mut() else { return };
+        if let Some((_, started)) = m.running.iter_mut().rev().find(|(s, _)| *s == self.0) {
+            if started.is_some() {
+                *started = Some(Instant::now());
+            }
+        }
+        if m.hung.contains(&self.0) {
+            m.hung.retain(|&s| s != self.0);
+            m.write();
         }
     }
 }
@@ -210,8 +333,11 @@ mod tests {
     fn a_step_a_run_ended_in_is_skipped() {
         use Step::*;
         type Case<'a> = (&'a str, &'a str, &'a [(Step, u32)], &'a [Step]);
-        let cases: [Case; 9] = [
+        let cases: [Case; 12] = [
             ("", "1", &[], &[]),
+            ("version 1\ncrashed \nrunning wgpu\nhung wgpu\n", "1", &[(Wgpu, 2)], &[Wgpu]),
+            ("version 1\ncrashed wgpu:1\nrunning other-gpu\nhung other-gpu\n", "1", &[(Wgpu, 1), (OtherGpu, 2)], &[OtherGpu]),
+            ("version 1\ncrashed \nrunning opengl\nhung wgpu\n", "1", &[(OpenGl, 1)], &[OpenGl]),
             ("version 1\ncrashed \nrunning \n", "1", &[], &[]),
             ("version 1\ncrashed \nrunning media-controls media-cover\n", "1", &[(MediaCover, 1)], &[MediaCover]),
             ("version 1\ncrashed media-cover:1\nrunning \n", "1", &[(MediaCover, 1)], &[]),
@@ -224,6 +350,25 @@ mod tests {
         for (left, version, crashes, skipped) in cases {
             assert_eq!(read(left, version), (crashes.to_vec(), skipped.to_vec()), "{left:?} read by {version}");
         }
+    }
+
+    /// A drawing step is marked hung past [`SLOW`] (written for the next run), and stuck past [`STUCK`];
+    /// steps that are not timed never are.
+    #[test]
+    fn a_drawing_step_past_its_time_is_hung_then_stuck() {
+        let dir = nori_testdir::TempDir::new("recovery-hung");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(dir.join("recovery")).unwrap();
+        let t0 = Instant::now();
+        let running = vec![(Step::MediaControls, None), (Step::Wgpu, Some(t0))];
+        let mut m = Marks { file, version: "1".into(), crashes: Vec::new(), running, hung: Vec::new(), skipped: Vec::new() };
+        let secs = |n| t0 + Duration::from_secs(n);
+        assert_eq!(m.overdue(secs(5)), (None, Some(t0 + SLOW)));
+        assert_eq!(m.overdue(secs(11)), (Some(Hang::Slow(Step::Wgpu)), None));
+        assert!(std::fs::read_to_string(dir.join("recovery")).unwrap().contains("\nhung wgpu\n"), "the next run counts it hung");
+        assert_eq!(m.overdue(secs(12)), (None, Some(t0 + STUCK)), "marked once");
+        assert_eq!(m.overdue(secs(21)), (Some(Hang::Stuck(Step::Wgpu)), None));
+        m.running.retain(|(s, _)| *s != Step::Wgpu);
+        assert_eq!(m.overdue(secs(60)), (None, None), "nothing timed is left");
     }
 
     /// Steps end their marks and a crash keeps them, across runs: the marks of one run are what the

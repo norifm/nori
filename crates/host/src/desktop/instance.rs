@@ -9,8 +9,10 @@
 //! program on the port has seen; the launch then sends the server it names, or `none`; the holder
 //! answers `shown` or `ending`. No app runs on the directory without its lock: a launch not told `shown`
 //! by a holder that proved itself (the holder ending, its port closed or taken by another program) waits
-//! for the lock to come free, however long that takes. Only a file system that locks nothing lets the app
-//! run without it; any other error taking the lock ends the launch.
+//! for the lock to come free. An ending app lets go within seconds (`watch::ending` ends one that does
+//! not); one that holds on past [`LET_GO_WAIT`] is stuck, and the launch says so ([`Claim::Stuck`]) rather
+//! than wait unseen. Only a file system that locks nothing lets the app run without it; any other error
+//! taking the lock ends the launch.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
@@ -42,6 +44,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// Connections the running app reads asks from at once, each on a thread of its own; later ones are
 /// told it is busy.
 const MOST_ASKING: usize = 8;
+/// How long a launch waits for an ending app to let go of the directory, or for another launch to finish
+/// asking, before it calls the app stuck: past the ending app's own limit (`watch::ending`).
+const LET_GO_WAIT: Duration = Duration::from_secs(30);
+/// How often a waiting launch tries the lock again.
+const LOCK_TRY: Duration = Duration::from_millis(50);
 /// The running app's answer that its window shows. Nightlies before 1.3.0 read any first byte, the answer
 /// token's first, as this answer.
 const SHOWN: &[u8] = b"shown\n";
@@ -60,6 +67,9 @@ pub enum Claim {
     Shown,
     /// The desktop app running on the directory did not show its window: it is busy.
     Unanswered,
+    /// The app on the directory neither answers nor lets go of it, or another launch holds the directory's
+    /// note that long: hung ([`LET_GO_WAIT`]).
+    Stuck,
     /// Another client runs on the directory: a terminal, or, to a terminal, the desktop app.
     Running(Client),
     /// The directory's file system locks no files (some network shares): the app runs without the lock,
@@ -96,15 +106,17 @@ pub struct Ask {
 /// Takes `data` for `client`, this process; a desktop launch finding the desktop app there asks it to
 /// show its window and open `server`.
 pub fn claim(data: &Path, client: Client, server: Option<&GivenServer>) -> io::Result<Claim> {
-    claim_waiting(data, client, server, ANSWER_WAIT)
+    claim_waiting(data, client, server, ANSWER_WAIT, LET_GO_WAIT)
 }
 
-/// As [`claim`], a launch waiting `answer` for each answer; a desktop app holding the directory gives
-/// each later launch `answer` to ask.
-fn claim_waiting(data: &Path, client: Client, server: Option<&GivenServer>, answer: Duration) -> io::Result<Claim> {
+/// As [`claim`], a launch waiting `answer` for each answer and `let_go` for a lock; a desktop app holding
+/// the directory gives each later launch `answer` to ask.
+fn claim_waiting(data: &Path, client: Client, server: Option<&GivenServer>, answer: Duration, let_go: Duration) -> io::Result<Claim> {
     let note = note_file(data)?;
-    match note.lock() {
-        Ok(()) => {}
+    // Another launch holds it while it asks the app or waits for it: an answer and a let-go at most.
+    match lock_within(&note, answer + let_go) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Claim::Stuck),
         Err(e) if locks_nothing(&e) => return Ok(Claim::Unlocked(e)),
         Err(e) => return Err(e),
     }
@@ -124,7 +136,9 @@ fn claim_waiting(data: &Path, client: Client, server: Option<&GivenServer>, answ
                 Asked::Shown => return Ok(Claim::Shown),
                 Asked::Silent => return Ok(Claim::Unanswered),
                 Asked::Gone => {
-                    lock.lock()?;
+                    if !lock_within(&lock, let_go)? {
+                        return Ok(Claim::Stuck);
+                    }
                     Locked(lock)
                 }
             }
@@ -149,6 +163,19 @@ fn claim_waiting(data: &Path, client: Client, server: Option<&GivenServer>, answ
         }
     };
     Ok(Claim::Held(Held { door, _lock: lock }))
+}
+
+/// Locks `file` once it comes free within `wait`: whether it did.
+fn lock_within(file: &File, wait: Duration) -> io::Result<bool> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(LOCK_TRY),
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 /// Whether locking failed with `e` because the file system locks no files.
@@ -241,6 +268,73 @@ fn server_of(line: &str) -> Option<GivenServer> {
     let mut fields = line.trim_end().strip_prefix("server ")?.split(' ');
     let (url, user, password) = (unhex(fields.next()?)?, unhex(fields.next()?)?, unhex(fields.next()?)?);
     Some(GivenServer { url, user, password })
+}
+
+/// Asks whether to end the nori that holds the data folder but does not answer ([`Claim::Unanswered`],
+/// [`Claim::Stuck`]); told yes, ends every other process of this executable but this one's watcher (the
+/// hung app, its watcher, and launches stuck waiting for it), and says whether any ended. The launch then
+/// claims the folder again.
+#[cfg(windows)]
+pub fn end_stuck_if_asked() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let text = wide("nori is already running but is not responding.\n\nEnd it and start nori again?");
+    let title = wide("nori");
+    // SAFETY: no owner window, and two NUL-terminated strings that outlive the call.
+    let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) };
+    answer == IDYES && end_others() > 0
+}
+
+/// Ends the other processes run from this executable, but this one's parent (its watcher), waiting a few
+/// seconds for each to end; how many ended.
+#[cfg(windows)]
+fn end_others() -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let Some(me) = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase()) else { return 0 };
+    let own = std::process::id();
+    // SAFETY: a snapshot of the processes, read with an entry sized as it asks, and closed.
+    let processes: Vec<(u32, u32)> = unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut all = Vec::new();
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        all
+    };
+    let watcher = processes.iter().find(|(pid, _)| *pid == own).map(|(_, parent)| *parent);
+    let mut ended = 0;
+    for (pid, _) in processes.into_iter().filter(|(pid, _)| *pid != own && Some(*pid) != watcher) {
+        // SAFETY: a handle opened, read, used and closed here; the name buffer's length is passed with it.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                continue;
+            }
+            let mut name = [0u16; 1024];
+            let mut length = name.len() as u32;
+            let same = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, name.as_mut_ptr(), &mut length) != 0
+                && String::from_utf16_lossy(&name[..length as usize]).to_lowercase() == me;
+            if same && TerminateProcess(process, 1) != 0 {
+                WaitForSingleObject(process, 5000);
+                ended += 1;
+            }
+            CloseHandle(process);
+        }
+    }
+    nori_core::alog::info(&format!("desktop: ended {ended} stuck nori processes"));
+    ended
 }
 
 /// Lets the running app take the foreground: this launch, started by the user, may; a process in the
@@ -366,7 +460,7 @@ mod tests {
     /// A launch on `data` that waits for its answer, and as holder for each ask, as long as a busy
     /// machine may take.
     fn launch(data: &Path) -> io::Result<Claim> {
-        claim_waiting(data, Client::Desktop, None, nori_testdir::STUCK)
+        claim_waiting(data, Client::Desktop, None, nori_testdir::STUCK, nori_testdir::STUCK)
     }
 
     fn held(data: &Path) -> Held {
@@ -381,6 +475,7 @@ mod tests {
             Claim::Held(_) => "held",
             Claim::Shown => "shown",
             Claim::Unanswered => "unanswered",
+            Claim::Stuck => "stuck",
             Claim::Running(Client::Terminal) => "terminal",
             Claim::Running(Client::Desktop) => "desktop",
             Claim::Unlocked(_) => "unlocked",
@@ -422,7 +517,7 @@ mod tests {
                     let (data, start) = (data.clone(), start.clone());
                     std::thread::spawn(move || {
                         start.wait();
-                        let claim = claim_waiting(&data, client, None, nori_testdir::STUCK).unwrap();
+                        let claim = claim_waiting(&data, client, None, nori_testdir::STUCK, nori_testdir::STUCK).unwrap();
                         if let Claim::Held(h) = &claim {
                             drop(answering(h));
                         }
@@ -523,7 +618,7 @@ mod tests {
             std::fs::write(data.join(NOTE), format!("{} {rest}", stranger.local_addr().unwrap().port())).unwrap();
             let launch = {
                 let data = data.clone();
-                std::thread::spawn(move || claim_waiting(&data, Client::Desktop, Some(&given()), nori_testdir::STUCK).unwrap())
+                std::thread::spawn(move || claim_waiting(&data, Client::Desktop, Some(&given()), nori_testdir::STUCK, nori_testdir::STUCK).unwrap())
             };
             let (mut stream, _) = stranger.accept().unwrap();
             let mut heard = BufReader::new(stream.try_clone().unwrap());
@@ -571,7 +666,7 @@ mod tests {
             let _ = tx.send(ask.take_server());
             ask.answer();
         });
-        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, Some(&given()), nori_testdir::STUCK)), "shown");
+        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, Some(&given()), nori_testdir::STUCK, nori_testdir::STUCK)), "shown");
         assert_eq!(outcome(launch(&data)), "shown", "a launch naming none");
         assert_eq!(named.try_iter().collect::<Vec<_>>(), [Some(given()), None]);
     }
@@ -635,7 +730,29 @@ mod tests {
     fn a_holder_that_does_not_answer_keeps_the_directory() {
         let data = nori_testdir::TempDir::new("instance");
         let _first = held(&data);
-        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, None, Duration::from_millis(200))), "unanswered");
+        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, None, Duration::from_millis(200), nori_testdir::STUCK)), "unanswered");
+    }
+
+    /// An app that is ending (its port closed) but holds on to the directory is stuck: the launch says so
+    /// instead of waiting unseen.
+    #[test]
+    fn a_holder_that_never_lets_go_is_stuck() {
+        let data = nori_testdir::TempDir::new("instance");
+        let _first = held(&data);
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        std::fs::write(data.join(NOTE), format!("{closed} 1 ask proof")).unwrap();
+        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, None, nori_testdir::STUCK, Duration::from_millis(200))), "stuck");
+    }
+
+    /// A launch that holds the note on (stuck asking, from a release that waited for ever) makes the next
+    /// one stuck too, not wait.
+    #[test]
+    fn a_note_held_on_is_stuck() {
+        let data = nori_testdir::TempDir::new("instance");
+        let note = note_file(&data).unwrap();
+        note.lock().unwrap();
+        let short = Duration::from_millis(100);
+        assert_eq!(outcome(claim_waiting(&data, Client::Desktop, None, short, short)), "stuck");
     }
 
     /// A launch that asks only after the running app took its connection is answered.

@@ -77,6 +77,10 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     if system != current or (system == "linux" and cross and compile_into is None and flatpak != "only"):
         raise SystemExit(f"{target_platform} requires a matching native worker")
     environment = dict(os.environ)
+    if system == "windows":
+        # Line tables in a PDB beside the executables, which ship without it: a hang's or a crash's minidump
+        # from a user then names our functions (build/symbols, a CI artifact of its own).
+        environment.update(CARGO_PROFILE_DIST_DEBUG="line-tables-only", CARGO_PROFILE_DIST_STRIP="none")
     target_dir = Path(environment.get("CARGO_TARGET_DIR", target_dir)).resolve()
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
@@ -99,6 +103,11 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
                 "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
         run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", *cargo_target,
             "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+        if system == "windows":
+            symbols = Path(workspace) / "build" / "symbols"
+            symbols.mkdir(parents=True, exist_ok=True)
+            for client in ("nori-cli", "nori-desktop"):
+                shutil.copy2(built / (client.replace("-", "_") + ".pdb"), symbols)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
             name = client + (".exe" if system == "windows" else "")

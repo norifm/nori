@@ -145,6 +145,29 @@ impl WGPUSurface {
         }
     }
 
+    /// NORI (from 1.19): Moves `texture` to a color target through wgpu, before Skia draws into it as
+    /// one, so wgpu's record of its state stays true. Direct3D 12 only: the other backends wrap textures
+    /// as they did.
+    pub(crate) fn transition_to_color_target(&self, texture: &wgpu::Texture) {
+        #[cfg(target_family = "windows")]
+        if matches!(self.backend, Backend::Dx12) {
+            let mut encoder =
+                self.wgpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Skia render target transition encoder"),
+                });
+            encoder.transition_resources(
+                std::iter::empty(),
+                std::iter::once(wgpu::TextureTransition {
+                    texture,
+                    selector: None,
+                    state: wgpu::TextureUses::COLOR_TARGET,
+                }),
+            );
+            self.wgpu.queue.submit(Some(encoder.finish()));
+        }
+        let _ = texture;
+    }
+
     /// Transitions any imported wgpu textures to sampling state and flushes
     /// the Skia graphics context. Must be called after rendering to ensure
     /// Skia's GPU work is submitted.
@@ -493,6 +516,11 @@ impl crate::Surface for WGPUSurface {
     }
 
     fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
+        // NORI (from 1.19): DXGI's `ResizeBuffers`, which wgpu uses to reconfigure a swap chain, can't
+        // change its alpha mode.
+        if self.wgpu.adapter.get_info().backend == wgpu::Backend::Dx12 {
+            return Ok(());
+        }
         // `Opaque` discards the scene's alpha; pick a translucent mode if offered.
         // Metal (CAMetalLayer) only offers `PostMultiplied`, so it must be a fallback.
         use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied, PreMultiplied};

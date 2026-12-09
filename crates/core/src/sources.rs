@@ -66,11 +66,16 @@ impl Core {
                 None => sources.push(Source { id, client }),
             }
         }
+        self.members_ruled();
+        Ok(())
+    }
+
+    /// A group's rules are its members' together, as they are now.
+    pub(crate) fn members_ruled(&self) {
         if self.is_group() {
             let members = self.others().into_iter().map(|(_, c)| c.core.rules()).collect();
             self.set_rules(crate::browse::group_rules(members));
         }
-        Ok(())
     }
 
     /// Whether this is a group's core, which holds no music of its own: every item is a member's. A LAN

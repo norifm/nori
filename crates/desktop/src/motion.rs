@@ -351,7 +351,7 @@ fn decoder() -> Result<Decoder, openh264::Error> {
 const LARGEST: usize = 4096;
 
 /// Decodes `video` over and over until `stop`, writing each frame into `shown` when it is due and then
-/// calling `show`. A frame the UI hasn't taken in time (`busy`) is left out.
+/// calling `show`. While the UI hasn't taken the last frame (`busy`), the next is left out but still waited for.
 fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>, show: &(dyn Fn() + Send + Sync)) -> Result<(), Failed> {
     let failed = |e: openh264::Error| Failed::Unplayable(e.to_string());
     let mut unit = Vec::new();
@@ -368,7 +368,13 @@ fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>
             let frame = decoder.decode(&unit).map_err(failed)?;
             due += Duration::from_millis(s.ms);
             let Some(frame) = frame else { continue };
-            if Instant::now() > due || busy.load(Ordering::Relaxed) {
+            if Instant::now() > due {
+                continue;
+            }
+            // The UI hasn't taken the last frame: this one is left out, but its time is still waited out,
+            // or the decoder would run flat out and its clock would race ahead of the video.
+            if busy.load(Ordering::Relaxed) {
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 continue;
             }
             let (width, height) = frame.dimensions();

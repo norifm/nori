@@ -26,6 +26,7 @@ mod words;
 use nori_core::alog::{self, CrashEvent};
 use nori_host::desktop::folder::Client;
 use nori_host::desktop::instance::Claim;
+use nori_host::desktop::watch;
 
 use nori_desktop_ui::*;
 
@@ -34,6 +35,8 @@ use nori_desktop_ui::*;
 const APP_ID: &str = "com.norifm.nori";
 
 fn main() -> Result<(), String> {
+    // The writer of the app's dump, started by the app as a process of its own (`watch::dump_now`).
+    nori_host::desktop::watch::dump_if_asked();
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).
     nori_sign_in_window::serve_if_asked();
     // Started again after a crash: by a watcher of the same binary, on macOS in its own process. A test
@@ -96,15 +99,27 @@ fn run() -> Result<(), String> {
         }
         None => nori_host::desktop::folder::desktop().map_err(|e| e.to_string())?,
     };
+    // A UI thread that stops answering, from here on, is journaled with what it was doing (and on Windows
+    // its threads dumped): a report then says where it hung. A test build runs unwatched.
+    #[cfg(not(feature = "test-control"))]
+    nori_host::desktop::watch::watch_stalls(&data.join("logs"));
     // One app per data directory, holding its lock: a later launch shows the running app's window and
     // ends. `held` keeps the directory until main returns; where files cannot be locked, nothing does.
     // A server given on the command line is added if new, and made active, here or in the running app.
     let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
-    let (held, unlocked) = match nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref()) {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+    // A nori that holds the folder but is hung: on Windows the user may end it, and this launch goes on.
+    #[cfg(windows)]
+    if matches!(claimed, Ok(Claim::Unanswered | Claim::Stuck)) && nori_host::desktop::instance::end_stuck_if_asked() {
+        claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+    }
+    let (held, unlocked) = match claimed {
         Ok(Claim::Held(held)) => (Some(held), None),
         Ok(Claim::Unlocked(e)) => (None, Some(e)),
         Ok(Claim::Shown) => return Ok(()),
         Ok(Claim::Unanswered) => return Err(format!("nori is running on {} and did not answer", data.display())),
+        Ok(Claim::Stuck) => return Err(format!("nori is running on {} and does not let go of it", data.display())),
         Ok(Claim::Running(_)) => return Err(format!("nori is running in a terminal on {}", data.display())),
         Err(e) => return Err(format!("{}: {e}", data.display())),
     };
@@ -116,18 +131,27 @@ fn run() -> Result<(), String> {
     if nori_core::recovery::skips(nori_core::recovery::Step::OpenGl) {
         unsafe { std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1") };
     }
+    // A drawing step that hangs ends the app, which its watcher starts again to draw another way. A test
+    // build runs unwatched.
+    #[cfg(not(feature = "test-control"))]
+    nori_host::desktop::watch::end_hangs(&data.join("logs"));
     if let Some(e) = unlocked {
         nori_core::alog::info(&format!("desktop: {} locks no files, so a second app may open on it: {e}", data.display()));
     }
+    watch::phase(watch::Phase::Settings);
     let root = std::sync::Arc::new(nori_host::desktop::Root::new(&data));
     let prefs = root.open_settings().inspect_err(|_| alog::crash(CrashEvent::SettingsOpenFailed)).map_err(|e| format!("the settings: {e}"))?;
     i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     if let Some(given) = &given {
         nori_host::server_given(&root.app.settings, given);
     }
+    watch::phase(watch::Phase::Gpu);
     let compositor = compositor::install().inspect_err(|_| alog::crash(CrashEvent::RendererStartFailed))?;
     let shower = compositor.shower();
+    let pinger = compositor.pinger();
+    watch::phase(watch::Phase::Window);
     let ui = AppWindow::new().inspect_err(|_| alog::crash(CrashEvent::WindowStartFailed)).map_err(|e| e.to_string())?;
+    watch::phase(watch::Phase::App);
     // Held for the whole run: the exit hook only has a weak handle.
     let _app = app::start(&ui, root, compositor, crashed);
     if let Some(held) = &held {
@@ -135,6 +159,7 @@ fn run() -> Result<(), String> {
     }
     #[cfg(all(feature = "test-control", unix))]
     let _control = control_socket.map(|path| control::start(path, ui.as_weak())).transpose()?;
+    watch::running(pinger);
     ui.run().inspect_err(|_| alog::crash(CrashEvent::EventLoopFailed)).map_err(|e| format!("the event loop: {e}"))
 }
 

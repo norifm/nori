@@ -100,8 +100,34 @@ fn rotate(file: File, active: &Path, previous: &Path, rename: impl FnOnce(&Path,
     rename(active, previous).ok().and_then(|()| open_journal(active))
 }
 
+std::thread_local! {
+    /// Whether this thread is writing the journal now.
+    static JOURNALING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `write` as this thread's journal write, unless this thread is already in one: then a crash
+/// recorded from inside it (a fault in a system hook on the file write, caught by the exception filter
+/// on this thread) is dropped, as it would wait for good on the lock this thread holds.
+fn journaling(write: impl FnOnce()) {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            JOURNALING.set(false);
+        }
+    }
+    if JOURNALING.replace(true) {
+        return;
+    }
+    let _done = Done;
+    write();
+}
+
 /// Appends to the journal if any, rotating when full; a journal that cannot rotate stops.
 fn journal(kind: JournalKind, ms: i64, message: &str) {
+    journaling(|| journal_now(kind, ms, message));
+}
+
+fn journal_now(kind: JournalKind, ms: i64, message: &str) {
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(journal) = j.as_mut() else { return };
     if journal.kind != kind {
@@ -192,11 +218,47 @@ pub enum CrashEvent<'a> {
     StepEnded(Step),
     /// The last run ended inside this step: this one goes without it.
     StepSkipped(Step),
+    /// A drawing step has run this long: marked hung ([`crate::recovery::watch_hangs`]).
+    StepHung { step: Step, seconds: u64 },
+    /// A drawing step ran this long: the app ends, to be started again without it.
+    StepEndedHung { step: Step, seconds: u64 },
+    /// A dump of the hung app's threads was written to this file in the journal's folder.
+    HangDumped(&'a str),
+    /// The hung app's dump was not written: Windows' error code.
+    HangDumpFailed(u32),
+    /// The UI thread has not got back to its events for `seconds`, while `phase`
+    /// ([`nori_host::desktop::watch::watch_stalls`]).
+    UiStalled { phase: &'static str, seconds: u64 },
+    /// The UI thread got back to its events after a stall of `seconds`, while `phase`.
+    UiResumed { phase: &'static str, seconds: u64 },
+    /// The app had not ended `seconds` after its window closed: it ends at once.
+    EndHung(u64),
+    /// The GPU chosen to draw on, as its driver names it.
+    Gpu { name: &'a str, api: &'a str, kind: &'a str, driver: &'a str },
+    /// The highest-performance GPU is the lowest-power one: one GPU, already tried.
+    SameGpu,
+    /// A stage of opening the GPU and drawing the first frame went by.
+    GpuStage(GpuStage),
+    /// Drawing failed at `what` (our words), with the graphics library's error.
+    GpuFailed { what: &'static str, error: &'a str },
     /// Started again by the app's watcher after it crashed, this many times in a row.
     Restarted(u32),
     Panic { location: Option<&'a Location<'a>>, backtrace: &'a Backtrace },
     /// A fault the OS raised (Windows' exception code), at `offset` into the module `module` names.
     NativeException { code: u32, module: Option<&'a str>, offset: usize },
+}
+
+/// The stages of opening the GPU and drawing the first frame, journaled so a hang shows where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuStage {
+    DeviceOpened,
+    WindowMade,
+    SurfaceMade,
+    SurfaceConfigured,
+    PipelinesMade,
+    FrameAcquired,
+    FrameRendered,
+    FramePresented,
 }
 
 /// How a run's first line in the crash journal starts, the desktop's and the terminal's.
@@ -222,6 +284,19 @@ pub fn crash(event: CrashEvent<'_>) {
         StepStarted(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Started {step:?}")),
         StepEnded(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Finished {step:?}")),
         StepSkipped(step) => return journal(JournalKind::Crash, wall_ms(), &format!("Skipped {step:?}: the last run ended in it")),
+        StepHung { step, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("{step:?} still running after {seconds} s: marked hung")),
+        StepEndedHung { step, seconds } => {
+            return journal(JournalKind::Crash, wall_ms(), &format!("{step:?} hung for {seconds} s: the app ends to start again without it"));
+        }
+        HangDumped(file) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang's threads were dumped to {file}")),
+        HangDumpFailed(code) => return journal(JournalKind::Crash, wall_ms(), &format!("The hang could not be dumped: error {code}")),
+        UiStalled { phase, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("The window has not answered for {seconds} s, {phase}")),
+        UiResumed { phase, seconds } => return journal(JournalKind::Crash, wall_ms(), &format!("The window answers again after {seconds} s, {phase}")),
+        EndHung(seconds) => return journal(JournalKind::Crash, wall_ms(), &format!("Still ending {seconds} s after the window closed: ended at once")),
+        Gpu { name, api, kind, driver } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {name} ({api}, {kind}, driver {driver})")),
+        SameGpu => "The highest-performance GPU is the one already tried: skipped",
+        GpuStage(stage) => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {stage:?}")),
+        GpuFailed { what, error } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {what}: {}", redact_urls(error))),
         Restarted(times) => return journal(JournalKind::Crash, wall_ms(), &format!("Restarted after a crash ({times} in a row)")),
         Panic { location, backtrace } => {
             use std::fmt::Write as _;
@@ -386,6 +461,17 @@ mod tests {
         }
         assert!(std::fs::metadata(stuck.join("nori.log")).unwrap().len() <= JOURNAL_BYTES);
         *JOURNAL.lock().unwrap() = None;
+
+        // A crash on a thread inside the journal's write returns, unjournaled.
+        let (wrote, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            journaling(|| {
+                let _held = JOURNAL.lock().unwrap();
+                crash(CrashEvent::NativeException { code: 0xC000_0005, module: None, offset: 0 });
+            });
+            let _ = wrote.send(());
+        });
+        assert_eq!(returned.recv_timeout(nori_testdir::STUCK), Ok(()));
 
         // Recent keeps the last lines in order: the last ten minutes' or the last 500, whichever are more,
         // and no more than 5000.

@@ -82,10 +82,14 @@ pub enum Msg {
     Remote,
     /// What plugins override of the settings changed: the settings are read again.
     Overridden,
+    /// The profile's rules came after it opened.
+    Rules,
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
     /// A device paired (its name), or what to say of why not.
     Paired(Result<String, String>),
+    /// Session id opened on its own thread ([`Session::open`]), or why it did not.
+    Opened(u64, Box<Result<Session, String>>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// This guest left its jam, or the jam ended: what to say.
@@ -184,7 +188,9 @@ impl Msg {
             Msg::SupportMonthly(r) => format!("support monthly: {r:?}"),
             Msg::SupportRefreshed => "support refreshed".into(),
             Msg::Overridden => "overrides".into(),
+            Msg::Rules => "rules".into(),
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
+            Msg::Opened(id, r) => format!("session {id} opened: {}", r.is_ok()),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
@@ -338,8 +344,8 @@ pub mod own {
     pub const DEVICE: &str = "tui.device";
 }
 
-pub struct Open<'a> {
-    pub root: &'a Root,
+pub struct Open {
+    pub root: Arc<Root>,
     pub profile: SavedServer,
     pub output: nori_host::desktop::Output,
     pub images: bool,
@@ -365,9 +371,15 @@ impl std::ops::Deref for Session {
 }
 
 impl Session {
-    pub fn open(o: Open) -> Result<Session, String> {
+    /// A new session's id, for [`Session::open`].
+    pub fn next_id() -> u64 {
         static IDS: AtomicU64 = AtomicU64::new(0);
-        let id = IDS.fetch_add(1, Ordering::Relaxed);
+        IDS.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Opens session `id`; slow when the profile's data is repaired as it opens, so run off the terminal's
+    /// thread.
+    pub fn open(o: Open, id: u64) -> Result<Session, String> {
         let tx = o.tx.clone();
         let out = Arc::new(move |s: Said| {
             if let Some(m) = worded(s) {
@@ -375,7 +387,7 @@ impl Session {
             }
         });
         let host = nori_host::desktop::open(nori_host::desktop::DesktopOpen {
-            root: o.root,
+            root: &o.root,
             profile: o.profile,
             output: o.output,
             volume: own::number(&o.root.app.settings, own::VOLUME, 1.0),
@@ -557,6 +569,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
+        Said::Rules => Msg::Rules,
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::Volume(v) => Msg::Volume(v),

@@ -4,6 +4,7 @@
 //! rules) is a provider's with no server: its library is the account's, never indexed.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use nori_plugins::wit::provider as w;
 use nori_plugins::convert::{album_in as album, artist_in as artist, found_in as found, playlist_in as playlist, song_in as song};
@@ -23,6 +24,18 @@ use crate::{Album, AlbumDetail, ArtistDetail, ArtistInfo, Core, FeedShelf, Playl
 
 /// An artist's picture on its about page, px.
 const ABOUT_PX: u32 = 800;
+
+/// How long a caller waits for what the trait asks of the plugin at once (its rules, whether a form is
+/// ready): a plugin is busy longer only while it compiles after an update or a call of its waits on the
+/// network, and the caller may be a window.
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// `asked`'s answer if it comes within [`ANSWER_WAIT`], waited for on this thread.
+fn soon<R>(asked: impl std::future::Future<Output = R>) -> Option<R> {
+    let mut got = None;
+    nori_tasks::block_within(ANSWER_WAIT, async { got = Some(asked.await) });
+    got
+}
 
 /// What a plugin's stream addresses start with; the profile's id and `|` follow, then the bit rate
 /// and the song's id ([`resolved_stream`]).
@@ -106,15 +119,20 @@ impl PluginProvider {
         };
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
-        // A song's link is the address the plugin names for it.
-        let rules = ProfileRules { shares: self.song_link.is_some() && !guest, ..rules(said, guest) };
+        let rules = self.shown_rules(said, guest);
         *self.rules.write() = Some((rules.clone(), ahead));
         rules
     }
 
-    /// [`PluginProvider::asked_rules`], waited for here.
+    /// The rules it `said`, as nori offers them; a song's link is the address the plugin names for it.
+    fn shown_rules(&self, said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
+        ProfileRules { shares: self.song_link.is_some() && !guest, ..rules(said, guest) }
+    }
+
+    /// [`PluginProvider::asked_rules`], waited for here [`ANSWER_WAIT`] at most; those of a plugin that
+    /// says none after that.
     fn ask_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
-        block_on(self.asked_rules(profile, guest))
+        soon(self.asked_rules(profile, guest)).unwrap_or_else(|| self.shown_rules(None, guest))
     }
 
     /// Its rules for the profile open asked anew, and the core's set to them.
@@ -332,7 +350,7 @@ impl Provider for PluginProvider {
     /// asking for fields it doesn't show.
     fn ready(&self, profile: &SavedServer) -> bool {
         let p = profile_of(profile);
-        block_on(self.worker.call(move |s, x| x.nori_plugin_provider().call_ready(s, &p))).unwrap_or(true)
+        soon(self.worker.call(move |s, x| x.nori_plugin_provider().call_ready(s, &p))).flatten().unwrap_or(true)
     }
 
     /// Over `transport` (the profile's own connections) for the check alone.
@@ -362,6 +380,17 @@ impl Provider for PluginProvider {
         core.set_rules(self.ask_rules(profile, guest));
         *core.account.write() = None;
         Ok(())
+    }
+
+    async fn rules_settled(&self, client: &Client) -> bool {
+        if self.rules.read().is_some() {
+            return false;
+        }
+        let before = client.core.rules();
+        let profile = self.open.read().clone();
+        let guest = nori_remote::is_guest_key(&profile.api_key);
+        client.core.set_rules(self.asked_rules(&profile, guest).await);
+        client.core.rules() != before
     }
 
     fn favorites_here(&self) -> bool {
@@ -452,7 +481,7 @@ impl Provider for PluginProvider {
     fn sign_out(&self, client: &Client) {
         block_on(self.calls(client).call(|s, x| x.nori_plugin_provider().call_sign_out(s)));
         let profile = self.open.read().clone();
-        client.core.set_rules(self.ask_rules(&profile, false));
+        client.core.set_rules(block_on(self.asked_rules(&profile, false)));
     }
 
     fn account(&self, _client: &Client) -> AccountState {
