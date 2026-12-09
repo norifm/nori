@@ -44,6 +44,13 @@ impl Gpu {
         }
     }
 
+    /// [`wgpu_draw::Gpu::prepare`]; OpenGL makes its programs with its context, in the window.
+    pub(super) fn prepare(&self) {
+        if let Gpu::Wgpu(g) = self {
+            g.prepare();
+        }
+    }
+
     /// The step drawing on this GPU is, while its window is made and first drawn.
     pub(super) fn step(&self) -> Option<Step> {
         match self {

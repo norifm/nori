@@ -391,8 +391,13 @@ impl slint::platform::EventLoopProxy for Proxy {
 
 /// Installs the platform. Must run before any Slint window is created.
 pub fn install() -> Result<Compositor, String> {
-    let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
+    // The GPU opens, and its pipelines compile, before the event loop: on Windows that makes a window at
+    // once (winit's hidden one for its own messages), and a thread with a window that does not read its
+    // messages stalls Explorer and the taskbar for as long as a slow driver takes.
     let gpu = Gpu::new()?;
+    #[cfg(not(target_os = "linux"))]
+    gpu.prepare();
+    let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
     let shared = Rc::new(Shared {
         gpu: Rc::new(gpu),
         layers: RefCell::new(Vec::new()),

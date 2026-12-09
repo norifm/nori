@@ -38,6 +38,9 @@ pub(super) struct Gpu {
     /// The step drawing on this GPU is ([`nori_core::recovery`]); none on the CPU, or where nothing else
     /// is left.
     step: Option<Step>,
+    /// The glass pipelines, made by [`Gpu::prepare`] before any window exists, until the window's
+    /// [`Draw`] takes them.
+    glass: Cell<Option<Glass>>,
 }
 
 /// The GPUs to try, with the step each is: the lowest-power one, then the highest-performance one.
@@ -140,7 +143,18 @@ impl Gpu {
         // wgpu's own handler panics: a command the GPU refuses costs a frame, not the app.
         device.on_uncaptured_error(std::sync::Arc::new(|e| alog::info(&format!("the GPU refused a command: {e}"))));
         let step = step.filter(|_| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
-        Ok(Gpu { instance, adapter, device, queue, step })
+        Ok(Gpu { instance, adapter, device, queue, step, glass: Cell::new(None) })
+    }
+
+    /// Compiles the glass pipelines now. Called before the event loop makes its first window: shader
+    /// compiling can take seconds where a driver is slow, and on Windows a thread that owns a window and
+    /// stops reading its messages stalls every program that sends to all windows (Explorer, the taskbar).
+    pub(super) fn prepare(&self) {
+        // A driver that crashes or hangs compiling them is this GPU's step.
+        let _running = self.step.and_then(recovery::step);
+        let glass = Glass::new(&self.device, &self.queue);
+        alog::crash(CrashEvent::GpuStage(GpuStage::PipelinesMade));
+        self.glass.set(Some(glass));
     }
 
     /// Drawn on the CPU: no GPU it can use (WARP on Windows).
@@ -294,8 +308,7 @@ impl Draw {
         surface.configure(d, &config);
         alog::crash(CrashEvent::GpuStage(GpuStage::SurfaceConfigured));
         let drawn = gpu_waiter(d.clone(), proxy.clone())?;
-        let glass = Glass::new(d, &gpu.queue);
-        alog::crash(CrashEvent::GpuStage(GpuStage::PipelinesMade));
+        let glass = gpu.glass.take().unwrap_or_else(|| Glass::new(d, &gpu.queue));
         Ok(Draw { gpu: gpu.clone(), surface, config, glass, stale: false, drawn, software: gpu.software(), first: true })
     }
 
@@ -379,10 +392,18 @@ impl Draw {
         let target = frame.texture.create_view(&Default::default());
         let layers = s.layers.borrow();
         let find = |r: Role| layers.iter().find(|(_, x)| x.get() == Some(r)).and_then(|(l, _)| own(l).texture.borrow().as_ref().map(|(_, v)| v.clone()));
-        let Some(page) = find(Role::Page) else { return Ok(true) };
+        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let Some(page) = find(Role::Page) else {
+            // Presented anyway, cleared: on Direct3D 12 a frame dropped unpresented makes each later
+            // acquire wait a second for the swapchain (wgpu 30).
+            pass(&mut enc, &target, &[], true);
+            drop(layers);
+            gpu.queue.submit([enc.finish()]);
+            gpu.queue.present(frame);
+            return Ok(true);
+        };
         self.stage(GpuStage::FrameRendered);
         let (w, h) = (self.config.width as f32, self.config.height as f32);
-        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let focus = s.focus().filter(|_| !self.software);
         let glass_needed = !self.software && (s.top_shown.get() || s.player_shown.get() || focus.is_some());
         if glass_needed {
@@ -766,7 +787,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
         let (layer, clock) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Duration::ZERO)));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layer: layer.clone(), clock: clock.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -818,7 +839,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -893,7 +914,7 @@ mod tests {
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() })).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None });
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
         use slint::ComponentHandle;
@@ -1104,7 +1125,7 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let gpu = Gpu { instance, adapter, device, queue, step: None };
+        let gpu = Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) };
         let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone()).unwrap();
         let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
             window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
