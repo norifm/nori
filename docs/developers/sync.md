@@ -435,17 +435,23 @@ or the web page with the same after `#`), short enough for the QR code. The host
 with its private key, and a guest believes only what the pinned public key signed: a guest can't speak
 as the host. The server reads nothing.
 
-The server numbers each connection in the room, never reusing a number, and delivers a message
-addressed to a member only to that connection. Each word the host signs names its own number and the
-next of a sequence that only grows (`HostSigned`); a guest drops a word whose number is not the
-connection that sent it, or that is not newer than the last it took. Another in the room can't say the
-host's earlier words again: no state rolls back, and no guest's way to the host moves.
+The server numbers each connection in the room and delivers a message addressed to a member only to
+that connection. It numbers from the start again once the room empties, and it sees every message, so
+the keys treat it as an attacker. Each time the host enters the room it starts a session with a random
+nonce (`JamSession`) and forgets which guest each number was. Each word the host signs names its own
+number, its session and the next of a sequence that only grows for the jam's life (`HostSigned`); a
+guest drops a word whose number is not the connection that sent it, or that is not newer than the last
+it took. Another in the room can't say the host's earlier words again: no state rolls back, and no
+guest's way to the host moves. A new connection takes the first signed word it hears, so one that gets
+the host's old number can show it a stale state until the host's next word, which is newer.
 
 A guest is an ed25519 key of its own (`JamGuest`), kept in the app database beside its device id, so
 it is the same member when it comes back; its member id is the public key. Its `Hello` carries a
-signature over the room and its number there, which holds on no other connection. The host binds the
-connection to that id only when the signature holds, and roles, admission and being sent out go with
-the id: no one with the invite takes another guest's place.
+signature over the room, its number there and the host's session, which holds on no other connection,
+nor on one the server numbers alike after the room empties or the host comes back. The host binds the
+connection to that id only when the signature holds in its session now, and roles, admission and being
+sent out go with the id: no one with the invite, nor the server, takes another guest's place or the
+epoch key told to it.
 
 On Android an invite on the public sync server (`https://sync.norifm.com/jam`) opens nori directly: an
 App Link the server verifies with its `/.well-known/assetlinks.json`, which names the release key (it
@@ -462,8 +468,10 @@ to the whole room (`JamSaid::Members`), sealed again with the jam's epoch key (`
 let in is told that key in a message addressed to it alone (`JamSaid::Key`); when the host sends a
 guest out, it makes a new key and tells it to the rest, so what a guest sent out still holds opens
 nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no
-state. A guest says `Hello` when it enters or the host does, and sends its requests to the host,
-which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
+state. A guest that hears state sealed with a key it lacks (the server refused or lost its `Key`) asks
+for it (`JamSaid::NoKey`), at most every 30 seconds for one epoch, and reads that state once it
+comes. The host says `JamSaid::Here` to the room when it enters and to each one that enters after it; a
+guest answers each with its `Hello`, and sends its requests to the host, which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
 and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
 (`Op::Admit`). Only the host enforces it: a guest waiting is told, alone, only that it waits and who
 decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
@@ -500,7 +508,8 @@ The host's songs reach each guest the first way that works:
 5. None: the guest only asks for songs.
 
 A way whose stream is refused (a guest's account whose password changed, an expired address) is not
-tried again for that song: the next one is, and with none left the song is skipped.
+tried again for that song: the next one is, at once and without spending the loader's retries on
+the song (`ResolveStream::refused` says another way is left), and with none left the song is skipped.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.

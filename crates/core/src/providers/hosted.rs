@@ -201,18 +201,19 @@ impl ResolveStream for HostedResolver {
         Some(Ok(source.url))
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
         if self.client.core.lan_jam.read().is_none() {
-            if let (Some((_, id)), Some(remote)) = (resolved_song(ADDRESS, address), self.client.core.remote.lock().upgrade()) {
-                remote.address_refused(&id);
-            }
-            return;
+            return match (resolved_song(ADDRESS, address), self.client.core.remote.lock().upgrade()) {
+                (Some((_, id)), Some(remote)) => remote.address_refused(&id),
+                _ => false,
+            };
         }
         if self.refusals.lock().refused(address) {
             if let Some(remote) = self.client.core.remote.lock().upgrade() {
                 remote.cannot_listen();
             }
         }
+        false
     }
 
     fn parts(&self, address: &str) -> Option<StreamParts> {

@@ -599,10 +599,11 @@ impl ResolveStream for Resolver {
         self.parts.lock().get(address).copied()
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
         if let Some((_, id)) = self.song(address) {
             self.serves.read().post(move |s, x| x.nori_plugin_provider().call_refused(s, &id));
         }
+        false
     }
 }
 

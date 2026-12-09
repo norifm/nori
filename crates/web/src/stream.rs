@@ -37,11 +37,14 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
         })
         .await;
         let rest = match next {
-            Next::Open(from) => match ask(fill.url(), from).await {
-                Ok((open, start, len)) => {
-                    body = Some(open);
-                    fill.opened(from, Ok((start, len)))
-                }
+            Next::Open(from) => match fill.at() {
+                Ok(url) => match ask(&url, from).await {
+                    Ok((open, start, len)) => {
+                        body = Some(open);
+                        fill.opened(from, Ok((start, len)))
+                    }
+                    Err(e) => fill.opened(from, Err(e)),
+                },
                 Err(e) => fill.opened(from, Err(e)),
             },
             Next::Read(from) => match &body {

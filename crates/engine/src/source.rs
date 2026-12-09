@@ -624,6 +624,18 @@ pub trait ByteSource: Send + Sync {
     fn push(&self, fill: Filling) -> Option<Filling> {
         Some(fill)
     }
+
+    /// The URL a pushed loader asks for `url` at now ([`Filling::at`]): `url` itself unless a provider
+    /// resolves it.
+    fn resolve(&self, url: &str) -> Result<String, OpenError> {
+        Ok(url.to_string())
+    }
+
+    /// The URL `url` resolved to was refused: the next [`ByteSource::resolve`] asks anew. True when
+    /// another way to the song is left to ask for at once.
+    fn refused(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 /// Fill up to `high` bytes ahead of the reader, start again below `low`, hold at most `cap`
@@ -1085,11 +1097,26 @@ pub struct Filling {
     whole: bool,
     /// The byte wanted when the open asked for the start instead.
     rewound: Option<u64>,
+    /// What resolves `url` at each open, for a pushed loader of a provider's address.
+    resolving: Option<Arc<dyn ByteSource>>,
 }
 
 impl Filling {
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Pushed, its address resolves with `by` at each open ([`Filling::at`]).
+    pub fn resolved_by(self, by: Option<Arc<dyn ByteSource>>) -> Filling {
+        Filling { resolving: by, ..self }
+    }
+
+    /// The URL to ask for at [`Next::Open`].
+    pub fn at(&self) -> Result<String, OpenError> {
+        match &self.resolving {
+            Some(by) => by.resolve(&self.url),
+            None => Ok(self.url.clone()),
+        }
     }
 
     /// The body is still wanted; once not, the platform drops it.
@@ -1114,6 +1141,12 @@ impl Filling {
     /// The answer to [`Next::Open`] from `from`: where its body starts and the song's length, or why there
     /// is none. Rest this long before the next step, if any.
     pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
+        // Refused with another way to the song left: it is asked for at once, no failure of the song's.
+        if let (Err(OpenError::Status(403)), Some(by)) = (&answer, &self.resolving) {
+            if by.refused(&self.url) {
+                return None;
+            }
+        }
         let from = self.rewound.take().unwrap_or(from);
         match answer {
             // A rangeless answer: read forward to `from`.
@@ -1286,7 +1319,7 @@ impl Loader {
         let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
-        let fill = Filling { loaded: loaded.clone(), run, whole: source.whole(&url), url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None };
+        let fill = Filling { loaded: loaded.clone(), run, whole: source.whole(&url), url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());

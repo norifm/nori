@@ -24,6 +24,8 @@ const MESSAGE_BYTES: usize = 64 * 1024;
 struct Room {
     kind: RoomKind,
     opened_ms: i64,
+    /// The number the next member gets: numbering starts again once the room empties, as the server's.
+    next_member: u32,
     /// Each member and the link it is.
     members: Vec<(Member, usize)>,
 }
@@ -44,6 +46,9 @@ impl Default for Clock {
     }
 }
 
+/// Picks the messages the server loses, by their payload.
+type Lost = dyn FnMut(&[u8]) -> bool + Send;
+
 #[derive(Default)]
 struct State {
     clock: Clock,
@@ -53,8 +58,9 @@ struct State {
     /// Each group room's write secret and copy; None once the group turned it off.
     copies: BTreeMap<RoomName, ([u8; 32], Option<Vec<u8>>)>,
     inboxes: Vec<VecDeque<Heard>>,
-    next_member: u32,
     wall: bool,
+    /// Which messages the server loses, by their payload.
+    losing: Option<Box<Lost>>,
     /// The devices whose sockets hand on what they hear by themselves.
     running: Vec<Weak<HubSockets>>,
 }
@@ -115,6 +121,11 @@ impl Hub {
     /// A server whose clock is `tasks`'s, so devices on that executor read time move as it moves.
     pub fn on(tasks: Arc<dyn Tasks>) -> Hub {
         Hub(Arc::new(Mutex::new(State { clock: Clock::Of(tasks), ..State::default() })))
+    }
+
+    /// The server loses each message `lost` picks by its payload from now on.
+    pub fn lose(&self, lost: impl FnMut(&[u8]) -> bool + Send + 'static) {
+        self.0.lock().unwrap().losing = Some(Box::new(lost));
     }
 
     pub fn link(&self) -> HubLink {
@@ -201,14 +212,14 @@ impl Relay for HubLink {
             return s.tell(self.link, Heard::Closed { room: room.clone() });
         }
         let now = s.now_ms();
-        let member = Member(s.next_member);
-        let r = s.rooms.entry(room.clone()).or_insert(Room { kind, opened_ms: now, members: Vec::new() });
+        let r = s.rooms.entry(room.clone()).or_insert(Room { kind, opened_ms: now, next_member: 0, members: Vec::new() });
+        let member = Member(r.next_member);
         if r.kind == RoomKind::Meeting && r.members.len() >= 2 {
             return s.refuse(self.link, room, Asked::Join, Refusal::Limit);
         }
         let others = r.members.clone();
         r.members.push((member, self.link));
-        s.next_member += 1;
+        r.next_member += 1;
         s.tell(self.link, Heard::Joined { room: room.clone(), me: member, members: others.iter().map(|(m, _)| *m).collect() });
         for (_, link) in others {
             s.tell(link, Heard::Arrived { room: room.clone(), member });
@@ -223,6 +234,9 @@ impl Relay for HubLink {
         let Some(mut s) = self.open(room, Asked::Send) else { return };
         if payload.len() > MESSAGE_BYTES {
             return s.refuse(self.link, room, Asked::Send, Refusal::Limit);
+        }
+        if s.losing.as_mut().is_some_and(|lost| lost(&payload)) {
+            return;
         }
         let Some(r) = s.rooms.get(room) else { return };
         let Some(from) = r.members.iter().find(|(_, l)| *l == self.link).map(|(m, _)| *m) else { return };

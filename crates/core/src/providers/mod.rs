@@ -233,8 +233,10 @@ pub trait ResolveStream: Send + Sync {
     /// The URL to open `address` at; None when `address` is a URL already.
     fn resolve(&self, address: &str) -> Option<NetResult<String>>;
 
-    /// The URL `address` resolved to was refused: the next open resolves it anew.
-    fn refused(&self, address: &str);
+    /// The URL `address` resolved to was refused: the next open resolves it anew. True when another way
+    /// to the song is left to resolve at once (a jam guest's next source), so the refusal is not the
+    /// song's.
+    fn refused(&self, address: &str) -> bool;
 
     /// Live stream `address` as one endless body, read on the reading thread; None when `address` is no
     /// live stream of the provider's.

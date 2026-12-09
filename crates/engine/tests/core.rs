@@ -663,8 +663,9 @@ impl nori_core::providers::ResolveStream for Resolver {
         Some(Ok(format!("https://served/{name}?{n}")))
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
         self.refused.lock().push(address.to_string());
+        false
     }
 }
 
@@ -699,6 +700,84 @@ fn addresses_open_at_the_resolved_url() {
     assert_eq!(resolver.refused.lock().len(), 1, "a served URL is not refused");
 }
 
+/// Hands every loader's fetching to the test, as the web's fetch takes it.
+#[derive(Default)]
+struct Pushes(Mutex<Vec<nori_engine::Filling>>);
+
+impl ByteSource for Pushes {
+    fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+        Err(nori_engine::OpenError::Refused("nothing blocks: the bytes are pushed".into()))
+    }
+
+    fn push(&self, fill: nori_engine::Filling) -> Option<nori_engine::Filling> {
+        self.0.lock().push(fill);
+        None
+    }
+}
+
+/// Where nothing blocks (the web), a provider's address is pushed still, and each open asks for the URL
+/// it resolves to then; a refused one is resolved anew.
+#[test]
+fn a_pushed_address_resolves_at_each_open() {
+    let (pushes, resolver) = (Arc::new(Pushes::default()), Arc::new(Resolver::default()));
+    let resolving = Arc::new(nori_engine::core::Resolving::new(pushes.clone(), resolver.clone()));
+    let _loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "addr:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
+    let mut fill = pushes.0.lock().pop().expect("pushed, not read on a thread");
+    assert_eq!(fill.at().unwrap(), "https://served/song?1");
+    fill.opened(0, Err(nori_engine::OpenError::Status(403)));
+    assert_eq!(*resolver.refused.lock(), ["addr:song"]);
+    assert_eq!(fill.at().unwrap(), "https://served/song?2");
+}
+
+/// A jam guest's ways to a song, as its resolver gives them: `way:<n>` resolves to the first way not
+/// refused; a refusal leaves another while one of the three is left.
+#[derive(Default)]
+struct Ways(Mutex<u32>);
+
+impl nori_core::providers::ResolveStream for Ways {
+    fn resolve(&self, address: &str) -> Option<nori_core::client::NetResult<String>> {
+        address.strip_prefix("way:")?;
+        Some(Ok(format!("https://way/{}", *self.0.lock() + 1)))
+    }
+
+    fn refused(&self, _: &str) -> bool {
+        let mut refused = self.0.lock();
+        *refused += 1;
+        *refused < 3
+    }
+}
+
+/// The first two ways refuse, the third serves.
+struct ThirdServes;
+
+impl ByteSource for ThirdServes {
+    fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        match url {
+            "https://way/3" => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Cursor::new(vec![0; LEN - from as usize])) }),
+            _ => Err(nori_engine::OpenError::Status(403)),
+        }
+    }
+}
+
+/// Two refused ways to a song are no failure of the song's while a third is left: it plays from that.
+#[test]
+fn refused_ways_give_way_to_the_next_before_the_song_fails() {
+    let resolving = nori_engine::core::Resolving::new(Arc::new(ThirdServes), Arc::new(Ways::default()));
+    assert!(resolving.open("way:song", 0).is_ok(), "the third way, in one open");
+
+    let (pushes, ways) = (Arc::new(Pushes::default()), Arc::new(Ways::default()));
+    let resolving = Arc::new(nori_engine::core::Resolving::new(pushes.clone(), ways));
+    let _loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "way:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
+    let mut fill = pushes.0.lock().pop().expect("pushed");
+    for way in 1..=3 {
+        let next = fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(matches!(next, std::task::Poll::Ready(nori_engine::Next::Open(0))), "way {way} asked for at once");
+        assert_eq!(fill.at().unwrap(), format!("https://way/{way}"));
+        fill.opened(0, if way < 3 { Err(nori_engine::OpenError::Status(403)) } else { Ok((0, Some(LEN as u64))) });
+    }
+    assert!(matches!(fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(nori_engine::Next::Read(0))), "the third way read");
+}
+
 /// Addresses `fails:<n>` resolve to the provider's failure `n`.
 struct Failing;
 
@@ -713,7 +792,9 @@ impl nori_core::providers::ResolveStream for Failing {
         Some(Err(e))
     }
 
-    fn refused(&self, _: &str) {}
+    fn refused(&self, _: &str) -> bool {
+        false
+    }
 }
 
 /// Only a provider the network kept from answering fails as the network: a status or a refusal it
@@ -748,8 +829,9 @@ impl nori_core::providers::ResolveStream for InParts {
         address.strip_prefix("parts:").map(|name| Ok(format!("https://served/{name}")))
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
         self.refused.lock().push(address.to_string());
+        false
     }
 
     fn parts(&self, address: &str) -> Option<nori_core::providers::StreamParts> {
@@ -839,8 +921,9 @@ impl nori_core::providers::ResolveStream for Hls {
         Some(Ok(format!("https://cdn/{name}/list{ext}?{n}")))
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
         self.refused.lock().push(address.to_string());
+        false
     }
 }
 
