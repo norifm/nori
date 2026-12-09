@@ -129,6 +129,12 @@ state: devices on one network keep working.
 **To test:** whether Cloudflare counts 20 incoming messages as one request against the free daily limit
 too. Its documents say so only for billing. If it does not, the free plan covers a few hundred devices.
 
+**Tested (2026-12):** an idle connection stayed open for more than 29 minutes. Protocol pings are free and
+leave the room asleep. The web client's text keep-alive gets its answer from `setWebSocketAutoResponse`,
+which also leaves the room asleep. At the free daily limit Cloudflare shows its own 1027 page before the
+Worker runs, so the server never sends `daily_limit`. Native clients read a 1027 answer as the daily
+limit. The browser cannot see why a WebSocket failed, so the web client shows it as a server it can't reach.
+
 ## Pairing
 
 The code holds nothing secret. A photographed or forwarded code lets nobody into the group, and it
@@ -470,32 +476,30 @@ Planned, not built for the first stable release:
 
 ## To test before building
 
-| Check | Decides |
-|---|---|
-| The SoundCloud sign-in on two devices | Whether it can be copied |
-| The 20-to-1 rule on Cloudflare's free daily limit | The free plan's size |
-| Cloudflare's idle time before it closes a connection | The keep-alive interval |
-| Whether Cloudflare's hard daily limit refuses before the server can send `daily_limit` | How a client tells a full server from a broken one |
+| Check | Decides | Result |
+|---|---|---|
+| The SoundCloud sign-in on two devices | Whether it can be copied | Needs the owner's account |
+| The 20-to-1 rule on Cloudflare's free daily limit | The free plan's size | Open |
+| Cloudflare's idle time before it closes a connection | The keep-alive interval | Over 29 minutes |
+| Whether Cloudflare's hard daily limit refuses before the server can send `daily_limit` | How a client tells a full server from a broken one | It does: 1027 page, read by native clients |
 
-Each needs an account. The steps for the first three are in `checks.md` (see Research).
+The steps are in `checks.md` (see Research).
 
 ## Status
 
-On the `sync-server` branch on 2026-12-09, 429 commits behind `master`:
+On the `sync-server` branch (PR #175), rebased onto `master` on 2026-12-09:
 
-| Built | Still to build |
+| Built | Still to do |
 |---|---|
-| The server (norifm/nori-sync, live at `sync.norifm.com`) | Pairing confirmed on both devices, music words, nearby list by name, pairing without the server |
-| The `nori-sync` crate: keys, pairing, profile merge, kept copy | Git-like merge and conflict notices; versioned kept copy saves, its off marker and size limit |
-| Transports on all five clients | Jams over the sync server: the jam room, the host's key and signatures, the order of ways |
-| Pairing screens and "Your devices" on all five clients | The share wired to the jam's queue, its 30 minute expiry |
-| Remote control over paired devices | Start-a-jam sheet, Join a Jam, nearby jams, App Links |
-| The jam's Navidrome share and plugins' guest declarations, tested but not called | Relay removal, the notice, docs, device checks; rebasing onto `master` first |
+| The server (norifm/nori-sync, live at `sync.norifm.com`): versioned kept copy, its off marker, App Links | Device checks moved off the relay (`tools/jam-*.py`, `web/check/jam.mjs`) |
+| Pairing confirmed on both devices, music words, the nearby list by name, pairing without the server | Swift build of the iPod client (Docker) |
+| Git-like merge, conflict notices, a removal's Restore | A native read of the Spanish and Polish words |
+| Jams over the sync server: the sealed room, the host's key and signatures, admins, Ask me first | |
+| The guest's music in order: host's door, own account, the Navidrome share, plugins, requests only | |
+| Start-a-jam sheet, Join a Jam, nearby jams, App Links, the notice for octo-fiesta's relay | |
 
 ## Open points
 
-- Android 17 asks for a permission before an app reaches the local network. Ask for it only when the
-  user paired a device, and use the sync server when it is refused.
 - Which of a plugin's own settings belong to a profile and sync with it.
 - The share's refresh matches the playlist and its public list by position across two reads; it should
   check each song's identity before sending guests an address (second review).
