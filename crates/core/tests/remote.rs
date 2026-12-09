@@ -53,6 +53,8 @@ struct Relay {
     door_late: std::sync::atomic::AtomicBool,
     /// Requests to doors are refused, as by a device gone from the network; those under way still answer.
     doors_refuse: std::sync::atomic::AtomicBool,
+    /// The server is a Navidrome that shares playlists.
+    navidrome: std::sync::atomic::AtomicBool,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
     /// LRCLIB's answer for any song.
@@ -83,7 +85,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), navidrome: Default::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -135,7 +137,12 @@ impl Transport for Relay {
         if endpoint == "stream" && params.get("u").map(String::as_str) == Some("ann") {
             return Ok(song_bytes(params.get("id").map_or("", String::as_str), request.headers.get("Range")));
         }
+        let navidrome = self.navidrome.load(Ordering::Relaxed);
         let body = match endpoint {
+            "ping" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0"}}"#.to_vec(),
+            "createPlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"pl1","name":"jam","songCount":0}}}"#.to_vec(),
+            "createShare" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","shares":{"share":[{"id":"sh1","url":"http://music.example/share/sh1"}]}}}"#.to_vec(),
+            "updatePlaylist" | "updateShare" | "deleteShare" | "deletePlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
         };
@@ -3267,6 +3274,26 @@ fn a_guest_on_the_hosts_network_streams_through_the_hosts_device() {
         let url = format!("{base}{}", nori_remote::lan::signed(&shared, "GET", &join, b"", relay.sim.unix_ms()));
         assert_eq!(ask(url, "0-9").status, 401, "Gus cannot join the door as Bo");
     }
+    relay.close();
+}
+
+/// A host whose Navidrome shares the jam's songs ends its jam: the share ends with it.
+#[test]
+fn a_host_with_a_share_ends_its_jam() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    opened(&host);
+    eventually(&relay, "the share holds the song", || relay.asked_for("updatePlaylist") > 0);
+    let (ended, closed) = channel();
+    let remote = host.remote.clone();
+    std::thread::spawn(move || {
+        remote.jam_close();
+        let _ = ended.send(());
+    });
+    closed.recv_timeout(Duration::from_secs(10)).expect("the jam ends");
+    eventually(&relay, "the share ended", || relay.asked_for("deleteShare") > 0);
     relay.close();
 }
 

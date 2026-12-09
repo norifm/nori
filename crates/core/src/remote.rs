@@ -2399,18 +2399,19 @@ impl Remote {
 
     /// Ends the jam this device hosts.
     pub fn jam_close(self: Arc<Self>) {
-        let room = {
+        let (room, share) = {
             let mut i = self.inner.lock();
             let HostJam::Hosting(h) = std::mem::take(&mut i.host) else { return };
-            if let Some(share) = h.share.clone() {
-                self.spawn(async move {
-                    if let Err(e) = share.end().await {
-                        crate::alog::info(&format!("remote: the jam's share stays until the profile opens again: {e}"));
-                    }
-                });
-            }
-            h.jam.room
+            (h.jam.room, h.share)
         };
+        // Spawned unlocked: spawning reads the remote's state.
+        if let Some(share) = share {
+            self.spawn(async move {
+                if let Err(e) = share.end().await {
+                    crate::alog::info(&format!("remote: the jam's share stays until the profile opens again: {e}"));
+                }
+            });
+        }
         self.show_nearby();
         self.retime();
         self.hear_plans();
