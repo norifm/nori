@@ -427,8 +427,8 @@ asks the core: `Core::starred_in` for one item, `Core::seals` for a list. It ask
 ### Remote control and jams
 
 No one server has every member. So a group reaches other devices over the LAN alone (`Core::lan_only`),
-as a profile with no server does. Jams open on the LAN door, and pairing is by
-code or link. A guest reads through its host, across the host's sources. A queue sent to a controlled
+as a profile with no server does. Jams meet on the sync server (on the LAN door with sync off), and
+pairing is by code or link. A guest reads through its host, across the host's sources. A queue sent to a controlled
 device is refused while it holds another source's song (`Refusal::OtherSource`).
 
 ### One copy of an item
@@ -617,8 +617,9 @@ grants through the system's picker.
 
 A jam's guest away from the host's network gets a plugin provider's songs as the plugin's manifest
 declares (`guest_streams`, see the [plugin reference](plugin-reference.md)). `Kinds::guest_streams` reads
-the declaration of an installed plugin. `jam::GuestStreams::source` then decides, for one guest, where
-each song comes from (`jam::GuestSource`):
+the declaration of an installed plugin; the host says it to its guests in `JamMusic::plugin`.
+`GuestStreams::source` (`crates/remote/src/jam.rs`) then decides, for one guest, where each song comes
+from (`GuestSource`):
 
 | Declared | On the host's network | Away, the plugin runs on the guest | Away, it does not |
 |---|---|---|---|
@@ -626,7 +627,9 @@ each song comes from (`jam::GuestSource`):
 | `HostAddress` | `Host` | `HostAddress`, then the guest's lookup | `HostAddress` |
 | `GuestLookup` | `Host` | `Lookup` | `RequestsOnly` |
 
-`Host` is how a LAN jam's guest plays today, through `HostedProvider`.
+`Host` is through the host's LAN door, as a LAN jam's guest plays (`HostedProvider`). In a jam on the
+sync server, the host resolves each `HostAddress` song once it nears and says the address with the
+song's parts; the guest's own lookup uses its plugin's provider and resolver (`sync.md`, Jams).
 
 ## Add a provider
 

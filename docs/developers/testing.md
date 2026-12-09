@@ -68,8 +68,9 @@ The tests need two things that are easy to miss:
 - `crates/player/tests/pipeline` runs the whole player on a simulated output.
 - `crates/engine/tests` runs the player on its own thread, on the virtual clock in `tests/common`.
 - `crates/core/tests/scenario.rs` runs whole flows against an in-memory server. `tests/remote.rs` runs
-  remote control between paired devices through an in-memory sync server (`nori_sync::hub`), and jams
-  over an in-memory relay.
+  remote control between paired devices and jams through an in-memory sync server (`nori_sync::hub`).
+  A jam's host there reaches the server late, in order, as over a slow mobile network
+  (`HubSockets::lag`), so a message that depends on arriving before another shows its bug.
 - `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
   every JNI door against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.

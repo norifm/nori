@@ -216,6 +216,7 @@ mod tests {
             waiting: false,
             host_gone: false,
             unplayable: Vec::new(),
+            needs_plugin: None,
         };
         // Paused here, a plain guest's play and pause are its own; it skips and seeks nothing.
         let controls = JamControls { controls: Controls::of(Role::Guest, true),

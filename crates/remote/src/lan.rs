@@ -38,7 +38,7 @@ pub struct Net {
 
 impl Net {
     /// Whether `ip` is on this network.
-    fn holds(&self, ip: IpAddr) -> bool {
+    pub fn holds(&self, ip: IpAddr) -> bool {
         let IpAddr::V4(ip) = ip else { return false };
         let host = 32u32.saturating_sub(u32::from(self.prefix));
         host >= 32 || u32::from(self.ip) >> host == u32::from(ip) >> host
@@ -76,7 +76,7 @@ pub fn door_order(doors: impl IntoIterator<Item = SocketAddr>, nets: &[Net]) -> 
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod door;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-pub use door::{Ask, Asker, Door, Handler, Told, Unanswered};
+pub use door::{Ask, Asker, Audio, Door, Handler, Told, Unanswered};
 
 /// The mDNS service type a door is announced as.
 pub const SERVICE: &str = "_nori._tcp";

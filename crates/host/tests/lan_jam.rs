@@ -299,3 +299,65 @@ fn my_devices_on_one_network_find_each_others_doors() {
     stranger.stop();
     group.stop();
 }
+
+/// A device of no account with its own sync, opened on `hub`, whose settings live in `dir`.
+fn synced(hub: &nori_sync::hub::Hub, sim: &Arc<nori_tasks::Native>, dir: &nori_testdir::TempDir, profile: Option<SavedServer>) -> (Arc<Settings>, Arc<nori_core::sync::Syncing>) {
+    let settings = Settings::new();
+    let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+    prefs.sync = true;
+    settings.put(prefs);
+    let sync = nori_sync::hub::grouped(hub, sim, &[&settings]).remove(0);
+    if let Some(profile) = profile {
+        settings.change(|p| nori_core::settings::StoredPrefs { active_server_id: profile.id.clone(), servers: vec![profile.clone()], ..p.clone() });
+    }
+    (settings, sync)
+}
+
+/// A plugin profile's jam meets on the sync server like any other: guests on the host's network play
+/// its songs through the host's device, and a guest without the plugin hears it would need it away
+/// from there.
+#[test]
+fn a_plugin_profiles_jam_meets_on_the_sync_server() {
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("plugin-jam-sync").unwrap()));
+    let host_dir = nori_testdir::TempDir::new("plugin-jam-host");
+    let profile = SavedServer { id: "host".into(), kind: music_plugin(), ..Default::default() };
+    let (host_settings, host_sync) = synced(&hub, &sim, &host_dir, Some(profile.clone()));
+    let host_client = client(nori_host::db_path(host_dir.path()), profile, host_settings);
+    let (ops, _received) = mpsc::channel();
+    let (changes, _host_changed) = mpsc::channel();
+    let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(host_sync));
+    let link = block_on(host.clone().jam_open()).unwrap().unwrap();
+    assert!(matches!(nori_remote::parse_invite(&link), Some(nori_remote::Invite::Sync { .. })), "not a LAN jam: {link}");
+    let found = block_on(host_client.read_now(Read::Search { query: "blue".into(), songs: 10, albums: 0, artists: 0 })).unwrap();
+    let Page::Found { v } = found else { panic!("a search page: {found:?}") };
+    let song: Song = v.songs.into_iter().next().unwrap();
+    host_client.session().register(vec![song.clone()]);
+    host_client.session().set(vec![nori_core::Keyed::key(&song)], Some(0), false, None);
+
+    let guest = |name: &str, with_plugin: bool| {
+        let dir = nori_testdir::TempDir::new("plugin-jam-guest");
+        let (settings, sync) = synced(&hub, &sim, &dir, None);
+        let JamJoin::Joined { pass } = block_on(remote::jam_join(Patient::new(), settings.clone(), None, link.clone(), name.into())).unwrap() else { panic!("joined") };
+        let profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
+        let path = nori_host::db_path(dir.path());
+        let kinds = if with_plugin { kinds(&dir.path().join("own"), settings.clone()) } else { nori_core::providers::Kinds::builtin() };
+        let client = client_with(kinds, path, profile, settings, Patient::new());
+        let (ops, _) = mpsc::channel();
+        let (changes, changed) = mpsc::channel();
+        let remote = device(client.clone(), RemoteMe { name: name.into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(sync));
+        remote.clone().watch(true);
+        (dir, client, remote, changed)
+    };
+    for (name, with_plugin) in [("Pia", true), ("Gus", false)] {
+        let (_dir, client, remote, changed) = guest(name, with_plugin);
+        wait(&changed, || remote.jam_view().is_some_and(|v| v.members.len() >= 2 && v.queue.is_some()));
+        let needs = remote.jam_view().unwrap().needs_plugin;
+        assert_eq!(needs.is_some(), !with_plugin, "{name} needs the plugin: {needs:?}");
+        let target = client.resolve_now(&nori_core::Keyed::key(&song)).unwrap();
+        let resolver = client.stream_resolver().expect("a guest resolves through the jam");
+        let url = resolver.resolve(&target.url).expect("a song the jam plays").unwrap();
+        assert_eq!(url, "https://allowed.example/song/test-blue", "{name} gets the URL the host's plugin gives");
+        remote.stop();
+    }
+    host.stop();
+}

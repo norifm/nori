@@ -34,6 +34,8 @@ pub enum Ask {
     Read(HostRead),
     /// Where song `id` streams from at most `kbps` (0: as it is); `anew` when the last URL was refused.
     Source { id: String, kbps: u32, anew: bool },
+    /// Song `id`'s bytes from `from`, to `to` (inclusive) or its end, served by the host's device.
+    Audio { id: String, from: u64, to: Option<u64> },
 }
 
 /// The host's answer to an [`Ask`].
@@ -41,6 +43,16 @@ pub enum Ask {
 pub enum Told {
     Page(Box<HostPage>),
     Source(HostSource),
+    Audio(Audio),
+}
+
+/// Bytes of a song the host's device serves a guest: from byte `start` of `total` (when known).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    pub bytes: Vec<u8>,
+    pub start: u64,
+    pub total: Option<u64>,
+    pub content_type: String,
 }
 
 /// Why the host did not answer an [`Ask`].
@@ -284,7 +296,14 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
     let Ok(mut out) = conn.try_clone() else { return };
     let mut reader = BufReader::new(conn);
     while !s.closed.load(Ordering::Acquire) {
-        let Some((method, target, body)) = read_request(&mut reader) else { break };
+        let Some((method, target, body, range)) = read_request(&mut reader) else { break };
+        if target.split('?').next() == Some("/rest/noriRemote.audio") {
+            let (head, bytes) = audio(s, &method, &target, range);
+            if out.write_all(head.as_bytes()).and_then(|_| out.write_all(&bytes)).is_err() {
+                break;
+            }
+            continue;
+        }
         let received_us = s.tasks.now_us();
         // None: the controller hung up during a held poll.
         let Some((status, json)) = answer(s, &out, &method, &target, &body, received_us) else { break };
@@ -296,9 +315,12 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
     let _ = out.shutdown(Shutdown::Both);
 }
 
-/// Method, target and body of the next request on a connection; None at its end or when its head
-/// outgrows [`HEAD_MOST`].
-fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
+/// The bytes a request's `Range` asks for: its first, and its last if said.
+type Range = (u64, Option<u64>);
+
+/// Method, target, body and the `Range` asked of the next request on a connection; None at its end or
+/// when its head outgrows [`HEAD_MOST`].
+fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>, Option<Range>)> {
     let mut head = (&mut *r).take(HEAD_MOST);
     let mut line = String::new();
     let mut next_line = |line: &mut String| {
@@ -310,6 +332,7 @@ fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?.to_string(), parts.next()?.to_string());
     let mut length = 0usize;
+    let mut range = None;
     loop {
         next_line(&mut line)?;
         let h = line.trim_end();
@@ -319,6 +342,8 @@ fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
         if let Some((k, v)) = h.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 length = v.trim().parse().ok()?;
+            } else if k.eq_ignore_ascii_case("range") {
+                range = v.trim().strip_prefix("bytes=").and_then(|r| r.split_once('-')).and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok())));
             }
         }
     }
@@ -328,7 +353,38 @@ fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
     }
     let mut body = vec![0; length];
     r.read_exact(&mut body).ok()?;
-    Some((method, target, body))
+    Some((method, target, body, range))
+}
+
+/// The jam member whose key signed a request, by id.
+fn member(s: &Shared, method: &str, target: &str, body: &[u8]) -> Option<String> {
+    let jam = s.jam.lock();
+    jam.as_ref()?.members.iter().find(|(key, _)| s.signed_with(key, method, target, body)).map(|(_, m)| m.id.clone())
+}
+
+/// The head and body answering a guest's `GET noriRemote.audio?id=` for the bytes of `range`, served
+/// by the host's device: only to a member let in.
+fn audio(s: &Shared, method: &str, target: &str, range: Option<Range>) -> (String, Vec<u8>) {
+    let plain = |status: &str| (format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"), Vec::new());
+    let Some(member) = member(s, method, target, b"") else { return plain("401 Unauthorized") };
+    let (asker, outside) = match s.jam.lock().as_ref() {
+        Some(jam) => (jam.asker.clone(), jam.outside.contains(&member)),
+        None => return plain("401 Unauthorized"),
+    };
+    let Some(id) = query(target, "id").and_then(crate::decode).filter(|_| !outside) else { return plain("403 Forbidden") };
+    let (from, to) = range.unwrap_or((0, None));
+    let a = match asker(Ask::Audio { id, from, to }) {
+        Ok(Told::Audio(a)) => a,
+        Err(Unanswered::NotAllowed) => return plain("403 Forbidden"),
+        _ => return plain("502 Bad Gateway"),
+    };
+    let end = (a.start + a.bytes.len() as u64).saturating_sub(1);
+    let total = a.total.map_or_else(|| "*".to_string(), |t| t.to_string());
+    let status = match range {
+        Some(_) => format!("206 Partial Content\r\nContent-Range: bytes {}-{end}/{total}", a.start),
+        None => "200 OK".to_string(),
+    };
+    (format!("HTTP/1.1 {status}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n\r\n", a.content_type, a.bytes.len()), a.bytes)
 }
 
 /// The answer to a request read at `received_us` (the device's clock) from `conn`; None when the
@@ -357,9 +413,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
     let dev = query(target, "dev");
     let owner = dev.is_some() && s.signed_with(&s.secret.lock(), method, target, body);
     let guest = if owner { None } else {
-        let jam = s.jam.lock();
-        let member = jam.as_ref().and_then(|j| j.members.iter().find(|(key, _)| s.signed_with(key, method, target, body))).map(|(_, m)| m.id.clone());
-        match member { Some(id) => Some(id), None => return Some(("401 Unauthorized", "{}".into())) }
+        match member(s, method, target, body) { Some(id) => Some(id), None => return Some(("401 Unauthorized", "{}".into())) }
     };
     let Some(dev) = guest.clone().or_else(|| dev.map(str::to_string)) else { return Some(("400 Bad Request", "{}".into())) };
     match path {
@@ -449,6 +503,8 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
     match asker(ask) {
         Ok(Told::Page(page)) => ("200 OK", serde_json::to_string(&page).unwrap_or_default()),
         Ok(Told::Source(source)) => ("200 OK", serde_json::to_string(&source).unwrap_or_default()),
+        // Bytes go through noriRemote.audio alone.
+        Ok(Told::Audio(_)) => ("502 Bad Gateway", "{}".into()),
         Err(Unanswered::NotAllowed) => ("403 Forbidden", "{}".into()),
         Err(Unanswered::Failed) => ("502 Bad Gateway", "{}".into()),
     }
@@ -660,7 +716,9 @@ mod tests {
         huge.extend_from_slice(b"\r\n\r\n");
         assert!(read_request(&mut std::io::Cursor::new(huge)).is_none());
         let small = b"POST /x?a=b HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi".to_vec();
-        assert_eq!(read_request(&mut std::io::Cursor::new(small)), Some(("POST".into(), "/x?a=b".into(), b"hi".to_vec())));
+        assert_eq!(read_request(&mut std::io::Cursor::new(small)), Some(("POST".into(), "/x?a=b".into(), b"hi".to_vec(), None)));
+        let ranged = b"GET /x HTTP/1.1\r\nRange: bytes=5-\r\n\r\n".to_vec();
+        assert_eq!(read_request(&mut std::io::Cursor::new(ranged)).map(|r| r.3), Some(Some((5, None))));
     }
 
     #[test]
@@ -879,7 +937,7 @@ mod tests {
             match ask {
                 Ask::Read(_) => Ok(Told::Page(Box::new(HostPage::Song { song: None }))),
                 Ask::Source { id, .. } if id == "a b" => Ok(Told::Source(told.clone())),
-                Ask::Source { .. } => Err(Unanswered::NotAllowed),
+                Ask::Source { .. } | Ask::Audio { .. } => Err(Unanswered::NotAllowed),
             }
         }));
         let port = door.port();
@@ -936,6 +994,57 @@ mod tests {
         door.jam_outside(HashSet::new());
         assert_eq!(polled(), (you, true, 1), "let in, it sees the jam");
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 200);
+    }
+
+    /// A member gets a song's bytes from the host's device, a range at a time; no one else does.
+    #[test]
+    fn a_member_gets_a_songs_bytes_through_the_door() {
+        let song: Vec<u8> = (0..=255).collect();
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _| {}));
+        let kept = song.clone();
+        door.open_jam("invite-secret".into(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(move |ask| match ask {
+            Ask::Audio { id, from, to } if id == "s 1" => {
+                let end = to.map_or(kept.len() as u64, |t| t + 1).min(kept.len() as u64);
+                Ok(Told::Audio(Audio { bytes: kept[from as usize..end as usize].to_vec(), start: from, total: Some(kept.len() as u64), content_type: "audio/flac".into() }))
+            }
+            _ => Err(Unanswered::NotAllowed),
+        }));
+        let port = door.port();
+        let nonce = "d".repeat(64);
+        assert_eq!(request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&nonce={nonce}"), "").0, 200);
+        let member = super::super::member_secret("invite-secret", &nonce);
+        let bytes = |secret: &str, id: &str, range: Option<&str>| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let target = signed(secret, "GET", &super::super::target("noriRemote.audio", &[("id".into(), id.into())]), b"", WALL_MS);
+            let range = range.map_or_else(String::new, |r| format!("Range: bytes={r}\r\n"));
+            write!(c, "GET {target} HTTP/1.1\r\nHost: x\r\n{range}\r\n").unwrap();
+            let mut r = BufReader::new(c);
+            let mut head = Vec::new();
+            let mut length = 0;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.strip_prefix("Content-Length: ") {
+                    length = v.trim().parse().unwrap();
+                }
+                head.push(h.trim().to_string());
+            }
+            let mut b = vec![0; length];
+            r.read_exact(&mut b).unwrap();
+            (head, b)
+        };
+        let (head, got) = bytes(&member, "s 1", Some("10-19"));
+        assert_eq!((head[0].as_str(), got.as_slice()), ("HTTP/1.1 206 Partial Content", &song[10..20]));
+        assert!(head.contains(&"Content-Range: bytes 10-19/256".to_string()), "{head:?}");
+        let (head, got) = bytes(&member, "s 1", None);
+        assert_eq!((head[0].as_str(), got), ("HTTP/1.1 200 OK", song));
+        assert_eq!(bytes(&member, "other", None).0[0], "HTTP/1.1 403 Forbidden", "the host's refusal");
+        assert_eq!(bytes("invite-secret", "s 1", None).0[0], "HTTP/1.1 401 Unauthorized", "only members");
+        door.jam_outside(HashSet::from([super::super::tag("guest", &member)]));
+        assert_eq!(bytes(&member, "s 1", None).0[0], "HTTP/1.1 403 Forbidden", "nothing to one waiting");
     }
 
     #[test]

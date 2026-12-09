@@ -2395,7 +2395,10 @@ pub fn jam_note(j: &nori_core::remote::JamView) -> &'static str {
         return tr("The host is gone. The jam ends in 5 minutes unless they come back.");
     }
     if !j.hosting {
-        return "";
+        return match j.needs_plugin {
+            Some(_) => tr("To listen along away from the host's network, install the host's plugin from your plugin repositories."),
+            None => "",
+        };
     }
     match j.guests {
         JamGuests::Listen => "",
@@ -2403,6 +2406,8 @@ pub fn jam_note(j: &nori_core::remote::JamView) -> &'static str {
         JamGuests::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can't reach your server: it works only on your home network. They can still ask for songs."),
         JamGuests::Unreachable { why: Unreachable::SharingOff } => tr("Guests can't play your songs: turn on sharing in Navidrome. They can still ask for songs."),
         JamGuests::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn't answer a guest. Guests can still ask for songs."),
+        JamGuests::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Only guests on your network can listen: these songs play through this device. Others can still ask for songs."),
+        JamGuests::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn't have this library's plugin. They can still ask for songs."),
     }
 }
 

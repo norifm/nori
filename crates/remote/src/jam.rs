@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use nori_model::{is_provider_id, Song};
 
-use crate::wire::{DeviceState, Entry, JamMember, JamState, Member, Op, Pending, Refusal, Role};
+use crate::wire::{DeviceState, Entry, GuestStreams, JamMember, JamState, Member, Op, Pending, Refusal, Role};
 
 /// Requests one member may have waiting at once: a guest cannot fill the list (each provider song
 /// accepted is a download).
@@ -227,6 +227,33 @@ impl Jam {
     }
 }
 
+/// Where a jam's guest gets a plugin's song from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestSource {
+    /// The host's device answers the guest's reads and streams, as a LAN jam's guest plays.
+    Host,
+    /// The address the host resolved and sent. With `then_lookup`, when that address fails, the
+    /// guest's own plugin looks the song up by its id.
+    HostAddress { then_lookup: bool },
+    /// The guest's own plugin looks the song up by its id, signed out.
+    Lookup,
+    /// Nowhere: the guest sees the queue and asks for songs.
+    RequestsOnly,
+}
+
+impl GuestStreams {
+    /// Where a guest gets a song: `same_network` when it reaches the host's device directly,
+    /// `plugin_runs` when the provider's plugin runs on the guest's device.
+    pub fn source(self, same_network: bool, plugin_runs: bool) -> GuestSource {
+        match self {
+            _ if same_network => GuestSource::Host,
+            GuestStreams::HostAddress => GuestSource::HostAddress { then_lookup: plugin_runs },
+            GuestStreams::GuestLookup if plugin_runs => GuestSource::Lookup,
+            GuestStreams::GuestLookup | GuestStreams::SameNetwork => GuestSource::RequestsOnly,
+        }
+    }
+}
+
 /// What a guest waiting to be let in sees of its host's `state`: the host, and who waits; nothing of
 /// the jam's playback, queue, requests or music.
 pub fn seen_waiting(state: &DeviceState) -> DeviceState {
@@ -304,6 +331,26 @@ mod tests {
         let st = j.state();
         assert_eq!(st.pending.iter().map(|p| p.from.as_str()).collect::<Vec<_>>(), ["bob"], "a kicked member's requests go too");
         assert_eq!(st.members.iter().map(|m| (m.id.as_str(), m.role)).collect::<Vec<_>>(), [("host", Role::Host), ("bob", Role::Admin)]);
+    }
+
+    #[test]
+    fn a_guest_gets_a_song_where_the_plugin_says_it_works() {
+        use GuestSource as S;
+        use GuestStreams as D;
+        // Declared, same network, the plugin runs on the guest: where the song comes from.
+        let table = [
+            (D::SameNetwork, true, false, S::Host),
+            (D::SameNetwork, false, true, S::RequestsOnly),
+            (D::HostAddress, true, true, S::Host),
+            (D::HostAddress, false, true, S::HostAddress { then_lookup: true }),
+            (D::HostAddress, false, false, S::HostAddress { then_lookup: false }),
+            (D::GuestLookup, true, false, S::Host),
+            (D::GuestLookup, false, true, S::Lookup),
+            (D::GuestLookup, false, false, S::RequestsOnly),
+        ];
+        for (declared, same_network, plugin_runs, source) in table {
+            assert_eq!(declared.source(same_network, plugin_runs), source, "{declared:?}, same network {same_network}, plugin runs {plugin_runs}");
+        }
     }
 
     #[test]

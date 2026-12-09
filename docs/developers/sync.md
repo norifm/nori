@@ -407,9 +407,9 @@ do not answer, so everything goes through the server.
 
 ## Jams
 
-A jam on a Subsonic profile meets in a room of its own on the sync server, so its guests need no
-account, no pairing and no octo-fiesta. A jam on any other profile (plugins, local files, a group) keeps
-to the host's LAN door. The room is in `crates/sync/src/jam.rs` and `Syncing::jam_open`; what its members
+A jam meets in a room of its own on the sync server, so its guests need no account, no pairing and no
+octo-fiesta. With sync off, a profile without a server (plugins, local files, a group) opens the jam on
+the host's LAN door instead. The room is in `crates/sync/src/jam.rs` and `Syncing::jam_open`; what its members
 say is `JamSaid` (`crates/remote/src/wire.rs`), and the core's side is `crates/core/src/remote/room.rs`.
 
 ### The invite and the keys
@@ -429,7 +429,8 @@ The host keeps the jam's state (members, requests, the queue) and says it to eve
 it changes. A guest says `Hello` when it enters or the host does, and sends its requests to the host,
 which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
 and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
-(`Op::Admit`). Only the host enforces it: a guest waiting gets no queue pages.
+(`Op::Admit`). Only the host enforces it: a guest waiting hears only that it waits and who decides
+(`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
 
 ### Presence
 
@@ -442,13 +443,24 @@ its host for 5 minutes (the host left the room and did not come back) ends the j
 
 The host's songs reach each guest the first way that works:
 
-1. The guest has its own account on the host's server: it streams with it.
-2. The host's Navidrome shares the current and next song publicly (`jam-share.md`): the guest plays the
-   share's addresses.
-3. Neither: the guest only asks for songs.
+1. The guest is on the host's network: it streams through the host's device. The host opens its LAN
+   door for the jam and says its addresses and an invite in `JamMusic::door`; the guest joins it once
+   and asks `noriRemote.source` for each song. A profile whose songs have no address (a server's
+   stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
+   ranges.
+2. The guest has its own account on the host's server: it streams with it.
+3. A Subsonic host's Navidrome shares the current and next song publicly (`jam-share.md`), or a plugin
+   host says the addresses its plugin resolves (`HostAddress`): the guest plays those.
+4. The plugin runs on the guest's device too (`GuestLookup`, or `HostAddress` as a fallback): the guest
+   looks the song up with it. A guest without it sees `JamView::needs_plugin`; it installs the plugin
+   only from the default repository or one it added.
+5. None: the guest only asks for songs.
+
+A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
+resolved, so a provider's server downloads nothing the jam may not play.
 
 The first guest that can't get the music tells the host why (`Unreachable`: the server only works at
-home, sharing is off, or no answer). The host shows it to its listeners through `JamView::guests`;
+home, sharing is off, no answer, only the host's network, or no plugin). The host shows it to its listeners through `JamView::guests`;
 `JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
 skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
 

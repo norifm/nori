@@ -1884,6 +1884,7 @@ fn jam() -> nori_core::remote::JamView {
         waiting: false,
         host_gone: false,
         unplayable: Vec::new(),
+        needs_plugin: None,
     }
 }
 
@@ -2165,6 +2166,7 @@ fn guest_jam() -> nori_core::remote::JamView {
         waiting: false,
         host_gone: false,
         unplayable: Vec::new(),
+        needs_plugin: None,
     }
 }
 
@@ -2202,7 +2204,7 @@ fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
 }
 
 #[test]
-fn a_guest_sees_it_waits_its_host_gone_and_songs_skipped_here() {
+fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here() {
     let mut a = guest();
     a.queue = Some(queue_of(3, 0));
     a.devices.jam.as_mut().unwrap().waiting = true;
@@ -2214,6 +2216,12 @@ fn a_guest_sees_it_waits_its_host_gone_and_songs_skipped_here() {
     j.host_gone = true;
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("The host is gone") && !s.contains("Waiting for the host"), "{s}");
+    let j = a.devices.jam.as_mut().unwrap();
+    j.host_gone = false;
+    j.needs_plugin = Some("fm.nori.test".into());
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("install the host's plugin"), "{s}");
+    a.devices.jam.as_mut().unwrap().needs_plugin = None;
     let skipped = a.queue.as_ref().unwrap().songs[1].id.clone();
     a.devices.jam.as_mut().unwrap().unplayable = vec![skipped];
     let s = draw(&mut a, 160, 30);
