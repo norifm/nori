@@ -110,6 +110,8 @@ struct LanJam {
     invite: String,
     revoked: HashSet<String>,
     members: Vec<(String, Member)>,
+    /// The members waiting to be let in: they see only that they wait, and ask nothing.
+    outside: HashSet<String>,
     handler: Arc<Handler>,
     changed: Arc<dyn Fn(Vec<Member>) + Send + Sync>,
     asker: Arc<Asker>,
@@ -144,7 +146,7 @@ impl Door {
     /// Opens a room whose invite and member credentials cannot control paired devices; its members'
     /// asks of the host's provider go to `asker`.
     pub fn open_jam(&self, invite: String, handler: Handler, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
-        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker) });
+        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker) });
         self.change(|_| {});
     }
 
@@ -190,6 +192,13 @@ impl Door {
     /// This device's state, as polls answer it from now on.
     pub fn publish(&self, state: DeviceState) {
         self.change(|i| i.me.state = Some(state));
+    }
+
+    /// The jam's members waiting to be let in, by id.
+    pub fn jam_outside(&self, members: HashSet<String>) {
+        if let Some(jam) = self.shared.jam.lock().as_mut() {
+            jam.outside = members;
+        }
     }
 
     /// Sends `body` to controller `to` with its next poll.
@@ -378,7 +387,11 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
                 if !jam.members.iter().any(|(key, member)| member.id == dev && s.signed_with(key, method, target, body)) {
                     return Some(("401 Unauthorized", "{}".into()));
                 }
-                ("lan-jam", std::iter::once(i.me.clone()).chain(jam.members.iter().map(|(_, m)| m.clone())).collect())
+                let host = match jam.outside.contains(&dev) {
+                    true => Member { state: i.me.state.as_ref().map(crate::jam::seen_waiting), ..i.me.clone() },
+                    false => i.me.clone(),
+                };
+                ("lan-jam", std::iter::once(host).chain(jam.members.iter().map(|(_, m)| m.clone())).collect())
             } else { (ROOM, vec![i.me.clone()]) };
             let a = Answer { seq: i.seq, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
             Some(("200 OK", serde_json::to_string(&a).unwrap_or_default()))
@@ -415,6 +428,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let (Ok(said), Some(carry)) = (serde_json::from_slice::<Vec<Vec<u8>>>(body), s.carry.lock().clone()) else { return Some(("400 Bad Request", "{}".into())) };
             Some(("200 OK", serde_json::to_string(&carry(said)).unwrap_or_default()))
         }
+        "/rest/noriRemote.read" | "/rest/noriRemote.source" if s.jam.lock().as_ref().is_some_and(|j| j.outside.contains(&dev)) => Some(("403 Forbidden", "{}".into())),
         "/rest/noriRemote.read" if guest.is_some() && method == "POST" => {
             let Ok(read) = serde_json::from_slice::<HostRead>(body) else { return Some(("400 Bad Request", "{}".into())) };
             Some(asked(s, Ask::Read(read)))
@@ -887,6 +901,41 @@ mod tests {
         assert_eq!(asked.lock()[..2], [Ask::Read(HostRead::Song { id: "s".into() }), Ask::Source { id: "a b".into(), kbps: 160, anew: false }]);
         door.close_jam();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 401, "the jam is over");
+    }
+
+    #[test]
+    fn a_member_waiting_to_be_let_in_sees_and_asks_nothing() {
+        let asked = Arc::new(Mutex::new(0));
+        let heard = asked.clone();
+        let door = opened(Member { id: "host".into(), ..Default::default() }, "paired-secret", Box::new(|_, _| {}));
+        door.open_jam("invite-secret".into(), Box::new(|_, _| {}), Box::new(|_| {}), Box::new(move |_| {
+            *heard.lock() += 1;
+            Ok(Told::Page(Box::new(HostPage::Song { song: None })))
+        }));
+        let host = crate::wire::JamMember { id: "host".into(), name: "Host".into(), role: crate::wire::Role::Host };
+        let jam = crate::wire::JamState { members: vec![host], ask_first: true, ..Default::default() };
+        let entry = crate::wire::Entry::of(0, 0, &nori_model::Song { id: "s1".into(), ..Default::default() }, None);
+        door.publish(DeviceState { playing: true, index: Some(0), len: 1, entries: vec![entry], jam: Some(jam), ..Default::default() });
+        let port = door.port();
+        let nonce = "c".repeat(64);
+        assert_eq!(request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&nonce={nonce}"), "").0, 200);
+        let member = super::super::member_secret("invite-secret", &nonce);
+        let polled = || {
+            let answer: Answer = serde_json::from_str(&request(port, &member, "GET", "/rest/noriRemote.poll", "").1).unwrap();
+            let state = answer.rooms[0].members[0].state.clone().unwrap();
+            (answer.you, state.playing, state.entries.len())
+        };
+        let (you, ..) = polled();
+        door.jam_outside(HashSet::from([you.clone()]));
+        assert_eq!(polled(), (you.clone(), false, 0), "waiting, it sees nothing of the jam");
+        let read = serde_json::to_string(&HostRead::Song { id: "s".into() }).unwrap();
+        assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 403);
+        let source = super::super::target("noriRemote.source", &[("id".into(), "s1".into())]);
+        assert_eq!(request(port, &member, "GET", &source, "").0, 403);
+        assert_eq!(*asked.lock(), 0, "nothing reaches the host's provider");
+        door.jam_outside(HashSet::new());
+        assert_eq!(polled(), (you, true, 1), "let in, it sees the jam");
+        assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 200);
     }
 
     #[test]

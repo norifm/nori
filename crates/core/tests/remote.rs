@@ -3123,17 +3123,28 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
     let link = opened(&host);
     let dee = Device::guest(&relay, link.clone(), "Dee");
     let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
+    dee.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    dee.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), ..Default::default() } });
+    host.until("Dee's request", |r| r.jam_view().filter(|v| v.pending.len() == 1));
     host.remote.clone().jam_act(Op::Promote { member: dee_id, admin: true });
     host.remote.clone().jam_ask_first(true);
 
+    // Waiting, Gus sees the host and who waits, and nothing of the jam: no members, requests, queue or
+    // playback.
     let gus = Device::guest(&relay, link.clone(), "Gus");
     let view = gus.until("Gus waiting", |r| r.jam_view().filter(|v| v.waiting));
-    assert_eq!(view.members.len(), 2, "not in");
+    let queue = view.queue.as_ref().map(|q| (q.len, q.entries.len(), q.index, q.playing));
+    assert_eq!((view.members.len(), view.pending.len(), queue, view.along), (1, 0, Some((0, 0, None, false)), false), "not in");
+    relay.sim.pass(Duration::from_secs(1));
+    host.remote.clone().played(Playing { playing: true, position_ms: 1_000, rate: 1.0, index: Some(0), ..Default::default() });
+    relay.sim.pass(Duration::from_secs(1));
+    assert_eq!(gus.remote.jam_view().and_then(|v| v.queue).map(|q| (q.entries.len(), q.playing)), Some((0, false)), "the host's playing unheard");
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s2".into(), ..Default::default() } });
     assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed, "a guest waiting asks for nothing");
     let knocking = dee.until("Gus at the door", |r| r.jam_view().and_then(|v| v.knocking.first().cloned()));
     dee.remote.clone().jam_act(Op::Admit { member: knocking.id, accept: true });
-    gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
+    let view = gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
+    assert_eq!((view.pending.len(), view.queue.map(|q| (q.entries.len(), q.playing))), (1, Some((1, true))), "let in, it sees the jam");
 
     let bo = Device::guest(&relay, link, "Bo");
     bo.until("Bo waiting", |r| r.jam_view().filter(|v| v.waiting));

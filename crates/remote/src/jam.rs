@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use nori_model::{is_provider_id, Song};
 
-use crate::wire::{Entry, JamMember, JamState, Member, Op, Pending, Refusal, Role};
+use crate::wire::{DeviceState, Entry, JamMember, JamState, Member, Op, Pending, Refusal, Role};
 
 /// Requests one member may have waiting at once: a guest cannot fill the list (each provider song
 /// accepted is a download).
@@ -203,6 +203,11 @@ impl Jam {
         &self.added
     }
 
+    /// Those present who wait to be let in.
+    pub fn knocking(&self) -> &[JamMember] {
+        &self.knocking
+    }
+
     /// Its members and requests; the playback guests play along by and the lyrics are the host's to add.
     pub fn state(&self) -> JamState {
         JamState {
@@ -220,6 +225,18 @@ impl Jam {
             ..Default::default()
         }
     }
+}
+
+/// What a guest waiting to be let in sees of its host's `state`: the host, and who waits; nothing of
+/// the jam's playback, queue, requests or music.
+pub fn seen_waiting(state: &DeviceState) -> DeviceState {
+    let jam = state.jam.as_ref().map(|j| JamState {
+        members: j.members.iter().filter(|m| m.role == Role::Host).cloned().collect(),
+        ask_first: j.ask_first,
+        knocking: j.knocking.clone(),
+        ..Default::default()
+    });
+    DeviceState { instance: state.instance, seq: state.seq, at_us: state.at_us, jam, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -287,6 +304,22 @@ mod tests {
         let st = j.state();
         assert_eq!(st.pending.iter().map(|p| p.from.as_str()).collect::<Vec<_>>(), ["bob"], "a kicked member's requests go too");
         assert_eq!(st.members.iter().map(|m| (m.id.as_str(), m.role)).collect::<Vec<_>>(), [("host", Role::Host), ("bob", Role::Admin)]);
+    }
+
+    #[test]
+    fn one_waiting_sees_only_that_it_waits() {
+        use crate::wire::{Along, JamMusic};
+        let mut j = jam();
+        j.ask_first(true);
+        j.present(&[member("ann"), member("bob"), member("joe")]);
+        request(&mut j, By::Member("ann"), "s1").unwrap();
+        let jam = JamState { along: Some(Along { speed: 1.0, pitch: 1.0, mix: None }), music: Some(JamMusic::default()), ..j.state() };
+        let state = DeviceState { seq: 4, playing: true, index: Some(0), len: 1, entries: vec![Entry::of(0, 0, &song("s1"), None)], jam: Some(jam), ..Default::default() };
+        let seen = seen_waiting(&state);
+        let jam = seen.jam.clone().unwrap();
+        assert_eq!((jam.members.iter().map(|m| m.role).collect::<Vec<_>>(), jam.knocking.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), jam.ask_first), (vec![Role::Host], vec!["joe"], true));
+        assert_eq!(DeviceState { jam: None, ..seen.clone() }, DeviceState { seq: 4, ..Default::default() }, "no playback or queue");
+        assert_eq!(JamState { members: Vec::new(), knocking: Vec::new(), ask_first: false, ..jam }, JamState::default(), "no requests, music or playing along");
     }
 
     #[test]

@@ -4480,6 +4480,9 @@ impl Remote {
             let far = i.serving.then(|| i.out_of_reach());
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(d) = &i.door {
+                if let Some(h) = i.hosted().filter(|h| h.jam.room == "lan-jam") {
+                    d.jam_outside(h.jam.knocking().iter().map(|m| m.id.clone()).collect());
+                }
                 d.publish(state.clone());
             }
             let in_room = i.room_jam.as_ref().is_some_and(|r| r.inside && r.hosts());
@@ -4493,7 +4496,7 @@ impl Remote {
             }
         }
         if jam_room {
-            self.jam_tell(None, &wire::JamSaid::State { state: Box::new(state) });
+            self.room_state(state);
         }
         self.shown.changed();
     }

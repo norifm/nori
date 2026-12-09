@@ -218,6 +218,27 @@ impl Remote {
         self.out(super::Out::Jam { to, payload });
     }
 
+    /// Says the jam's `state` in its room: to everyone, or while some wait to be let in, to each one let
+    /// in, and to each one waiting only that it waits.
+    pub(super) fn room_state(&self, state: DeviceState) {
+        let waiting: Option<Vec<(u32, bool)>> = {
+            let i = self.inner.lock();
+            let knocking = i.hosted().map(|h| h.jam.knocking()).filter(|k| !k.is_empty());
+            knocking.map(|k| {
+                let guests = i.room_jam.as_ref().map(|r| r.guests.iter()).into_iter().flatten();
+                guests.map(|(n, m)| (*n, k.iter().any(|w| w.id == m.id))).collect()
+            })
+        };
+        let Some(guests) = waiting else {
+            return self.jam_tell(None, &JamSaid::State { state: Box::new(state) });
+        };
+        let outside = JamSaid::State { state: Box::new(nori_remote::jam::seen_waiting(&state)) };
+        let inside = JamSaid::State { state: Box::new(state) };
+        for (n, waits) in guests {
+            self.jam_tell(Some(n), if waits { &outside } else { &inside });
+        }
+    }
+
     /// Sends guest `member` out: the room's guests drop it, and the host hears it no more.
     pub(super) fn sent_out(&self, member: &str) {
         self.jam_tell(None, &JamSaid::Out { member: member.to_string() });
