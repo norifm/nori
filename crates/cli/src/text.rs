@@ -1779,6 +1779,32 @@ pub fn left_out() -> &'static str {
     tr("Left out")
 }
 
+/// What syncing an imported playlist changed: "3 added · 1 removed", or that nothing did.
+pub fn synced(added: u32, removed: u32) -> String {
+    let added = (added > 0).then(|| tr("{n} added").replace("{n}", &added.to_string()));
+    let removed = (removed > 0).then(|| tr("{n} removed").replace("{n}", &removed.to_string()));
+    match (added, removed) {
+        (None, None) => tr("Already in sync").into(),
+        (a, r) => a.into_iter().chain(r).collect::<Vec<_>>().join(" · "),
+    }
+}
+
+pub fn done() -> &'static str {
+    tr("Done")
+}
+
+pub fn syncing() -> &'static str {
+    tr("Syncing…")
+}
+
+pub fn sync_unreadable() -> &'static str {
+    tr("Its link no longer shows this playlist")
+}
+
+pub fn sync_failed(e: &str) -> String {
+    tr("The playlist could not be synced: {e}").replace("{e}", e)
+}
+
 pub fn create_playlist() -> &'static str {
     tr("Create playlist")
 }
@@ -1800,6 +1826,7 @@ pub fn page_action(a: nori_core::menus::PageAction, missing: usize) -> String {
         PageAction::InstantMix => tr("Instant mix").into(),
         PageAction::Refresh => tr("New mix").into(),
         PageAction::Edit => tr("Edit").into(),
+        PageAction::Update => tr("Sync").into(),
     }
 }
 

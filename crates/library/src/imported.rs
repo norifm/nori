@@ -1,0 +1,249 @@
+//! A playlist imported from a link, kept to be updated from it: each song of the list as last read and
+//! what stands for it in the playlist. An update reads the list again: its new songs are looked for
+//! and added at the playlist's end, and songs gone from it leave the playlist where the import put
+//! them there. Songs added by hand and the playlist's order stay.
+
+use nori_model::model::{M3uEntry, Song};
+use serde::{Deserialize, Serialize};
+
+use crate::m3u::ImportPick;
+
+/// One song of an imported list and what stands for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Imported {
+    pub entry: M3uEntry,
+    pub stands: Stands,
+}
+
+/// What stands for a song of an imported list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "k")]
+pub enum Stands {
+    /// This song of the playlist, by its id and source.
+    Song { id: String, source: Option<String> },
+    /// Left out by hand: never looked for again.
+    LeftOut,
+    /// Not found: looked for again at each update; `asked` once it was shown for review.
+    Missing { asked: bool },
+}
+
+impl Stands {
+    fn of(song: &Song) -> Self {
+        Stands::Song { id: song.id.clone(), source: song.source.clone() }
+    }
+
+    /// Whether `song` is the one standing.
+    fn is(&self, song: &Song) -> bool {
+        matches!(self, Stands::Song { id, source } if *id == song.id && *source == song.source)
+    }
+}
+
+/// A list's songs as its import's review left them: `picks` in the list's order.
+pub fn reviewed(list: Vec<M3uEntry>, picks: &[ImportPick]) -> Vec<Imported> {
+    list.into_iter()
+        .zip(picks)
+        .map(|(entry, pick)| {
+            let stands = match pick {
+                ImportPick::Found { song } => Stands::of(song),
+                ImportPick::LeftOut => Stands::LeftOut,
+                ImportPick::Looking | ImportPick::Missing => Stands::Missing { asked: true },
+            };
+            Imported { entry, stands }
+        })
+        .collect()
+}
+
+/// What an update changes, before its songs are looked for ([`update_plan`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatePlan {
+    /// The list as it is now, a song new to it [`Stands::Missing`] and not asked about.
+    pub kept: Vec<Imported>,
+    /// Rows of the playlist to take out, the last first.
+    pub removed: Vec<u32>,
+    /// The places in `kept` to look for: songs new to the list and those not found before.
+    pub look: Vec<usize>,
+}
+
+/// Whether two reads of a list name the same song.
+fn same(a: &M3uEntry, b: &M3uEntry) -> bool {
+    a.title == b.title && a.artist == b.artist && a.duration_s == b.duration_s
+}
+
+/// The update of a playlist whose list was `before` and is `list` now, the playlist holding `playlist`.
+/// Each song of `list` keeps what stood for it when `before` named it as often; a song `before` named
+/// that `list` no longer does leaves the playlist, one of its rows that no other song of the list
+/// stands on. A `list` not read `whole` takes nothing out: what it lacks is kept as it was.
+pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>, whole: bool) -> UpdatePlan {
+    let mut left: Vec<Option<Imported>> = before.into_iter().map(Some).collect();
+    let kept: Vec<Imported> = list
+        .into_iter()
+        .map(|entry| {
+            let was = left.iter_mut().find(|i| i.as_ref().is_some_and(|i| same(&i.entry, &entry))).and_then(Option::take);
+            Imported { entry, stands: was.map_or(Stands::Missing { asked: false }, |i| i.stands) }
+        })
+        .collect();
+    let mut kept = kept;
+    if !whole {
+        kept.extend(left.iter_mut().filter_map(Option::take));
+    }
+    let mut taken = vec![false; playlist.len()];
+    let mut take = |stands: &Stands| {
+        let row = (0..playlist.len()).find(|&r| !taken[r] && stands.is(&playlist[r]))?;
+        taken[row] = true;
+        Some(row as u32)
+    };
+    for i in &kept {
+        take(&i.stands);
+    }
+    let mut removed: Vec<u32> = left.iter().flatten().filter_map(|gone| take(&gone.stands)).collect();
+    removed.sort_unstable_by(|a, b| b.cmp(a));
+    let look = kept.iter().enumerate().filter(|(_, i)| matches!(i.stands, Stands::Missing { .. })).map(|(at, _)| at).collect();
+    UpdatePlan { kept, removed, look }
+}
+
+/// The songs `found` for places `look` of `kept`, in order, stand for them; those found, to add.
+pub fn looked(kept: &mut [Imported], look: &[usize], found: Vec<Option<Song>>) -> Vec<Song> {
+    let mut added = Vec::new();
+    for (&at, song) in look.iter().zip(found) {
+        if let Some(song) = song {
+            kept[at].stands = Stands::of(&song);
+            added.push(song);
+        }
+    }
+    added
+}
+
+/// A song of an imported list not found, asked about in a review: its place in what the import keeps,
+/// and the song as the list names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ImportAsk {
+    pub at: u32,
+    pub entry: M3uEntry,
+}
+
+/// The songs of `kept` not found and not asked about yet, asked about now: a review shows them once.
+pub fn asking(kept: &mut [Imported]) -> Vec<ImportAsk> {
+    kept.iter_mut()
+        .enumerate()
+        .filter(|(_, i)| i.stands == Stands::Missing { asked: false })
+        .map(|(at, i)| {
+            i.stands = Stands::Missing { asked: true };
+            ImportAsk { at: at as u32, entry: i.entry.clone() }
+        })
+        .collect()
+}
+
+/// The review of `asked` answered with `picks`, in order; the songs chosen, to add. A song left out is
+/// looked for no more; one still not found stays looked for at each update. An answer for a place
+/// that names another song now (the list changed since) is dropped.
+pub fn answered(kept: &mut [Imported], asked: &[ImportAsk], picks: Vec<ImportPick>) -> Vec<Song> {
+    let mut added = Vec::new();
+    for (ask, pick) in asked.iter().zip(picks) {
+        let Some(i) = kept.get_mut(ask.at as usize).filter(|i| i.entry == ask.entry) else { continue };
+        match pick {
+            ImportPick::Found { song } => {
+                i.stands = Stands::of(&song);
+                added.push(song);
+            }
+            ImportPick::LeftOut => i.stands = Stands::LeftOut,
+            ImportPick::Looking | ImportPick::Missing => {}
+        }
+    }
+    added
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str) -> M3uEntry {
+        M3uEntry { duration_s: Some(200), artist: "Band".into(), title: title.into(), path: String::new() }
+    }
+
+    fn song(id: &str) -> Song {
+        Song { id: id.into(), title: id.into(), ..Default::default() }
+    }
+
+    fn standing(title: &str, stands: Stands) -> Imported {
+        Imported { entry: entry(title), stands }
+    }
+
+    fn on(id: &str) -> Stands {
+        Stands::Song { id: id.into(), source: None }
+    }
+
+    #[test]
+    fn a_review_keeps_what_each_song_became() {
+        let picks = [ImportPick::Found { song: song("a") }, ImportPick::LeftOut, ImportPick::Missing];
+        let kept = reviewed(vec![entry("A"), entry("B"), entry("C")], &picks);
+        assert_eq!(kept.iter().map(|i| i.stands.clone()).collect::<Vec<_>>(), [on("a"), Stands::LeftOut, Stands::Missing { asked: true }]);
+    }
+
+    /// A new song is looked for, one gone leaves the playlist; songs added by hand, those left out and
+    /// the playlist's order stay, and one not found is looked for again.
+    #[test]
+    fn an_update_follows_the_list_and_keeps_the_rest() {
+        let before = vec![standing("A", on("a")), standing("Gone", on("g")), standing("Out", Stands::LeftOut), standing("Lost", Stands::Missing { asked: true })];
+        let playlist = [song("g"), song("mine"), song("a")];
+        let plan = update_plan(before, &playlist, vec![entry("New"), entry("A"), entry("Out"), entry("Lost")], true);
+        assert_eq!(plan.removed, [0], "only the gone song's row");
+        assert_eq!(plan.look, [0, 3], "the new song and the one not found");
+        let stands: Vec<_> = plan.kept.iter().map(|i| i.stands.clone()).collect();
+        assert_eq!(stands, [Stands::Missing { asked: false }, on("a"), Stands::LeftOut, Stands::Missing { asked: true }]);
+    }
+
+    /// A song the list names twice stands on two rows: one leaving takes one row, not the other's.
+    #[test]
+    fn a_song_named_twice_leaves_one_row() {
+        let before = vec![standing("A", on("a")), standing("A", on("a"))];
+        let plan = update_plan(before, &[song("a"), song("x"), song("a")], vec![entry("A")], true);
+        assert_eq!(plan.removed, [2]);
+        let plan = update_plan(vec![standing("A", on("a")), standing("B", on("b"))], &[song("b")], vec![entry("B")], true);
+        assert!(plan.removed.is_empty(), "a song already taken out by hand stays out");
+    }
+
+    #[test]
+    fn rows_go_last_first() {
+        let before = vec![standing("A", on("a")), standing("B", on("b"))];
+        assert_eq!(update_plan(before, &[song("a"), song("b")], Vec::new(), true).removed, [1, 0]);
+    }
+
+    /// Spotify stopped giving a long list's pages: what it didn't give stays, in the playlist and kept.
+    #[test]
+    fn a_list_read_in_part_takes_nothing_out() {
+        let before = vec![standing("A", on("a")), standing("B", on("b"))];
+        let plan = update_plan(before, &[song("a"), song("b")], vec![entry("A"), entry("New")], false);
+        assert!(plan.removed.is_empty());
+        assert_eq!(plan.kept.iter().map(|i| i.entry.title.as_str()).collect::<Vec<_>>(), ["A", "New", "B"]);
+        assert_eq!(plan.look, [1]);
+    }
+
+    /// Songs found stand and are added; those not found are asked about once, and stay looked for
+    /// unless left out.
+    #[test]
+    fn songs_found_are_added_and_the_rest_asked_about_once() {
+        let mut plan = update_plan(Vec::new(), &[], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
+        let added = looked(&mut plan.kept, &plan.look, vec![Some(song("a")), None, None, None]);
+        assert_eq!(added, [song("a")]);
+        let ask = asking(&mut plan.kept);
+        assert_eq!(ask.iter().map(|a| a.at).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(asking(&mut plan.kept).is_empty(), "asked once");
+        let added = answered(&mut plan.kept, &ask, vec![ImportPick::Found { song: song("b2") }, ImportPick::Missing, ImportPick::LeftOut]);
+        assert_eq!(added, [song("b2")]);
+        let stands: Vec<Stands> = plan.kept.iter().map(|i| i.stands.clone()).collect();
+        assert_eq!(stands, [on("a"), on("b2"), Stands::Missing { asked: true }, Stands::LeftOut]);
+        let replan = update_plan(plan.kept, &[song("a"), song("b2")], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
+        assert_eq!(replan.look, [2], "the one not found is looked for again");
+    }
+
+    /// An answer for a place the list moved since is dropped.
+    #[test]
+    fn an_answer_for_a_moved_song_is_dropped() {
+        let mut kept = vec![standing("A", Stands::Missing { asked: true })];
+        let ask = [ImportAsk { at: 0, entry: entry("B") }, ImportAsk { at: 5, entry: entry("A") }];
+        let added = answered(&mut kept, &ask, vec![ImportPick::Found { song: song("b") }, ImportPick::Found { song: song("a") }]);
+        assert!(added.is_empty());
+        assert_eq!(kept[0].stands, Stands::Missing { asked: true });
+    }
+}

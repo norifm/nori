@@ -550,6 +550,12 @@
     <string name="said_excluded_from_mixes">Excluded from mixes</string>
     <string name="said_back_in_mixes">Back in mixes</string>
     <string name="said_added_to_playlist">Added to %1$s</string>
+    <string name="sync">Sync</string>
+    <string name="said_syncing">Syncing…</string>
+    <string name="said_synced_added">%1$d added</string>
+    <string name="said_synced_removed">%1$d removed</string>
+    <string name="said_in_sync">Already in sync</string>
+    <string name="said_sync_unreadable">Its link no longer shows this playlist</string>
     <string name="said_takes_only_its_songs">%1$s is on %2$s, so it takes only songs from there</string>
     <string name="only_songs_from">Only songs from %1$s</string>
     <string name="said_playlist_created">Created %1$s</string>

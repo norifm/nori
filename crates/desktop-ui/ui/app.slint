@@ -10025,6 +10025,9 @@ export component AppWindow inherits Window {
     in property <string> import-line;
     in property <[ImportLine]> import-rows;
     in property <bool> import-can-create;
+    // The songs a sync of an imported playlist could not find: Done adds those chosen.
+    in property <bool> import-answering;
+    callback import-done();
     // The share of its songs looked for while they are, else -1.
     in property <float> import-progress: -1;
     // Create playlist asks the new playlist's name, the list's to start with.
@@ -12081,7 +12084,13 @@ export component AppWindow inherits Window {
                                     letter-spacing: -0.5px;
                                     overflow: elide;
                                 }
-                                if root.import-can-create: Capsule {
+                                if root.import-answering: Capsule {
+                                    y: (parent.height - self.height) / 2;
+                                    text: L10n.t("Done");
+                                    icon: Icons.check;
+                                    clicked => { root.import-done(); }
+                                }
+                                if root.import-can-create && !root.import-answering: Capsule {
                                     y: (parent.height - self.height) / 2;
                                     text: L10n.t("Create playlist");
                                     icon: Icons.plus;
@@ -12484,7 +12493,7 @@ export component AppWindow inherits Window {
                                                 }
                                                 for a in root.page-acts: IconButton {
                                                     y: (parent.height - self.height) / 2;
-                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
+                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
                                                     quiet: true;
                                                     size: 44px;
                                                     icon: 24px;
@@ -12539,7 +12548,7 @@ export component AppWindow inherits Window {
                                         }
                                         for a in root.page-acts: IconButton {
                                             y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
+                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
                                             quiet: true;
                                             size: 44px;
                                             icon: 24px;

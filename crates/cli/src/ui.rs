@@ -1166,8 +1166,10 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         buttons(f, hits, Rect { x: r.x + r.width.saturating_sub(w + 1), width: w, ..r }, &words);
     };
     let mut plays: Vec<(Span<'static>, Button)> = Vec::new();
-    if let Page::Import { review: Load::Ready(r), .. } = p {
-        if r.ready() {
+    if let Page::Import { review: Load::Ready(r), to, .. } = p {
+        if matches!(to, crate::app::ImportTo::Missed { .. }) {
+            plays.push((Span::styled(crate::text::done(), bold().fg(t.ink)), Button::CreateImport));
+        } else if r.ready() {
             plays.push((Span::styled(crate::text::create_playlist(), bold().fg(t.ink)), Button::CreateImport));
         }
     } else if !matches!(p, Page::Row { .. }) {
@@ -1269,7 +1271,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 use nori_core::m3u::ImportPick;
                 let e = &r.list.songs[i];
                 let why = match &r.picks[i] {
-                    ImportPick::Found(s) => return song_line(s, &marks, i + 1, w, t, false, true),
+                    ImportPick::Found { song } => return song_line(song, &marks, i + 1, w, t, false, true),
                     ImportPick::Looking => "…",
                     ImportPick::Missing => crate::text::not_found(),
                     ImportPick::LeftOut => crate::text::left_out(),

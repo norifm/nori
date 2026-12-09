@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS kept_brought(server TEXT NOT NULL, song TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, UNIQUE(server, path));
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS imported_playlists(server TEXT NOT NULL, mixed INTEGER NOT NULL, id TEXT NOT NULL, link TEXT NOT NULL, songs TEXT NOT NULL, checked_ms INTEGER NOT NULL, PRIMARY KEY(server, mixed, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scrobbles_waiting(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, account TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL, track INTEGER NOT NULL, at_ms INTEGER NOT NULL);
 ";
 
@@ -165,9 +166,9 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 24] = [
+const SERVER_TABLES: [&str; 25] = [
     "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
-    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed",
+    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists",
 ];
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).

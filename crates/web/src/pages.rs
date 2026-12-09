@@ -115,12 +115,40 @@ impl Ask {
     }
 }
 
+/// What one song of an import's list became, as the page keeps it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Pick {
+    Looking,
+    Found { song: Box<nori_core::Song> },
+    Missing,
+    LeftOut,
+}
+
+fn picked(picks: Vec<Pick>) -> Vec<nori_core::m3u::ImportPick> {
+    use nori_core::m3u::ImportPick;
+    picks
+        .into_iter()
+        .map(|p| match p {
+            Pick::Looking => ImportPick::Looking,
+            Pick::Found { song } => ImportPick::Found { song: *song },
+            Pick::Missing => ImportPick::Missing,
+            Pick::LeftOut => ImportPick::LeftOut,
+        })
+        .collect()
+}
+
 /// A change to the library, as the page names it.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Change {
     /// Each song by its id and source; kept where `Client::new_playlist_in` says.
     CreatePlaylist { name: String, songs: Vec<nori_core::Song> },
+    /// A playlist of what `picks` chose for `list`, following `link` if it came from one
+    /// (`Client::playlist_import_create`).
+    ImportPlaylist { name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<Pick> },
+    /// The songs a sync of `playlist` asked about (`asked`) answered with `picks` (`Client::playlist_import_answer`).
+    ImportAnswer { playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<Pick> },
     /// Each playlist as a page read it, which says where it is kept: its source, or nori's own (`mixed`).
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<nori_core::Song> },
     /// Row `index` of the playlist's songs (`song_ids`, as shown) moved or taken out.
@@ -181,6 +209,8 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
     use nori_core::sources::{PlaylistChange, PlaylistChanged};
     let (playlist, change) = match change {
         Change::CreatePlaylist { name, songs } => return client.clone().playlist_create(name, songs).await.map_err(net_error),
+        Change::ImportPlaylist { name, link, list, picks } => return client.clone().playlist_import_create(name, link, list, picked(picks)).await.map_err(net_error),
+        Change::ImportAnswer { playlist, asked, picks } => return client.clone().playlist_import_answer(playlist, asked, picked(picks)).await.map_err(net_error),
         Change::AddToPlaylist { playlist, songs } => (playlist, PlaylistChange::Add { songs }),
         Change::EditPlaylist { playlist, song_ids, index, edit } => (playlist, PlaylistChange::Edit { songs: song_ids, index, edit }),
         Change::MovePlaylistSong { playlist, song_ids, from, to } => (playlist, PlaylistChange::Move { songs: song_ids, from, to }),
@@ -576,7 +606,7 @@ fn page(client: &Client, p: Page) -> Value {
                 "pinned": pinned.iter().map(|p| playlist(client, p)).collect::<Value>(),
             })
         }
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling }),
+        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs) }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),

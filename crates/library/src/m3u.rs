@@ -14,7 +14,7 @@ fn m3u_playlist_name(file: Option<String>) -> String {
 }
 
 /// A list of songs to import, as a file or link names them.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ImportList {
     /// None: the account's liked songs, in a Spotify data export.
@@ -24,11 +24,13 @@ pub struct ImportList {
 
 /// What one song of a list under review became.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[allow(clippy::large_enum_variant, reason = "a review holds one per song of its list; uniffi takes no Box")]
 pub enum ImportPick {
     /// Still looked for.
     Looking,
     /// The song of the profile's standing for it: found, or chosen.
-    Found(Box<Song>),
+    Found { song: Song },
     Missing,
     LeftOut,
 }
@@ -50,19 +52,19 @@ impl ImportReview {
     /// The songs found for the page of the list from `from` on.
     pub fn matched(&mut self, from: u32, found: Vec<Option<Song>>) {
         for (pick, song) in self.picks.iter_mut().skip(from as usize).zip(found) {
-            *pick = song.map_or(ImportPick::Missing, |s| ImportPick::Found(Box::new(s)));
+            *pick = song.map_or(ImportPick::Missing, |song| ImportPick::Found { song });
         }
     }
 
     /// Song `i` takes `song`, or is left out.
     pub fn choose(&mut self, i: usize, song: Option<Song>) {
         if let Some(pick) = self.picks.get_mut(i) {
-            *pick = song.map_or(ImportPick::LeftOut, |s| ImportPick::Found(Box::new(s)));
+            *pick = song.map_or(ImportPick::LeftOut, |song| ImportPick::Found { song });
         }
     }
 
     pub fn chosen(&self) -> Vec<Song> {
-        self.picks.iter().filter_map(|p| if let ImportPick::Found(s) = p { Some(s.as_ref().clone()) } else { None }).collect()
+        self.picks.iter().filter_map(|p| if let ImportPick::Found { song } = p { Some(song.clone()) } else { None }).collect()
     }
 
     /// How many songs were looked for, found or not.
@@ -71,7 +73,7 @@ impl ImportReview {
     }
 
     pub fn found(&self) -> usize {
-        self.picks.iter().filter(|p| matches!(p, ImportPick::Found(_))).count()
+        self.picks.iter().filter(|p| matches!(p, ImportPick::Found { .. })).count()
     }
 
     /// Every song was looked for and one stands: it may be made a playlist.
@@ -222,8 +224,8 @@ pub fn import_query(entry: M3uEntry) -> String {
     format!("{} {}", bare_title(&entry.title), entry.artist).trim().to_string()
 }
 
-/// How a song's length may differ from an entry's for its title alone to name it, the artist spelled
-/// another way ("Thirty Seconds To Mars", "30 Seconds To Mars").
+/// How a song's length may differ from an entry's for it to name it by an artist spelled another way
+/// ([`alike`]).
 const LENGTH_SLACK_S: i64 = 3;
 
 /// Lowercase words without their accents, every other character a break.
@@ -236,11 +238,70 @@ fn core_title(title: &str) -> String {
     words_of(&bare_title(title))
 }
 
-/// Whether `artist` is the song's, or one of its artists.
-fn by(s: &Song, artist: &str) -> bool {
-    let artist = words_of(artist);
-    format!(" {} ", words_of(&s.artist)).contains(&format!(" {artist} ")) || s.artists.iter().any(|a| words_of(&a.name) == artist)
+/// The names a song's artist line holds: the whole line, and each artist it parts with a comma, "&",
+/// "feat." and the like.
+fn artist_names(s: &Song) -> Vec<String> {
+    let mut line = format!(" {} ", s.artist.to_lowercase());
+    for apart in [",", "&", ";", " feat. ", " feat ", " ft. ", " ft ", " featuring ", " with ", " x ", " and "] {
+        line = line.replace(apart, "|");
+    }
+    let mut names = vec![artist_words(&s.artist)];
+    names.extend(line.split('|').map(artist_words).filter(|n| !n.is_empty()));
+    names.extend(s.artists.iter().map(|a| artist_words(&a.name)));
+    names
 }
+
+/// An artist's name in lowercase words, without a leading "the": "The Beatles" is "beatles".
+fn artist_words(name: &str) -> String {
+    let words = words_of(name);
+    match words.strip_prefix("the ") {
+        Some(rest) => rest.to_string(),
+        None => words,
+    }
+}
+
+/// Whether `artist` is the song's, or one of its artists. A name holding it is not: a tribute band, or
+/// "a string quartet plays" it.
+fn by(s: &Song, artist: &str) -> bool {
+    let artist = artist_words(artist);
+    artist_names(s).contains(&artist)
+}
+
+/// How alike two spellings of a name are: one less the share of their letters an edit changes.
+fn spelled_alike(a: &str, b: &str) -> f32 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().filter(|c| !c.is_whitespace()).collect(), b.chars().filter(|c| !c.is_whitespace()).collect());
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != cb)).min(row[j] + 1).min(above + 1);
+            diagonal = above;
+        }
+    }
+    1.0 - row[b.len()] as f32 / longest as f32
+}
+
+/// Whether `artist` is one of the song's spelled another way ("Thirty Seconds To Mars", "30 Seconds To
+/// Mars"; "Pink Floid"): as many words, more than half of them shared, or a few letters apart. A name
+/// with words added ("Linkin Park Tribute") is another artist's.
+fn alike(s: &Song, artist: &str) -> bool {
+    let artist = artist_words(artist);
+    let words: Vec<&str> = artist.split(' ').collect();
+    artist_names(s).iter().any(|n| {
+        let theirs: Vec<&str> = n.split(' ').collect();
+        let shared = words.iter().filter(|w| theirs.contains(w)).count();
+        (words.len() == theirs.len() && shared * 2 > words.len()) || spelled_alike(&artist, n) >= ALIKE
+    })
+}
+
+/// How alike two spellings of an artist's name must be to be taken as one ([`spelled_alike`]).
+const ALIKE: f32 = 0.75;
 
 /// How surely a song is the one an entry names, surest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -249,7 +310,7 @@ enum Fit {
     Exact,
     /// Its title but for what either adds to it ([`core_title`]), and its artist.
     Title,
-    /// That title and the entry's length, by an artist spelled another way.
+    /// That title and the entry's length, by an artist spelled another way ([`alike`]).
     Length,
 }
 
@@ -260,7 +321,7 @@ fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
     match (e.artist.trim().is_empty() || by(s, &e.artist), e.duration_s) {
         (true, _) if same(&s.title, &e.title) => Some(Fit::Exact),
         (true, _) => Some(Fit::Title),
-        (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S => Some(Fit::Length),
+        (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S && alike(s, &e.artist) => Some(Fit::Length),
         _ => None,
     }
 }
@@ -385,6 +446,20 @@ mod tests {
         }
         let elsewhere = vec![song("it", "A Beautiful Lie", "30 Seconds To Mars", 300, false)];
         assert_eq!(pick(elsewhere, &entry("A Beautiful Lie", "Thirty Seconds To Mars", Some(246))), None, "another artist's, another length");
+        // Another artist's take on the song, as long as the original: a cover, a tribute, is not it.
+        for (title, artist, cover_title, cover_artist) in [
+            ("Heavy Is the Crown", "Linkin Park", "Heavy Is the Crown", "Marpha"),
+            ("Heavy Is the Crown", "Linkin Park", "Heavy Is the Crown (Linkin Park Cover)", "Marpha"),
+            ("Numb", "Linkin Park", "Numb", "Linkin Park Tribute Band"),
+            ("Numb", "Linkin Park", "Numb", "Vitamin String Quartet & Linkin Park Tribute"),
+        ] {
+            let found = vec![song("cover", cover_title, cover_artist, 200, false)];
+            assert_eq!(pick(found, &entry(title, artist, Some(200))), None, "{cover_artist}");
+        }
+        for (artist, theirs) in [("Pink Floid", "Pink Floyd"), ("P!nk", "Pink"), ("Linkin Park", "Linkin Park feat. JAY-Z"), ("Linkin Park", "JAY-Z & Linkin Park"), ("Beatles", "The Beatles")] {
+            let found = vec![song("it", "Numb", theirs, 200, false)];
+            assert_eq!(pick(found, &entry("Numb", artist, Some(200))).map(|s| s.id).as_deref(), Some("it"), "{artist} as {theirs}");
+        }
         let versions = vec![song("live", "Dogs (Live)", "Pink Floyd", 1000, false), song("studio", "Dogs", "Pink Floyd", 1000, false)];
         assert_eq!(pick(versions.clone(), &entry("Dogs - Live at Wembley", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("live"), "live as the entry is");
         assert_eq!(pick(versions, &entry("Dogs - Remastered", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("studio"));
@@ -409,7 +484,7 @@ mod tests {
         assert_eq!((r.ready(), r.looked()), (false, 2), "one still looked for");
         r.matched(2, vec![None]);
         assert_eq!((r.ready(), r.found()), (true, 1));
-        assert_eq!(r.picks, [ImportPick::Found(Box::new(rio.clone())), ImportPick::Missing, ImportPick::Missing]);
+        assert_eq!(r.picks, [ImportPick::Found { song: rio.clone() }, ImportPick::Missing, ImportPick::Missing]);
         r.choose(0, None);
         assert!(!r.ready(), "none stands");
         r.choose(1, Some(rio.clone()));

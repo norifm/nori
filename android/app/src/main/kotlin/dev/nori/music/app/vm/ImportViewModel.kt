@@ -18,6 +18,8 @@ class ImportViewModel(app: Application) : NoriViewModel(app) {
     val ui: StateFlow<Load<ImportReview>> = imports.state.map { load(it?.second) }.stateIn(viewModelScope, SharingStarted.Eagerly, load(imports.state.value?.second))
     /** Whether an import is open: a page brought back without one has nothing to show. */
     val opened: Boolean get() = imports.state.value != null
+    /** Where the import open came from. */
+    val source: ImportSource? get() = imports.state.value?.first
 
     fun open(source: ImportSource) = imports.open(source)
 

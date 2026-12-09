@@ -286,6 +286,8 @@ extension Notification.Name {
     static let noriNow = Notification.Name("noriNow")
     /// A heart was set or cleared: every heart on screen paints again.
     static let noriFavorites = Notification.Name("noriFavorites")
+    /// Imported playlists synced by themselves.
+    static let noriPlaylists = Notification.Name("noriPlaylists")
     /// Downloads were removed: pages showing them read again.
     static let noriDownloads = Notification.Name("noriDownloads")
     /// A session opened.
@@ -594,6 +596,8 @@ final class Core {
         case NORI_REPORT_STARRED:
             refresh()
             NotificationCenter.default.post(name: .noriFavorites, object: nil)
+        case NORI_REPORT_IMPORTED:
+            NotificationCenter.default.post(name: .noriPlaylists, object: nil)
         case NORI_REPORT_CURVE:
             askCurve(text, offered: flag != 0)
         case NORI_REPORT_ANALYSIS_OFFER:

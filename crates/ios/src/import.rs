@@ -4,8 +4,9 @@
 use std::ffi::c_char;
 use std::sync::Mutex;
 
+use nori_core::imported::{ImportAsk, ImportUpdated};
 use nori_core::m3u::{ImportList, ImportPick, ImportReview, LinkRead};
-use nori_core::Song;
+use nori_core::{Playlist, Song};
 use serde_json::{json, Value};
 
 use crate::pages::{action, owned, song_json};
@@ -16,6 +17,10 @@ struct Import {
     /// A picked file's lists, to choose one from.
     lists: Vec<ImportList>,
     review: Option<ImportReview>,
+    /// The link the review's list was read from, for the playlist made to follow.
+    link: Option<String>,
+    /// The review is of the songs a sync of this playlist could not find, which it asked about.
+    answering: Option<(Playlist, Vec<ImportAsk>)>,
     /// When the review's songs began to be looked for: the time left follows the pace since.
     started: Option<std::time::Instant>,
     /// Counts the reviews opened: a page matched for one before is dropped.
@@ -33,14 +38,15 @@ fn with_import<T>(f: impl FnOnce(&mut Import) -> T) -> T {
 
 /// The session closed: the review names another server's songs.
 pub(crate) fn forget() {
-    *IMPORT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with_import(|i| *i = Import { serial: i.serial, ..Import::default() });
 }
 
-fn review(list: ImportList, cut: bool) {
+fn review(list: ImportList, cut: bool, link: Option<String>) {
     with_import(|i| {
         i.serial += 1;
         i.review = Some(ImportReview::new(list, cut));
         i.started = Some(std::time::Instant::now());
+        (i.link, i.answering) = (link, None);
     });
 }
 
@@ -58,11 +64,11 @@ pub unsafe extern "C" fn nori_ios_import_link(link: *const c_char) -> *mut c_cha
     nori_core::door::door(|| {
         let link = c_text(link);
         let Some(h) = handle() else { return std::ptr::null_mut() };
-        action(h.playlist_link_read(link).map(|read| match read {
+        action(h.playlist_link_read(link.clone()).map(|read| match read {
             LinkRead::NotAList => json!({ "kind": "notAList" }),
             LinkRead::Unreadable => json!({ "kind": "unreadable" }),
             LinkRead::List { list, cut } => {
-                review(list, cut);
+                review(list, cut, Some(link));
                 json!({ "kind": "list" })
             }
         }))
@@ -90,12 +96,13 @@ pub unsafe extern "C" fn nori_ios_import_file(name: *const c_char, bytes: *const
 pub extern "C" fn nori_ios_import_list(index: i32) -> bool {
     nori_core::door::door(|| {
         let Some(list) = with_import(|i| usize::try_from(index).ok().and_then(|n| i.lists.get(n).cloned())) else { return false };
-        review(list, false);
+        review(list, false, None);
         true
     })
 }
 
-/// The review as JSON to free: `{ name, found, looked, left, cut, ready, rows }`, `name` null for the
+/// The review as JSON to free: `{ name, found, looked, left, cut, ready, answering, rows }`, `answering`
+/// for the songs a sync could not find (Done answers them, `nori_ios_import_done`), `name` null for the
 /// liked songs, `left` about how many seconds looking for the rest takes (null until it can be said and
 /// once all were looked for, `m3u::import_seconds_left`), a row `{ t, s, state }` (0 looking, 1 found, 2
 /// not found, 3 left out) with its `song` once found. Null with none kept.
@@ -113,7 +120,7 @@ pub extern "C" fn nori_ios_import_review() -> *mut c_char {
                 .map(|(n, (e, pick))| {
                     let (state, song) = match pick {
                         ImportPick::Looking => (0, Value::Null),
-                        ImportPick::Found(s) => (1, song_json(s, n)),
+                        ImportPick::Found { song } => (1, song_json(song, n)),
                         ImportPick::Missing => (2, Value::Null),
                         ImportPick::LeftOut => (3, Value::Null),
                     };
@@ -122,7 +129,7 @@ pub extern "C" fn nori_ios_import_review() -> *mut c_char {
                 .collect();
             let spent = i.started.map_or(0, |t| t.elapsed().as_millis() as u64);
             let left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, spent);
-            owned(&json!({ "name": r.list.name, "found": r.found(), "looked": r.looked(), "left": left, "cut": r.cut, "ready": r.ready(), "rows": rows }))
+            owned(&json!({ "name": r.list.name, "found": r.found(), "looked": r.looked(), "left": left, "cut": r.cut, "ready": r.ready(), "answering": i.answering.is_some(), "rows": rows }))
         })
     })
 }
@@ -203,9 +210,56 @@ pub extern "C" fn nori_ios_import_choose(row: i32, candidate: i32) {
 pub unsafe extern "C" fn nori_ios_import_create(name: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let name = c_text(name);
-        let Some(songs) = with_import(|i| i.review.as_ref().filter(|r| r.ready()).map(ImportReview::chosen)) else { return std::ptr::null_mut() };
+        let Some((list, picks, link)) = with_import(|i| i.review.as_ref().filter(|r| r.ready()).map(|r| (r.list.clone(), r.picks.clone(), i.link.clone()))) else { return std::ptr::null_mut() };
         let Some(h) = handle() else { return std::ptr::null_mut() };
-        action(h.playlist_make(name.trim().to_string(), songs).map(|()| true))
+        action(h.playlist_import_make(name.trim().to_string(), link, list, picks).map(|()| true))
+    })
+}
+
+/// Syncs the imported playlist list `list` shows from its link. Blocks. The action's value is `{ kind }`:
+/// `done` with `added` and `removed`, and `ask`, how many songs it could not find, kept for a review
+/// (`nori_ios_import_review`, answered by `nori_ios_import_done`); `unreadable`; or `busy`, syncing by
+/// itself already. Null with no such playlist or no profile open.
+#[no_mangle]
+pub extern "C" fn nori_ios_playlist_sync(list: u64) -> *mut c_char {
+    nori_core::door::door(|| {
+        let Some(playlist) = crate::pages::list_playlist(list) else { return std::ptr::null_mut() };
+        let Some(h) = handle() else { return std::ptr::null_mut() };
+        action(h.playlist_import_update(playlist.clone()).map(|done| match done {
+            ImportUpdated::Done { added, removed, ask } => {
+                let n = ask.len();
+                if n > 0 {
+                    missed(playlist, ask);
+                }
+                json!({ "kind": "done", "added": added, "removed": removed, "ask": n })
+            }
+            ImportUpdated::Unreadable => json!({ "kind": "unreadable" }),
+            ImportUpdated::Busy => json!({ "kind": "busy" }),
+        }))
+    })
+}
+
+/// The songs a sync of `playlist` asked about, kept for review, each not found.
+fn missed(playlist: Playlist, asked: Vec<ImportAsk>) {
+    let list = ImportList { name: Some(playlist.name.clone()), songs: asked.iter().map(|a| a.entry.clone()).collect() };
+    review(list, false, None);
+    with_import(|i| {
+        if let Some(r) = &mut i.review {
+            r.matched(0, vec![None; asked.len()]);
+        }
+        i.answering = Some((playlist, asked));
+    });
+}
+
+/// Answers the songs a sync asked about with what the review chose for them. Blocks. The action's value
+/// is how many were added; null with no such review or no profile open.
+#[no_mangle]
+pub extern "C" fn nori_ios_import_done() -> *mut c_char {
+    nori_core::door::door(|| {
+        let Some((playlist, asked, picks)) = with_import(|i| Some((i.answering.take()?, i.review.take()?))).map(|((p, a), r)| (p, a, r.picks)) else { return std::ptr::null_mut() };
+        let Some(h) = handle() else { return std::ptr::null_mut() };
+        let added = picks.iter().filter(|p| matches!(p, ImportPick::Found { .. })).count();
+        action(h.playlist_import_answer(playlist, asked, picks).map(|()| added))
     })
 }
 

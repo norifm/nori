@@ -59,6 +59,10 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>),
     /// The songs found for the page of import `serial` from the given place on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>),
+    /// What syncing the imported playlist did (`Handle::playlist_import_update`).
+    Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
+    /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.
+    Imported,
     /// The lists of a picked file (`m3u::playlist_file_read`).
     ImportFile(Vec<nori_core::m3u::ImportList>),
     /// What may stand in for row `.1` of import `serial`.
@@ -404,6 +408,7 @@ fn worded(s: Said) -> Msg {
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
         Said::Overridden => Msg::Overridden,
+        Said::Imported => Msg::Imported,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),

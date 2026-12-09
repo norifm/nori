@@ -6,6 +6,8 @@
   import { ask, readShowing } from "../rpc";
   import { known } from "../state/known";
   import { reading } from "../state/library.svelte";
+  import { importMissed, type ImportAsk } from "../state/imports.svelte";
+  import { library } from "../state/library.svelte";
   import { changePlaylist, deletePlaylist, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -22,18 +24,18 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean };
+  type PlaylistRead = { playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   type Shown = PlaylistRead & { tools: string[] };
   const page = reading(
     "playlist",
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked, shown: (part: Shown) => void): Promise<Shown> => {
-      const tools = async (n: number) => JSON.parse(await ask<string>("page_actions", "Playlist", n)) as string[];
+      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, null, d.imported && !!d.playlist.editable)) as string[];
       // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
       // once the whole has come.
       let whole = false;
-      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part.songs.length).then((t) => !whole && shown({ ...part, tools: t })));
-      const t = await tools(d.songs.length);
+      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part).then((t) => !whole && shown({ ...part, tools: t })));
+      const t = await tools(d);
       whole = true;
       return { ...d, tools: t };
     },
@@ -93,6 +95,25 @@
     };
     return offered.map((e) => item[e]);
   };
+  /** Syncs the imported playlist from its link: says what changed, and offers the songs it could not find. */
+  async function sync() {
+    const playlist = data?.playlist;
+    if (!playlist) return;
+    ui.say(W.syncing);
+    try {
+      const done = JSON.parse(await ask<string>("playlist_import_update", JSON.stringify(playlist))) as { kind: "done"; added: number; removed: number; ask: ImportAsk[] } | { kind: "unreadable" } | { kind: "busy" };
+      if (done.kind === "unreadable") return ui.say(W.syncUnreadable);
+      if (done.kind === "busy") return;
+      ui.say(W.synced(done.added, done.removed));
+      library.changed();
+      if (done.ask.length) {
+        importMissed(playlist, done.ask);
+        go("import");
+      }
+    } catch (e) {
+      ui.say(W.syncFailed(e));
+    }
+  }
   const more = (e: MouseEvent) => {
     const b = shown();
     ui.drop(e, [
@@ -131,7 +152,7 @@
       {/snippet}
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
-        {#if data}<PageTools tools={data.tools} {songs} />{/if}
+        {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>

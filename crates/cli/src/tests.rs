@@ -5351,7 +5351,7 @@ fn an_artists_page_offers_its_instant_mix() {
 /// search, and Create playlist offered only once every song was looked for.
 #[test]
 fn an_import_is_reviewed_before_its_playlist_is_made() {
-    use nori_core::m3u::{ImportList, LinkMatches};
+    use nori_core::m3u::{ImportList, ImportPick, LinkMatches};
     let mut a = app();
     a.focus = Focus::Main;
     let entry = |title: &str| nori_core::M3uEntry { duration_s: None, artist: "Band".into(), title: title.into(), path: String::new() };
@@ -5386,6 +5386,26 @@ fn an_import_is_reviewed_before_its_playlist_is_made() {
         key(&mut a, KeyCode::Char(c));
     }
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::NewPlaylist { name: "Road trip 2".into(), songs: vec![one, two] }));
+    let picks = vec![ImportPick::Found { song: one }, ImportPick::Found { song: two }];
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { name: "Road trip 2".into(), link: None, list, picks }));
     assert!(a.page().is_none(), "back where the import began");
+}
+
+/// A sync says what changed; the songs it could not find open to choose songs for, and Done answers them.
+#[test]
+fn a_sync_says_what_changed_and_asks_about_songs_not_found() {
+    use nori_core::imported::{ImportAsk, ImportUpdated};
+    use nori_core::m3u::ImportPick;
+    let mut a = app();
+    a.focus = Focus::Main;
+    let pl = nori_core::Playlist { id: "pl".into(), name: "Road trip".into(), ..Default::default() };
+    let entry = nori_core::M3uEntry { duration_s: None, artist: "Band".into(), title: "Gone".into(), path: String::new() };
+    let asked = vec![ImportAsk { at: 3, entry }];
+    a.handle(Msg::Synced(pl.clone(), Ok(ImportUpdated::Done { added: 2, removed: 1, ask: asked.clone() })));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("2 added · 1 removed") && s.contains("Gone · Band") && s.contains("Not found") && s.contains("Done"), "{s}");
+    let done = hit_rect(&a, Hit::Button(Button::CreateImport));
+    click(&mut a, done.x, done.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportAnswer { playlist: pl, asked, picks: vec![ImportPick::Missing] }));
+    assert!(a.page().is_none(), "back on the playlist");
 }

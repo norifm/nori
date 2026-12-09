@@ -8,6 +8,7 @@
 pub mod browse;
 pub mod car;
 pub mod history;
+pub mod imported;
 pub mod library;
 pub mod m3u;
 pub mod offer;

@@ -2,7 +2,8 @@
   // An import under review, as Android's page: the list read (a link's, by the core) or picked (a file's),
   // each song as the core found it a page at a time (state/imports, which goes on while another page
   // shows), a click on one offering what may stand in for it or leaving it out; then Create playlist asks its
-  // name, the list's to start with, and makes the playlist of those chosen.
+  // name, the list's to start with, and makes the playlist of those chosen. Opened on the songs a sync of an
+  // imported playlist could not find, Done adds those chosen to it.
   import { ask } from "../rpc";
   import { imports, importChoose, importClose } from "../state/imports.svelte";
   import { changePlaylist } from "../state/menus";
@@ -27,10 +28,21 @@
 
   async function create() {
     const named = await ui.ask(W.newPlaylist, name);
-    if (named && (await changePlaylist({ kind: "createPlaylist", name: named, songs: chosen }))) {
+    const link = imports.asked && "link" in imports.asked ? imports.asked.link : null;
+    if (named && list && (await changePlaylist({ kind: "importPlaylist", name: named, link, list, picks }))) {
       ui.say(W.playlistCreated(named));
       importClose();
       go("playlists");
+    }
+  }
+
+  /** The songs a sync asked about answered with those chosen; back to the playlist. */
+  async function done() {
+    const answering = imports.answering!;
+    if (await changePlaylist({ kind: "importAnswer", playlist: answering.playlist, asked: answering.asked, picks })) {
+      if (chosen.length) ui.say(W.addedTo(answering.playlist.name));
+      importClose();
+      history.back();
     }
   }
 
@@ -66,7 +78,8 @@
 
 <Page title={name} back ready={!!list || !!imports.error} sketch="Songs" error={imports.error}>
   {#snippet head()}
-    <button class="pill small" id="import-create" disabled={!ready} onclick={() => void create()}><Icon name="plus" />{W.createPlaylist}</button>
+    {#if imports.answering}<button class="pill small" id="import-done" onclick={() => void done()}><Icon name="check" />{W.done}</button>
+    {:else}<button class="pill small" id="import-create" disabled={!ready} onclick={() => void create()}><Icon name="plus" />{W.createPlaylist}</button>{/if}
   {/snippet}
   {#if list}
     <p class="line">

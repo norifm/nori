@@ -27,12 +27,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.ImportViewModel
-import dev.nori.music.data.ImportPick
 import dev.nori.music.data.ImportSource
+import dev.nori.music.ffi.library.ImportPick
 import dev.nori.music.ffi.model.M3uEntry
 import dev.nori.music.ffi.model.Song
 
-/** An import under review: each song of the list as found, changed by a tap, then made a playlist. */
+/**
+ * An import under review: each song of the list as found, changed by a tap, then made a playlist; or the
+ * songs a sync of an imported playlist could not find, Done adding those chosen to it.
+ */
 @Composable
 fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportViewModel = viewModel()) {
     val nav = LocalNav.current
@@ -43,9 +46,11 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
         val name = remember(review.list) { say.importName(review.list) }
         val chosen = review.chosen
+        val missed = vm.source as? ImportSource.Missed
         Column {
             LargeTitle(name) {
-                TextAction(say.createPlaylist, { naming = true }, enabled = !review.matching && chosen.isNotEmpty())
+                if (missed != null) TextAction(say.done, { actions.answerImported(missed.playlist, missed.asked, review.picks); vm.close(); nav.back() })
+                else TextAction(say.createPlaylist, { naming = true }, enabled = !review.matching && chosen.isNotEmpty())
             }
             if (review.matching) {
                 Caption(say.importFinding(review.looked, review.picks.size, review.secondsLeft), Modifier.padding(horizontal = Space.gutter), caps = false)
@@ -64,7 +69,12 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
             }
         }
         NoriDialog(naming, { naming = false }) {
-            NewPlaylistDialog(name, { naming = false }) { named -> naming = false; actions.saveImported(named, chosen); vm.close(); nav.back() }
+            NewPlaylistDialog(name, { naming = false }) { named ->
+                naming = false
+                actions.saveImported(named, (vm.source as? ImportSource.Link)?.link, review.list, review.picks)
+                vm.close()
+                nav.back()
+            }
         }
         val at = reviewing
         NoriSheet(at != null, { reviewing = null }) {

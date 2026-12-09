@@ -377,6 +377,8 @@ class Nori private constructor(private val context: Context) {
     fun activate(profile: SavedServer) {
         // Each profile's downloads run only while it is in use, through its own connections.
         downloads.switching()
+        // An import's matches are this profile's songs: it ends.
+        imports.close()
         val leftJam = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isGuestKey(it.apiKey) && it.id != profile.id }
         if (leftJam != null) remotes.leave()
         // The playback service saves the queue it plays to the profile it was, and takes up this one's.

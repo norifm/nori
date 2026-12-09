@@ -1444,6 +1444,14 @@ class Say(private val r: Resources) {
     // ---- confirmations ----
 
     fun addedToPlaylist(name: String): String = r.getString(R.string.said_added_to_playlist, name)
+    val sync: String = r.getString(R.string.sync)
+    val syncing: String = r.getString(R.string.said_syncing)
+    val syncUnreadable: String = r.getString(R.string.said_sync_unreadable)
+    /** What syncing an imported playlist changed, the added and the removed, or that nothing did. */
+    fun synced(added: Int, removed: Int): String = listOfNotNull(
+        r.getString(R.string.said_synced_added, added).takeIf { added > 0 },
+        r.getString(R.string.said_synced_removed, removed).takeIf { removed > 0 },
+    ).joinToString(" · ").ifEmpty { r.getString(R.string.said_in_sync) }
     /** A playlist of source [source], which takes only that source's songs. */
     fun takesOnlyItsSongs(name: String, source: String): String = r.getString(R.string.said_takes_only_its_songs, name, source)
     /** A playlist offered for songs of another source: it takes only [source]'s. */

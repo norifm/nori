@@ -768,6 +768,29 @@ impl Nori {
         Ok(Value::Array(songs.iter().map(|s| pages::song(client.core(), s)).collect()).to_string())
     }
 
+    /// Imported `playlist` (JSON, as a page read it) synced from its link (`Client::playlist_import_update`):
+    /// `{ kind: "done", added, removed, ask: [{ at, entry }] }`, or `{ kind: "unreadable" | "busy" }`.
+    pub async fn playlist_import_update(&self, playlist: String) -> Result<String, JsValue> {
+        use nori_core::imported::ImportUpdated;
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let playlist = serde_json::from_str(&playlist).map_err(error)?;
+        Ok(match client.playlist_import_update(playlist).await.map_err(net_error)? {
+            ImportUpdated::Done { added, removed, ask } => json!({ "kind": "done", "added": added, "removed": removed, "ask": ask }),
+            ImportUpdated::Unreadable => json!({ "kind": "unreadable" }),
+            ImportUpdated::Busy => json!({ "kind": "busy" }),
+        }
+        .to_string())
+    }
+
+    /// The page came into sight: imported playlists not synced for a day are (`Client::imports_update_due`).
+    /// How many changed.
+    pub async fn imports_update_due(&self) -> u32 {
+        match self.client() {
+            Some(client) => client.imports_update_due().await,
+            None => 0,
+        }
+    }
+
     /// The lists in a picked file `name` (`m3u::playlist_file_read`): `[{ name, songs }]`.
     pub fn playlist_file_read(&self, name: Option<String>, bytes: Vec<u8>) -> String {
         serde_json::to_string(&nori_core::m3u::playlist_file_read(name, bytes)).unwrap_or_default()
@@ -1285,13 +1308,14 @@ impl Nori {
     }
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
-    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id. A browser keeps no downloads.
-    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>) -> Result<String, JsValue> {
+    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id; `imported`: the
+    /// playlist follows the link it was imported from. A browser keeps no downloads.
+    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>, imported: Option<bool>) -> Result<String, JsValue> {
         use nori_core::menus::{artist_mix_offered, page_actions, PageKind};
         let kind = match kind.as_str() {
             "Album" => PageKind::Album,
             "Artist" => PageKind::Artist,
-            "Playlist" => PageKind::Playlist,
+            "Playlist" => PageKind::Playlist { imported: imported.unwrap_or(false) },
             _ => return Err(error(format!("no page {kind}"))),
         };
         let mix = artist.is_some_and(|id| artist_mix_offered(&self.rules(), &id));

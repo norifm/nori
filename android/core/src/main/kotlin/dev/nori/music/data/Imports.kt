@@ -20,9 +20,12 @@ import dev.nori.music.core.R
 import dev.nori.music.caught
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.LinkRead
+import dev.nori.music.ffi.library.ImportAsk
 import dev.nori.music.ffi.library.ImportList
+import dev.nori.music.ffi.library.ImportPick
 import dev.nori.music.ffi.library.importSecondsLeft
 import dev.nori.music.ffi.model.M3uEntry
+import dev.nori.music.ffi.model.Playlist
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.net.lifted
 import kotlinx.coroutines.CancellationException
@@ -37,18 +40,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Where an import's songs come from: a link the core reads, or a list a picked file held. */
+/**
+ * Where an import's songs come from: a link the core reads, or a list a picked file held; or the songs a
+ * sync of an imported [Missed.playlist] could not find ([Missed.asked]), to choose songs for.
+ */
 sealed interface ImportSource {
     data class Link(val link: String) : ImportSource
     data class Of(val list: ImportList) : ImportSource
-}
-
-/** What one song of the list under review became. */
-sealed interface ImportPick {
-    data object Looking : ImportPick
-    data class Found(val song: Song) : ImportPick
-    data object Missing : ImportPick
-    data object LeftOut : ImportPick
+    data class Missed(val playlist: Playlist, val asked: List<ImportAsk>) : ImportSource
 }
 
 /**
@@ -86,11 +85,17 @@ class Imports(private val context: Context, private val language: AppLanguage, p
     fun open(source: ImportSource) {
         if (_state.value?.first == source) return
         job?.cancel()
+        if (source is ImportSource.Missed) {
+            val list = ImportList(source.playlist.name, source.asked.map { it.entry })
+            _state.value = source to ImportState.Review(ImportReview(list, source.asked.map { ImportPick.Missing }, cut = false))
+            return
+        }
         _state.value = source to ImportState.Reading
         job = scope.launch {
             try {
                 val (list, cut) = when (source) {
                     is ImportSource.Of -> source.list to false
+                    is ImportSource.Missed -> return@launch
                     is ImportSource.Link -> when (val read = withContext(Dispatchers.IO) { lifted { clientOf().playlistLinkRead(source.link) } }) {
                         LinkRead.NotAList -> return@launch show(ImportState.NotAList)
                         LinkRead.Unreadable -> return@launch show(ImportState.Unreadable)

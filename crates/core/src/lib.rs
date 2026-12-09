@@ -34,6 +34,7 @@ pub mod providers;
 pub mod scrobblers;
 pub mod sources;
 pub mod mixed_playlists;
+pub mod imported;
 mod favorites;
 #[cfg(feature = "neural-beats")]
 pub mod model_download;
@@ -197,6 +198,8 @@ pub struct Core {
     sources: RwLock<Vec<sources::Source>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
+    imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
@@ -240,7 +243,8 @@ impl Core {
         }
     }
 
-    /// Whether a transcode can be asked for from a whole second on ([`Core::heard_from_server`]).
+    /// Whether a transcode can be asked for from a whole second on: Navidrome starts one where
+    /// `timeOffset` asks.
     pub fn starts_transcodes(&self) -> bool {
         self.starts_transcodes.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -390,6 +394,7 @@ impl Core {
             provider: RwLock::default(),
             sources: RwLock::default(),
             album_lists: Mutex::default(),
+            imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
             starts_transcodes: std::sync::atomic::AtomicBool::new(false),

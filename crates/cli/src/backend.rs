@@ -72,6 +72,10 @@ pub enum Msg {
     Volume(f32),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
+    /// What syncing the imported playlist did.
+    Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
+    /// Imported playlists synced by themselves.
+    Imported,
     /// The core's star marks moved (a heart pressed here or on another device), or what its seals read did.
     Starred,
     /// The other devices, the one playing or the jam changed: read them again.
@@ -172,6 +176,8 @@ impl Msg {
             Msg::Volume(v) => format!("volume {v}"),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::Starred => "star marks".into(),
+            Msg::Synced(..) => "playlist synced".into(),
+            Msg::Imported => "imported playlists synced".into(),
             Msg::Remote => "remote".into(),
             Msg::SupportGiven(r) => format!("support given: {}", r.is_ok()),
             Msg::SupportCard(r) => format!("support card: {}", r.is_ok()),
@@ -546,6 +552,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
+        Said::Imported => Msg::Imported,
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::Volume(v) => Msg::Volume(v),

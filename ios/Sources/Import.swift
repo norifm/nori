@@ -9,7 +9,7 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
     private let edge = UnderEdge(Theme.background)
     private var review: [String: Any] = [:]
     private var rows: [[String: Any]] = []
-    /// The playlists, read again once one is made.
+    /// The playlists, read again once one is made; or the playlist whose sync's songs not found it shows.
     private weak var playlists: PageController?
     private var matching = false
 
@@ -49,8 +49,9 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
         rows = d["rows"] as? [[String: Any]] ?? []
         let name = Say.importName(d["name"] as? String)
         title = name
-        let create = TextAction(Say.createPlaylist) { [weak self] in self?.create() }
-        create.isHidden = d["ready"] as? Bool != true
+        let answering = d["answering"] as? Bool == true
+        let create = TextAction(answering ? Say.done : Say.createPlaylist) { [weak self] in answering ? self?.done() : self?.create() }
+        create.isHidden = !answering && d["ready"] as? Bool != true
         let head = UIStackView(arrangedSubviews: [PageTitle(name), caption(d)])
         head.axis = .vertical
         head.spacing = 4
@@ -174,6 +175,20 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
             if !words.isEmpty { self?.standIns(row, query: words) }
         })
         present(ask, animated: true)
+    }
+
+    /// The songs a sync could not find answered with those chosen; back to the playlist.
+    private func done() {
+        let name = Say.importName(review["name"] as? String)
+        off({ takeAction(nori_ios_import_done()) as Result<Int, BridgeFailure> }) { [weak self] result in
+            switch result {
+            case .success(let added):
+                if added > 0 { Toast.show(Say.addedToPlaylist(name)) }
+                self?.playlists?.reload()
+                self?.navigationController?.popViewController(animated: true)
+            case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotSync))
+            }
+        }
     }
 
     /// Asks the new playlist's name, the list's to start with, and makes it.

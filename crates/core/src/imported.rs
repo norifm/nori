@@ -1,0 +1,343 @@
+//! Playlists imported from a link, kept to be updated from it (nori-library imported.rs): the link each
+//! came from and what stands for its songs, in the rows of the source that keeps the playlist. An
+//! update reads the link again when asked, and at most daily as the app comes to the front.
+
+use std::sync::Arc;
+
+use futures_util::{StreamExt, TryStreamExt};
+pub use nori_library::imported::ImportAsk;
+use nori_library::imported::{self, Imported};
+use rusqlite::{params, OptionalExtension};
+
+use crate::cache_policy::{Page, Read};
+use crate::client::{Client, NetResult};
+use crate::m3u::{ImportList, ImportPick, LinkRead};
+use crate::menus::PlaylistEdit;
+use crate::model::*;
+use crate::sources::{NewPlaylist, PlaylistChange, PlaylistChanged};
+use crate::{db, Core};
+
+/// How often an imported playlist follows its link by itself.
+const UPDATE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What updating an imported playlist did ([`Client::playlist_import_update`]).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ImportUpdated {
+    /// The playlist follows its list again: `added` and `removed` songs; `ask`, the songs it could not
+    /// find that were not asked about yet, for a review ([`Client::playlist_import_answer`]). They are
+    /// asked about once: a review left without an answer leaves them looked for at each update.
+    Done { added: u32, removed: u32, ask: Vec<ImportAsk> },
+    /// The link shows no list any more: a playlist made private or deleted.
+    Unreadable,
+    /// It is being updated already.
+    Busy,
+}
+
+/// An imported playlist as its source's rows keep it.
+struct Kept {
+    link: String,
+    songs: Vec<Imported>,
+}
+
+impl Core {
+    fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
+        let c = self.db.lock();
+        let row = c
+            .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2")?
+            .query_row(params![mixed, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .optional()?;
+        Ok(row.map(|(link, songs)| Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
+    }
+
+    fn import_keep(&self, mixed: bool, id: &str, link: &str, songs: &[Imported], checked_ms: i64) -> crate::Result<()> {
+        let songs = serde_json::to_string(songs).unwrap_or_default();
+        self.db.lock().execute(
+            "INSERT OR REPLACE INTO imported_playlists(server, mixed, id, link, songs, checked_ms) VALUES(sid(), ?1, ?2, ?3, ?4, ?5)",
+            params![mixed, id, link, songs, checked_ms],
+        )?;
+        Ok(())
+    }
+
+    fn import_checked(&self, mixed: bool, id: &str) -> crate::Result<()> {
+        self.db.lock().execute("UPDATE imported_playlists SET checked_ms=?3 WHERE server=sid() AND mixed=?1 AND id=?2", params![mixed, id, db::now_ms()])?;
+        Ok(())
+    }
+
+    pub(crate) fn import_forget(&self, mixed: bool, id: &str) -> crate::Result<()> {
+        self.db.lock().execute("DELETE FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2", params![mixed, id])?;
+        Ok(())
+    }
+
+    /// The imported playlists checked last before `before_ms`, as playlists of this core's source.
+    fn imports_due(&self, before_ms: i64) -> crate::Result<Vec<(bool, String)>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached("SELECT mixed, id FROM imported_playlists WHERE server=sid() AND checked_ms < ?1 ORDER BY checked_ms")?;
+        let rows = st.query_map([before_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(db::decoded(rows, "imported playlists")?)
+    }
+}
+
+/// Releases an imported playlist marked as being updated.
+struct Updating<'a>(&'a Core, (bool, String));
+
+impl Drop for Updating<'_> {
+    fn drop(&mut self) {
+        self.0.imports_updating.lock().remove(&self.1);
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Client {
+    /// A playlist named `name` of the songs `picks` chose for `list`, kept where
+    /// [`Client::new_playlist_in`] says. Made from a `link`, it remembers the link and what each song
+    /// of the list became, to be updated from it ([`Client::playlist_import_update`]).
+    pub async fn playlist_import_create(self: Arc<Self>, name: String, link: Option<String>, list: ImportList, picks: Vec<ImportPick>) -> NetResult<()> {
+        let songs: Vec<Song> = picks.iter().filter_map(|p| if let ImportPick::Found { song } = p { Some(song.clone()) } else { None }).collect();
+        let Some(link) = link else { return self.playlist_create(name, songs).await };
+        let made = match self.new_playlist_in(songs.clone()) {
+            Some(NewPlaylist::Mixed) => Some(self.core.mixed_playlist_create(name, songs)?),
+            Some(NewPlaylist::InSource { source }) => {
+                let c = self.in_source(&source)?;
+                let before = c.listed_playlists().await?;
+                c.write(crate::client::Write::CreatePlaylist { name: name.clone(), song_ids: songs.into_iter().map(|s| s.id).collect() }).await?;
+                // The source names no playlist it made: it is the one of that name its list has now and
+                // didn't before. A list that can't tell leaves the playlist made, and not followed.
+                let after = c.listed_playlists().await.unwrap_or_default();
+                let mut new = after.into_iter().filter(|p| p.name == name && before.iter().all(|b| b.id != p.id));
+                match (new.next(), new.next()) {
+                    (Some(mut p), None) => {
+                        p.source = source;
+                        Some(p)
+                    }
+                    _ => None,
+                }
+            }
+            None => return Err(crate::providers::nowhere("playlist")),
+        };
+        if let Some(p) = made {
+            let (owner, mixed) = self.import_owner(&p)?;
+            owner.core.import_keep(mixed, &p.id, &link, &imported::reviewed(list.songs, &picks), db::now_ms())?;
+        }
+        Ok(())
+    }
+
+    /// Whether `playlist` was imported from a link it may be updated from.
+    pub fn playlist_imported(self: Arc<Self>, playlist: crate::Playlist) -> bool {
+        self.import_owner(&playlist).is_ok_and(|(owner, mixed)| owner.core.import_kept(mixed, &playlist.id).ok().flatten().is_some())
+    }
+
+    /// Imported `playlist` follows its link again, as asked ([`imported::update_plan`]): the songs new to
+    /// the list found and added at its end, those gone from it taken out where the import put them; the
+    /// songs not found, for a review.
+    pub async fn playlist_import_update(self: Arc<Self>, playlist: crate::Playlist) -> NetResult<ImportUpdated> {
+        self.import_update(playlist, true).await
+    }
+
+    /// The songs a review of an update of `playlist` asked about (`asked`) answered with `picks`, in
+    /// order: those chosen are added at its end, and those left out looked for no more.
+    pub async fn playlist_import_answer(self: Arc<Self>, playlist: crate::Playlist, asked: Vec<ImportAsk>, picks: Vec<ImportPick>) -> NetResult<()> {
+        let (owner, mixed) = self.import_owner(&playlist)?;
+        let Some(mut kept) = owner.core.import_kept(mixed, &playlist.id)? else { return Ok(()) };
+        let added = imported::answered(&mut kept.songs, &asked, picks);
+        if !added.is_empty() {
+            self.clone().playlist_change(playlist.clone(), PlaylistChange::Add { songs: added }).await?;
+        }
+        owner.core.import_keep(mixed, &playlist.id, &kept.link, &kept.songs, db::now_ms())?;
+        Ok(())
+    }
+
+    /// The app came to the front: with `updateImports` on, each imported playlist not updated for a day
+    /// is ([`Client::playlist_import_update`]), its songs not found left for its next update by hand. How
+    /// many changed.
+    pub async fn imports_update_due(self: Arc<Self>) -> u32 {
+        if !self.core.session.settings.with_prefs(|p| p.update_imports).unwrap_or(false) {
+            return 0;
+        }
+        let before = db::now_ms() - UPDATE_EVERY_MS;
+        let owners = std::iter::once((None, self.clone())).chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        let mut changed = 0;
+        for (source, owner) in owners {
+            for (mixed, id) in owner.core.imports_due(before).unwrap_or_default() {
+                let playlist = crate::Playlist { id, mixed, source: (!mixed).then(|| source.clone()).flatten(), ..Default::default() };
+                match self.clone().import_update(playlist, false).await {
+                    Ok(ImportUpdated::Done { added, removed, .. }) if added + removed > 0 => changed += 1,
+                    Ok(_) => {}
+                    Err(e) => crate::alog::info(&format!("imported playlist not updated: {e}")),
+                }
+            }
+        }
+        changed
+    }
+}
+
+impl Client {
+    /// [`Client::playlist_import_update`]; `asking`: its songs not found are asked about now.
+    async fn import_update(self: Arc<Self>, playlist: crate::Playlist, asking: bool) -> NetResult<ImportUpdated> {
+        let (owner, mixed) = self.import_owner(&playlist)?;
+        let key = (mixed, playlist.id.clone());
+        if !owner.core.imports_updating.lock().insert(key.clone()) {
+            return Ok(ImportUpdated::Busy);
+        }
+        let _updating = Updating(&owner.core, key);
+        let Some(kept) = owner.core.import_kept(mixed, &playlist.id)? else { return Ok(ImportUpdated::Done { added: 0, removed: 0, ask: Vec::new() }) };
+        let read = self.clone().playlist_link_read(kept.link.clone()).await;
+        owner.core.import_checked(mixed, &playlist.id)?;
+        let (list, whole) = match read? {
+            LinkRead::List { list, cut } => (list, !cut),
+            LinkRead::NotAList | LinkRead::Unreadable => return Ok(ImportUpdated::Unreadable),
+        };
+        let at = crate::sources::playlist_at(&playlist);
+        let songs = self.clone().playlist_songs_at(playlist.id.clone(), at).await?;
+        let mut plan = imported::update_plan(kept.songs, &songs, list.songs, whole);
+        // A source's playlist takes only that source's songs.
+        let takes = |s: &Song| playlist.mixed || s.source == playlist.source;
+        let entries: Vec<M3uEntry> = plan.look.iter().map(|&i| plan.kept[i].entry.clone()).collect();
+        let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|e| self.find_imported(e)).buffered(crate::m3u::SEARCHES_AT_ONCE).try_collect().await?;
+        let found = found.into_iter().map(|s| s.filter(takes)).collect();
+        let added = imported::looked(&mut plan.kept, &plan.look, found);
+        let mut ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+        for &row in &plan.removed {
+            let edit = PlaylistChange::Edit { songs: ids.clone(), index: row, edit: PlaylistEdit::Remove };
+            self.clone().playlist_change(playlist.clone(), edit).await?;
+            ids.remove(row as usize);
+        }
+        let added_n = added.len() as u32;
+        if !added.is_empty() {
+            if let PlaylistChanged::Refused { .. } = self.clone().playlist_change(playlist.clone(), PlaylistChange::Add { songs: added }).await? {
+                return Ok(ImportUpdated::Done { added: 0, removed: plan.removed.len() as u32, ask: Vec::new() });
+            }
+        }
+        let ask = if asking { imported::asking(&mut plan.kept) } else { Vec::new() };
+        owner.core.import_keep(mixed, &playlist.id, &kept.link, &plan.kept, db::now_ms())?;
+        Ok(ImportUpdated::Done { added: added_n, removed: plan.removed.len() as u32, ask })
+    }
+}
+
+impl Client {
+    /// The client whose rows keep what `playlist`'s import remembers, and whether it is nori's own.
+    fn import_owner(self: &Arc<Self>, playlist: &crate::Playlist) -> NetResult<(Arc<Client>, bool)> {
+        Ok(if playlist.mixed { (self.clone(), true) } else { (self.in_source(&playlist.source)?, false) })
+    }
+
+    /// The playlists this source lists now, asked of it.
+    async fn listed_playlists(&self) -> NetResult<Vec<crate::Playlist>> {
+        Ok(match self.read_now(Read::PlaylistList).await? {
+            Page::Playlists { v } => v,
+            _ => Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::tests::{block, client, OK};
+    use crate::client::NetProfile;
+    use crate::history::tests::song;
+
+    const LINK: &str = "https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe";
+
+    fn track(title: &str) -> String {
+        format!(r#"{{"title":"{title}","subtitle":"Band","duration":200000,"entityType":"track"}}"#)
+    }
+
+    /// Spotify's embed page of the list, its songs by title.
+    fn embed(titles: &[&str]) -> String {
+        let tracks = titles.iter().map(|t| track(t)).collect::<Vec<_>>().join(",");
+        format!(r#"<script id="__NEXT_DATA__" type="application/json">{{"props":{{"pageProps":{{"state":{{"data":{{"entity":{{"name":"Road","trackList":[{tracks}]}}}},"settings":{{"session":{{"accessToken":"anon"}}}}}}}}}}}}</script>"#)
+    }
+
+    fn playlists(ids: &[&str]) -> String {
+        let v: Vec<_> = ids.iter().map(|id| serde_json::json!({ "id": id, "name": "Road", "songCount": 0 })).collect();
+        serde_json::json!({ "subsonic-response": { "status": "ok", "playlists": { "playlist": v } } }).to_string()
+    }
+
+    fn playlist_songs(ids: &[&str]) -> String {
+        let v: Vec<_> = ids.iter().map(|id| serde_json::json!({ "id": id, "title": id, "isDir": false })).collect();
+        serde_json::json!({ "subsonic-response": { "status": "ok", "playlist": { "id": "p1", "name": "Road", "entry": v } } }).to_string()
+    }
+
+    fn entry(title: &str) -> M3uEntry {
+        M3uEntry { duration_s: Some(200), artist: "Band".into(), title: title.into(), path: String::new() }
+    }
+
+    /// Made from a link, a playlist follows it: a song new to the list is added, one gone from it taken
+    /// out, and one not found asked about once.
+    #[test]
+    fn an_imported_playlist_follows_its_link() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let indexed = |id: &str, title: &str| {
+            let mut s = song(id, title, "Band", "", "", 0);
+            s.duration = 200;
+            s
+        };
+        db::index(&mut c.core.db.lock(), &[], &[], &[indexed("a", "A"), indexed("b", "B"), indexed("n", "New")]).unwrap();
+        let list = ImportList { name: Some("Road".into()), songs: vec![entry("A"), entry("B")] };
+        let picks = vec![ImportPick::Found { song: indexed("a", "A") }, ImportPick::Found { song: indexed("b", "B") }];
+        for answer in [playlists(&["old"]), OK.to_string(), playlists(&["old", "p1"])] {
+            fake.answer(&answer);
+        }
+        block(c.clone().playlist_import_create("Road".into(), Some(LINK.into()), list, picks)).unwrap();
+        let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
+        assert!(c.clone().playlist_imported(p1.clone()));
+        assert!(!c.clone().playlist_imported(crate::Playlist { id: "old".into(), ..Default::default() }));
+
+        // B left the list, New and Nowhere came; the playlist holds a song added by hand.
+        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), OK.into(), OK.into()] {
+            fake.answer(&answer);
+        }
+        let done = block(c.clone().playlist_import_update(p1.clone())).unwrap();
+        let ImportUpdated::Done { added: 1, removed: 1, ask } = done else { panic!("{done:?}") };
+        assert_eq!(ask, [ImportAsk { at: 2, entry: entry("Nowhere") }]);
+        let asked = fake.asked();
+        let writes: Vec<&String> = asked.iter().filter(|u| u.contains("updatePlaylist")).collect();
+        assert!(writes[0].contains("songIndexToRemove=2"), "b's row: {}", writes[0]);
+        assert!(writes[1].contains("songIdToAdd=n"), "{}", writes[1]);
+
+        // Asked about once, Nowhere is asked about no more; chosen in the review, it is added.
+        fake.answer(OK);
+        block(c.clone().playlist_import_answer(p1.clone(), ask, vec![ImportPick::Found { song: indexed("w", "Nowhere") }])).unwrap();
+        assert!(fake.asked().last().is_some_and(|u| u.contains("songIdToAdd=w")));
+        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "n", "w"])] {
+            fake.answer(&answer);
+        }
+        assert_eq!(block(c.clone().playlist_import_update(p1.clone())).unwrap(), ImportUpdated::Done { added: 0, removed: 0, ask: Vec::new() });
+
+        // Deleted, it is followed no more.
+        fake.answer(OK);
+        block(c.clone().playlist_change(p1.clone(), PlaylistChange::Delete)).unwrap();
+        assert!(!c.clone().playlist_imported(p1));
+    }
+
+    /// A list Spotify no longer shows is said so, and the playlist stays as it is.
+    #[test]
+    fn a_list_gone_private_is_said() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        c.core.import_keep(false, "p1", LINK, &[], 0).unwrap();
+        fake.answer("<html>Page not found</html>");
+        let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
+        assert_eq!(block(c.clone().playlist_import_update(p1)).unwrap(), ImportUpdated::Unreadable);
+        assert_eq!(fake.asked().len(), 1);
+    }
+
+    /// Coming to the front updates only what wasn't updated for a day, and nothing with the switch off.
+    #[test]
+    fn updates_by_themselves_at_most_daily() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let dir = nori_testdir::TempDir::new("imports-due");
+        c.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        c.core.import_keep(false, "fresh", LINK, &[], db::now_ms()).unwrap();
+        c.core.import_keep(false, "stale", LINK, &[], db::now_ms() - UPDATE_EVERY_MS - 1).unwrap();
+        c.core.session.settings.edit_by_name("updateImports", "false").unwrap();
+        assert_eq!(block(c.clone().imports_update_due()), 0);
+        assert!(fake.asked().is_empty(), "off, nothing is read");
+        c.core.session.settings.edit_by_name("updateImports", "true").unwrap();
+        fake.answer(&embed(&[]));
+        fake.answer(&playlist_songs(&[]));
+        assert_eq!(block(c.clone().imports_update_due()), 0, "nothing changed");
+        assert_eq!(fake.asked().iter().filter(|u| u.contains("embed")).count(), 1, "only the stale one");
+        assert_eq!(block(c.clone().imports_update_due()), 0);
+        assert_eq!(fake.asked().iter().filter(|u| u.contains("embed")).count(), 1, "not again the same day");
+    }
+}

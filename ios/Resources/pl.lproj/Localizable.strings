@@ -16,6 +16,7 @@
 "%@’s Jam" = "Wspólne słuchanie · %@";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
+"%lld added" = "dodano %lld";
 "%lld for beat detection" = "Do wykrycia rytmu: %lld";
 "%lld hr" = "%lld godz.";
 "%lld hr %lld min" = "%lld godz. %lld min";
@@ -26,6 +27,7 @@
 "%lld minutes" = "%lld min";
 "%lld of %lld" = "%lld z %lld";
 "%lld of %lld found" = "Znaleziono %lld z %lld";
+"%lld removed" = "usunięto %lld";
 "%lld s left" = "Pozostało %lld s";
 "%lld to analyze" = "Do analizy: %lld";
 "%lld%%" = "%lld%%";
@@ -60,6 +62,7 @@
 "All pass" = "Wszechprzepustowy";
 "All time" = "Od początku";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Zezwól nori na dostęp w %@ w Safari, wróć tutaj i wybierz Gotowe.";
+"Already in sync" = "Już zsynchronizowana";
 "Amount" = "Kwota";
 "Analyze" = "Analizuj";
 "Analyzing %@…" = "Analiza %@…";
@@ -139,6 +142,7 @@
 "Could not save the download." = "Nie udało się zapisać pobranego pliku.";
 "Could not save the profiles." = "Nie udało się zapisać profili.";
 "Could not set up the local jam connection." = "Nie udało się nawiązać lokalnego połączenia do wspólnego słuchania.";
+"Could not sync the playlist" = "Nie udało się zsynchronizować playlisty";
 "Couldn’t open the browser. Copy the link to open it yourself." = "Nie udało się otworzyć przeglądarki. Skopiuj link i otwórz go samodzielnie.";
 "Create" = "Utwórz";
 "Create playlist" = "Utwórz playlistę";
@@ -243,6 +247,7 @@
 "Invite link" = "Link z zaproszeniem";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "iPod i drugie urządzenie przestaną móc sobą sterować. Aby znów sterować, sparuj je ponownie.";
 "Its downloads stay on this iPod until you add it again." = "Pobrane utwory zostaną na iPod do czasu ponownego dodania profilu.";
+"Its link no longer shows this playlist" = "Jej link nie pokazuje już tej playlisty";
 "Its password" = "Jego hasło";
 "Its songs are files on one device and play only there." = "Utwory są zapisane na jednym urządzeniu i tylko na nim można ich słuchać.";
 "Jam" = "Wspólne słuchanie";
@@ -502,6 +507,9 @@
 "Swipe left" = "Przesuń w lewo";
 "Swipe right" = "Przesuń w prawo";
 "Swiss Franc" = "Frank szwajcarski";
+"Sync" = "Synchronizuj";
+"Sync imported playlists" = "Synchronizuj zaimportowane playlisty";
+"Syncing…" = "Synchronizowanie…";
 "System" = "System";
 "Talking" = "Mówienie";
 "Thank you" = "Dziękujemy";

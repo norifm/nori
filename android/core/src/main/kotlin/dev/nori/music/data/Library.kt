@@ -370,6 +370,36 @@ class Library(
     }
 
     /**
+     * A playlist named [name] of what [picks] chose for [list], following [link] if it came from one
+     * (`Client::playlist_import_create`).
+     */
+    suspend fun createImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) {
+        withContext(Dispatchers.IO) { lifted { client.playlistImportCreate(name, link, list, picks) } }
+        _playlistsVersion.update { it + 1 }
+    }
+
+    /** Imported [playlist] synced from its link (`Client::playlist_import_update`); a kept one's downloads follow. */
+    suspend fun syncImported(playlist: Playlist): dev.nori.music.ffi.ImportUpdated =
+        withContext(Dispatchers.IO) { lifted { client.playlistImportUpdate(playlist) } }.also { if (it is dev.nori.music.ffi.ImportUpdated.Done) importsChanged() }
+
+    /** The songs a sync of [playlist] asked about ([asked]) answered with [picks] (`Client::playlist_import_answer`). */
+    suspend fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>) {
+        withContext(Dispatchers.IO) { lifted { client.playlistImportAnswer(playlist, asked, picks) } }
+        importsChanged()
+    }
+
+    /** The app came on screen: imported playlists not synced for a day are (`Client::imports_update_due`). */
+    suspend fun syncImportsDue() {
+        if (withContext(Dispatchers.IO) { lifted { client.importsUpdateDue() } } > 0u) importsChanged()
+    }
+
+    /** Imported playlists changed: their pages read again, and kept ones' downloads follow. */
+    private suspend fun importsChanged() {
+        _playlistsVersion.update { it + 1 }
+        keptChanged(syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED))
+    }
+
+    /**
      * [change] made to [playlist] where it is kept: nori's own on this device, a source's in that source
      * (`Client::playlist_change`); what it changed of a playlist kept downloaded follows.
      */

@@ -14,7 +14,7 @@ use crate::model::*;
 pub use nori_library::m3u::*;
 
 /// Searches a link import runs at once.
-const SEARCHES_AT_ONCE: usize = 4;
+pub(crate) const SEARCHES_AT_ONCE: usize = 4;
 
 /// Songs offered to stand in for an entry's ([`Client::playlist_import_candidates`]).
 const CANDIDATES: i32 = 20;
@@ -142,7 +142,7 @@ impl Client {
     }
 
     /// The song of this profile an imported entry names: the index's, else the search's pick.
-    async fn find_imported(&self, e: M3uEntry) -> NetResult<Option<Song>> {
+    pub(crate) async fn find_imported(&self, e: M3uEntry) -> NetResult<Option<Song>> {
         let indexed = resolve(&self.core.db.lock(), &e)?;
         if indexed.is_some() {
             return Ok(indexed);

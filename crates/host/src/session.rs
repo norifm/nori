@@ -67,6 +67,9 @@ pub enum Said {
     /// What plugins override of the settings changed: the client draws again what it reads of the
     /// settings in effect.
     Overridden,
+    /// Imported playlists followed their links by themselves ([`Handle::imports_update`]): the playlists,
+    /// and a playlist's page shown, are read again.
+    Imported,
 }
 
 /// What an update check found that is worth saying: a newer release always, the rest only when the
@@ -722,6 +725,22 @@ impl Handle {
                 me.client.clone().queue_favourites_missed(me.hearts()).await;
             }
         });
+        self.imports_update();
+    }
+
+    /// While the app is in sight, the imported playlists not updated for a day follow their links
+    /// (`Client::imports_update_due`); never in the background.
+    fn imports_update(&self) {
+        if self.offline || !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let me = self.clone();
+        self.run(async move {
+            if me.client.clone().imports_update_due().await > 0 {
+                me.sync_kept(nori_core::transfers::KeptCheck::Opened);
+                (me.out)(Said::Imported);
+            }
+        });
     }
 
     /// Checks for a newer release of nori: `asked` from the settings, else once a day while the setting
@@ -1026,6 +1045,7 @@ impl Handle {
             if self.core.any_rescans() {
                 self.rescan();
             }
+            self.imports_update();
         }
         let Some(remote) = self.remote() else { return };
         remote.clone().sight(if seen { nori_core::remote::Sight::Screen } else { nori_core::remote::Sight::Nothing });
@@ -1282,6 +1302,33 @@ impl Handle {
     /// Waits for it; not on a UI thread.
     pub fn playlist_import_candidates(&self, entry: nori_core::M3uEntry, query: String) -> Result<Vec<Song>, NetError> {
         block_on(self.client.clone().playlist_import_candidates(entry, query))
+    }
+
+    /// A playlist named `name` of what `picks` chose for `list`, following `link` if it came from one
+    /// (`Client::playlist_import_create`). Waits for it; not on a UI thread.
+    pub fn playlist_import_make(&self, name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick>) -> Result<(), NetError> {
+        block_on(self.client.clone().playlist_import_create(name, link, list, picks))
+    }
+
+    /// Whether `playlist` follows the link it was imported from. Reads the database; not on a UI thread.
+    pub fn playlist_imported(&self, playlist: nori_core::Playlist) -> bool {
+        self.client.clone().playlist_imported(playlist)
+    }
+
+    /// Imported `playlist` read again from its link (`Client::playlist_import_update`); the downloads of
+    /// a kept one follow. Waits for it; not on a UI thread.
+    pub fn playlist_import_update(&self, playlist: nori_core::Playlist) -> Result<nori_core::imported::ImportUpdated, NetError> {
+        let updated = block_on(self.client.clone().playlist_import_update(playlist))?;
+        self.sync_kept(nori_core::transfers::KeptCheck::Opened);
+        Ok(updated)
+    }
+
+    /// The songs an update asked about, answered (`Client::playlist_import_answer`). Waits for it; not on a
+    /// UI thread.
+    pub fn playlist_import_answer(&self, playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick>) -> Result<(), NetError> {
+        block_on(self.client.clone().playlist_import_answer(playlist, asked, picks))?;
+        self.sync_kept(nori_core::transfers::KeptCheck::Opened);
+        Ok(())
     }
 
     /// Does what keeping playlists downloaded changed: the songs queued download, covers too, and those

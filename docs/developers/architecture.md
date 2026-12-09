@@ -64,6 +64,28 @@ blocks.
 `nori-tasks` says where async work runs: one thread per executor natively, the event loop in a
 browser. `nori-time` is the one clock every crate reads, and tests move it by hand.
 
+### A playlist import
+
+An import reads a list (a link's page, or a file) into an `m3u::ImportList` and matches each entry
+against the library (`nori_library::m3u`). A song matches only when its title is alike and one of its
+artists is the entry's: the artist line is split on `,`, `&`, `feat.`, `with`, `x` and the like, and a
+name counts when it equals one of those, or when the song's length agrees and the name is spelled alike
+(`alike`: most words shared, or `spelled_alike`, edit distance). A cover
+by another band never matches, however close its title and length.
+
+A playlist made from a link remembers the link and the songs the import put in, by index, in
+`imported_playlists` (`nori_library::imported`, `crates/core/src/imported.rs`). A file's import is a
+snapshot and remembers nothing. Syncing reads the link again: new songs go at the end, and a song gone
+from the list is removed only where the import put it, so songs added by hand and the playlist's
+order stay. A list read only in part removes nothing. The page offers Sync (`PageAction::Update`)
+for an imported playlist the user can edit.
+
+With `updateImports` on, coming to the front (`Handle::imports_update`, on `in_sight(true)`) syncs
+each imported playlist not synced for a day; nothing syncs while the app is out of sight. That sync
+adds only songs it finds. The songs it can't find are asked about at the next Sync from the page
+(`ImportUpdated::Done::ask`), each once: an answer is applied by its index only if the entry there is
+still the one asked about.
+
 ### The app database
 
 Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's

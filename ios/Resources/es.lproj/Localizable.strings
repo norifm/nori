@@ -16,6 +16,7 @@
 "%@’s Jam" = "Jam de %@";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
+"%lld added" = "%lld añadidas";
 "%lld for beat detection" = "%lld para detectar el ritmo";
 "%lld hr" = "%lld h";
 "%lld hr %lld min" = "%lld h %lld min";
@@ -26,6 +27,7 @@
 "%lld minutes" = "%lld minutos";
 "%lld of %lld" = "%lld de %lld";
 "%lld of %lld found" = "%lld de %lld encontradas";
+"%lld removed" = "%lld quitadas";
 "%lld s left" = "%lld s izquierda";
 "%lld to analyze" = "%lld para analizar";
 "%lld%%" = "%lld%%";
@@ -60,6 +62,7 @@
 "All pass" = "Paso total";
 "All time" = "Todo el tiempo";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Autoriza nori en %@ desde Safari, vuelve y pulsa Listo.";
+"Already in sync" = "Ya está sincronizada";
 "Amount" = "Cantidad";
 "Analyze" = "Analizar";
 "Analyzing %@…" = "Analizando %@…";
@@ -139,6 +142,7 @@
 "Could not save the download." = "No se pudo guardar la descarga.";
 "Could not save the profiles." = "No se pudieron guardar los perfiles.";
 "Could not set up the local jam connection." = "No se pudo conectar con la Jam en la red local.";
+"Could not sync the playlist" = "No se pudo sincronizar la lista";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace para abrirlo tú mismo.";
 "Create" = "Crear";
 "Create playlist" = "Crear lista";
@@ -243,6 +247,7 @@
 "Invite link" = "Invitar enlace";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "Deja de controlar este iPod, y este iPod it. Pare de nuevo para deshacer.";
 "Its downloads stay on this iPod until you add it again." = "Sus descargas permanecen en este iPod hasta que lo agregue de nuevo.";
+"Its link no longer shows this playlist" = "Su enlace ya no muestra esta lista";
 "Its password" = "Su contraseña";
 "Its songs are files on one device and play only there." = "Sus canciones son archivos de un solo dispositivo y solo se reproducen allí.";
 "Jam" = "Jam";
@@ -502,6 +507,9 @@
 "Swipe left" = "Gira a la izquierda";
 "Swipe right" = "Deslizar a la derecha";
 "Swiss Franc" = "Franco suizo";
+"Sync" = "Sincronizar";
+"Sync imported playlists" = "Sincronizar listas importadas";
+"Syncing…" = "Sincronizando…";
 "System" = "Sistema";
 "Talking" = "Hablando";
 "Thank you" = "Gracias";

@@ -342,7 +342,8 @@ pub fn download_entries(songs: u32, missing: u32) -> Vec<DownloadAct> {
 pub enum PageKind {
     Album,
     Artist,
-    Playlist,
+    /// `imported`: made from a link it can be updated from ([`crate::imported`]).
+    Playlist { imported: bool },
     /// `refreshable`: a draw, which can be drawn again (not a ranking).
     Mix { refreshable: bool },
     Smart,
@@ -376,6 +377,8 @@ pub enum PageAction {
     Refresh,
     /// The smart playlist's rules.
     Edit,
+    /// The imported playlist read again from its link.
+    Update,
 }
 
 /// The actions a page's head offers, in order, for `songs` songs of which `missing` are not downloaded:
@@ -387,7 +390,8 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, m
     let mut out = Vec::with_capacity(4);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
-        PageKind::Smart | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } => {}
+        PageKind::Playlist { imported: true } => out.push(PageAction::Update),
+        PageKind::Smart | PageKind::Album | PageKind::Playlist { imported: false } | PageKind::Artist | PageKind::Mix { refreshable: false } => {}
     }
     if kind == PageKind::Artist {
         if downloads {
@@ -661,6 +665,7 @@ mod tests {
         use DownloadAct::{All, Missing, Remove};
         use PageAction::*;
         let mix = |refreshable| PageKind::Mix { refreshable };
+        let playlist = |imported| PageKind::Playlist { imported };
         // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none), instant mix.
         let cases = [
             (PageKind::Album, 8, 8, true, true, vec![Download { act: All }, AddToQueue]),
@@ -671,9 +676,11 @@ mod tests {
             (PageKind::Artist, 0, 0, true, true, vec![DownloadEverything, AddToQueue, InstantMix]),
             (PageKind::Artist, 0, 0, true, false, vec![DownloadEverything, AddToQueue]),
             (PageKind::Artist, 0, 0, false, true, vec![AddToQueue, InstantMix]),
-            (PageKind::Playlist, 12, 12, true, true, vec![Download { act: All }, AddToQueue]),
-            (PageKind::Playlist, 12, 12, false, false, vec![AddToQueue]),
-            (PageKind::Playlist, 0, 0, true, false, vec![]),
+            (playlist(false), 12, 12, true, true, vec![Download { act: All }, AddToQueue]),
+            (playlist(false), 12, 12, false, false, vec![AddToQueue]),
+            (playlist(false), 0, 0, true, false, vec![]),
+            (playlist(true), 12, 0, true, false, vec![Update, Download { act: Remove }, AddToQueue]),
+            (playlist(true), 0, 0, true, false, vec![Update]),
             (mix(true), 50, 50, true, true, vec![Refresh, Download { act: All }, AddToQueue]),
             (mix(false), 50, 0, true, false, vec![Download { act: Remove }, AddToQueue]),
             (mix(true), 0, 0, false, false, vec![Refresh]),

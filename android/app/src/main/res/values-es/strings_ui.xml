@@ -537,6 +537,12 @@
     <string name="said_excluded_from_mixes">Excluido de mezclas</string>
     <string name="said_back_in_mixes">De nuevo en los mixes</string>
     <string name="said_added_to_playlist">Añadido a %1$s</string>
+    <string name="sync">Sincronizar</string>
+    <string name="said_syncing">Sincronizando…</string>
+    <string name="said_synced_added">%1$d añadidas</string>
+    <string name="said_synced_removed">%1$d quitadas</string>
+    <string name="said_in_sync">Ya está sincronizada</string>
+    <string name="said_sync_unreadable">Su enlace ya no muestra esta lista</string>
     <string name="said_takes_only_its_songs">%1$s es en %2$s, por lo que sólo toma canciones de allí</string>
     <string name="only_songs_from">Sólo canciones de %1$s</string>
     <string name="said_playlist_created">Creado %1$s</string>

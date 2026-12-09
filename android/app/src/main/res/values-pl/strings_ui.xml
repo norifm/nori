@@ -545,6 +545,12 @@
     <string name="said_excluded_from_mixes">Pomijane w miksach</string>
     <string name="said_back_in_mixes">Ponownie w miksach</string>
     <string name="said_added_to_playlist">Dodano do %1$s</string>
+    <string name="sync">Synchronizuj</string>
+    <string name="said_syncing">Synchronizowanie…</string>
+    <string name="said_synced_added">dodano %1$d</string>
+    <string name="said_synced_removed">usunięto %1$d</string>
+    <string name="said_in_sync">Już zsynchronizowana</string>
+    <string name="said_sync_unreadable">Jej link nie pokazuje już tej playlisty</string>
     <string name="said_takes_only_its_songs">%1$s korzysta z %2$s i przyjmuje utwory tylko z tego źródła</string>
     <string name="only_songs_from">Tylko utwory z %1$s</string>
     <string name="said_playlist_created">Utworzono %1$s</string>

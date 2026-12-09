@@ -972,6 +972,10 @@ pub struct StoredPrefs {
     /// Show playlists' notes ([`nori_library::pages::playlist_description`]).
     #[setting("playlistNotes", FLAG, default = true, show = K::Switch)]
     pub playlist_notes: bool,
+    /// Playlists imported from a link follow it, read again at most daily as the app comes to the
+    /// front (nori-core imported.rs).
+    #[setting("updateImports", FLAG, default = true, show = K::Switch)]
+    pub update_imports: bool,
     #[setting("tasteModel", FLAG, default = true, show = K::Switch)]
     pub taste_model: bool,
     /// Offers the queue another device or app left on the server when nothing plays here.

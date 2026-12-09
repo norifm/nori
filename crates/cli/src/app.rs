@@ -149,6 +149,12 @@ pub enum Cmd {
     /// Adds songs to `playlist`, or makes one called `name` of them.
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
+    /// Makes a playlist called `name` of what `picks` chose for `list`, following `link` if it came from one.
+    ImportPlaylist { name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
+    /// Reads the imported `playlist` again from its link.
+    SyncPlaylist(nori_core::Playlist),
+    /// The songs a sync of `playlist` asked about, answered with `picks`.
+    ImportAnswer { playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the public Spotify playlist or album a link names, for import `serial`.
     ImportLink { serial: u32, link: String },
     /// Reads the lists of the playlist file at a path.
@@ -530,8 +536,17 @@ pub enum Page {
     /// you's as Home has them.
     Row { title: String, items: Vec<Item>, row: Option<HomeRow>, pages: Paged<u32>, sel: Sel },
     /// An import under review, its songs matched a page at a time from `started` on, the rest taking about
-    /// `left` seconds; `serial` tells its answers apart.
-    Import { serial: u32, review: Load<Box<nori_core::m3u::ImportReview>>, sel: Sel, started: std::time::Instant, left: Option<u32> },
+    /// `left` seconds; `serial` tells its answers apart. `to`: what it makes.
+    Import { serial: u32, review: Load<Box<nori_core::m3u::ImportReview>>, sel: Sel, started: std::time::Instant, left: Option<u32>, to: ImportTo },
+}
+
+/// What an import's review makes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportTo {
+    /// A new playlist, following `link` if it came from one.
+    New { link: Option<String> },
+    /// Songs for the imported `playlist` its sync could not find (`asked`).
+    Missed { playlist: Box<nori_core::Playlist>, asked: Vec<nori_core::imported::ImportAsk> },
 }
 
 impl Page {
@@ -1928,7 +1943,7 @@ pub struct App {
     /// Pages opened over the view, topmost last.
     pub pages: Vec<Page>,
     /// Counts the imports opened: an answer for one no longer shown is dropped.
-    import_serial: u32,
+    pub(crate) import_serial: u32,
     pub focus: Focus,
     pub home: Home,
     pub library: Library,
@@ -2398,8 +2413,33 @@ impl App {
             }
             _ => Load::Loading,
         };
-        self.cmds.extend(link.map(|link| Cmd::ImportLink { serial, link }));
-        self.open_page(Page::Import { serial, review, sel: Sel::default(), started: std::time::Instant::now(), left: None });
+        self.cmds.extend(link.clone().map(|link| Cmd::ImportLink { serial, link }));
+        self.open_page(Page::Import { serial, review, sel: Sel::default(), started: std::time::Instant::now(), left: None, to: ImportTo::New { link } });
+    }
+
+    /// What syncing `playlist` did: said, its page read again, and the songs it could not find offered to
+    /// choose songs for.
+    pub(crate) fn synced(&mut self, playlist: nori_core::Playlist, done: Result<nori_core::imported::ImportUpdated, String>) {
+        use nori_core::imported::ImportUpdated;
+        match done {
+            Ok(ImportUpdated::Done { added, removed, ask }) => {
+                self.say(crate::text::synced(added, removed), false);
+                self.handle(Msg::Reload(Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist))));
+                if !ask.is_empty() {
+                    self.import_serial += 1;
+                    let list = nori_core::m3u::ImportList { name: Some(playlist.name.clone()), songs: ask.iter().map(|a| a.entry.clone()).collect() };
+                    let mut review = nori_core::m3u::ImportReview::new(list, false);
+                    review.matched(0, vec![None; ask.len()]);
+                    let to = ImportTo::Missed { playlist: Box::new(playlist), asked: ask };
+                    self.open_page(Page::Import { serial: self.import_serial, review: Load::Ready(Box::new(review)), sel: Sel::default(), started: std::time::Instant::now(), left: None, to });
+                }
+            }
+            Ok(ImportUpdated::Unreadable) => self.say(crate::text::sync_unreadable(), true),
+            // Syncing by itself already: its page is read again once it ends.
+            Ok(ImportUpdated::Busy) => {}
+            Err(e) => self.say(crate::text::sync_failed(&e), true),
+        }
+        self.dirty = true;
     }
 
     /// The import page `serial`, shown or under the pages opened after it: its songs go on being matched
@@ -2503,18 +2543,22 @@ impl App {
         None
     }
 
-    /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with.
+    /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with;
+    /// the songs a sync asked about are answered with those chosen.
     fn import_create(&mut self) {
-        let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
-        if r.ready() {
+        let Some(Page::Import { review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        if let ImportTo::Missed { playlist, asked } = to {
+            self.cmds.push(Cmd::ImportAnswer { playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
+            self.back();
+        } else if r.ready() {
             self.overlay = Some(Overlay::Input { title: crate::text::new_playlist().into(), text: crate::text::import_name(&r.list), secret: false, target: Target::ImportName });
         }
     }
 
     /// The import made a playlist named `name` of the songs chosen.
     fn import_named(&mut self, name: String) {
-        let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
-        self.cmds.push(Cmd::NewPlaylist { name, songs: r.chosen() });
+        let Some(Page::Import { review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
+        self.cmds.push(Cmd::ImportPlaylist { name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
         self.back();
     }
 
@@ -2696,6 +2740,13 @@ impl App {
                 self.library_changed();
             }
             Msg::ImportRead(serial, read) => self.import_read(serial, read),
+            Msg::Synced(playlist, done) => self.synced(playlist, done),
+            // Imported playlists synced by themselves: the playlists, and those on screen, read again.
+            Msg::Imported => {
+                self.handle(Msg::Reload(Req::Playlists));
+                let shown: Vec<Req> = self.pages.iter().filter_map(Page::req).filter(|r| matches!(r, Req::Playlist(..))).collect();
+                self.cmds.extend(shown.into_iter().map(Cmd::Load));
+            }
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
@@ -5562,7 +5613,8 @@ impl App {
         let kind = match page {
             Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
             Page::Artist { .. } | Page::DownloadedArtist { .. } => PageKind::Artist,
-            Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
+            Page::Playlist { detail, editable, .. } => PageKind::Playlist { imported: *editable && detail.ready().is_some_and(|d| d.imported) },
+            Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist { imported: false },
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
             Page::Row { .. } | Page::Import { .. } => return Vec::new(),
         };
@@ -5617,6 +5669,12 @@ impl App {
             PageAction::Refresh => {
                 if let Some(Page::Mix { id, .. }) = self.page() {
                     self.cmds.push(Cmd::RedrawMix(id.clone()));
+                }
+            }
+            PageAction::Update => {
+                if let Some(Page::Playlist { detail: Load::Ready(d), .. }) = self.page() {
+                    self.cmds.push(Cmd::SyncPlaylist(d.playlist.clone()));
+                    self.say(crate::text::syncing(), false);
                 }
             }
             // The terminal has no smart playlists to edit.

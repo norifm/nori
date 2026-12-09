@@ -85,6 +85,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun shown() {
         viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
+        // Imported playlists not synced for a day follow their links, only while the app is on screen.
+        viewModelScope.launch { logged("imports sync") { nori.library.syncImportsDue() } }
     }
 
     // What plugins show while they run, said as the app's own messages are.
@@ -260,8 +262,28 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
         if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)
     }
-    /** A reviewed import's [songs], made the playlist [name]. */
-    fun saveImported(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
+    /** A reviewed import of [list], made the playlist [name] of what [picks] chose, following [link] if it came from one. */
+    fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) =
+        attempt(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }
+    /**
+     * Imported [playlist] synced from its link: what changed is said, and the songs it could not find are
+     * handed to [missed] to choose songs for.
+     */
+    fun syncImported(playlist: Playlist, missed: (dev.nori.music.data.ImportSource.Missed) -> Unit) = attempt(null) {
+        _messages.send(say.syncing)
+        when (val done = nori.library.syncImported(playlist)) {
+            is dev.nori.music.ffi.ImportUpdated.Done -> {
+                _messages.send(say.synced(done.added.toInt(), done.removed.toInt()))
+                if (done.ask.isNotEmpty()) missed(dev.nori.music.data.ImportSource.Missed(playlist, done.ask))
+            }
+            dev.nori.music.ffi.ImportUpdated.Unreadable -> _messages.send(say.syncUnreadable)
+            // Syncing by itself already: its page reads again once that ends.
+            dev.nori.music.ffi.ImportUpdated.Busy -> {}
+        }
+    }
+    /** The songs a sync of [playlist] could not find ([asked]) answered with [picks]: those chosen are added to it. */
+    fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>) =
+        attempt(say.addedToPlaylist(playlist.name).takeIf { picks.any { it is dev.nori.music.ffi.library.ImportPick.Found } }) { nori.library.answerImported(playlist, asked, picks) }
     /** [songs] added by hand. */
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)

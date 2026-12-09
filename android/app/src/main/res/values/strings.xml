@@ -275,6 +275,8 @@
     <string name="settings_updating">Updating…</string>
     <string name="settings_taste_model">Keep listening history</string>
     <string name="settings_queue_offer">Continue from other devices</string>
+    <string name="settings_update_imports">Sync imported playlists</string>
+    <string name="settings_hint_update_imports">Once a day, while nori is open</string>
     <string name="settings_lookups">Look things up online</string>
 
     <!-- Downloads and storage. -->

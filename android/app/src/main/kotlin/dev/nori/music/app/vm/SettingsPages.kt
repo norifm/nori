@@ -247,6 +247,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "tasteModel" to (R.string.settings_taste_model to R.string.settings_hint_taste_model),
     "queueOffer" to (R.string.settings_queue_offer to 0),
     "thirdPartyLookups" to (R.string.settings_lookups to R.string.settings_hint_lookups),
+    "updateImports" to (R.string.settings_update_imports to R.string.settings_hint_update_imports),
     "remoteControl" to (R.string.settings_remote_control to R.string.settings_hint_remote_control),
     "wifi" to (R.string.settings_quality_wifi to 0),
     "mobile" to (R.string.settings_quality_mobile to 0),

@@ -3,23 +3,35 @@
 
 use std::time::Instant;
 
+use nori_core::imported::ImportAsk;
 use nori_core::m3u::{import_seconds_left, ImportList, ImportPick, ImportReview};
-use nori_core::Song;
+use nori_core::{Playlist, Song};
 
 use crate::{words, ImportLine};
 
-/// The import under review, the song whose stand-ins show with those found for it, and when its songs
-/// began to be looked for.
+/// The import under review, the link it was read from, the song whose stand-ins show with those found for
+/// it, and when its songs began to be looked for; or the songs a sync of an imported playlist could not
+/// find, `answering` it.
 pub struct Review {
     pub review: ImportReview,
+    pub link: Option<String>,
     pub standing: Option<usize>,
     pub stand_ins: Vec<Song>,
+    pub answering: Option<(Playlist, Vec<ImportAsk>)>,
     started: Instant,
 }
 
 impl Review {
-    pub fn new(list: ImportList, cut: bool) -> Self {
-        Review { review: ImportReview::new(list, cut), standing: None, stand_ins: Vec::new(), started: Instant::now() }
+    pub fn new(list: ImportList, cut: bool, link: Option<String>) -> Self {
+        Review { review: ImportReview::new(list, cut), link, standing: None, stand_ins: Vec::new(), answering: None, started: Instant::now() }
+    }
+
+    /// The songs a sync of `playlist` asked about, each not found, to choose songs for.
+    pub fn missed(playlist: Playlist, asked: Vec<ImportAsk>) -> Self {
+        let list = ImportList { name: Some(playlist.name.clone()), songs: asked.iter().map(|a| a.entry.clone()).collect() };
+        let mut review = ImportReview::new(list, false);
+        review.matched(0, vec![None; asked.len()]);
+        Review { review, link: None, standing: None, stand_ins: Vec::new(), answering: Some((playlist, asked)), started: Instant::now() }
     }
 
     pub fn title(&self) -> String {
@@ -49,7 +61,7 @@ impl Review {
 
     pub fn rows(&self) -> Vec<ImportLine> {
         self.review.list.songs.iter().zip(&self.review.picks).map(|(entry, pick)| match pick {
-            ImportPick::Found(s) => song_line(s),
+            ImportPick::Found { song } => song_line(song),
             _ => ImportLine {
                 title: entry.title.as_str().into(),
                 line: entry.artist.as_str().into(),
@@ -90,7 +102,7 @@ mod tests {
     #[test]
     fn rows_show_the_song_found_or_what_became_of_the_lists_own() {
         let entry = |title: &str| M3uEntry { title: title.into(), artist: "Duran Duran".into(), ..Default::default() };
-        let mut r = Review::new(ImportList { name: Some("Eighties".into()), songs: vec![entry("Rio"), entry("Nowhere"), entry("Late")] }, false);
+        let mut r = Review::new(ImportList { name: Some("Eighties".into()), songs: vec![entry("Rio"), entry("Nowhere"), entry("Late")] }, false, None);
         r.review.matched(0, vec![Some(Song { id: "rio".into(), title: "Rio (Remastered)".into(), cover_art: Some("al-1".into()), ..Default::default() }), None]);
         r.review.choose(1, None);
         let rows: Vec<(String, bool, String, bool)> = r.rows().into_iter().map(|l| (l.title.into(), l.found, l.state.into(), l.looking)).collect();

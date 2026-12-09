@@ -88,6 +88,8 @@ pub const REPORT_ANALYSIS_OFFER: i32 = 26;
 pub const REPORT_SUPPORT: i32 = 27;
 /// The mix planned out of the song changed: read what plays again.
 pub const REPORT_MIX_OUT: i32 = 28;
+/// Imported playlists synced by themselves: the playlists, and one shown, are read again.
+pub const REPORT_IMPORTED: i32 = 29;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -262,6 +264,7 @@ fn pack(said: Said) -> Packed {
             p.ms = (v * 1000.0).round() as i64;
         }
         Said::Starred => p.kind = REPORT_STARRED,
+        Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
         Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden => {}
         Said::AnalysisOffer(o) => {

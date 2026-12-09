@@ -351,6 +351,7 @@ enum Say {
             ]),
             (L("Server"), [
                 ("thirdPartyLookups", L("Look up artist info and lyrics online")),
+                ("updateImports", L("Sync imported playlists")),
             ]),
         ]
     }
@@ -805,6 +806,15 @@ enum Say {
     static var moveUp: String { L("Move up") }
     static var moveDown: String { L("Move down") }
     static func addedToPlaylist(_ name: String) -> String { LF("Added to %@", name) }
+    static var sync: String { L("Sync") }
+    static var syncing: String { L("Syncing…") }
+    static var syncUnreadable: String { L("Its link no longer shows this playlist") }
+    static var couldNotSync: String { L("Could not sync the playlist") }
+    /// What syncing an imported playlist changed: "3 added · 1 removed", or that nothing did.
+    static func synced(added: Int, removed: Int) -> String {
+        let parts = (added > 0 ? [LF("%lld added", added)] : []) + (removed > 0 ? [LF("%lld removed", removed)] : [])
+        return parts.isEmpty ? L("Already in sync") : parts.joined(separator: " · ")
+    }
     /// A playlist of one source, `on`, which takes only that source's songs.
     static func takesOnlyItsSongs(_ name: String, on: String) -> String { LF("%@ is on %@, so it takes only songs from there", name, on) }
     static func playlistCreated(_ name: String) -> String { LF("Created %@", name) }

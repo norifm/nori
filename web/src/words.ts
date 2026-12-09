@@ -311,6 +311,15 @@ export const W = localized({
   leftOut: "Left out",
   leaveOut: "Leave out",
   createPlaylist: "Create playlist",
+  sync: "Sync",
+  syncing: "Syncing…",
+  /** What syncing an imported playlist changed, the added and the removed, or that nothing did. */
+  synced: (added: number, removed: number) => {
+    const parts = [...(added ? [tf("%1$d added", added)] : []), ...(removed ? [tf("%1$d removed", removed)] : [])];
+    return parts.length ? parts.join(" · ") : t("Already in sync");
+  },
+  syncUnreadable: "Its link no longer shows this playlist",
+  syncFailed: (e: unknown) => serverProblem(e) || t("Could not sync the playlist"),
   searching: "Searching…",
   playlistCreated: (name: string) => tf("Created %1$s", name),
   newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
@@ -650,6 +659,7 @@ export const W = localized({
     lyricsPreferWords: "Prefer word-by-word lyrics",
     tasteModel: "Keep listening history",
     thirdPartyLookups: "Look things up online",
+    updateImports: "Sync imported playlists",
     remoteControl: "Remote control and jams",
     theme: "Appearance",
     language: "Language",
