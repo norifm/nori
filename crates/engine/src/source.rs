@@ -631,8 +631,11 @@ pub trait ByteSource: Send + Sync {
         Ok(url.to_string())
     }
 
-    /// The URL `url` resolved to was refused: the next [`ByteSource::resolve`] asks anew.
-    fn refused(&self, _url: &str) {}
+    /// The URL `url` resolved to was refused: the next [`ByteSource::resolve`] asks anew. True when
+    /// another way to the song is left to ask for at once.
+    fn refused(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 /// Fill up to `high` bytes ahead of the reader, start again below `low`, hold at most `cap`
@@ -1138,8 +1141,11 @@ impl Filling {
     /// The answer to [`Next::Open`] from `from`: where its body starts and the song's length, or why there
     /// is none. Rest this long before the next step, if any.
     pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
+        // Refused with another way to the song left: it is asked for at once, no failure of the song's.
         if let (Err(OpenError::Status(403)), Some(by)) = (&answer, &self.resolving) {
-            by.refused(&self.url);
+            if by.refused(&self.url) {
+                return None;
+            }
         }
         let from = self.rewound.take().unwrap_or(from);
         match answer {

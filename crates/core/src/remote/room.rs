@@ -901,20 +901,19 @@ impl Remote {
         possible.into_iter().filter(|(way, can)| *can && !refused.contains(way)).map(|(way, _)| way).collect()
     }
 
-    /// The source song `id` was last given by refused it here: the next way is tried; with none left,
-    /// the song is skipped.
-    pub(crate) fn address_refused(self: &Arc<Self>, id: &str) {
-        {
+    /// The source song `id` was last given by refused it here: true when another way is left to try;
+    /// with none left, the song is skipped.
+    pub(crate) fn address_refused(self: &Arc<Self>, id: &str) -> bool {
+        let newly = {
             let mut i = self.inner.lock();
-            let Some(r) = i.room_jam.as_mut() else { return };
-            if let Some(way) = r.given.remove(id) {
-                r.refused.insert((id.to_string(), way));
-            }
-        }
+            let Some(r) = i.room_jam.as_mut() else { return false };
+            r.given.remove(id).is_some_and(|way| r.refused.insert((id.to_string(), way)))
+        };
         let left = self.jam_song(id).is_some_and(|(music, state)| !self.ways(id, &music, state.as_ref()).is_empty());
         if !left {
             self.song_failed(id, Some(wire::Unreachable::NoAnswer));
         }
+        newly && left
     }
 
     /// Whether plugin `id` runs on this device.

@@ -260,7 +260,9 @@ impl ResolveStream for Opens {
         address.strip_prefix("fake:").map(|id| Ok(format!("https://fake.example/{id}")))
     }
 
-    fn refused(&self, _: &str) {}
+    fn refused(&self, _: &str) -> bool {
+        false
+    }
 }
 
 /// A client over the fake provider, as a profile's other source `id` in the database at `db` (empty: one

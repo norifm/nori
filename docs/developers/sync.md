@@ -507,7 +507,8 @@ The host's songs reach each guest the first way that works:
 5. None: the guest only asks for songs.
 
 A way whose stream is refused (a guest's account whose password changed, an expired address) is not
-tried again for that song: the next one is, and with none left the song is skipped.
+tried again for that song: the next one is, at once and without spending the loader's retries on
+the song (`ResolveStream::refused` says another way is left), and with none left the song is skipped.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.

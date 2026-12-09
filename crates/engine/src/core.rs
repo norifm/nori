@@ -399,23 +399,25 @@ impl ByteSource for Resolving {
         }
     }
 
-    fn refused(&self, url: &str) {
-        self.resolver.refused(url);
+    fn refused(&self, url: &str) -> bool {
+        self.resolver.refused(url)
     }
 }
 
 impl Resolving {
     fn open_resolved(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        let Some(served) = self.resolver.resolve(url) else { return self.bytes.open_cancellable(url, key, from, cancel) };
-        let served = served.map_err(provider_error)?;
-        let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
-            Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
-            None => self.open_whole(url, &served, key, from, cancel),
-        };
-        if matches!(opened, Err(OpenError::Status(403))) {
-            self.resolver.refused(url);
+        loop {
+            let Some(served) = self.resolver.resolve(url) else { return self.bytes.open_cancellable(url, key, from, cancel) };
+            let served = served.map_err(provider_error)?;
+            let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
+                Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
+                None => self.open_whole(url, &served, key, from, cancel),
+            };
+            // Refused with another way to the song left: that way at once, the loader's retries kept.
+            if !(matches!(opened, Err(OpenError::Status(403))) && self.resolver.refused(url)) {
+                return opened;
+            }
         }
-        opened
     }
 }
 

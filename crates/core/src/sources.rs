@@ -881,8 +881,8 @@ impl ResolveStream for Resolvers {
         self.0.iter().find_map(|r| r.resolve(address))
     }
 
-    fn refused(&self, address: &str) {
-        self.0.iter().for_each(|r| r.refused(address));
+    fn refused(&self, address: &str) -> bool {
+        self.0.iter().fold(false, |left, r| r.refused(address) | left)
     }
 
     fn live(&self, address: &str) -> Option<Box<dyn std::io::Read + Send>> {

@@ -3579,7 +3579,7 @@ fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
     relay.sim.pass(Duration::from_secs(2));
     let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
     assert!(url.contains("u=gus"), "its own account first: {url}");
-    resolver.refused("jam-song:160/s1");
+    assert!(resolver.refused("jam-song:160/s1"), "another way left");
     let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
     assert!(!url.contains("u=gus") && url.contains("/share/"), "refused, the share's: {url}");
     relay.close();
