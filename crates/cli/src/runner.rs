@@ -686,6 +686,7 @@ impl Runner {
             }
             Msg::Remote | Msg::Jam(_) => self.remote_read(app),
             Msg::Overridden => prefs_changed(app),
+            Msg::Rules => self.account_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),

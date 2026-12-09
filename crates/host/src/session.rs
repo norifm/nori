@@ -67,6 +67,9 @@ pub enum Said {
     /// What plugins override of the settings changed: the client draws again what it reads of the
     /// settings in effect.
     Overridden,
+    /// The profile's rules came after it opened (its provider answered late): the client follows them
+    /// ([`Handle::account_changed`]).
+    Rules,
 }
 
 /// What an update check found that is worth saying: a newer release always, the rest only when the
@@ -602,9 +605,8 @@ impl Session {
         #[cfg(feature = "desktop")]
         h.follow_bluetooth();
         h.account.keep_picture();
-        if !h.offline && h.rules().downloads && h.core.download_counts().pending > 0 {
-            h.start_downloads();
-        }
+        h.resume_downloads();
+        h.settle_rules();
         h.sync_kept(nori_core::transfers::KeptCheck::Opened);
         h.keep_download_covers();
         Ok(Session { h })
@@ -1584,10 +1586,32 @@ impl Handle {
             let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
             self.core.open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
         };
-        if let Err(e) = opened {
-            nori_core::alog::info(&format!("a saved profile did not open again: {e}"));
+        match opened {
+            Ok(()) => self.settle_rules(),
+            Err(e) => nori_core::alog::info(&format!("a saved profile did not open again: {e}")),
         }
         true
+    }
+
+    /// Downloads left waiting go on, where the profile's rules have them.
+    fn resume_downloads(&self) {
+        if !self.offline && self.rules().downloads && self.core.download_counts().pending > 0 {
+            self.start_downloads();
+        }
+    }
+
+    /// The rules a provider gave none of in time as the profile opened, once it does (a plugin compiling
+    /// after an update): the client is told, and downloads they newly allow go on.
+    fn settle_rules(&self) {
+        let (me, downloads) = (self.clone(), self.rules().downloads);
+        self.run(async move {
+            if me.client.rules_settled().await {
+                (me.out)(Said::Rules);
+                if !downloads {
+                    me.resume_downloads();
+                }
+            }
+        });
     }
 
     /// The profile's account: signing it in and out, who it acts as.
@@ -2276,6 +2300,47 @@ mod tests {
         core.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
         let said = queue_downloads(&core, vec![song("done"), song("new"), song("ext-1")]);
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
+    }
+
+    /// A plugin profile opens while its plugin is busy (compiling after an update), with the rules of a
+    /// plugin that says none, and takes the plugin's own once it answers; the client is told.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_plugin_profile_opens_without_waiting_on_its_plugin() {
+        use nori_plugins::testing::FIXTURE;
+        let dir = nori_testdir::TempDir::new("host-plugin-rules-late");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        // Its rules for a profile called "feed" have a Home feed.
+        let profile = SavedServer { id: "p".into(), name: "feed".into(), kind: nori_core::settings::ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
+        (prefs.servers, prefs.active_server_id, prefs.remote_control) = (vec![profile.clone()], "p".into(), false);
+        settings.put(prefs);
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        plugins.worker(FIXTURE).unwrap().post(move |_, _| {
+            let _ = held.recv();
+            Ok(())
+        });
+        let (told, rules_said) = std::sync::mpsc::channel();
+        let out: Out = Arc::new(move |s| {
+            if matches!(s, Said::Rules) {
+                let _ = told.send(());
+            }
+        });
+        let (data, queue) = (dir.path().to_path_buf(), Arc::new(nori_core::queue::Session::new(settings)));
+        let (opened, opening) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let kinds = nori_core::providers::Kinds::with_plugins(plugins);
+            let output = Box::new(nori_engine::wav::WavOutput::new(data.join("out.wav"), 1.0));
+            let _ = opened.send(Session::open(Open { offline: true, kinds, out, ..test_open(queue, &data, profile, output) }).map_err(|e| format!("{e:?}")));
+        });
+        let s = opening.recv_timeout(nori_testdir::STUCK).expect("opened while the plugin is busy").unwrap();
+        assert!(!s.rules().feed, "a plugin that says nothing has no feed");
+        release.send(()).unwrap();
+        rules_said.recv_timeout(nori_testdir::STUCK).expect("told of the plugin's rules");
+        assert!(s.rules().feed, "the plugin's own rules");
     }
 
     /// What the app wrote is in the database's file, without its log, once the app leaves sight.

@@ -50,6 +50,12 @@ pub trait Provider: Send + Sync {
     /// Points `core` at `profile`: what its library is kept under, its rules and its account.
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()>;
 
+    /// Waits for the rules of a provider that gave none in time as it was configured, and gives them to
+    /// the core; whether the core's rules changed.
+    async fn rules_settled(&self, _client: &Client) -> bool {
+        false
+    }
+
     /// Whether the profile has a Subsonic server for the core's account work (scrobbles, playlists,
     /// queue pushes, remote control). Without one, those requests fail at once.
     fn subsonic_api(&self) -> bool {
@@ -1109,6 +1115,21 @@ impl Core {
 }
 
 impl Client {
+    /// Waits for the rules of the profile and its other sources whose providers gave none in time as they
+    /// opened ([`Provider::rules_settled`]); whether the profile's rules changed.
+    pub async fn rules_settled(&self) -> bool {
+        let before = self.core.rules();
+        self.core.provider().rules_settled(self).await;
+        let mut members = false;
+        for (_, source) in self.core.others() {
+            members |= source.core.provider().rules_settled(&source).await;
+        }
+        if members {
+            self.core.members_ruled();
+        }
+        self.core.rules() != before
+    }
+
     /// The file on this device song `id` plays from; None for a song that streams.
     pub fn file_of(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
         match &id.source {

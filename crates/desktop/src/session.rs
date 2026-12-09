@@ -124,6 +124,8 @@ pub enum Msg {
     Pictured,
     /// What plugins override of the settings changed.
     Overridden,
+    /// The profile's rules came after it opened.
+    Rules,
     /// Those the signed-in account may act as, its own first; empty when it is only itself or they could
     /// not be read.
     Identities(Vec<nori_core::providers::Identity>),
@@ -396,6 +398,7 @@ fn worded(s: Said) -> Msg {
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
         Said::Overridden => Msg::Overridden,
+        Said::Rules => Msg::Rules,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),

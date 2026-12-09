@@ -2617,8 +2617,8 @@ impl App {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
             }
-            // The runner read the devices into `devices`, and the settings in effect.
-            Msg::Remote | Msg::Overridden => {}
+            // The runner read the devices into `devices`, the settings in effect, and the rules.
+            Msg::Remote | Msg::Overridden | Msg::Rules => {}
             Msg::Jam(Ok(())) => {
                 self.panel = Panel::Queue;
                 self.invite();

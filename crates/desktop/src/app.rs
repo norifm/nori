@@ -6101,6 +6101,7 @@ impl App {
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
             Msg::Overridden => self.repaint(),
+            Msg::Rules => self.account_changed(),
             Msg::Pictured => {
                 self.profiles_shown();
                 self.settings_shown();

@@ -70,6 +70,8 @@ pub enum Msg {
     Remote,
     /// What plugins override of the settings changed: the settings are read again.
     Overridden,
+    /// The profile's rules came after it opened.
+    Rules,
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
     /// A device paired (its name), or what to say of why not.
@@ -166,6 +168,7 @@ impl Msg {
             Msg::SupportMonthly(r) => format!("support monthly: {r:?}"),
             Msg::SupportRefreshed => "support refreshed".into(),
             Msg::Overridden => "overrides".into(),
+            Msg::Rules => "rules".into(),
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Paired(r) => format!("paired: {}", r.is_ok()),
@@ -538,6 +541,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
+        Said::Rules => Msg::Rules,
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::Volume(v) => Msg::Volume(v),
