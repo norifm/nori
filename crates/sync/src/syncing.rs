@@ -949,7 +949,7 @@ impl Syncing {
             Via::Nearby { .. } => &direct,
         };
         let step = match running.paired.as_mut() {
-            Some(own) => admitting.admit(relay, &mut own.session, unix_ms),
+            Some(own) => admitting.admit(relay, &mut own.session, &self.servers(), &self.client.here(), unix_ms),
             None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), &self.servers(), &self.client.here(), unix_ms) {
                 Ok(session) => {
                     running.paired = Some(self.paired(session, running, presence, now));

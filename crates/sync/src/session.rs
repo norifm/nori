@@ -174,8 +174,12 @@ impl Session {
         Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false }
     }
 
-    /// The profiles this device holds, as a device that knows nothing would need them.
-    pub(crate) fn profiles(&self) -> Changes {
+    /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
+    /// changes made here while sync was off or away.
+    pub(crate) fn profiles(&mut self, servers: &[SavedServer], here: &Here, now_ms: i64) -> Changes {
+        let by = self.group().device.clone();
+        self.kept.book.notice(servers, here, &by, now_ms);
+        self.save();
         self.kept.book.state()
     }
 

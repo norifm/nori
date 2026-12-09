@@ -398,12 +398,24 @@ fn the_sign_ins_the_group_holds_are_listed() {
 #[test]
 fn a_group_names_its_members_by_each_device_s_own_ids() {
     let group = SavedServer { id: "id-Both".into(), name: "Both".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["id-Home".into()], ..SavedServer::default() };
-    // The group comes before its member: it waits for it.
+    // The group is listed before its member, and b hears it before the member too.
     let (mut a, mut b) = (Device::new("a", vec![group, named("Home", "https://home.example")]), Device::new("b", vec![]));
-    a.meet(&mut b);
+    let first = a.say();
+    let home = a.sync_id("Home");
+    assert!(first.profiles.iter().any(|p| p.profile.get("members") == Some(&serde_json::json!([home]))), "a names the member by its sync identity: {first:?}");
+    let (groups, rest): (Vec<Shared>, Vec<Shared>) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+    b.hear(Changes { profiles: groups, removed: Vec::new() });
+    b.hear(Changes { profiles: rest, removed: Vec::new() });
     assert_eq!(b.get("Both").members, [b.get("Home").id.clone()]);
     assert_ne!(b.get("Home").id, "id-Home");
     assert!(b.say().is_empty(), "the group's members as b names them are the same group");
+    // Sync of the member turned off here only: the others keep the group whole.
+    a.book.sync_off("id-Home", false, "a", 2_000);
+    a.edit("Home", |s| s.sync_off = true);
+    a.edit("Both", |s| s.name = "Both of them".into());
+    let renamed = a.say();
+    b.hear(renamed);
+    assert_eq!((b.get("Both of them").members.clone(), b.names()), (vec![b.get("Home").id.clone()], vec!["Both of them", "Home"]));
 }
 
 #[test]

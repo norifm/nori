@@ -152,6 +152,9 @@ pub(crate) fn code_name(text: &str) -> Option<String> {
     Code::parse(text).ok().map(|c| c.name)
 }
 
+/// What a welcome may take of the server's 64 KiB frame, with room for the frame's head.
+const WELCOME_BYTES: usize = 60 * 1024;
+
 /// The group's key and what goes with it.
 #[derive(Serialize, Deserialize)]
 struct Welcome {
@@ -624,10 +627,19 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
-        let plain = serde_json::to_vec(&welcome).expect("a welcome serializes");
-        let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
-        relay.send(&self.code.meeting, To::Everyone, Meet::Welcome { sealed: b64(&sealed) }.bytes());
+        let mut welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
+        let seal = |welcome: &Welcome| {
+            let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
+            let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
+            Meet::Welcome { sealed: b64(&sealed) }.bytes()
+        };
+        let mut said = seal(&welcome);
+        // Profiles too many for one frame come through sync instead.
+        if said.len() > WELCOME_BYTES {
+            welcome.profiles = Changes::default();
+            said = seal(&welcome);
+        }
+        relay.send(&self.code.meeting, To::Everyone, said);
         relay.leave(&self.code.meeting);
         self.state = AdmitState::Done;
         Ok(device)
@@ -641,11 +653,12 @@ impl Admitting {
     /// Both users confirmed: `own`'s key goes to the new device, which `own` then lists.
     /// [`AdmitStep::Sent`], or [`PairingRefused::Gone`] when it left the meeting; None before both said
     /// yes.
-    pub fn admit(&mut self, relay: &dyn Relay, own: &mut Session, now_ms: i64) -> Option<AdmitStep> {
+    pub fn admit(&mut self, relay: &dyn Relay, own: &mut Session, servers: &[SavedServer], here: &Here, now_ms: i64) -> Option<AdmitStep> {
         if !self.ready() {
             return None;
         }
-        Some(match self.send(relay, own.group(), own.profiles(), now_ms) {
+        let profiles = own.profiles(servers, here, now_ms);
+        Some(match self.send(relay, own.group(), profiles, now_ms) {
             Ok(device) => {
                 own.admitted(&device, &self.code.name, now_ms);
                 AdmitStep::Sent

@@ -345,3 +345,25 @@ fn a_profile_on_both_devices_shares_its_identity_from_the_pairing_on() {
     assert_eq!(p, m, "before they meet in the room");
     assert_eq!(mac.servers.len(), 1);
 }
+
+#[test]
+fn a_device_let_in_gets_the_profiles_as_they_are_now() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    // Renamed while sync was off: the session never heard.
+    pixel.servers[0].name = "Renamed".into();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut pixel, &mut ipad, NOW + 1);
+    assert_eq!(ipad.names(), ["Renamed"], "before it meets anyone in the room");
+}
+
+#[test]
+fn profiles_too_many_for_one_frame_leave_the_key_to_go_alone() {
+    let hub = Hub::new(NOW);
+    let long = "n".repeat(900);
+    let servers = (0..80).map(|i| SavedServer { name: format!("{long}{i}"), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) }).collect();
+    let mut pixel = Device::new(&hub, "Pixel", phone(), servers);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    assert!(mac.servers.is_empty() && mac.session.is_some(), "the key came without them");
+}

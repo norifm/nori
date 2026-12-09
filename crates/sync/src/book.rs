@@ -167,7 +167,9 @@ impl Book {
     pub(crate) fn notice(&mut self, servers: &[SavedServer], here: &Here, by: &str, now_ms: i64) -> Changes {
         self.forget(now_ms);
         let mut out = Changes::default();
-        for s in servers.iter().filter(|s| !guest(s)) {
+        // A group after the profiles it plays from, so it names them by their sync identities.
+        let (groups, profiles): (Vec<&SavedServer>, Vec<&SavedServer>) = servers.iter().filter(|s| !guest(s)).partition(|s| s.kind == ServerKind::Group);
+        for s in profiles.into_iter().chain(groups) {
             match self.records.iter().position(|r| r.local == s.id) {
                 Some(i) if s.sync_off => self.records[i].off = true,
                 None if s.sync_off => {}
@@ -437,8 +439,9 @@ impl Book {
     fn members_out(&self, mut profile: Map<String, Value>) -> Map<String, Value> {
         if let Some(Value::Array(members)) = profile.get_mut("members") {
             for m in members.iter_mut() {
-                if let Some(id) = m.as_str().and_then(|local| self.sync_id(local)) {
-                    *m = id.into();
+                // A member whose sync is off here keeps its identity: it still syncs on the others.
+                if let Some(r) = m.as_str().and_then(|local| self.records.iter().find(|r| r.local == local)) {
+                    *m = r.shared.id.clone().into();
                 }
             }
         }
@@ -448,8 +451,8 @@ impl Book {
     /// A group's members named by this device's ids; one that has not arrived keeps its sync id.
     fn members_in(&self, server: &mut SavedServer) {
         for m in &mut server.members {
-            if let Some(local) = self.local_of(m) {
-                *m = local.to_string();
+            if let Some(r) = self.records.iter().find(|r| r.shared.id == *m) {
+                m.clone_from(&r.local);
             }
         }
     }

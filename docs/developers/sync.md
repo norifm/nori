@@ -139,7 +139,8 @@ The code holds nothing secret: a photographed or forwarded code is useless.
 5. The new device's yes goes to the other sealed from its lock (`Accept`, `pair_join`). Only after both
    yeses does `admit` seal the group key from the revealed key to the new device's lock and send it
    (`Welcome`). The key goes with the group's devices it knows, itself among them, the new device's
-   id in the group, and its profiles. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
+   id in the group, and its profiles as they are now, when they fit in one frame; more come through
+   sync. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
    the one notice of the pairing there. It answers `Gone` when the new device left. At the first
    pairing, `admit_first` makes the group first.
 6. The new device opens it (`JoinStep::Paired`). `Welcomed::join` says goodbye to its old group, if any.
