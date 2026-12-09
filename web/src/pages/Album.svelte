@@ -3,6 +3,7 @@
   // songs by number, a disc at a time as the core laid them out. Its head shows at once from what the card that
   // opened it knew (`known`).
   import { ask, read } from "../rpc";
+  import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
   import { reading, sealed } from "../state/library.svelte";
   import { addToPlaylist, itemMark } from "../state/menus";
@@ -32,6 +33,9 @@
   const data = $derived(page.data);
   // Until the album is read, what the card that opened it knew.
   const a = $derived(data?.album ?? known("album", id, { source }));
+  $effect(() => {
+    if (a) hostConfig.shown = { id: a.id, own: !a.remote };
+  });
   // Its seal, asked again once the marks move elsewhere.
   const albumSeal = sealed("album", () => (data ? [data.album] : []));
   const songs = $derived(data?.songs ?? []);

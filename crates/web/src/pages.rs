@@ -512,11 +512,15 @@ fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, 
 }
 
 fn album(core: &Core, a: &Album) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Album, &a.id, a.starred))
+    let mut v = with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Album, &a.id, a.starred));
+    v["remote"] = Value::Bool(a.is_provider());
+    v
 }
 
 fn artist(core: &Core, a: &Artist) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Artist, &a.id, a.starred))
+    let mut v = with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Artist, &a.id, a.starred));
+    v["remote"] = Value::Bool(a.is_provider());
+    v
 }
 
 fn albums(core: &Core, v: &[Album]) -> Value {

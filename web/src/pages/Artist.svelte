@@ -5,6 +5,7 @@
   // lists, and its about part (the core's `ArtistAbout`): the biography with where to read on, and the similar
   // artists at its foot. Its head shows at once from what the card that opened it knew (`known`).
   import { ask, read } from "../rpc";
+  import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
   import { reading, sealed } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
@@ -42,6 +43,9 @@
   const data = $derived(page.data);
   // Until the artist is read, what the card that opened the page knew.
   const a = $derived(data?.artist ?? known("artist", id, { source }));
+  $effect(() => {
+    if (a) hostConfig.shown = { id: a.id, own: !a.remote };
+  });
   // Its seal, asked again once the marks move elsewhere.
   const artistSeal = sealed("artist", () => (data ? [data.artist] : []));
   const albums = $derived(data?.albums ?? []);

@@ -44,7 +44,7 @@ impl Items {
         match self {
             Items::Songs(v) => v.iter().any(Song::is_provider),
             Items::Albums(v) => v.iter().any(Album::is_provider),
-            Items::Artists(v) => v.iter().any(|a| a.is_external || is_provider_id(&a.id)),
+            Items::Artists(v) => v.iter().any(Artist::is_provider),
             Items::Playlists(v) => v.iter().any(|p| is_provider_id(&p.id)),
         }
     }
