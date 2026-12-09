@@ -357,13 +357,60 @@ fn a_device_let_in_gets_the_profiles_as_they_are_now() {
     assert_eq!(ipad.names(), ["Renamed"], "before it meets anyone in the room");
 }
 
-#[test]
-fn profiles_too_many_for_one_frame_leave_the_key_to_go_alone() {
-    let hub = Hub::new(NOW);
+/// `count` profiles that take more than one message.
+fn many(count: usize) -> Vec<SavedServer> {
     let long = "n".repeat(900);
-    let servers = (0..80).map(|i| SavedServer { name: format!("{long}{i}"), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) }).collect();
-    let mut pixel = Device::new(&hub, "Pixel", phone(), servers);
-    let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
-    pair(&mut pixel, &mut mac, NOW);
-    assert!(mac.servers.is_empty() && mac.session.is_some(), "the key came without them");
+    (0..count).map(|i| SavedServer { name: format!("{long}{i}"), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) }).collect()
+}
+
+#[test]
+fn profiles_too_many_for_one_frame_come_through_sync_after_the_key() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    // No kept copy: what arrives comes from the other device.
+    pixel.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    pixel.edit(NOW + 2, |s| s.extend(many(80)));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(mac.servers.len(), 81, "the change went in parts");
+    mac.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut pixel, &mut ipad, NOW + 3);
+    assert!(ipad.servers.is_empty() && ipad.session.is_some(), "the key came without them");
+    settle(&mut [&mut pixel, &mut ipad], NOW + 3);
+    assert_eq!(ipad.servers.len(), 81, "the whole state went in parts");
+}
+
+#[test]
+fn a_kept_copy_larger_than_a_message_lets_a_device_catch_up_alone() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    mac.link.drop_connection();
+    pixel.edit(NOW + 1, |s| s.extend(many(80)));
+    settle(&mut [&mut pixel], NOW + 1);
+    pixel.link.drop_connection();
+    assert!(hub.copy(&room).is_some_and(|c| c.len() > PAYLOAD_MOST), "the kept copy is larger than a message");
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(mac.servers.len(), 81);
+}
+
+#[test]
+fn a_message_in_parts_missing_one_is_dropped_and_the_next_one_still_arrives() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let long = "n".repeat(70_000);
+    // The second message the server is given is lost: the long rename's second part.
+    let mut sent = 0;
+    hub.lose(move |_| {
+        sent += 1;
+        sent == 2
+    });
+    pixel.edit(NOW + 1, |s| s[0].name = long.clone());
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert_eq!(mac.names(), ["Home"], "a part was lost: nothing taken");
+    pixel.edit(NOW + 2, |s| s[0].name = format!("{long}!"));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(mac.names(), [format!("{long}!")]);
 }

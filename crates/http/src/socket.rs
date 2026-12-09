@@ -22,8 +22,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest the TLS and WebSocket handshakes take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-/// The largest message read: the sync server's frames are at most 64 KiB by default.
-const MAX_MESSAGE: usize = 1 << 20;
+/// The largest message read: the sync server's kept copy, at most 1 MiB by default, and its head.
+const MAX_MESSAGE: usize = 2 << 20;
 /// The largest handshake answer read.
 const MAX_ANSWER: usize = 16 << 10;
 

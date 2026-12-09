@@ -7,6 +7,10 @@ use std::cell::RefCell;
 
 use crate::keys::RoomName;
 
+/// The largest payload the sync server passes by default: its 64 KiB frame less the frame's kind and the
+/// member it names.
+pub const PAYLOAD_MOST: usize = 65_536 - 3;
+
 /// A member of a room: the short number the server gave its connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Member(pub u32);

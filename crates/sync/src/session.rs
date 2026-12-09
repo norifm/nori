@@ -12,17 +12,23 @@ use serde_json::Value;
 
 use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
-use crate::keys::{sha256, GroupKey, RoomName, Sealed};
+use crate::keys::{random, sha256, GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
-use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT};
+use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
 pub(crate) const VERSION: u32 = 1;
 /// The oldest version that reads what this one says.
 const READ_BY: u32 = 1;
-/// The largest kept copy the server takes: its 64 KiB frame less a swap's tag, secret and hash.
-pub(crate) const COPY_BYTES: usize = 65_536 - 66;
+/// The largest kept copy the server takes by default.
+pub(crate) const COPY_BYTES: usize = 1 << 20;
+/// A part's head: the message's id, the part's index and how many parts there are.
+const PART_HEAD: usize = 8 + 2 + 2;
+/// The most of a message one part carries: a payload less the seal's nonce and tag, and the head.
+const PART_BYTES: usize = PAYLOAD_MOST - 24 - 16 - PART_HEAD;
+/// The largest message taken in parts: what the server passes from one device in a minute by default.
+const PARTS_MOST: usize = 4 << 20;
 
 /// Who a device is, as it tells the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,6 +168,38 @@ pub struct Session {
     on_server: OnServer,
     /// The kept copy was last too large to save.
     too_large: bool,
+    /// The message each member is sending in parts, so far.
+    parts: BTreeMap<Member, Parts>,
+}
+
+/// A message arriving in parts, in order.
+struct Parts {
+    id: [u8; 8],
+    count: u16,
+    /// The index of the part expected next.
+    next: u16,
+    bytes: Vec<u8>,
+}
+
+impl Parts {
+    /// Takes one part, `plain` as sealed; the whole message once its last part came. Anything out of
+    /// order drops what came so far.
+    fn take(parts: &mut BTreeMap<Member, Parts>, from: Member, plain: &[u8]) -> Option<Vec<u8>> {
+        let (head, piece) = plain.split_at_checked(PART_HEAD)?;
+        let id: [u8; 8] = head[..8].try_into().expect("8 bytes");
+        let (index, count) = (u16::from_be_bytes([head[8], head[9]]), u16::from_be_bytes([head[10], head[11]]));
+        if index == 0 {
+            parts.insert(from, Parts { id, count, next: 0, bytes: Vec::new() });
+        }
+        let at = parts.get_mut(&from)?;
+        if at.id != id || at.count != count || index != at.next || at.bytes.len() + piece.len() > PARTS_MOST {
+            parts.remove(&from);
+            return None;
+        }
+        at.bytes.extend_from_slice(piece);
+        at.next += 1;
+        (at.next == count).then(|| parts.remove(&from).expect("taken above").bytes)
+    }
 }
 
 impl Session {
@@ -171,7 +209,7 @@ impl Session {
     }
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
-        Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false }
+        Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
     }
 
     /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
@@ -302,21 +340,30 @@ impl Session {
         !there.is_empty()
     }
 
+    /// Sends `said`; larger than the server passes, in parts.
     fn say(&self, relay: &dyn Relay, to: To, said: &Said) {
-        relay.send(&self.room(), to, self.sealed(said));
+        let (key, room, plain) = (&self.group().key, self.room(), self.plain(said));
+        let whole = key.seal(Sealed::Message, &plain);
+        if whole.len() <= PAYLOAD_MOST {
+            return relay.send(&room, to, whole);
+        }
+        let (id, count) = (random::<8>(), plain.len().div_ceil(PART_BYTES) as u16);
+        for (index, piece) in plain.chunks(PART_BYTES).enumerate() {
+            let part = [&id[..], &(index as u16).to_be_bytes(), &count.to_be_bytes(), piece].concat();
+            relay.send(&room, to, key.seal(Sealed::Part, &part));
+        }
     }
 
-    fn sealed(&self, said: &Said) -> Vec<u8> {
+    fn plain(&self, said: &Said) -> Vec<u8> {
         let read_by = if matches!(said, Said::Hello { .. }) { 1 } else { READ_BY };
         let envelope = Envelope { v: VERSION, read_by, said: serde_json::to_value(said).expect("what is said serializes") };
-        let plain = serde_json::to_vec(&envelope).expect("an envelope serializes");
-        self.group().key.seal(Sealed::Message, &plain)
+        serde_json::to_vec(&envelope).expect("an envelope serializes")
     }
 
     /// What this device says first to a device of the group it reaches directly, on one network: who
     /// it is. The other answers with who it is and everything it holds.
     pub(crate) fn direct_hello(&self, here: &Here) -> Vec<u8> {
-        self.sealed(&Said::Hello { card: self.card(here), answer: false, new: false })
+        self.group().key.seal(Sealed::Message, &self.plain(&Said::Hello { card: self.card(here), answer: false, new: false }))
     }
 
     /// What a device of the group reached directly said, handled as from a member of the room, with
@@ -422,12 +469,14 @@ impl Session {
         let room = self.room();
         match heard {
             Heard::Joined { room: r, .. } if r == room => {
+                self.parts.clear();
                 self.say(relay, To::Everyone, &Said::Hello { card: self.card(here), answer: false, new: self.new });
                 // Read with the copy off too: a copy still there was turned off where the server never heard.
                 relay.get_copy(&room);
                 Outcome::default()
             }
             Heard::Left { room: r, member } if r == room => {
+                self.parts.remove(&member);
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 self.save();
@@ -451,7 +500,12 @@ impl Session {
     }
 
     fn message(&mut self, relay: &dyn Relay, from: Member, payload: &[u8], servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
-        let Some(envelope) = self.group().key.open(Sealed::Message, payload).and_then(|p| serde_json::from_slice::<Envelope>(&p).ok()) else { return Outcome::default() };
+        let key = &self.group().key;
+        let plain = match key.open(Sealed::Message, payload) {
+            Some(plain) => Some(plain),
+            None => key.open(Sealed::Part, payload).and_then(|part| Parts::take(&mut self.parts, from, &part)),
+        };
+        let Some(envelope) = plain.and_then(|p| serde_json::from_slice::<Envelope>(&p).ok()) else { return Outcome::default() };
         if envelope.read_by > VERSION {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
