@@ -1,4 +1,4 @@
-//! A session showing the account's device that plays elsewhere: what its player and the system's media
+//! A session showing a device of mine that plays elsewhere: what its player and the system's media
 //! controls show of it.
 
 use nori_core::ItemKey;
@@ -16,7 +16,7 @@ use super::test_card::Card;
 use super::*;
 use crate::player::Playback;
 
-/// The test plugin's provider: its devices pair over the LAN without a server.
+/// The test plugin's provider: a profile without a server, whose devices find each other on the LAN.
 fn plugin() -> ServerKind {
     ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }
 }
@@ -52,12 +52,11 @@ impl RemoteShown for Quiet {
     fn jam_ended(&self, _: Option<String>) {}
 }
 
-/// The phone: playing song `a` of its queue, controllable from the account's devices nearby; its door.
-fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
-    let settings = Settings::new();
+/// The phone, whose settings `settings` keep, of the group `sync` is in: playing song `a` of its queue,
+/// controllable from my devices nearby; its door.
+fn phone(dir: &Path, settings: Arc<Settings>, sync: Arc<nori_core::sync::Syncing>) -> (Arc<Remote>, Announcement) {
     let path = db_path(dir);
-    settings.open(&path).unwrap();
-    let profile = SavedServer { id: "phone".into(), kind: plugin(), ..Default::default() };
+    let profile = settings.with_prefs(|p| p.servers[0].clone()).unwrap();
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings.clone()))).unwrap();
     core.use_kinds(kinds(dir, settings));
     core.configure_profile(profile.clone()).unwrap();
@@ -66,7 +65,7 @@ fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
     client.session().register(vec![Song { id: "a".into(), title: "A".into(), duration: 200, ..Default::default() }]);
     client.session().set(vec![ItemKey::own("a")], Some(0), false, None);
     let door = Arc::new(Announced::default());
-    let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(door.clone()), Standing::new());
+    let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(door.clone()), Some(sync), Standing::new());
     phone.clone().serve(true);
     phone.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
     let announced = door.0.lock().unwrap().clone().expect("the phone's door is announced");
@@ -80,11 +79,18 @@ fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
 #[test]
 fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
     let (phone_dir, mac_dir) = (nori_testdir::TempDir::new("host-elsewhere-phone"), nori_testdir::TempDir::new("host-elsewhere-mac"));
-    let (phone, door) = phone(phone_dir.path());
+    let phone_settings = Settings::new();
+    let mut p = phone_settings.open(&db_path(phone_dir.path())).unwrap();
+    (p.sync, p.servers, p.active_server_id) = (true, vec![SavedServer { id: "phone".into(), kind: plugin(), ..Default::default() }], "phone".into());
+    phone_settings.put(p);
     let settings = Settings::new();
     let mut p = settings.open(&db_path(mac_dir.path())).unwrap();
-    (p.remote_control, p.auto_fill, p.third_party_lookups) = (true, None, false);
+    (p.remote_control, p.auto_fill, p.third_party_lookups, p.sync) = (true, None, false, true);
     settings.put(p);
+    // One group, the Mac taking the phone's profile as its own.
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("host-elsewhere-sync").unwrap()));
+    let syncs = nori_sync::hub::grouped(&hub, &sim, &[&phone_settings, &settings]);
+    let (phone, door) = phone(phone_dir.path(), phone_settings, syncs[0].clone());
     let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
     let (said, heard) = mpsc::channel();
     let said = Mutex::new(said);
@@ -93,13 +99,10 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
             let _ = said.lock().unwrap().send(());
         }
     });
-    let profile = SavedServer { id: "mac".into(), kind: plugin(), ..Default::default() };
-    let open = Open { http: Patient::new(), kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, tasks: Standing::new(), ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
+    let profile = settings.with_prefs(|p| p.servers[0].clone()).unwrap();
+    let open = Open { http: Patient::new(), kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, tasks: Standing::new(), sync: Some(syncs[1].clone()), ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
     let mac = Session::open_on(open, Virtual::default()).unwrap();
     let remote = mac.remote().expect("remote control is on");
-    let mut code = nori_remote::lan::parse_pairing(&phone.pairing_link().unwrap()).unwrap();
-    code.doors = vec![std::net::SocketAddr::from(([127, 0, 0, 1], door.port))];
-    nori_core::transport::block_on(remote.clone().pair(nori_remote::lan::pairing_link(&code))).unwrap();
     mac.in_sight(true);
     remote.lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
     let until = Instant::now() + nori_testdir::STUCK;
@@ -145,14 +148,34 @@ fn song_files() -> [Vec<u8>; 3] {
     SONGS.map(|(_, hz)| wav(44_100, &sine(44_100, hz, 30.0, 16_000.0)))
 }
 
-/// A device named `name` whose queue is `queue`, its songs (`files`) downloaded, remote control on.
-fn desk(name: &str, kind: DeviceKind, queue: &[&str], files: &[Vec<u8>; 3]) -> Desk {
+/// The data folders and settings of `n` devices, remote control and sync on, paired in one group: the
+/// first brings one account on a server no one answers, the others take it as their own, so the devices
+/// find each other on the LAN alone.
+fn grouped(n: usize) -> Vec<(nori_testdir::TempDir, Arc<Settings>, Arc<nori_core::sync::Syncing>)> {
+    let devices: Vec<(nori_testdir::TempDir, Arc<Settings>)> = (0..n)
+        .map(|i| {
+            let dir = nori_testdir::TempDir::new("host-elsewhere-desk");
+            let settings = Settings::new();
+            let mut p = settings.open(&db_path(dir.path())).unwrap();
+            (p.remote_control, p.auto_fill, p.auto_mix, p.third_party_lookups, p.sync) = (true, None, nori_core::settings::AutoMixMode::Off, false, true);
+            if i == 0 {
+                let account = SavedServer { id: "ann".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+                (p.servers, p.active_server_id) = (vec![account], "ann".into());
+            }
+            settings.put(p);
+            (dir, settings)
+        })
+        .collect();
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("host-elsewhere-sync").unwrap()));
+    let syncs = nori_sync::hub::grouped(&hub, &sim, &devices.iter().map(|(_, s)| s).collect::<Vec<_>>());
+    devices.into_iter().zip(syncs).map(|((dir, settings), sync)| (dir, settings, sync)).collect()
+}
+
+/// A device named `name` of a group (`device`, from [`grouped`]) whose queue is `queue`, its songs
+/// (`files`) downloaded.
+fn desk(name: &str, kind: DeviceKind, device: (nori_testdir::TempDir, Arc<Settings>, Arc<nori_core::sync::Syncing>), queue: &[&str], files: &[Vec<u8>; 3]) -> Desk {
     use nori_engine::testing::Stepper;
-    let dir = nori_testdir::TempDir::new("host-elsewhere-desk");
-    let settings = Settings::new();
-    let mut p = settings.open(&db_path(dir.path())).unwrap();
-    (p.remote_control, p.auto_fill, p.auto_mix, p.third_party_lookups) = (true, None, nori_core::settings::AutoMixMode::Off, false);
-    settings.put(p);
+    let (dir, settings, sync) = device;
     let session = Arc::new(nori_core::queue::Session::new(settings.clone()));
     let (said, heard) = mpsc::channel();
     let said = Mutex::new(said);
@@ -173,11 +196,10 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str], files: &[Vec<u8>; 3]) -> D
     let card = Card::new();
     let clock = Virtual::default();
     let time = Stepper::new(clock.clone(), card.pull.clone());
-    // One account on a server no one answers: its devices find each other on the LAN alone.
-    let profile = SavedServer { id: name.to_lowercase(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+    let profile = settings.with_prefs(|p| p.servers[0].clone()).unwrap();
     let door = Arc::new(Announced::default());
     let device = RemoteMe { name: name.into(), kind };
-    let open = Open { http: Patient::new(), discovery: Some(door.clone()), out, tasks: Standing::new(), device, ..test_open(session, dir.path(), profile, Box::new(card.clone())) };
+    let open = Open { http: Patient::new(), discovery: Some(door.clone()), out, tasks: Standing::new(), device, sync: Some(sync), ..test_open(session, dir.path(), profile, Box::new(card.clone())) };
     let s = Session::open_on(open, clock).unwrap();
     let _ = parts.set(s.weak());
     let songs: Vec<Song> = SONGS.iter().map(|(id, _)| Song { id: (*id).into(), title: id.to_uppercase(), duration: 30, suffix: "wav".into(), ..Default::default() }).collect();
@@ -227,12 +249,13 @@ impl Desk {
 fn play_on_a_newly_opened_device_plays_one_device() {
     let files = song_files();
     for here in [false, true] {
-        let phone = desk("Phone", DeviceKind::Phone, &["a", "b"], &files);
+        let mut devices = grouped(2).into_iter();
+        let phone = desk("Phone", DeviceKind::Phone, devices.next().unwrap(), &["a", "b"], &files);
         phone.s.engine.play_at(0, 0);
         assert!(phone.time.until(Duration::from_secs(5), || phone.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the phone plays a: {:?}", phone.hz());
         let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
 
-        let mac = desk("Mac", DeviceKind::Desktop, &["old"], &files);
+        let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
         let remote = mac.remote();
         mac.s.in_sight(true);
         remote.clone().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);

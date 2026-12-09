@@ -3,10 +3,8 @@ package dev.nori.music.app.vm
 import android.app.Application
 import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.JamView
-import dev.nori.music.ffi.RelaySupport
 import dev.nori.music.ffi.RemoteDevice
 import dev.nori.music.ffi.remote.Op
-import dev.nori.music.ffi.remote.QrCode
 import dev.nori.music.settings.server
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,33 +42,6 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** What other devices can cast to and this phone cannot, each once. */
     val outputs: StateFlow<List<dev.nori.music.ffi.ReachedOutput>> = _outputs.asStateFlow()
 
-    private val _pairingLink = MutableStateFlow<String?>(null)
-    /** This phone's pairing code; null where this profile doesn't pair, or remote control is off. */
-    val pairingLink: StateFlow<String?> = _pairingLink.asStateFlow()
-    private val _paired = MutableStateFlow<List<dev.nori.music.ffi.PairedDevice>>(emptyList())
-    /** The devices paired with this phone, the nearby ones first. */
-    val paired: StateFlow<List<dev.nori.music.ffi.PairedDevice>> = _paired.asStateFlow()
-    private val _pairRequest = MutableStateFlow<String?>(null)
-    /** A pairing code opened from outside the app (a link, the system camera), waiting for a yes. */
-    val pairRequest: StateFlow<String?> = _pairRequest.asStateFlow()
-
-    fun offerPairing(link: String) { _pairRequest.value = link }
-    fun dismissPairing() { _pairRequest.value = null }
-
-    /** Pairs with the device whose code [link] is; [then] gets the device paired, or why not. */
-    fun pair(link: String, then: (Result<dev.nori.music.ffi.PairedDevice>) -> Unit) = viewModelScope.launch {
-        // A refusal or a failure is [then]'s to say.
-        val paired = runCatching { remotes.pair(link) }
-        if (paired.isSuccess) refresh()
-        then(paired)
-    }
-
-    /** Forgets paired device [id]. */
-    fun forget(id: String) {
-        _paired.value = _paired.value.filter { it.id != id }
-        remotes.forget(id)
-    }
-
     private val me = dev.nori.music.ffi.RemoteMe(dev.nori.music.remote.Remotes.deviceName(app), dev.nori.music.ffi.remote.DeviceKind.PHONE)
     private val kinds get() = dev.nori.music.app.ui.say.resources.let { r ->
         dev.nori.music.ffi.KindWords(
@@ -92,11 +63,17 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), dev.nori.music.ffi.Destination.Here(false))
 
-    /** Whether the server relays: jams and devices elsewhere only then. */
-    val relay: StateFlow<RelaySupport> = remotes.relay
-
     /** Where starting a jam here stands (the core's `jam_start`): offered, being started, or hosted. */
     val jamStarting: StateFlow<dev.nori.music.ffi.JamStart> = remotes.jamStart
+
+    /** Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta. */
+    val remoteSongsOffered: StateFlow<Boolean> = remotes.jamRemoteSongsOffered
+
+    /** The jams shown to people nearby, while Join a Jam looks for them ([lookForJams]). */
+    val nearbyJams: StateFlow<List<dev.nori.music.ffi.sync.NearbyJam>> = nori.sync.nearbyJams
+
+    /** Join a Jam opened or closed: while open, the jams shown nearby are listed. */
+    fun lookForJams(on: Boolean) = nori.sync.lookForJams(on)
 
     /** Whether a jam can be started here; song, album and playlist menus offer "Start a jam" only then. */
     val canStartJam: StateFlow<Boolean> = remotes.jamStart.map { it == dev.nori.music.ffi.JamStart.OFFERED }
@@ -119,22 +96,17 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun refresh() = remotes.ask({ r ->
-        val link = r.pairingLink()
-        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, me, kinds) }, link, if (link != null) r.paired() else emptyList())
+        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, me, kinds) })
     }) { shown ->
         _outputs.value = shown.outputs
         _devices.value = shown.devices.first
         _names.value = shown.devices.second
-        _pairingLink.value = shown.link
-        _paired.value = shown.paired
     }
 
     /** What one read of the remote shows. */
     private class Shown(
         val outputs: List<dev.nori.music.ffi.ReachedOutput>,
         val devices: Pair<List<RemoteDevice>, List<String>>,
-        val link: String?,
-        val paired: List<dev.nori.music.ffi.PairedDevice>,
     )
 
     /** A sheet that shows devices is on screen (true) or gone (false): other devices are followed while it is. */
@@ -154,10 +126,20 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** The music goes to [output], through the device reaching it. */
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = remotes.castOn(output)
 
-    /** Starts hosting a jam around what plays; a failure comes out of [jamFailed]. */
-    fun jamStart() = viewModelScope.launch {
+    /** A jam's settings as the start sheet sets them, before it starts. */
+    data class JamChoice(val askFirst: Boolean = false, val along: Boolean = true, val remoteSongs: Boolean = false, val nearby: Boolean = false)
+
+    /** Starts hosting a jam around what plays, with [choice]; a failure comes out of [jamFailed]. */
+    fun jamStart(choice: JamChoice = JamChoice()) = viewModelScope.launch {
         try {
-            remotes.jamOpen()
+            // Nobody has the invite before it is shown: the settings are in place before anyone can join.
+            if (remotes.jamOpen() != null) {
+                val started = JamChoice()
+                if (choice.askFirst != started.askFirst) remotes.jamAskFirst(choice.askFirst)
+                if (choice.along != started.along) remotes.jamAlong(choice.along)
+                if (choice.remoteSongs != started.remoteSongs) remotes.jamRemoteSongs(choice.remoteSongs)
+                if (choice.nearby != started.nearby) remotes.jamNearby(choice.nearby)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -168,12 +150,32 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     fun jamEnd() = remotes.ask({ it.jamClose() })
 
+    /** Joins the jam invite [link] names as a guest; [then] gets what to say when it didn't join, or null once joined. */
+    fun join(link: String, then: (String?) -> Unit) = viewModelScope.launch {
+        val said = try {
+            say.jamJoin(nori.joinJam(link))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("could not join the jam", e)
+            say.jamFailure(e, joining = true)
+        }
+        then(said)
+    }
+
     /** Plays the jam this phone is a guest in here, in step with its host, or only shows it. */
     fun listen(on: Boolean) = remotes.listen(on)
 
     /** Lets the hosted jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = remotes.jamAlong(on)
     fun jamRemoteSongs(on: Boolean) = remotes.jamRemoteSongs(on)
+    fun jamAskFirst(on: Boolean) = remotes.jamAskFirst(on)
+
+    /** Shows the hosted jam to people nearby, or stops. */
+    fun jamNearby(on: Boolean) = remotes.jamNearby(on)
+
+    /** Lets [member], who knocks under Ask me first, into the jam, or turns them away. */
+    fun admit(member: String, yes: Boolean) = jamAct(Op.Admit(member, yes))
 
     /** A jam op from here: the host's own, or a guest's sent to the host. */
     fun jamAct(op: Op) = remotes.ask({ it.jamAct(op) })
@@ -190,7 +192,4 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** The server's address when an invite to it works only on a home network (the core's `is_home_only`). */
     fun homeOnly(): String? = nori.settings.value.server?.url?.takeIf { dev.nori.music.ffi.remote.isHomeOnly(it) }
-
-    /** The invite as a QR code, made off the main thread. */
-    suspend fun qr(link: String): QrCode? = withContext(Dispatchers.Default) { dev.nori.music.ffi.remote.qrCode(link) }
 }

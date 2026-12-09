@@ -13,7 +13,6 @@ import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.JamControls
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.Mirror
-import dev.nori.music.ffi.RelaySupport
 import dev.nori.music.ffi.Remote
 import dev.nori.music.ffi.RemoteMe
 import dev.nori.music.ffi.RemotePlayer
@@ -76,10 +75,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Where starting a jam here stands (the core's `jam_start`): every screen that offers it reads this. */
     val jamStart: StateFlow<dev.nori.music.ffi.JamStart> = _jamStart.asStateFlow()
 
-    private val _relay = MutableStateFlow(RelaySupport.UNKNOWN)
+    private val _jamRemoteSongs = MutableStateFlow(false)
 
-    /** Whether the server relays: jams and devices elsewhere only then. */
-    val relay: StateFlow<RelaySupport> = _relay.asStateFlow()
+    /** Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta (the core's `jam_remote_songs_offered`). */
+    val jamRemoteSongsOffered: StateFlow<Boolean> = _jamRemoteSongs.asStateFlow()
 
     /** The playback service's player while it runs; ops go to it, starting the service when it is not. */
     @Volatile var service: RemotePlayer? = null
@@ -161,16 +160,16 @@ class Remotes(private val context: Context, private val nori: Nori) {
         main.post { _mirror.value = m; then() }
     }
 
-    /** Reads the jam and the relay again (on the worker) and shows them. */
+    /** Reads the jam again (on the worker) and shows it. */
     private fun jamNow() {
         val r = remote
         val j = r?.jamView()
         val added = if (j != null) r.jamAdded() else emptyMap()
         val playing = if (j?.hosting == false) r.jamPlaying() else null
         val controls = if (j?.hosting == false) r.jamControls() else null
-        val relay = r?.relay() ?: RelaySupport.UNKNOWN
         val start = r?.jamStart() ?: dev.nori.music.ffi.JamStart.UNAVAILABLE
-        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _relay.value = relay; _jamStart.value = start }
+        val remoteSongs = start != dev.nori.music.ffi.JamStart.UNAVAILABLE && r?.jamRemoteSongsOffered() == true
+        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _jamStart.value = start; _jamRemoteSongs.value = remoteSongs }
         if (j?.listening == dev.nori.music.ffi.Listening.PLAYING) {
             // The queue as the follower set it in the session, not as last saved.
             val rev = PlaylistJni.rev(nori.sessionHandle)
@@ -251,7 +250,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
             drop()
             val p = nori.settings.effective.value
             val kind = if (isGuest()) DeviceKind.GUEST else DeviceKind.PHONE
-            remote = Remote(c, RemoteMe(deviceName(context), kind), player, shown, discovery)
+            remote = Remote(c, RemoteMe(deviceName(context), kind), player, shown, discovery, nori.sync.syncing)
             client = c
             if (isGuest()) remote?.let { r -> engine?.follow(r) }
             if (serving) remote?.serve(p.remoteControl)
@@ -282,7 +281,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote?.stop()
         remote = null
         client = null
-        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _relay.value = RelaySupport.UNKNOWN; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE }
+        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE; _jamRemoteSongs.value = false }
     }
 
     /** Whether the playback service is up: the device is controllable then, while remote control is on. */
@@ -377,7 +376,14 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Lets this jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
+
+    /** Shows the hosted jam to people nearby, or stops. */
+    fun jamNearby(on: Boolean) = work { current()?.jamNearby(on) }
+
     fun jamRemoteSongs(on: Boolean) = work { current()?.jamRemoteSongs(on) }
+
+    /** Who joins this jam waits until this phone or an admin lets them in ("Ask me first"), or not. */
+    fun jamAskFirst(on: Boolean) = work { current()?.jamAskFirst(on) }
 
     /** Moves the playback to [device], or to this phone (null). */
     /** The music goes to [output], through the device reaching it. */
@@ -439,15 +445,6 @@ class Remotes(private val context: Context, private val nori: Nori) {
         val v = f(r)
         main.post { dev.nori.music.logged("remote answer") { then(v) } }
     }
-
-    /** Pairs with the device whose code [link] is (the core's `pair`); throws [dev.nori.music.ffi.remote.PairException] saying why not. */
-    suspend fun pair(link: String): dev.nori.music.ffi.PairedDevice = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val r = current() ?: throw dev.nori.music.ffi.remote.PairException.Unavailable()
-        r.pair(link)
-    }
-
-    /** Forgets paired device [id]: neither controls the other any more. */
-    fun forget(id: String) = ask({ it.forget(id) })
 
     /** What the screens read: the remote if there is one, without building it. */
     fun peek(): Remote? = remote

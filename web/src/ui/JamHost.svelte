@@ -25,6 +25,13 @@
       said = W.jamFailed(e, false);
     }
   };
+  // The start sheet: the jam's settings before it starts.
+  let starting = $state(false);
+  let choice = $state({ askFirst: false, along: true, remoteSongs: false });
+  const start = act(async () => {
+    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs);
+    starting = false;
+  });
   $effect(() => {
     const l = j?.link;
     if (inviting && l) void ask<string>("qr", l).then((q) => (qr = JSON.parse(q)));
@@ -36,6 +43,16 @@
     return d;
   };
 </script>
+
+{#snippet whoJoins(askFirst: boolean, set: (on: boolean) => void)}
+  <div class="who-joins">
+    <span>{W.jamWhoJoins}</span>
+    <div class="chips" role="radiogroup" aria-label={W.jamWhoJoins}>
+      <button class="chip" class:on={!askFirst} role="radio" aria-checked={!askFirst} onclick={() => askFirst && set(false)}>{W.jamAnyone}</button>
+      <button class="chip" class:on={askFirst} role="radio" aria-checked={askFirst} id="jam-ask-first" onclick={() => !askFirst && set(true)}>{W.jamAskFirst}</button>
+    </div>
+  </div>
+{/snippet}
 
 <div class="jam" id="jam-host">
   {#if !player.up || !j}
@@ -58,14 +75,17 @@
       <button class="glyph end" aria-label={W.jamEnd} title={W.jamEnd} onclick={act(() => ask("jam_close"))}><Icon name="log-out" /></button>
     </div>
     <button class="pill" id="jam-invite" onclick={() => (inviting = true)}><Icon name="user-plus" />{W.jamInvite}</button>
+    {@render whoJoins(j.askFirst, (on) => void act(() => ask("jam_ask_first", on))())}
     <label class="row">
       <span>{W.jamAlong}</span>
       <input type="checkbox" class="switch" checked={j.along} onchange={(e) => void act(() => ask("jam_along", e.currentTarget.checked))()} />
     </label>
-    <label class="row">
-      <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
-      <input type="checkbox" class="switch" checked={j.remoteSongs} onchange={(e) => void act(() => ask("jam_remote_songs", e.currentTarget.checked))()} />
-    </label>
+    {#if j.remoteSongsOffered}
+      <label class="row">
+        <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
+        <input type="checkbox" class="switch" checked={j.remoteSongs} onchange={(e) => void act(() => ask("jam_remote_songs", e.currentTarget.checked))()} />
+      </label>
+    {/if}
     <h4>{W.jamPeople}</h4>
     <ul class="members">
       {#each guests as m (m.id)}
@@ -80,9 +100,30 @@
     </ul>
   {:else if !j.guest}
     {#if j.start === "Unsupported"}
+      <!-- Grayed, with the reason: no guest could get anything from this library. -->
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" disabled />
       <p class="sub">{W.jamUnavailable}</p>
+    {:else if j.start !== "Unavailable" && starting}
+      <h3>{W.jamStart}</h3>
+      {@render whoJoins(choice.askFirst, (on) => (choice.askFirst = on))}
+      <label class="row">
+        <span>{W.jamAlong}</span>
+        <input type="checkbox" class="switch" bind:checked={choice.along} />
+      </label>
+      {#if j.remoteSongsOffered}
+        <label class="row">
+          <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
+          <input type="checkbox" class="switch" bind:checked={choice.remoteSongs} />
+        </label>
+      {/if}
+      <p class="sub">{W.jamStreams}</p>
+      {#if j.homeOnly}<p class="sub">{W.jamHomeOnly(j.homeOnly)}</p>{/if}
+      <div class="actions">
+        <button class="pill quiet" onclick={() => (starting = false)}>{W.cancel}</button>
+        <button class="pill" id="jam-start-go" onclick={start}><Icon name="community" />{W.jamStart}</button>
+      </div>
     {:else if j.start !== "Unavailable"}
-      <PanelRow icon="community" title={j.start === "Starting" ? W.jamStarting : W.jamStart} id="jam-start" disabled={j.start === "Starting"} onclick={act(() => ask("jam_open"))} />
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" onclick={() => (starting = true)} />
     {/if}
     <PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />
   {/if}
@@ -163,5 +204,23 @@
   }
   .who {
     flex: 1;
+  }
+  .who-joins {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 14px;
+    padding: 6px 0;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
   }
 </style>

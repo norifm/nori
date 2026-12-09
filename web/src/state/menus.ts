@@ -75,7 +75,7 @@ export function itemMenu(e: MouseEvent) {
 async function jamWith(kind: Whole, id: string, kept: Kept) {
   if (!(await player.playWhole(kind, id, false, kept))) return;
   try {
-    await remote.act(() => ask("jam_open"));
+    await remote.act(() => ask("jam_open", false, true, false));
     await player.refresh();
     ui.show("devices");
   } catch (e) {

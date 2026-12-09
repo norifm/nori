@@ -1,6 +1,8 @@
-//! A LAN jam guest's provider: its host's, asked through the host's door. Its reads are the pages the
-//! host's provider gives, and its streams the URLs the host's provider resolves, fetched here; the guest
-//! needs neither the host's plugin nor its account. The host's side, answering those asks, is here too.
+//! A jam guest's provider: its host's, asked through the host's door in a LAN jam, through the jam's room
+//! on the sync server otherwise. Its reads are the pages the host's provider gives. A LAN jam's streams
+//! are the URLs the host's provider resolves, fetched here; a sync-server jam's are the guest's own
+//! account's on the host's server, or the jam's share's ([`crate::remote::Remote::jam_stream`]). The
+//! host's side, answering those asks, is here too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use std::sync::Arc;
 use nori_remote::wire::{HostPage, HostRead, HostSource};
 use parking_lot::Mutex;
 
-use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, StreamParts};
+use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, SignInCopy, StreamParts};
 use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
@@ -32,7 +34,7 @@ pub(crate) struct HostedProvider {
 impl Provider for HostedProvider {
     /// Never offered: a guest profile is made by joining.
     fn info(&self) -> ProviderInfo {
-        ProviderInfo { kind: self.kind.clone(), fields: Vec::new(), sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: self.kind.clone(), fields: Vec::new(), sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::EachDevice }
     }
 
     fn ready(&self, _: &SavedServer) -> bool {
@@ -58,6 +60,10 @@ impl Provider for HostedProvider {
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some(asked) = host_read(&read) else { return Ok(None) };
+        if client.core.lan_jam.read().is_none() {
+            let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
+            return Ok(Some(Answer::Page(Box::new(page_of(&read, remote.jam_read(asked).await?)))));
+        }
         let body = serde_json::to_string(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
         let url = door_url(client, "noriRemote.read", &[], "POST", body.as_bytes())?;
         let page = answered(client.transport.send(Exchange { url, json: Some(body), ..Default::default() }).await?)?;
@@ -154,6 +160,17 @@ impl Refusals {
     }
 }
 
+impl HostedResolver {
+    /// How `address`'s stream is asked for, as it last resolved.
+    fn keep_parts(&self, address: &str, parts: Option<nori_remote::wire::SourceParts>) {
+        let mut kept = self.parts.lock();
+        match parts {
+            Some(p) => kept.insert(address.to_string(), StreamParts { len: p.len, most: p.most }),
+            None => kept.remove(address),
+        };
+    }
+}
+
 /// Opens a guest's stream addresses at the URLs the host's provider resolves, on a loader's thread.
 struct HostedResolver {
     client: Arc<Client>,
@@ -165,6 +182,12 @@ struct HostedResolver {
 impl ResolveStream for HostedResolver {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
         let (kbps, id) = resolved_song(ADDRESS, address)?;
+        if self.client.core.lan_jam.read().is_none() {
+            let remote = self.client.core.remote.lock().upgrade()?;
+            let source = remote.jam_stream(&id, kbps);
+            self.keep_parts(address, source.as_ref().and_then(|s| s.parts));
+            return Some(source.map(|s| s.url).ok_or_else(|| nowhere("way to the jam's song")));
+        }
         let mut params = vec![("id".to_string(), id), ("kbps".to_string(), kbps.to_string())];
         if self.refusals.lock().ask(address) {
             params.push(("anew".into(), "1".into()));
@@ -174,20 +197,23 @@ impl ResolveStream for HostedResolver {
             Ok(source) => source,
             Err(e) => return Some(Err(e)),
         };
-        let mut parts = self.parts.lock();
-        match source.parts {
-            Some(p) => parts.insert(address.to_string(), StreamParts { len: p.len, most: p.most }),
-            None => parts.remove(address),
-        };
+        self.keep_parts(address, source.parts);
         Some(Ok(source.url))
     }
 
-    fn refused(&self, address: &str) {
+    fn refused(&self, address: &str) -> bool {
+        if self.client.core.lan_jam.read().is_none() {
+            return match (resolved_song(ADDRESS, address), self.client.core.remote.lock().upgrade()) {
+                (Some((_, id)), Some(remote)) => remote.address_refused(&id),
+                _ => false,
+            };
+        }
         if self.refusals.lock().refused(address) {
             if let Some(remote) = self.client.core.remote.lock().upgrade() {
                 remote.cannot_listen();
             }
         }
+        false
     }
 
     fn parts(&self, address: &str) -> Option<StreamParts> {
@@ -208,7 +234,6 @@ pub(crate) fn guest_song(s: Song) -> Song {
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn host_song(s: Song) -> Song {
     let key = ItemKey::from_text(&s.id);
     let id = |id: String| ItemKey::from_text(&id).id;
@@ -217,7 +242,6 @@ pub(crate) fn host_song(s: Song) -> Song {
 
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
     let n = |v: u32| v.min(i32::MAX as u32) as i32;
     let of = |id: String, read: fn(String) -> Read| {
@@ -259,18 +283,68 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
 
 /// Where song `key` streams from at most `kbps` (0: as it is), as its source's provider resolves it;
 /// `anew` when the guest's last URL was refused. Only a provider that resolves its addresses hands one
-/// out: an address that is a URL already may carry the account.
+/// out: an address that is a URL already may carry the account, and a file is this device's. Those
+/// songs the host's device serves itself, at its door's `noriRemote.audio` ([`answer_audio`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn answer_source(client: &Arc<Client>, key: ItemKey, kbps: u32, anew: bool) -> NetResult<HostSource> {
+    let guest_id = key.text().into_owned();
     let client = client.in_source(&key.source)?;
+    let Some(resolver) = client.stream_resolver() else {
+        let len = client.core.session.song(&key).map_or(0, |s| s.size);
+        let parts = (len > 0).then_some(nori_remote::wire::SourceParts { len, most: AUDIO_PART });
+        return Ok(HostSource { url: nori_remote::lan::target("noriRemote.audio", &[("id".into(), guest_id)]), parts });
+    };
     let address = client.core.provider().stream(&client, key.id, StreamQuality { bit_rate: kbps, format: String::new() }).url;
-    let resolver = client.stream_resolver().ok_or_else(|| nowhere("stream a guest may fetch"))?;
     if anew {
         resolver.refused(&address);
     }
     let url = resolver.resolve(&address).ok_or_else(|| nowhere("stream a guest may fetch"))??;
     let parts = resolver.parts(&address).map(|p| nori_remote::wire::SourceParts { len: p.len, most: p.most });
     Ok(HostSource { url, parts })
+}
+
+/// The most bytes of a song one guest's ask of the host's device carries.
+#[cfg(not(target_arch = "wasm32"))]
+const AUDIO_PART: u64 = 1 << 20;
+
+/// Song `key`'s bytes from `from` to `to` (inclusive; its end, or [`AUDIO_PART`] past `from`, when
+/// sooner), as the host's device has them: read from its file here, or fetched with its own account.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>) -> NetResult<nori_remote::lan::Audio> {
+    let client = client.in_source(&key.source)?;
+    let last = to.unwrap_or(u64::MAX).min(from + AUDIO_PART - 1);
+    let provider = client.core.provider();
+    if let Some(file) = provider.file(&client, &key.id) {
+        use std::io::{Read, Seek};
+        let failed = |e: std::io::Error| NetError::Transport { kind: crate::transport::FailureKind::Other, detail: Some(e.to_string()) };
+        let mut source = file.open().map_err(failed)?;
+        let total = source.byte_len();
+        source.seek(std::io::SeekFrom::Start(from)).map_err(failed)?;
+        let mut bytes = Vec::new();
+        source.take(last - from + 1).read_to_end(&mut bytes).map_err(failed)?;
+        let content_type = format!("audio/{}", file.extension());
+        return Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type });
+    }
+    let url = provider.stream(&client, key.id, StreamQuality::default()).url;
+    let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
+    let r = client.transport.send(Exchange { url, headers, timeout_ms: SOURCE_TIMEOUT_MS, ..Default::default() }).await?;
+    let header = |name: &str| r.headers.iter().find(|h| h.name == name).map(|h| h.value.clone());
+    let content_type = header("content-type").unwrap_or_else(|| "application/octet-stream".into());
+    match r.status {
+        206 => {
+            let range = header("content-range").unwrap_or_default();
+            let (span, total) = range.trim_start_matches("bytes ").split_once('/').unwrap_or_default();
+            let start = span.split('-').next().and_then(|v| v.parse().ok()).unwrap_or(from);
+            Ok(nori_remote::lan::Audio { bytes: r.body, start, total: total.parse().ok(), content_type })
+        }
+        // A server that ignores ranges sends the whole file.
+        200..=299 => {
+            let total = r.body.len() as u64;
+            let bytes = r.body.get(from.min(total) as usize..(last + 1).min(total) as usize).unwrap_or_default().to_vec();
+            Ok(nori_remote::lan::Audio { bytes, start: from, total: Some(total), content_type })
+        }
+        status => Err(NetError::Http { status }),
+    }
 }
 
 #[cfg(test)]

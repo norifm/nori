@@ -1,0 +1,416 @@
+use super::*;
+use crate::hub::Hub;
+use crate::profile::tests::{browser, navidrome, phone, youtube, PLUGIN};
+use crate::testing::{pair, settle, Device};
+
+const NOW: i64 = 1_700_000_000_000;
+
+/// A group of two: the phone with its profiles, and the Mac paired into it.
+fn two(hub: &Hub) -> (Device, Device) {
+    let mut pixel = Device::new(hub, "Pixel", phone(), vec![navidrome("a", "https://music.example")]);
+    let mut mac = Device::new(hub, "MacBook", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    assert!(pixel.take_events().is_empty(), "the device that let it in told its user when it sent the key");
+    (pixel, mac)
+}
+
+#[test]
+fn a_change_on_one_device_reaches_the_others_while_they_run() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    assert_eq!(ipad.names(), ["Home"]);
+    pixel.edit(NOW + 1, |s| s[0].name = "Music".into());
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 1);
+    assert_eq!((mac.names(), ipad.names()), (vec!["Music"], vec!["Music"]));
+    ipad.edit(NOW + 2, |s| s.clear());
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 2);
+    assert!(pixel.servers.is_empty() && mac.servers.is_empty(), "removed on every paired device");
+}
+
+#[test]
+fn every_device_says_who_it_is_and_the_list_keeps_when_each_was_seen() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mac) = two(&hub);
+    let seen = pixel.session().devices();
+    assert_eq!(seen.iter().map(|s| (s.name.as_str(), s.online)).collect::<Vec<_>>(), [("MacBook", true)]);
+    mac.link.drop_connection();
+    settle(&mut [&mut pixel], NOW + 60_000);
+    let seen = pixel.session().devices();
+    assert_eq!((seen[0].last_ms, seen[0].online), (NOW + 60_000, false));
+}
+
+#[test]
+fn a_device_that_reaches_the_room_after_the_new_one_said_hello_still_hears_it_is_new() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    pixel.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW + 1);
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    assert!(mac.take_events().is_empty(), "the Mac let it in: its user heard when the key went");
+    assert!(mac.session().devices().iter().any(|d| d.name == "iPad"));
+    pixel.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 2);
+    assert_eq!(pixel.take_events(), [SyncEvent::NewDevice { name: "iPad".into() }]);
+    // Told once: the iPad's hellos after a drop are not news to anyone.
+    for d in [&pixel, &mac] {
+        d.link.drop_connection();
+    }
+    pixel.act(|s, link| s.connect(link));
+    mac.act(|s, link| s.connect(link));
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 3);
+    assert_eq!((pixel.take_events(), mac.take_events(), ipad.take_events()), (vec![], vec![], vec![]));
+}
+
+#[test]
+fn a_device_that_cannot_play_a_profile_gets_its_sign_in_too() {
+    let hub = Hub::new(NOW);
+    let copies = crate::profile::Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
+    let mut pixel = Device::new(&hub, "Pixel", copies.clone(), vec![navidrome("a", "https://m.example"), youtube("y")]);
+    let (mut web, mut mac) = (Device::new(&hub, "Browser", browser(), vec![]), Device::new(&hub, "MacBook", copies, vec![]));
+    pair(&mut pixel, &mut web, NOW);
+    pair(&mut pixel, &mut mac, NOW);
+    settle(&mut [&mut pixel, &mut web, &mut mac], NOW);
+    let key = |d: &Device, name: &str| d.servers.iter().find(|s| s.name == name).map(|s| (s.password.clone(), s.api_key.clone())).unwrap();
+    assert_eq!(key(&web, "YT").1, "cookie", "paired devices are trusted alike");
+    assert_eq!(key(&web, "Home").0, "pw");
+    assert_eq!(key(&mac, "YT").1, "cookie");
+    pixel.edit(NOW + 1, |s| s[1].api_key = "new cookie".into());
+    settle(&mut [&mut pixel, &mut web, &mut mac], NOW + 1);
+    assert_eq!((key(&web, "YT").1.as_str(), key(&mac, "YT").1.as_str()), ("new cookie", "new cookie"));
+    // The kept copy hands it over as well.
+    let mut late = Device::new(&hub, "Late browser", browser(), vec![]);
+    pair(&mut mac, &mut late, NOW + 2);
+    mac.link.drop_connection();
+    pixel.link.drop_connection();
+    web.link.drop_connection();
+    settle(&mut [&mut late], NOW + 2);
+    assert_eq!(key(&late, "YT").1, "new cookie");
+}
+
+#[test]
+fn a_conflict_names_both_devices_and_use_the_other_takes_the_set_aside_change() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    mac.link.drop_connection();
+    pixel.link.drop_connection();
+    pixel.edit(NOW + 1, |s| s[0].name = "Pixel's".into());
+    mac.edit(NOW + 1, |s| s[0].name = "Mac's".into());
+    for d in [&mut pixel, &mut mac] {
+        d.act(|s, l| s.connect(l));
+    }
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    let id = pixel.session().sync_id(&pixel.servers[0].id).unwrap().to_string();
+    let (kept, other) = if pixel.names() == ["Pixel's"] { ("Pixel", "MacBook") } else { ("MacBook", "Pixel") };
+    assert_eq!(mac.names(), pixel.names());
+    let conflict = |name: &str| SyncEvent::Conflict { id: id.clone(), profile: name.into(), kept: kept.into(), other: other.into() };
+    let name = pixel.names()[0].to_string();
+    assert_eq!((pixel.take_events(), mac.take_events()), (vec![conflict(&name)], vec![conflict(&name)]));
+    let servers = mac.servers.clone();
+    let out = mac.act(|s, l| s.use_other(l, &id, &servers, &phone()));
+    mac.servers = out.servers.unwrap();
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    let theirs = if kept == "Pixel" { "Mac's" } else { "Pixel's" };
+    assert_eq!((pixel.names(), mac.names()), (vec![theirs], vec![theirs]));
+    assert_eq!((pixel.take_events(), mac.take_events()), (vec![], vec![]));
+}
+
+#[test]
+fn a_device_back_online_reads_the_copy_and_merges_before_it_saves() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    mac.link.drop_connection();
+    pixel.link.drop_connection();
+    // Offline apart, each adds a profile; the Mac saves its copy first.
+    mac.edit(NOW + 1, |s| s.push(youtube("y")));
+    pixel.edit(NOW + 1, |s| s.push(navidrome("w", "https://work.example")));
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 2);
+    mac.link.drop_connection();
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 3);
+    assert_eq!(pixel.names().len(), 3, "the Mac's profile came from the copy");
+    let key = pixel.session().key().clone();
+    let copy = String::from_utf8(key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
+    assert!(copy.contains("work.example") && copy.contains("\"YT\""), "the copy holds both devices' profiles: {copy}");
+}
+
+#[test]
+fn a_save_over_a_copy_another_device_replaced_reads_it_and_merges_first() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    let (key, older) = (pixel.session().key().clone(), hub.copy(&room).unwrap());
+    pixel.edit(NOW + 1, |s| s.push(youtube("y")));
+    // Another device saves its older copy over the one the Pixel saved.
+    let other = hub.link();
+    other.join(&room, RoomKind::Group);
+    other.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&hub.copy(&room).unwrap())), older);
+    pixel.edit(NOW + 2, |s| s[0].name = "Music".into());
+    settle(&mut [&mut pixel], NOW + 2);
+    let copy = String::from_utf8(key.open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap()).unwrap();
+    assert!(copy.contains("\"Music\"") && copy.contains("\"YT\""), "refused, it read the copy, merged, and saved: {copy}");
+}
+
+#[test]
+fn a_copy_too_large_to_keep_is_not_saved_and_says_so_once() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    let before = hub.copy(&room);
+    let noise: String = (0..COPY_BYTES).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect();
+    pixel.edit(NOW + 1, |s| s[0].name = noise.clone());
+    pixel.edit(NOW + 2, |s| s[0].wifi_only = true);
+    assert_eq!(hub.copy(&room), before);
+    assert_eq!(pixel.take_events(), [SyncEvent::CopyTooLarge]);
+    pixel.edit(NOW + 3, |s| s[0].name = "Home".into());
+    assert_ne!(hub.copy(&room), before, "small again, it saves");
+}
+
+#[test]
+fn the_kept_copy_lets_a_device_catch_up_alone() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    mac.link.drop_connection();
+    pixel.edit(NOW + 1, |s| s.push(youtube("y")));
+    settle(&mut [&mut pixel], NOW + 1);
+    pixel.link.drop_connection();
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(mac.names(), ["Home", "YT"]);
+}
+
+#[test]
+fn an_older_copy_never_overwrites_newer_state() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    let old_copy = hub.copy(&room).unwrap();
+    // Offline, the Mac renames the profile; the copy on the server is older.
+    mac.link.drop_connection();
+    pixel.link.drop_connection();
+    mac.edit(NOW + 5, |s| s[0].name = "Renamed offline".into());
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 6);
+    assert_eq!(mac.names(), ["Renamed offline"]);
+    assert_ne!(hub.copy(&room), Some(old_copy), "the newer state went back into the copy");
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 7);
+    assert_eq!(pixel.names(), ["Renamed offline"]);
+}
+
+#[test]
+fn without_a_kept_copy_a_device_catches_up_only_with_another_running() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    pixel.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert_eq!(hub.copy(&room), None, "turning it off deletes it");
+    assert!(!mac.session().keeps_copy(), "the choice belongs to the group");
+    mac.link.drop_connection();
+    pixel.edit(NOW + 2, |s| s[0].name = "Music".into());
+    pixel.link.drop_connection();
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 3);
+    assert_eq!(mac.names(), ["Home"]);
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 4);
+    assert_eq!(mac.names(), ["Music"]);
+    // Turned on again on the Mac, the copy is back.
+    mac.act(|s, l| s.keep_copy(l, true));
+    settle(&mut [&mut pixel, &mut mac], NOW + 5);
+    assert!(hub.copy(&room).is_some() && pixel.session().keeps_copy());
+}
+
+#[test]
+fn reset_pairing_starts_a_group_of_one_and_says_what_the_others_keep() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let notice = pixel.session().reset_notice();
+    assert_eq!(notice, ResetNotice { others: 1, signed_in: vec!["a".into()] });
+    let before = pixel.session().room();
+    pixel.act(|s, l| s.reset(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert_ne!(pixel.session().room(), before, "a new key");
+    assert_eq!(mac.take_events().last(), Some(&SyncEvent::DeviceLeft { name: "Pixel".into() }));
+    assert_eq!(mac.names(), ["Home"], "the other device keeps its data");
+    mac.edit(NOW + 2, |s| s[0].name = "Changed".into());
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(pixel.names(), ["Home"], "and syncs with this one no more");
+}
+
+#[test]
+fn sync_off_asks_and_its_answer_reaches_the_others() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    assert!(pixel.session().synced("a"));
+    pixel.act(|s, l| s.sync_off(l, "a", true, NOW + 1));
+    pixel.servers[0].sync_off = true;
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert!(mac.servers.is_empty());
+    assert_eq!(pixel.names(), ["Home"]);
+}
+
+#[test]
+fn devices_with_versions_apart_say_which_needs_an_update() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = mac.session().room();
+    let key = mac.session().key().clone();
+    let newer = |said: serde_json::Value| {
+        let env = serde_json::json!({ "v": 2, "readBy": 2, "said": said });
+        key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
+    };
+    let older = Card { device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
+    let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
+    let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
+    mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
+    mac.link.send(&room, To::Everyone, hello);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    assert_eq!(pixel.take_events(), [SyncEvent::UpdateThis, SyncEvent::UpdateOther { name: "Old phone".into() }]);
+}
+
+#[test]
+fn a_message_a_newer_nori_added_is_passed_over() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = mac.session().room();
+    let env = serde_json::json!({ "v": 2, "readBy": 1, "said": { "t": "lyricsShared" } });
+    let sealed = mac.session().key().seal(Sealed::Message, &serde_json::to_vec(&env).unwrap());
+    mac.link.send(&room, To::Everyone, sealed);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    assert!(pixel.take_events().is_empty());
+}
+
+#[test]
+fn a_sign_in_here_is_checked_against_the_account_the_profile_syncs_with() {
+    let hub = Hub::new(NOW);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![youtube("y")]);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    assert_eq!(pixel.act(|s, l| s.signed_in(l, "y", Some("UC1".into()), Some("Ann".into())).0), SignInCheck::Accepted);
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    let local = mac.servers[0].id.clone();
+    assert_eq!(mac.act(|s, l| s.signed_in(l, &local, Some("UC9".into()), None).0), SignInCheck::OtherAccount { name: Some("Ann".into()) });
+}
+
+#[test]
+fn the_group_is_kept_beside_the_profiles_and_a_device_that_never_paired_has_none() {
+    let dir = nori_testdir::TempDir::new("sync-kept");
+    let store = Settings::new();
+    store.open(dir.path().join("nori.db").to_str().unwrap()).unwrap();
+    assert!(Session::open(store.clone()).is_none());
+    assert!(!crate::paired(&store));
+    let hub = Hub::new(NOW);
+    let mut pixel = Device { store: store.clone(), ..Device::new(&hub, "Pixel", phone(), vec![navidrome("a", "https://m")]) };
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    store.writer.flush();
+    let reopened = Session::open(store.clone()).expect("kept");
+    assert_eq!((reopened.key(), reopened.devices().len()), (pixel.session().key(), 1));
+    assert!(reopened.synced("a"));
+}
+
+#[test]
+fn a_copy_turned_off_while_the_server_refused_is_deleted_when_it_is_back() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    hub.wall(true);
+    pixel.act(|s, l| s.keep_copy(l, false));
+    hub.wall(false);
+    assert!(hub.copy(&room).is_some());
+    pixel.link.drop_connection();
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 1);
+    assert_eq!(hub.copy(&room), None);
+}
+
+#[test]
+fn a_profile_on_both_devices_shares_its_identity_from_the_pairing_on() {
+    let hub = Hub::new(NOW);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![navidrome("a", "https://music.example")]);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![navidrome("m", "https://music.example/")]);
+    pair(&mut pixel, &mut mac, NOW);
+    let (p, m) = (pixel.session().sync_id("a").map(str::to_string), mac.session().sync_id("m").map(str::to_string));
+    assert!(p.is_some());
+    assert_eq!(p, m, "before they meet in the room");
+    assert_eq!(mac.servers.len(), 1);
+}
+
+#[test]
+fn a_device_let_in_gets_the_profiles_as_they_are_now() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    // Renamed while sync was off: the session never heard.
+    pixel.servers[0].name = "Renamed".into();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut pixel, &mut ipad, NOW + 1);
+    assert_eq!(ipad.names(), ["Renamed"], "before it meets anyone in the room");
+}
+
+/// `count` profiles that take more than one message.
+fn many(count: usize) -> Vec<SavedServer> {
+    let long = "n".repeat(900);
+    (0..count).map(|i| SavedServer { name: format!("{long}{i}"), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) }).collect()
+}
+
+#[test]
+fn profiles_too_many_for_one_frame_come_through_sync_after_the_key() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    // No kept copy: what arrives comes from the other device.
+    pixel.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    pixel.edit(NOW + 2, |s| s.extend(many(80)));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(mac.servers.len(), 81, "the change went in parts");
+    mac.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut pixel, &mut ipad, NOW + 3);
+    assert!(ipad.servers.is_empty() && ipad.session.is_some(), "the key came without them");
+    settle(&mut [&mut pixel, &mut ipad], NOW + 3);
+    assert_eq!(ipad.servers.len(), 81, "the whole state went in parts");
+}
+
+#[test]
+fn a_kept_copy_larger_than_a_message_lets_a_device_catch_up_alone() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    mac.link.drop_connection();
+    pixel.edit(NOW + 1, |s| s.extend(many(80)));
+    settle(&mut [&mut pixel], NOW + 1);
+    pixel.link.drop_connection();
+    assert!(hub.copy(&room).is_some_and(|c| c.len() > PAYLOAD_MOST), "the kept copy is larger than a message");
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(mac.servers.len(), 81);
+}
+
+#[test]
+fn a_message_in_parts_missing_one_is_dropped_and_the_next_one_still_arrives() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let long = "n".repeat(70_000);
+    // The second message the server is given is lost: the long rename's second part.
+    let mut sent = 0;
+    hub.lose(move |_| {
+        sent += 1;
+        sent == 2
+    });
+    pixel.edit(NOW + 1, |s| s[0].name = long.clone());
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert_eq!(mac.names(), ["Home"], "a part was lost: nothing taken");
+    pixel.edit(NOW + 2, |s| s[0].name = format!("{long}!"));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(mac.names(), [format!("{long}!")]);
+}

@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.queue.ShufflePlan
 import dev.nori.music.ffi.queue.TapPlan
 import dev.nori.music.ffi.queue.shufflePlan
+import dev.nori.music.ffi.sync.SyncEvent
 import dev.nori.music.app.ui.say
 import dev.nori.music.settings.server
 
@@ -55,6 +56,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
     val messages = _messages.receiveAsFlow()
     fun tell(words: String) { _messages.trySend(words) }
+
+    /** A sync notice whose button, [action], takes the side of synced profile [id] that sync set aside. */
+    class SyncOffer(val words: String, val action: String, val id: String)
+    private val _syncOffers = Channel<SyncOffer>(Channel.CONFLATED)
+    val syncOffers = _syncOffers.receiveAsFlow()
+    fun useOther(id: String) = nori.sync.post { it.useOther(id) }
     /**
      * [songs] with each seal as the core has it ([dev.nori.music.data.Library.seals]), one call for the whole
      * list off the UI thread, asked again whenever a star moves. A list shows this, not the records it was
@@ -85,6 +92,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun shown() {
         viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
+    }
+
+    // What happened among this device's paired devices ("New device paired: MacBook").
+    init {
+        viewModelScope.launch {
+            nori.sync.events.collect { e ->
+                val action = say.syncUseOther(e)
+                val id = (e as? SyncEvent.Conflict)?.id ?: (e as? SyncEvent.RemovedWhileChanged)?.id
+                when {
+                    action != null && id != null -> _syncOffers.trySend(SyncOffer(say.syncEvent(e), action, id))
+                    told(e) -> _messages.trySend(say.syncEvent(e))
+                }
+            }
+        }
     }
 
     // What plugins show while they run, said as the app's own messages are.

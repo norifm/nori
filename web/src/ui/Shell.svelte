@@ -50,6 +50,7 @@
     equalizer: () => import("../pages/Equalizer.svelte"),
     "home-rows": () => import("../pages/HomeRows.svelte"),
     support: () => import("../pages/Support.svelte"),
+    devices: () => import("../pages/Devices.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");
   const lyricsInfo = () => import("./LyricsInfo.svelte");
@@ -177,5 +178,7 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
+    /* Words only: a click goes to what is under it. */
+    pointer-events: none;
   }
 </style>

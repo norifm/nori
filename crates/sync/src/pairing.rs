@@ -1,0 +1,692 @@
+//! Pairing a new device into a group. The new device shows a code: the server's address, a meeting
+//! room, its one-time lock and its name, nothing secret, so a photographed or forwarded code is
+//! useless. A device of the group takes the code and meets the new device in the meeting room, or
+//! through its LAN door when it was picked from the nearby list. There the two exchange one-time keys:
+//!
+//! 1. The device with the profiles makes a lock of its own and commits to its key and name (`Commit`).
+//! 2. The new device answers with a random nonce (`Nonce`).
+//! 3. The device with the profiles reveals its key and name, sealed to the new device's lock (`Reveal`).
+//!
+//! Both screens then show three words made from both keys, both names, the meeting and the nonce
+//! (words.rs). The commitment comes before the nonce, so nobody in the middle can pick a key that reads
+//! as the same words. Both users confirm: the new device's yes goes sealed from its lock (`Accept`), and
+//! only after both does the group key go, sealed from the revealed key to the new device's lock
+//! (`Welcome`). The code dies after five minutes, by the server's clock.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nori_settings::settings::SavedServer;
+use nori_settings::settings_store::Settings;
+use serde::{Deserialize, Serialize};
+
+use crate::book::{Book, Changes};
+use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
+use crate::keys::{b64, digest, random, unb64, GroupKey, Lock, LockKey, RoomName};
+use crate::profile::{guest, Here, Plays};
+use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
+use crate::session::Session;
+
+const LINK: &str = "nori://pair#";
+/// How long a code lives.
+pub const CODE_MS: i64 = 5 * 60 * 1000;
+/// The version of the code and of the key sent through it.
+const VERSION: u32 = 1;
+
+/// Why pairing refused an input or stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PairingRefused {
+    /// Not a pairing code.
+    NotACode,
+    /// Made by a newer nori: this one needs an update.
+    Newer,
+    /// Its five minutes are over.
+    Expired,
+    /// The new device is already in this device's group.
+    AlreadyPaired,
+    /// The other device left the meeting, or stopped the pairing, before the key went.
+    Gone,
+    /// What arrived was not sealed for this pairing: changed on the way, or meant for another. The new
+    /// device goes on waiting.
+    Tampered,
+    /// A key after the one that paired the device, a replay.
+    Spent,
+    /// The sync server refused.
+    Server { reason: Refusal },
+    /// Sync is off in the settings: nothing connects to a sync server.
+    SyncOff,
+}
+
+/// How the code reached the device with the profiles. A device picked from the nearby list is met
+/// through its LAN door; the others in the meeting room on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum Came {
+    Camera,
+    /// A pasted link.
+    Link,
+    /// A waiting device listed in the pairing screen.
+    Nearby,
+}
+
+/// What the device with the profiles asks the user to confirm before it pairs.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct Confirmation {
+    /// The new device's name.
+    pub name: String,
+    /// The profiles it receives that it can play.
+    pub profiles: u32,
+    /// When the new device leaves a group: that group's other devices.
+    pub leaves: Option<u32>,
+    /// The three words to compare with the new device's screen.
+    pub words: Vec<String>,
+    /// The group's first pairing: ask whether to keep an encrypted copy on the server.
+    pub asks_keep_copy: bool,
+}
+
+/// A pairing code, as the new device shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Code {
+    server: String,
+    meeting: RoomName,
+    lock: LockKey,
+    name: String,
+    plays: Plays,
+    /// The server's time, Unix ms, when it dies.
+    expires_ms: i64,
+    /// When the new device is in a group: that group's other devices, and a tag only a holder of the
+    /// group's key makes for this lock.
+    group: Option<(u32, String)>,
+}
+
+impl Code {
+    /// The link, which is also the QR code's text.
+    fn link(&self) -> String {
+        let plays = match self.plays {
+            Plays::Servers => "s",
+            Plays::ServersAndPlugins => "a",
+        };
+        let mut link = format!("{LINK}v={VERSION}&s={}&r={}&l={}&n={}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
+        if let Some((others, tag)) = &self.group {
+            link.push_str(&format!("&g={others}&t={tag}"));
+        }
+        link
+    }
+
+    fn parse(text: &str) -> Result<Code, PairingRefused> {
+        use PairingRefused::NotACode;
+        let fragment = text.trim().strip_prefix(LINK).ok_or(NotACode)?;
+        let field = |k: &str| fragment.split('&').filter_map(|kv| kv.split_once('=')).find(|(key, _)| *key == k).map(|(_, v)| v);
+        let version: u32 = field("v").and_then(|v| v.parse().ok()).ok_or(NotACode)?;
+        if version > VERSION {
+            return Err(PairingRefused::Newer);
+        }
+        let text_of = |k| field(k).and_then(unb64).and_then(|b| String::from_utf8(b).ok());
+        let server = text_of("s").filter(|s| s.starts_with("https://") || s.starts_with("http://")).ok_or(NotACode)?;
+        let plays = match field("p") {
+            Some("s") => Plays::Servers,
+            Some("a") => Plays::ServersAndPlugins,
+            _ => return Err(NotACode),
+        };
+        let group = match (field("g").map(str::parse), field("t")) {
+            (None, None) => None,
+            (Some(Ok(others)), Some(tag)) => Some((others, tag.to_string())),
+            _ => return Err(NotACode),
+        };
+        Ok(Code {
+            server,
+            meeting: field("r").and_then(RoomName::parse).ok_or(NotACode)?,
+            lock: field("l").and_then(LockKey::from_text).ok_or(NotACode)?,
+            name: text_of("n").filter(|n| !n.trim().is_empty()).ok_or(NotACode)?,
+            plays,
+            expires_ms: field("e").and_then(|e| e.parse().ok()).ok_or(NotACode)?,
+            group,
+        })
+    }
+}
+
+/// The name of the device whose code `text` is; None when it is no code.
+pub(crate) fn code_name(text: &str) -> Option<String> {
+    Code::parse(text).ok().map(|c| c.name)
+}
+
+/// What a welcome may take of the server's 64 KiB frame, with room for the frame's head.
+const WELCOME_BYTES: usize = 60 * 1024;
+
+/// The group's key and what goes with it.
+#[derive(Serialize, Deserialize)]
+struct Welcome {
+    v: u32,
+    /// The new device's id in the group: the device that let it in knows it already, so its hello is no
+    /// news there.
+    device: String,
+    key: String,
+    server: String,
+    keep: KeepCopy,
+    /// The group's devices the sending device knows, itself among them: none is news to the new device.
+    #[serde(default)]
+    seen: Vec<Seen>,
+    /// The sending device's profiles, so the new one shares their sync identities from the start: devices
+    /// paired without the server control each other at once.
+    #[serde(default)]
+    profiles: Changes,
+}
+
+/// The device with the profiles: its one-time key and its name, as revealed.
+#[derive(Serialize, Deserialize)]
+struct Revealed {
+    key: String,
+    name: String,
+}
+
+/// What the two devices of a pairing say to each other.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+enum Meet {
+    Commit { hash: String },
+    Nonce { nonce: String },
+    /// A [`Revealed`], sealed to the new device's lock.
+    Reveal { sealed: String },
+    /// The new device's yes, sealed from its lock to the revealed key.
+    Accept { sealed: String },
+    /// A [`Welcome`], sealed from the revealed key to the new device's lock.
+    Welcome { sealed: String },
+}
+
+impl Meet {
+    fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a pairing message serializes")
+    }
+
+    fn read(payload: &[u8]) -> Option<Meet> {
+        serde_json::from_slice(payload).ok()
+    }
+}
+
+/// What both sides of one pairing know once the key is revealed.
+struct Handshake {
+    meeting: RoomName,
+    lock: LockKey,
+    new_name: String,
+    key: LockKey,
+    name: String,
+    nonce: [u8; 32],
+}
+
+impl Handshake {
+    /// The context a step's seal opens only in.
+    fn info(&self, step: &str) -> Vec<u8> {
+        digest(&[b"nori pairing", step.as_bytes(), self.meeting.as_str().as_bytes(), self.lock.bytes(), self.key.bytes(), &self.nonce]).to_vec()
+    }
+
+    fn words(&self) -> Vec<String> {
+        crate::words::words(&digest(&[b"nori pairing words", self.meeting.as_str().as_bytes(), self.lock.bytes(), self.new_name.as_bytes(), self.key.bytes(), self.name.as_bytes(), &self.nonce]))
+    }
+}
+
+/// What the device with the profiles commits to: its key and name, in this meeting.
+fn commitment(meeting: &RoomName, key: &LockKey, name: &str) -> [u8; 32] {
+    digest(&[b"nori pairing commit", meeting.as_str().as_bytes(), key.bytes(), name.as_bytes()])
+}
+
+/// The reveal's context: before it, the new device knows no key but its own.
+fn reveal_info(meeting: &RoomName, lock: &LockKey, nonce: &[u8; 32]) -> Vec<u8> {
+    digest(&[b"nori pairing reveal", meeting.as_str().as_bytes(), lock.bytes(), nonce]).to_vec()
+}
+
+/// What a step of pairing on the new device came to.
+pub enum JoinStep {
+    /// Show this code: `link` is also the QR code's text.
+    Code { link: String },
+    /// Ask "Join `name`'s devices?" with the three words; [`Joining::accept`] follows a yes.
+    Confirm { name: String, words: Vec<String> },
+    /// The key arrived: the device is in the group ([`Welcomed::join`]).
+    Paired(Welcomed),
+    /// [`PairingRefused::Tampered`] and [`PairingRefused::Spent`] leave the device waiting; the rest end
+    /// this pairing.
+    Refused(PairingRefused),
+}
+
+/// Where the new device's meeting with a device that took its code stands.
+enum Met {
+    Waiting,
+    /// `from` committed to its key with `hash`, and was sent `nonce`.
+    Committed { from: Member, hash: [u8; 32], nonce: [u8; 32] },
+    /// `from` revealed its key: the user is asked, and `accepted` once they said yes.
+    Revealed { from: Member, shake: Handshake, accepted: bool },
+    Paired,
+    /// The other device left during the meeting.
+    Ended,
+}
+
+/// The new device's side: it makes its lock, picks a meeting room, shows its code and waits there.
+pub struct Joining {
+    lock: Lock,
+    meeting: RoomName,
+    server: String,
+    name: String,
+    plays: Plays,
+    group: Option<(u32, String)>,
+    /// This device's monotonic clock when it started.
+    started: Duration,
+    /// The Unix time, ms, less this device's monotonic clock: a code shown without the server dies by it.
+    unix_offset_ms: i64,
+    joined: bool,
+    time_ms: Option<i64>,
+    shown: bool,
+    met: Met,
+}
+
+impl Joining {
+    /// Starts pairing this device, `name`, into a group on `server` (the sync server setting's), waiting in
+    /// a meeting room on `relay` when there is one, otherwise only for devices nearby. It leaves
+    /// `previous`, the group it is in, once paired. `now` is this device's monotonic clock and `unix_ms`
+    /// the Unix time at that moment.
+    pub fn start(relay: Option<&dyn Relay>, server: String, name: String, plays: Plays, previous: Option<&Session>, now: Duration, unix_ms: i64) -> Joining {
+        let lock = Lock::new();
+        let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
+        let unix_offset_ms = unix_ms - now.as_millis() as i64;
+        let joining = Joining { lock, meeting: RoomName::random(), server, name, plays, group, started: now, unix_offset_ms, joined: false, time_ms: None, shown: false, met: Met::Waiting };
+        if let Some(relay) = relay {
+            relay.join(&joining.meeting, RoomKind::Meeting);
+            relay.ask_time(&joining.meeting);
+        }
+        joining
+    }
+
+    /// What the server said, or a device nearby through the LAN door ([`crate::room::DIRECT`]); `now` is
+    /// this device's monotonic clock.
+    pub fn heard(&mut self, relay: &dyn Relay, heard: Heard, now: Duration) -> Option<JoinStep> {
+        let paired = matches!(self.met, Met::Paired);
+        match heard {
+            Heard::Joined { room, .. } if room == self.meeting => {
+                self.joined = true;
+                self.code(self.time_ms)
+            }
+            Heard::Time { room, ms, .. } if room == self.meeting && self.time_ms.is_none() => {
+                self.time_ms = Some(ms);
+                self.code(self.joined.then_some(ms))
+            }
+            Heard::Closed { room } if room == self.meeting && !paired => Some(JoinStep::Refused(PairingRefused::Expired)),
+            // Without the server, devices nearby still reach it: the code shows by this device's clock.
+            Heard::Refused { room, .. } if room == self.meeting && matches!(self.met, Met::Waiting) => self.offline(now),
+            Heard::Refused { room, reason, .. } if room == self.meeting && !paired => {
+                relay.leave(&self.meeting);
+                Some(JoinStep::Refused(PairingRefused::Server { reason }))
+            }
+            Heard::Left { room, member } if room == self.meeting && self.admitter() == Some(member) => {
+                self.met = Met::Ended;
+                relay.leave(&self.meeting);
+                Some(JoinStep::Refused(PairingRefused::Gone))
+            }
+            Heard::Message { room, from, payload } if room == self.meeting => self.message(relay, from, &payload, now),
+            _ => None,
+        }
+    }
+
+    /// The code by this device's clock, when it shows none yet: the server is off or out of reach.
+    pub fn offline(&mut self, now: Duration) -> Option<JoinStep> {
+        self.code(Some(self.unix_offset_ms + now.as_millis() as i64))
+    }
+
+    /// The code, once, from `time_ms`, the Unix time it is made at.
+    fn code(&mut self, time_ms: Option<i64>) -> Option<JoinStep> {
+        let time_ms = time_ms.filter(|_| !self.shown)?;
+        self.shown = true;
+        let code = Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), plays: self.plays, expires_ms: time_ms + CODE_MS, group: self.group.clone() };
+        Some(JoinStep::Code { link: code.link() })
+    }
+
+    pub(crate) fn meeting(&self) -> &RoomName {
+        &self.meeting
+    }
+
+    /// The device that committed to its key in this meeting.
+    fn admitter(&self) -> Option<Member> {
+        match self.met {
+            Met::Committed { from, .. } | Met::Revealed { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+
+    fn message(&mut self, relay: &dyn Relay, from: Member, payload: &[u8], now: Duration) -> Option<JoinStep> {
+        let Some(meet) = Meet::read(payload) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
+        // A second device that took the code, through the server or nearby, is not heard.
+        if self.admitter().is_some_and(|a| a != from) {
+            return None;
+        }
+        match (meet, &self.met) {
+            (Meet::Commit { hash }, Met::Waiting) => {
+                let Some(hash) = crate::keys::bytes32(&hash) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
+                let nonce = random();
+                relay.send(&self.meeting, To::Member(from), Meet::Nonce { nonce: b64(&nonce) }.bytes());
+                self.met = Met::Committed { from, hash, nonce };
+                None
+            }
+            (Meet::Reveal { sealed }, Met::Committed { hash, nonce, .. }) => {
+                let (hash, nonce) = (*hash, *nonce);
+                let revealed = unb64(&sealed).and_then(|s| self.lock.open(&s, &reveal_info(&self.meeting, self.lock.key(), &nonce), None)).and_then(|p| serde_json::from_slice::<Revealed>(&p).ok());
+                let revealed = revealed.and_then(|r| Some((LockKey::from_text(&r.key)?, r))).filter(|(k, r)| commitment(&self.meeting, k, &r.name) == hash);
+                let Some((key, revealed)) = revealed else {
+                    self.met = Met::Waiting;
+                    return Some(JoinStep::Refused(PairingRefused::Tampered));
+                };
+                let shake = Handshake { meeting: self.meeting.clone(), lock: self.lock.key().clone(), new_name: self.name.clone(), key, name: revealed.name, nonce };
+                let step = JoinStep::Confirm { name: shake.name.clone(), words: shake.words() };
+                self.met = Met::Revealed { from, shake, accepted: false };
+                Some(step)
+            }
+            (Meet::Welcome { sealed }, Met::Revealed { shake, accepted: true, .. }) => {
+                if now.saturating_sub(self.started) > Duration::from_millis(CODE_MS as u64) {
+                    self.met = Met::Ended;
+                    relay.leave(&self.meeting);
+                    return Some(JoinStep::Refused(PairingRefused::Expired));
+                }
+                let welcome = unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("welcome"), Some(&shake.key))).and_then(|p| serde_json::from_slice::<Welcome>(&p).ok());
+                let Some(welcome) = welcome else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
+                if welcome.v > VERSION {
+                    return Some(JoinStep::Refused(PairingRefused::Newer));
+                }
+                let Some(key) = GroupKey::from_text(&welcome.key) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
+                self.met = Met::Paired;
+                relay.leave(&self.meeting);
+                let group = Group { key, server: welcome.server, device: welcome.device, name: self.name.clone(), seen: welcome.seen, keep: welcome.keep };
+                Some(JoinStep::Paired(Welcomed { group, profiles: welcome.profiles }))
+            }
+            (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
+            (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
+            _ => None,
+        }
+    }
+
+    /// The user said yes to joining: the other device hears it, and sends the key once its user said
+    /// yes too. False when there is nothing to say yes to.
+    pub fn accept(&mut self, relay: &dyn Relay) -> bool {
+        let Met::Revealed { from, shake, accepted: accepted @ false } = &mut self.met else { return false };
+        let Some(sealed) = shake.key.seal(b"yes", &shake.info("accept"), Some(&self.lock)) else { return false };
+        relay.send(&self.meeting, To::Member(*from), Meet::Accept { sealed: b64(&sealed) }.bytes());
+        *accepted = true;
+        true
+    }
+}
+
+/// A new device's way into its group.
+pub struct Welcomed {
+    group: Group,
+    profiles: Changes,
+}
+
+impl Welcomed {
+    /// The device's session in its new group, kept in `store`; it leaves `previous`, telling that
+    /// group's devices through `relay`, and keeps its profiles' sync. It takes the profiles of the device
+    /// that let it in into `servers`, the profiles here, which it returns when they changed. The client
+    /// connects the session.
+    pub fn join(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> (Session, Option<Vec<SavedServer>>) {
+        let mut book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_default();
+        let mut list = servers.to_vec();
+        let changed = book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
+        let session = Session::with(Kept { group: self.group, book }, store, true);
+        session.save();
+        (session, changed.then_some(list))
+    }
+}
+
+/// What a step of pairing on the device with the profiles came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AdmitStep {
+    /// Ask the user this; [`Admitting::admit`] or [`Admitting::admit_first`] follows a yes, once the new
+    /// device's user said yes too.
+    Confirm(Confirmation),
+    /// The new device's user said yes.
+    Accepted,
+    /// The key went to the new device, which the group now lists.
+    Sent,
+    Refused(PairingRefused),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AdmitState {
+    /// In the meeting room, asking the server's time, to tell a dead code.
+    Checking,
+    /// Committed to this device's key, waiting for the new device's nonce.
+    Committed,
+    /// Waiting for the users.
+    Asking,
+    Done,
+}
+
+/// The side of the device with the profiles: it takes a code, meets the new device in its meeting room
+/// or through its LAN door, waits there while both users confirm, and sends the key.
+pub struct Admitting {
+    code: Code,
+    /// This device's name, as the new device's question names it.
+    name: String,
+    lock: Lock,
+    state: AdmitState,
+    /// The new device is in the meeting room.
+    present: bool,
+    shake: Option<Handshake>,
+    /// The new device's user said yes.
+    accepted: bool,
+}
+
+impl Admitting {
+    /// Takes `text`, a scanned code, a pasted link or a nearby device's announcement, on this device,
+    /// `name`; `own` is this device's group, whose name it is then.
+    pub fn read(text: &str, name: String, own: Option<&Session>) -> Result<Admitting, PairingRefused> {
+        let code = Code::parse(text)?;
+        if let (Some(own), Some((_, tag))) = (own, &code.group) {
+            if own.key().tag(&code.lock) == *tag {
+                return Err(PairingRefused::AlreadyPaired);
+            }
+        }
+        let name = own.map_or(name, |s| s.group().name.clone());
+        Ok(Admitting { code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false })
+    }
+
+    /// The server the meeting is on: the client connects a [`Relay`] there.
+    pub fn server(&self) -> &str {
+        &self.code.server
+    }
+
+    /// The new device's name.
+    pub fn name(&self) -> &str {
+        &self.code.name
+    }
+
+    pub(crate) fn meeting(&self) -> &RoomName {
+        &self.code.meeting
+    }
+
+    /// Still checking the code on the server: the meeting has not begun.
+    pub(crate) fn checking(&self) -> bool {
+        self.state == AdmitState::Checking
+    }
+
+    /// The new device's user said yes.
+    pub fn accepted(&self) -> bool {
+        self.accepted
+    }
+
+    /// Joins the meeting room and asks the server's time there; [`Admitting::heard`] answers with what
+    /// to confirm.
+    pub fn check(&self, relay: &dyn Relay) {
+        relay.join(&self.code.meeting, RoomKind::Meeting);
+        relay.ask_time(&self.code.meeting);
+    }
+
+    /// Meets the new device through its LAN door, whose answers come back as from
+    /// [`crate::room::DIRECT`]. With no server's clock to read, the new device alone holds the code to its
+    /// five minutes, by its own clock.
+    pub fn meet_directly(&mut self, relay: &dyn Relay) {
+        self.present = true;
+        self.commit(relay, None);
+    }
+
+    /// Commits to this device's key, if the code is alive at `server_ms`, the server's time, and the new
+    /// device waits.
+    fn commit(&mut self, relay: &dyn Relay, server_ms: Option<i64>) -> Option<AdmitStep> {
+        if server_ms.is_some_and(|ms| ms >= self.code.expires_ms) {
+            return Some(self.end(relay, PairingRefused::Expired));
+        }
+        // The new device waits in its meeting room until its key comes: gone, the code was used or its
+        // pairing stopped.
+        if !self.present {
+            return Some(self.end(relay, PairingRefused::Gone));
+        }
+        let hash = commitment(&self.code.meeting, self.lock.key(), &self.name);
+        relay.send(&self.code.meeting, To::Everyone, Meet::Commit { hash: b64(&hash) }.bytes());
+        self.state = AdmitState::Committed;
+        None
+    }
+
+    fn confirmation(&self, own: Option<&Session>, servers: &[SavedServer], words: Vec<String>) -> Confirmation {
+        Confirmation {
+            name: self.code.name.clone(),
+            profiles: servers.iter().filter(|s| !s.sync_off && !guest(s) && self.code.plays.plays(&s.kind)).count() as u32,
+            leaves: self.code.group.as_ref().map(|(others, _)| *others),
+            words,
+            asks_keep_copy: own.is_none(),
+        }
+    }
+
+    /// Ends this pairing with `refused`, leaving the meeting room.
+    fn end(&mut self, relay: &dyn Relay, refused: PairingRefused) -> AdmitStep {
+        self.state = AdmitState::Done;
+        relay.leave(&self.code.meeting);
+        AdmitStep::Refused(refused)
+    }
+
+    /// What the server or the new device's door said; `own` and `servers` are this device's group and
+    /// profiles.
+    pub fn heard(&mut self, relay: &dyn Relay, heard: Heard, own: Option<&Session>, servers: &[SavedServer]) -> Option<AdmitStep> {
+        let meeting = &self.code.meeting;
+        if self.state == AdmitState::Done {
+            return None;
+        }
+        match heard {
+            Heard::Joined { room, members, .. } if room == *meeting => {
+                self.present = !members.is_empty();
+                None
+            }
+            Heard::Arrived { room, .. } if room == *meeting => {
+                self.present = true;
+                None
+            }
+            Heard::Left { room, .. } if room == *meeting => {
+                self.present = false;
+                (self.state != AdmitState::Checking).then(|| self.end(relay, PairingRefused::Gone))
+            }
+            Heard::Time { room, ms, .. } if room == *meeting && self.state == AdmitState::Checking => self.commit(relay, Some(ms)),
+            Heard::Message { room, payload, .. } if room == *meeting => self.message(relay, &payload, own, servers),
+            Heard::Closed { room } if room == *meeting => {
+                self.state = AdmitState::Done;
+                Some(AdmitStep::Refused(PairingRefused::Expired))
+            }
+            Heard::Refused { room, reason, .. } if room == *meeting => Some(self.end(relay, PairingRefused::Server { reason })),
+            _ => None,
+        }
+    }
+
+    fn message(&mut self, relay: &dyn Relay, payload: &[u8], own: Option<&Session>, servers: &[SavedServer]) -> Option<AdmitStep> {
+        match (Meet::read(payload)?, self.state) {
+            (Meet::Nonce { nonce }, AdmitState::Committed) => {
+                let nonce = crate::keys::bytes32(&nonce)?;
+                let revealed = serde_json::to_vec(&Revealed { key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
+                // A lock no key seals to (a low-order point) was never a new device's.
+                let Some(sealed) = self.code.lock.seal(&revealed, &reveal_info(&self.code.meeting, &self.code.lock, &nonce), None) else {
+                    return Some(self.end(relay, PairingRefused::NotACode));
+                };
+                relay.send(&self.code.meeting, To::Everyone, Meet::Reveal { sealed: b64(&sealed) }.bytes());
+                let shake = Handshake { meeting: self.code.meeting.clone(), lock: self.code.lock.clone(), new_name: self.code.name.clone(), key: self.lock.key().clone(), name: self.name.clone(), nonce };
+                let confirmation = self.confirmation(own, servers, shake.words());
+                self.shake = Some(shake);
+                self.state = AdmitState::Asking;
+                Some(AdmitStep::Confirm(confirmation))
+            }
+            (Meet::Accept { sealed }, AdmitState::Asking) if !self.accepted => {
+                let shake = self.shake.as_ref()?;
+                unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("accept"), Some(&shake.lock)))?;
+                self.accepted = true;
+                Some(AdmitStep::Accepted)
+            }
+            _ => None,
+        }
+    }
+
+    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there; the id
+    /// the new device has in the group.
+    fn send(&mut self, relay: &dyn Relay, group: &Group, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
+        if !self.present {
+            self.end(relay, PairingRefused::Gone);
+            return Err(PairingRefused::Gone);
+        }
+        let shake = self.shake.as_ref().expect("asked after the reveal");
+        let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
+        let seen = group.seen.iter().cloned().chain([me]).collect();
+        let device = new_device_id();
+        let mut welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
+        let seal = |welcome: &Welcome| {
+            let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
+            let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
+            Meet::Welcome { sealed: b64(&sealed) }.bytes()
+        };
+        let mut said = seal(&welcome);
+        // Profiles too many for one frame come through sync instead.
+        if said.len() > WELCOME_BYTES {
+            welcome.profiles = Changes::default();
+            said = seal(&welcome);
+        }
+        relay.send(&self.code.meeting, To::Everyone, said);
+        relay.leave(&self.code.meeting);
+        self.state = AdmitState::Done;
+        Ok(device)
+    }
+
+    /// Whether both users said yes: the key may go.
+    fn ready(&self) -> bool {
+        self.state == AdmitState::Asking && self.accepted
+    }
+
+    /// Both users confirmed: `own`'s key goes to the new device, which `own` then lists.
+    /// [`AdmitStep::Sent`], or [`PairingRefused::Gone`] when it left the meeting; None before both said
+    /// yes.
+    pub fn admit(&mut self, relay: &dyn Relay, own: &mut Session, servers: &[SavedServer], here: &Here, now_ms: i64) -> Option<AdmitStep> {
+        if !self.ready() {
+            return None;
+        }
+        let profiles = own.profiles(servers, here, now_ms);
+        Some(match self.send(relay, own.group(), profiles, now_ms) {
+            Ok(device) => {
+                own.admitted(&device, &self.code.name, now_ms);
+                AdmitStep::Sent
+            }
+            Err(refused) => AdmitStep::Refused(refused),
+        })
+    }
+
+    /// Both users confirmed the group's first pairing: this device makes the group on the code's server,
+    /// keeping a copy there when `keep_copy`, and sends its key. The session is the client's to keep and
+    /// connect; no group is made when the new device left the meeting ([`PairingRefused::Gone`]) or did
+    /// not say yes.
+    pub fn admit_first(&mut self, relay: &dyn Relay, keep_copy: bool, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Result<Session, PairingRefused> {
+        if !self.ready() {
+            return Err(PairingRefused::Gone);
+        }
+        let device = new_device_id();
+        let mut book = Book::default();
+        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device) };
+        book.notice(servers, here, &device, now_ms);
+        let mut group = Group { key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
+        let new = self.send(relay, &group, book.state(), now_ms)?;
+        group.saw(&new, &self.code.name, now_ms);
+        let session = Session::with(Kept { group, book }, store, false);
+        session.save();
+        Ok(session)
+    }
+}
+
+#[cfg(test)]
+mod tests;

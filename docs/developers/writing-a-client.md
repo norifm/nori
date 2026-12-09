@@ -51,9 +51,10 @@ Once open, the session does this work for the client:
 - It says what the player shows (`crates/host/src/player.rs`: `Now`, `QueueShown`, `Playback`). The
   answer is the same for every client and for the system's media controls.
 - It runs remote control and jams while they are on (`crates/host/src/remote.rs`), and joins a jam as a
-  guest. A LAN jam's guest searches and streams through its host, so any native client joins any LAN
-  jam, with or without plugins.
-- It looks for the account's device that plays while the client says it is in sight (`in_sight`).
+  guest. Remote control reaches the devices paired with this one through the client's `Syncing`, which
+  the client hands to the session (`Open::sync`, described in `sync.md`). A LAN jam's guest searches and streams
+  through its host, so any native client joins any LAN jam, with or without plugins.
+- It looks for my device that plays while the client says it is in sight (`in_sight`).
 
 The session reports through `Said`, from any thread, and the client words each report. After
 `Said::Working`, the client reads `progress` once a second until it answers `None`. A client that
@@ -345,7 +346,7 @@ The client notices the event. The engine and the core decide what follows.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
 - **A long pause.** The engine releases its output and sends `Event::LongPause`; play opens it again.
   The paused song keeps its media session and notification until the user closes them. Paused that
-  long with the app out of sight, the core's `Remote` stops polling the relay (the LAN door stays open);
+  long with the app out of sight, the core's `Remote` stops polling a LAN jam's host (the LAN door stays open);
   playing, or the app coming on screen, polls again. The client tells it only what it already does:
   `played` and `sight`.
 

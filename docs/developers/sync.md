@@ -1,0 +1,666 @@
+# Pairing and profile sync
+
+`nori-sync` (`crates/sync`) pairs a person's devices into a group and keeps their profiles the same on
+each of them. The devices of a group share one key. They talk through rooms on a sync server, and they
+seal every message with the key, so the server passes on what it cannot read. The crate does no I/O: a
+client hands it the platform's WebSockets and gives back what they hear. A device that never paired, or
+has sync off, loads nothing, holds no key, and runs no thread, socket or timer.
+
+The plan behind it, with the owner's decisions, is `docs/research/sync-server.md`.
+
+## The parts
+
+| File | What it holds |
+|---|---|
+| `room.rs` | The server as the crate sees it: the `Relay` trait, what the server says (`Heard`), refusals |
+| `wire.rs` | The protocol's frames, close codes and room addresses, version 1 |
+| `link.rs` | A `Relay` to a real server over the platform's WebSockets (`Link`, `Sockets`) |
+| `syncing.rs` | A device's life with its server, the API every client calls (`Syncing`, `SyncClient`) |
+| `presence.rs` | When a device holds its connection, and how its keep-alives go |
+| `hub.rs` | A sync server in memory, for tests (the `testing` feature) |
+| `keys.rs` | The group key, the room name, sealing, a new device's one-time lock |
+| `words.rs` | The three words both screens show while pairing |
+| `nearby.rs` | The announcements of a device waiting nearby and of a jam shown nearby, the platform's mDNS (`Nearby`), and the pairing doors |
+| `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
+| `group.rs` | The group as a device keeps it, and where it is kept |
+| `session.rs` | A paired device in its group's room (`Session`) |
+| `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`) and lock (`GuestLock`); the key its state is sealed with (`JamEpoch`) |
+| `profile.rs` | A profile as it travels, and whose sign-in goes where |
+| `book.rs` | The merge: sync identities, each profile's versions, conflicts, removal markers |
+
+The core re-exports the crate as `nori_core::sync`. `Kinds::sync_here` gives a client its `Here`: the
+profiles it plays, the kinds whose sign-in may be copied, and its installed plugins.
+
+## The server contract
+
+A `Relay` is one server. Every call returns at once, and the answers come back as `Heard`, in order. The
+whole contract with the server is `PROTOCOL.md` in the server's project (`nori-sync`, its own
+repository). `wire.rs` encodes it, and its tests pin the bytes.
+
+- A room is named by 43 base64url characters. Whoever knows the name may join.
+- A member gets a number when it joins, and hears who is there, who arrives and who leaves.
+- A message goes to every other member or to one, and arrives unchanged with the sender's number. The
+  server stores nothing and replays nothing.
+- A meeting room holds two members and closes after about five minutes. A group room may hold one kept
+  copy. A save (`swap_copy`) names what it replaces: the copy by its SHA-256, nothing, or the off
+  marker. The server refuses a save naming another copy than the one stored (`Heard::CopyChanged`).
+  Turning the copy off (`copy_off`) deletes it and leaves the off marker, which refuses every save
+  (`Heard::CopyOff`) until one names the marker and turns the copy on again. The first save sets a write
+  secret that later requests present.
+- The server answers time requests, in the room they were asked in.
+- Any request can be refused (`Refusal`): a limit, the daily wall, the protocol version, a wrong write
+  secret, a server down, a bug. A refusal is a normal state: the session reports it and goes
+  on.
+
+## The connection
+
+`Link` is the `Relay` for a real server. Each room is one WebSocket, which the platform opens, reads and
+writes through `Sockets`. Android uses OkHttp, the web worker the browser's WebSocket, and the desktop,
+the terminal and the iPod `nori-http`'s `WebSockets`.
+
+- What the crate sends to a room before its welcome waits for the welcome. A time request is stamped
+  when it leaves, so the server's clock is read from the way there and back, as NTP does.
+- A connection that drops comes back after a random wait of 1 to 5 s. The wait doubles while connecting
+  fails, up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
+- A refusal waits with the time to try again, and a client shows it as `SyncState::Refused`. The daily
+  wall waits until midnight UTC plus up to 30 minutes, too many rooms a minute, the rest the growing
+  wait. Cloudflare's own page for a Worker past its daily requests (error 1027) counts as the daily wall
+  too: `Ended::Status` carries the start of the refused upgrade's body. A browser cannot read that body,
+  so the web client waits it out as a drop. A drop shows as `SyncState::Offline`. A version the
+  server does not speak, a frame this version cannot read, and `bad_request` stop the room until it is
+  joined again.
+- A meeting room's end (`room_closed`) is `Heard::Closed`.
+- A keep-alive goes out after 50 s without traffic. The link only says when one is due.
+
+`Syncing` runs a device's life with the link. It starts when the device is paired and sync is on, or a
+pairing starts. It then makes its executor and one task, which sleeps until the next thing due: a
+reconnect, a keep-alive, letting go. Sockets' frames are handled on the thread that reads them, under
+one lock, in order. What sync brings is kept in the settings at once, so a second change never starts
+from a list the client has not saved yet. `ProfilesSynced` tells the client which profiles went and
+whether the one in use changed. Profile changes made here reach it through `Settings::watch_profiles`,
+however the client saved them. Each client gives sync the same `Settings` its session uses. A second
+handle over the database keeps its own copy and writes it back over sync's changes.
+
+### When a device is connected
+
+| Device | Connected | Keep-alive |
+|---|---|---|
+| A computer (desktop, terminal, web) | While nori runs | A timer of its own |
+| A phone (Android, iPod), in the foreground | Yes | A timer of its own |
+| A phone playing in the background | Yes | When the audio wakes the device (`Syncing::woke`) |
+| A phone paused in the background | 15 minutes, or until the connection drops | None |
+
+So nothing of sync's ticks while music plays with the screen off. The engine calls `woke` at each of its
+wakes, which the audio already causes. It sends a ping only when one is due. A phone that let go
+(`SyncState::Resting`) connects again when nori is opened or plays.
+
+## The keys
+
+| Purpose | Primitive | Crate |
+|---|---|---|
+| The group key | 256 random bits | `getrandom` |
+| The group room's name | HKDF-SHA256 of the key | `hkdf`, `sha2` |
+| What the group's devices say, its parts, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
+| The kept copy's write secret | HKDF-SHA256 of the key | `hkdf` |
+| The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
+| The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
+| The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
+
+Each use of the key gets its own derived key. A seal opens only as what it was sealed as: a message does
+not open as a kept copy. The HPKE context names the meeting room and the lock, so a sealed key opens
+only in the meeting it was sent to.
+
+The words come from `words.txt`: 512 short music words (genres, instruments, tempo and dynamics terms).
+No two are within two letters' change of each other. Three words are 27 bits, made from both devices'
+one-time keys and names, the meeting and the new device's nonce. That needs no slow hash: the device
+with the profiles commits to its key before it hears the nonce, so neither device, nor a server in the
+middle, can search for keys that read as the same words. An attacker gets one guess. The words are
+English on every client, so two screens in different languages still compare.
+
+## Pairing
+
+The code holds nothing secret: a photographed or forwarded code is useless.
+
+1. The new device starts `Joining`. It makes a one-time lock, joins a random meeting room and asks the
+   server's time. It then shows the code (`PairingView::Code`), without words.
+2. The device with the profiles reads the code with `Admitting::read`: scanned, pasted, or from a
+   nearby device (`Came`). It joins the meeting room and asks the server's time there. It refuses a
+   code past its expiry. It also refuses a code whose new device left the room (`Gone`): the code was
+   used, or its pairing stopped. Both come before any question.
+3. The two exchange one-time keys in the meeting room. The device with the profiles makes a lock of its
+   own and commits to its key and name (`Commit`). The new device answers with a random nonce
+   (`Nonce`). The device with the profiles then reveals its key and name, sealed to the new device's
+   lock (`Reveal`). Both now make the same three words.
+4. The device with the profiles answers a `Confirmation` for the user. It names the new device, the
+   profiles it receives and the group it leaves, shows the words, and asks about a kept copy at the
+   first pairing. The new device shows `PairingView::Join`: the other device's name and the same words.
+   Each user compares the words and says yes; a device that said yes waits for the other
+   (`PairingView::Waiting`).
+5. The new device's yes goes to the other sealed from its lock (`Accept`, `pair_join`). Only after both
+   yeses does `admit` seal the group key from the revealed key to the new device's lock and send it
+   (`Welcome`). The key goes with the group's devices it knows, itself among them, the new device's
+   id in the group, and its profiles as they are now, when they fit in one frame; more come through
+   sync. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
+   the one notice of the pairing there. It answers `Gone` when the new device left. At the first
+   pairing, `admit_first` makes the group first.
+6. The new device opens it (`JoinStep::Paired`). `Welcomed::join` says goodbye to its old group, if any.
+   It keeps the device's profile sync and stores the new group. It takes the profiles that came with the
+   key, and a profile on both devices takes the sending device's sync identity. So two devices paired
+   without the server control each other on their network at once.
+7. The new device joins the group room. Its hellos say that it is new while that session lasts. A
+   device reports `NewDevice` for a new device it has not seen yet. So a device that reaches the room
+   late reports it too. The device that sent the key lists it already. The new device reports none of
+   the devices the key came with.
+
+The code is one link, also the QR code's text:
+
+```text
+nori://pair#v=1&s=<server>&r=<meeting room>&l=<lock>&n=<name>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>]
+```
+
+`s` and `n` are base64url text. `p` says whether the device plays plugins' profiles. `e` is the server's
+time in Unix ms when the code dies, five minutes after it was made. `g` and `t` come from a device in a
+group: its other devices, and a tag made from that group's key and the lock. A device of the same group
+reads the tag and answers `AlreadyPaired`. The tag tells nothing about the key.
+
+Every refusal is a `PairingRefused`. The new device refuses these keys, and goes on waiting after the
+first two:
+
+- `Tampered`: changed on the way, or sealed for another meeting.
+- `Spent`: a key after the one that paired it.
+- `Expired`: a key after five minutes by its own clock.
+
+The other device refuses a code that does not read (`NotACode`) and one from a newer nori (`Newer`). It
+refuses a dead code (`Expired`) and a used one (`Gone`). It also answers `Gone` when the new device left
+before the key was sent. `is_pairing_code` tells a client whether a link opened from outside the app is a code.
+
+This is the only pairing. Older versions paired devices one by one on the local network, without a sync
+server. Those pairings are forgotten when the settings open (`remotePaired` and `remoteLanSecret` in
+`app_kv`).
+
+### A device waiting nearby
+
+The third way a code travels is the local network (`nearby.rs`). It works only between pairing screens:
+
+- While the new device shows its code, it announces it as an mDNS service, `_nori-pair._tcp`. The TXT
+  record holds the code and nothing derived from an account or a password: a hash of one could be
+  tested against guesses by anyone on the network.
+- While a pairing screen is open (`pair_look`), the device looks for such services and lists every one
+  by the name in its code (`nearby`).
+- The user picks one, and the screen takes its code with `pair_take(link, Came::Nearby)`. Both devices
+  confirm the words, as for a pasted link.
+
+The two meet on the server while sync is on. With sync off, or when the server refuses or cannot be
+reached before the meeting begins, they meet through the new device's pairing door instead
+(`PairingDoor` in `crates/remote/src/lan/pairing.rs`). The door opens when the new device starts to join
+a group and closes when it stops; its port rides in the announcement, and the addresses mDNS resolved
+ride in `nearby_found`. The device with the profiles posts pairing's messages there
+(`pairing_exchange`, IPv4 only), the door answers with what the new device says, and a door that no
+longer answers ends the pairing (`Gone`). The device with the profiles asks the door again each second
+while the new device's user has not said yes. The door admits anyone: pairing's messages are made to
+cross a relay nobody trusts, and both users compare the words. Once paired, the two control each other
+on that network; sync and remote control away from it need the server.
+
+Nothing is announced or looked for outside a pairing screen, so no device is prompted by another. The
+client hands sync its mDNS as a `Nearby` (`announce` and `browse` for each `NearbyService`); the door is
+the same Rust on every client. The desktop and the terminal use mdns-sd (`nori_host::sync::computer`),
+Android NsdManager (`sync/NsdNearby.kt`), and the iPod Bonjour (`Devices.swift`, over
+`nori_ios_sync_on_nearby`). A browser has no local network and lists nothing.
+
+## The group on a device
+
+`Kept` holds the group (`Group`) and the profile sync (`Book`). It is JSON in the app database's
+`app_kv` table under `syncGroup`, beside the saved profiles and their sign-ins. It has the same
+protection as they do: the app's own storage on each platform.
+
+A backup never holds it. `nori-backup` notes only whether the device was paired. A restore on a device
+that is not paired answers `pairing_not_restored`, and the client offers **Pair a device**.
+
+The group holds the key, the server, this device's id and name, and the kept copy's choice. It also
+lists the devices it saw, with when each was last seen. A device names itself, so the list informs and does not prove.
+
+A message larger than the server passes (`PAYLOAD_MOST`, its 64 KiB frame less a message's head) goes
+in parts, each sealed apart (`Sealed::Part`) with the message's random id, its index and how many there
+are. The server passes a sender's frames in order, so a device takes a member's parts in order and
+drops the message when one is missing; a later message comes whole again. A message taken in parts is
+at most 4 MiB, what the server passes from one device in a minute.
+
+`Session::reset` is Reset pairing: the device says goodbye, makes a new key and starts a group of its
+own. Its profiles and their sync stay. `reset_notice` gives the confirmation its data: how many devices
+stop syncing with this one, and which profiles' sign-ins they hold.
+
+## Profile sync
+
+A synced profile has a sync identity, the same on every device. Each device keeps its own id for the
+profile, so its downloads, history and queue stay with it.
+
+### What travels
+
+A profile travels as the profile list stores it (`server_json` in `nori-settings`). What stays on each
+device is left out: its id, its client certificate and Sync this profile. Its sign-in (`user`,
+`password`, `apiKey`) travels only to a device that plays the profile, and only when the provider lets it
+go. So a profile that arrives without its sign-in names no account, and every client shows it as not
+signed in until a sign-in here. A profile also names the plugin it needs. For a sign-in that is not
+copied, it names the account it is signed in to: its stable identifier and its name.
+
+A device keeps what a newer nori added, unchanged: unknown keys in the profile and beside it. Settings,
+local data and downloads never travel. Jam guests' profiles never sync.
+
+### Versions and merge
+
+The merge is git's. Each version of a profile has a `Stamp`: a counter that moves past the highest one
+the device has seen, then the device's id to settle a tie. No wall clock orders anything. Each version
+names the versions it was made over (`Shared::base`, the latest 32). The rules:
+
+- A profile added on two devices while apart is kept on both.
+- A change made over the version a device holds lays over it.
+- Two changes made over one version are a conflict. The one with the higher stamp is kept, whole: a
+  profile is one value, never merged field by field. The other is set aside, and every device that sees
+  the conflict tells its user (`SyncEvent::Conflict`: "“Home” was changed on Pixel 8 and MacBook. Kept
+  MacBook’s."). Use the other (`Syncing::use_other`) lays the set-aside side over the kept one as a new
+  change, which every device then takes.
+- A removed profile leaves a marker, so it does not come back from another device. The marker names
+  the version removed. A device sends its marker over a change that did not know it, whatever their
+  counters, so the marker also replaces that change in the kept copy. Sync this profile turned on again
+  after removing it elsewhere is made over the marker, so it comes back everywhere. A change made without knowing the removal loses to it and is set aside
+  (`SyncEvent::RemovedWhileChanged`); Restore (`use_other` again) brings it back as a new change. A
+  change made after hearing of the removal, such as the profile added again, is a profile of its own.
+- A marker is dropped after 90 days, by the clock of the device that made it. A device away longer
+  may bring the profile back.
+- Two profiles are one when their kind, address and user match, or their account. Their sync identity
+  becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
+  sync after pairing is a union.
+- A group names its members by their sync identities; each device turns them into its own ids. A member
+  that has not arrived yet keeps its sync identity until it does.
+- Two profiles with one kind and user at two addresses may be one. That is when one address is reached
+  only at home, or is the other's second address. `Session::offers` lists them. `merge` makes one of them
+  on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
+  in use here, else the first (`MergeOffer::kept`). `keep_apart` stops the offer.
+
+When a device sees a hello, it sends that device everything it holds. A device that hears a state answers
+with what it holds newer, so two devices agree after one exchange.
+
+### Sync this profile
+
+`SavedServer::sync_off` keeps a profile on its device only. Before a client turns it off, `synced`
+says whether to ask about the other devices, and `Session::sync_off` takes the answer. With the answer
+yes, the profile is removed there. Otherwise the others keep it, and what they say about it stops
+reaching this device. `synced` also tells the removal confirmation that the profile goes from every
+paired device.
+
+### Sign-ins that are not copied
+
+A provider says how its sign-in behaves in `ProviderInfo::sign_in_copy`. Subsonic servers are `Copied`.
+A plugin's provider says it in its manifest, and is `EachDevice` when it says nothing. Such a profile
+syncs without its sign-in, and each device keeps its own. After a sign-in, the client calls
+`Client::synced_sign_in` with the name the sign-in gave. It passes `Client::account_id` and the name to
+`Syncing::signed_in`, which checks the account against the one the profile syncs with:
+
+| `SignInCheck` | When |
+|---|---|
+| `Accepted` | The same account, or the first one named, which becomes the profile's with its name |
+| `OtherAccount { name }` | Another account than the profile's, which is `name` |
+| `Unchecked` | The provider names no account, such as a plugin built before `account` |
+
+`synced_sign_in` signs another account out again at once. An unchecked sign-in stays, and the profile's
+account stays unknown.
+
+### Plugins a profile needs
+
+`Syncing::needed_plugins` lists the plugins the synced profiles play from that this device runs plugins
+for and does not have, once each. A client shows them with one Install, which calls
+`Kinds::install_needed`. It installs each from the repo it came from on the other device, adding that repo
+first when it is missing. Once a version was signed, it installs only a version signed by the same key. A
+plugin installed from a file there has no repo, and Install passes it over. The list changes with the
+profiles (`SyncClient::profiles`) and the plugins installed here.
+
+### Every paired device is trusted alike
+
+Every device of the group gets every profile with its copied sign-in, including a browser and the iPod,
+which play servers only (`Plays::Servers`). They list a plugin's profile, which waits as
+`ProfileWait::NoPlugins`. A sign-in that is not copied stays on its device, and the account check above
+holds everywhere.
+
+A client certificate is a file on its device. When another device moves a profile to another server,
+this device drops its certificate for the profile, which was made for the server before, and tells its
+user to choose one again (`SyncEvent::CertificateDropped`).
+
+### The kept copy
+
+When the group chose to keep one, the copy is the group's whole state, sealed with the key. A device
+reads it when it joins the room, before it saves one. Each save names the copy it replaces, so a save
+made over a copy another device replaced meanwhile is refused; the device then reads the copy, merges
+it, and saves again. A copy older than what the device holds changes nothing, and the device writes
+back what is newer.
+
+Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
+heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
+still there, whose own choice is not newer, was turned off where the server never heard, and the device
+deletes it. Turning it on again saves over the marker. The choice syncs like a
+profile, and the newer choice wins. A copy larger than the server takes (1 MiB by default, `COPY_BYTES`)
+is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
+
+## Remote control
+
+My devices, for remote control, are the group's devices that have the same synced profile open. The
+protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The device that plays keeps
+the queue and has the last word. The others send it commands and show its state. The core's
+`Remote` speaks it (`crates/core/src/remote.rs`). Sync carries it in the group room as one more kind of
+message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. Sync reads
+nothing else of it.
+
+A remote attaches to its client's `Syncing` with `remote_open`, for the profile it was made for. Sync
+then tells it, through `RemoteRoom`:
+
+| Call | When |
+|---|---|
+| `in_room(Entered)` | The device is in the group room, and the profile syncs |
+| `in_room(Renamed)` | The profile's sync identity changed, as when two profiles merge at a pairing |
+| `in_room(Left)` | The connection dropped, the profile stopped syncing, or the device left the group |
+| `heard` | A device with the same sync identity open said something |
+| `left` | That device's connection left the room |
+| `keyed` | `lan_secret` changed |
+
+Entered, the remote says who it is (`GroupSaid::Here`) and asks the others. Renamed, it says so again
+and keeps the devices it heard: they hear it once their own identity changed too. Left, every device
+heard there is gone. Keyed, the LAN door admits and announces by the new key.
+
+`remote_say` sends whether a remote is attached or not, so a stopped remote's `Gone` still goes. Each
+`Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may
+be heard before its predecessor's last word, and the older word then counts for nothing.
+
+So a profile that does not sync is offered no device, and neither are local files profiles, which never
+sync. A device that cannot play a profile never opens it. A profile that synced without its sign-in plays
+there without an account, and its remote control works all the same.
+
+### A device with another profile open
+
+Each device tells the group room which synced profile its remote control has open, with the remote's own
+card (`Said::Opened`, also in its hello). A message goes only when that changes, so switching profiles
+costs one. `Syncing::remote_elsewhere` lists the devices in the room that play the profile but have
+another one open. `Remote::devices` lists them after the others, with `RemoteDevice::elsewhere`.
+
+Picking such a device (`Remote::pick`), or handing it the music (`Remote::hand_over`), first asks it to
+open the profile (`Syncing::remote_switch`, `Said::Switch`). There, sync makes it the profile in use and
+tells the client as `ActiveProfile::Switched`, which opens it as for any change sync makes. When the
+device's remote says it is there, the pick or the hand-over goes on. A device that takes more than 20
+seconds is handed nothing (`SWITCH_WAIT_US`).
+
+### The quiet rule
+
+The sync server bills each message it is sent. Nothing is sent on a timer:
+
+- The device that serves says `Here`, with its state, when more than time changed: a song, play or
+  pause, a seek, the queue, the volume. That is one message a song while music plays on.
+- A device that watches says nothing. It runs the playhead on by the sync server's clock. Each device
+  learns that clock with three time requests when it enters the room (`Syncing::server_clock`), and its
+  states carry it (`DeviceState::sync_us`).
+- A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
+
+A state goes through the server only to the devices with the profile open that the device does not
+reach on the network. With none open, it costs nothing.
+
+An hour of listening, with another device showing it on screen, costs 19 messages for 20 songs
+(`an_hour_of_listening_watched_costs_a_message_a_song` in `crates/core/tests/remote.rs`). The
+octo-fiesta relay this replaced polled and timed for the same hour: about 1,500 requests.
+
+### On one network
+
+Two of my devices on one network talk through each other's LAN door (`crates/remote/src/lan`). They use
+the server only for what the door does not take. A door admits and announces by `lan_secret`, a key
+derived from the group key and the profile's sync identity. So a device of another group, or with another
+profile open, neither reaches the door nor lists it.
+
+- A command goes to the door first, and through the group room when the door does not take it.
+- A state goes to a device through the door while that device polls this one's door
+  (`Door::polling`). The others hear it through the server: reaching another's door does not mean it
+  reaches this one's.
+- Profile sync takes the door too (`Syncing::direct_hello`, `direct_heard`). A device exchanges with
+  another's door when its first poll there answers, and again when its profiles change. The session
+  handles the messages as from a member of the room, so the group's devices on one network sync while the
+  server refuses them. With the server up, they hear the same changes twice, which merging makes harmless.
+
+The web client has no door: it always goes through the server.
+
+Android 17 asks the user before an app reaches the local network. The app asks once the phone is paired
+(`sync/LocalNetwork.kt`), and a pairing screen asks when it opens. Refused, mDNS finds nothing and doors
+do not answer, so everything goes through the server.
+
+## Jams
+
+A jam meets in a room of its own on the sync server, so its guests need no account, no pairing and no
+octo-fiesta. With sync off, a profile without a server (plugins, local files, a group) opens the jam on
+the host's LAN door instead. The room is in `crates/sync/src/jam.rs` and `Syncing::jam_open`; what its members
+say is `JamSaid` (`crates/remote/src/wire.rs`), and the core's side is `crates/core/src/remote/room.rs`.
+
+### The invite and the keys
+
+The host makes a jam key and an ed25519 key pair. The jam key names the room and seals every message in
+it. The invite link carries the server, the jam key and the host's public key (`nori://jam?s=…&k=…&h=…`,
+or the web page with the same after `#`), short enough for the QR code. The host signs what it says
+with its private key, and a guest believes only what the pinned public key signed: a guest can't speak
+as the host. The server reads nothing.
+
+The server numbers each connection in the room and delivers a message addressed to a member only to
+that connection. It numbers from the start again once the room empties, and it sees every message, so
+the keys treat it as an attacker. Each time the host enters the room it starts a session with a random
+nonce (`JamSession`) and forgets which guest each number was. Each word the host signs names its own
+number, its session and the next of a sequence that only grows for the jam's life (`SignedAs`); a
+guest drops a word whose number is not the connection that sent it, or that is not newer than the last
+it took. The host takes each word and queues its message under one lock, so its words leave in the
+order of their sequence. Another in the room can't say the host's earlier words again: no state rolls back, and no
+guest's way to the host moves. A new connection takes the first signed word it hears, so one that gets
+the host's old number can show it a stale state until the host's next word, which is newer.
+
+A guest is an ed25519 key of its own (`JamGuest`), kept in the app database beside its device id, so
+it is the same member when it comes back; its member id is the public key. It signs every word it
+says with that key over the room, its number there, the host's session and a sequence of its own that
+only grows, so a word holds on no other connection, nor on one the server numbers alike after the
+room empties or the host comes back. The host binds a number to an id by the `Hello` that id signed in
+its session now, and takes from that number only words the same key signed, newer than the last:
+the server can't make one guest's word another's (an admin's request), nor say a guest's word again.
+Roles, admission and being sent out go with the id. The `Hello` also names the guest's lock
+(`GuestLock`, an X25519 key made each time it enters the room), and what the host tells one guest
+alone (the epoch key, its door key, the pages it reads) is sealed to that lock with HPKE, inside the
+host's signature: wherever the server passes it, no one else with the invite reads it, nor takes the
+epoch key told to another. A word named to one guest goes only to the number that guest has now: an
+answer that took long, its guest gone, is said to no one.
+
+On Android an invite on the public sync server (`https://sync.norifm.com/jam`) opens nori directly: an
+App Link the server verifies with its `/.well-known/assetlinks.json`, which names the release key (it
+also signs the nightly and F-Droid's build). Another server's invite opens its page, whose Open in nori
+leads to `nori://jam`.
+
+A guest opens the invite as a profile of its own (`nori-jam-room`), with no sign-in, and enters the room.
+The core joins the room when that profile's remote starts.
+
+### Who decides
+
+The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
+to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
+jam's epoch key (`JamEpoch`). A state larger than the server's message (`JAM_MOST`) leaves out the
+songs farthest from the one playing until it fits; guests page the rest. Each guest
+let in is told that key in a message addressed to it alone (`JamSaid::Key`); when the host sends a
+guest out, and each time it enters the room again, it makes a new key and tells it to the rest, so
+what a guest sent out still holds opens nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no
+state. A guest that hears state sealed with a key it lacks (the server refused or lost its `Key`) asks
+for it (`JamSaid::NoKey`), at most every 30 seconds for one epoch, and reads that state once it
+comes. The host says `JamSaid::Here` to the room when it enters and to each one that enters after it; a
+guest answers each with its `Hello`, and sends its requests to the host, which answers each. Roles are the remote's: the host promotes and sends out; an admin accepts
+and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
+(`Op::Admit`). Only the host enforces it: a guest waiting is told, alone, only that it waits and who
+decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
+A host on the web answers its guests' reads as a native host does.
+
+### Presence
+
+Nothing runs on a device that is not in a jam. The host's room keeps its connection on the audio's
+wakes, as a paired device does. Paused with the app out of sight, the host sends its own keep-alive
+about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
+its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
+
+### How a guest gets the music
+
+The host's songs reach each guest the first way that works:
+
+1. The guest is on the host's network: it streams through the host's device. The host opens its LAN
+   door for the jam and says its addresses in `JamMusic::door`. Each guest that says hello is told,
+   in a message addressed to it alone (`JamSaid::Door`), its own key: `lan::door_key` of a secret only
+   the host holds and the guest's id in the room. The guest joins the door once, as that id and signed
+   with that key, and asks `noriRemote.source` for each song. Members' ids are no credential: a guest
+   sent out cannot join under another's. The door lets in only a guest the jam has let in; sending a
+   guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
+   stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
+   ranges.
+2. The guest has its own account on the host's server: it streams with it.
+3. A Subsonic host's Navidrome shares the current and next song publicly (`jam-share.md`), or a plugin
+   host says the addresses its plugin resolves (`HostAddress`): the guest plays those. The host
+   resolves them on a thread of the jam's own, one song after another, never the remote's.
+4. The plugin runs on the guest's device too (`GuestLookup`, or `HostAddress` as a fallback): the guest
+   looks the song up with it. A guest without it sees `JamView::needs_plugin`, the plugin's name as the
+   host says it in `JamPlugin::name`; it installs the plugin only from the default repository or one
+   it added.
+5. None: the guest only asks for songs.
+
+A way whose stream is refused (a client error status, or an API error in place of audio: a guest's
+account whose password changed, an expired address) is not tried again for that song: the next one
+is, at once and without spending the loader's retries on the song (`ResolveStream::refused` says
+another way is left, `OpenError::Moved`), and with none left the song is skipped. Once some of the
+song's bytes came from the refused way, the next is not spliced on at that byte (an account's
+transcode and a share's original file differ): the engine opens the song again from scratch where the
+ear is (`Loader::moved`), its bytes, cache entry and decoder new.
+
+A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
+resolved, so a provider's server downloads nothing the jam may not play.
+
+The first guest that can't get the music tells the host why (`Unreachable`: the server only works at
+home, sharing is off, no answer, only the host's network, or no plugin). The host shows it to its listeners through `JamView::guests`,
+unless every guest let in listens through its door;
+`JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
+skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
+
+Each client draws a jam from `JamView` the same way. `JamView::note` is the one line under the jam's header,
+the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, the host's
+plugin needed away from its network, or for the host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
+me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
+The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the
+jam starts; the client sets them on the jam it just opened, before anyone has the invite. Remote songs
+are octo-fiesta's providers', so every client shows that choice only when
+`Remote::jam_remote_songs_offered` says the profile's server is octo-fiesta: asked once per session at
+the server's root, which octo-fiesta answers with its own `{"status":"ok"}`.
+
+The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
+
+### Nearby
+
+**Show to people nearby** is a choice of each jam, off when it starts (`Remote::jam_nearby`,
+`JamView::nearby`). While it is on and the jam runs, the host's sync announces the jam as a
+`_nori-jam._tcp` service (`NearbyService::Jam`): the host device's name and the invite link, nothing
+from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
+Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
+(`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
+withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch,
+and the iPod, which can't host, has only the list. On Android 17, Join a Jam asks for the local network
+first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
+
+## What a client does
+
+The client owns the sockets, the screens and the words. It makes one `Syncing` when the app starts,
+with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
+
+| Moment | Call |
+|---|---|
+| A socket heard a frame, or ended | `frame`, `ended` |
+| The `sync` or `syncServer` setting changed | `settings_changed` |
+| nori came on screen or left it, started or stopped playing | `foreground`, `playing` |
+| The audio woke the device (Android, iPod) | `woke` |
+| A screen shows where sync stands | `state` (`SyncState`) |
+| Pairing on the new device | `pair_show`, then `pairing` shows the code |
+| A link opened from outside the app | `is_pairing_code`, then the pairing screen takes it |
+| Pairing on the other device | `pair_take`, then `pairing` asks to confirm, `pair_confirm` |
+| Pairing on the new device, once the other took its code | `pairing` shows `Join`, `pair_join` |
+| A conflict's or a removal's notice | Its button calls `use_other` |
+| Stopping a pairing | `pair_cancel` |
+| The device list | `devices` |
+| The kept copy switch | `keeps_copy`, `keep_copy` |
+| Reset pairing | `reset_notice`, then `reset` |
+| Merge offers | `offers`, `merge`, `keep_apart` |
+| Sync this profile | `synced`, `sync_off` |
+| A sign-in to a profile | `Client::synced_sign_in` |
+| Plugins the profiles need | `needed_plugins`, then `Kinds::install_needed` |
+| A pairing screen opened or closed | `pair_look`, then `nearby` lists the waiting devices |
+| Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
+| Show to people nearby, on the jam's sheet | `Remote::jam_nearby`; `JamView::nearby` says whether it is on |
+| A session's remote control | Hand the `Syncing` to the session (`nori_host::session::Open::sync`, Android's `Remote` constructor) |
+
+`SyncClient` hears what to do:
+
+- `profiles`: sync changed the saved profiles. Forget a removed profile's rows, and open the profile in
+  use again when it changed. A device of the group can also ask this one to open a profile.
+- `event`: something to word.
+- `changed`: `state`, `pairing` or `devices` changed. A device that came online or left counts.
+
+These calls never come while sync holds its lock, so they may call it back. None comes before
+`Syncing::new` returns.
+
+### Each client
+
+| Client | Sockets | Reach | Where it is made | Its calls |
+|---|---|---|---|---|
+| Android | OkHttp, `Http.sockets` (the one pool, no profile's TLS) | Phone | `sync/Sync.kt`, started in `Nori.warmUp` | uniffi, and `RustPlayerJni.syncWakes` lends the engine's wakes |
+| Desktop | `nori_http::WebSockets` | Computer | `App::sync` in `crates/desktop/src/app.rs` | Rust |
+| Terminal | `nori_http::WebSockets` | Computer | `Runner::sync` in `crates/cli/src/runner.rs`, and `nori-cli --sync` (`sync_control.rs`) for scripts | Rust |
+| iPod | `nori_http::WebSockets` | Phone | `crates/ios/src/sync.rs` | `nori_ios_sync_*` in `nori_ios.h` |
+| Web | The browser's WebSocket in the worker | Computer | `crates/web/src/sync.rs` | The worker's `sync_*` calls |
+
+The keep-alive differs where the platform forces it. `nori-http` sends a WebSocket ping. OkHttp sends
+pings only on a timer of its own, and a browser cannot send them. So Android and the web send the text
+`ping`, which the server answers with `pong`.
+
+`nori-http`'s sockets go through the proxy the environment names (`HTTPS_PROXY`, `ALL_PROXY`, and
+`NO_PROXY`), by CONNECT, with ureq's TLS and Mozilla's roots. A profile's proxy, certificate and
+self-signed switch do not apply: the sync server is no profile's server.
+
+A client tells sync whether nori is on screen and playing. Android does it from `MainActivity` and the
+playback service. The iPod does it from its foreground and background calls and its engine's state.
+
+Every client has the pairing screens: Your devices, Pair a device, Sync this profile and the merge
+offers. Their first run ends with Pair a device while the device is in no group:
+`setup_steps(_, pairs)` makes `SetupStep::Pair` its last step. The sync server's switch and address show
+under it, as Your devices has them. Their welcome offers Pair a device too, so a new device can take its
+profiles from another before it has any.
+
+The terminal's screens are `crates/cli/src/pairing.rs` (what it shows, and the sheet's stage for each
+`PairingView`), Your devices in `settings_view.rs` and the sheet in `ui.rs`. It draws the QR code in half
+blocks, as the jam invite does, and copies the link through the terminal itself (OSC 52). Its Join a jam
+sheet lists the jams nearby above the link (↑ ↓ and enter), and the jam's settings turn Show to people
+nearby on and off (`n`).
+
+The web client's are `pages/Devices.svelte`, `ui/PairDevice.svelte` and `ui/SyncServer.svelte` over
+`state/sync.svelte.ts`, which reads the worker's `sync_state` again whenever sync says something changed.
+A browser has no local network, so its sheet lists no device waiting nearby. It runs no plugins, so Your
+devices lists none that profiles need. A plugin's profile shows as unavailable there.
+
+The iPod's are in `ios/Sources/Sync.swift` over `nori_ios_sync_*`. Its Settings › Playback › Remote control
+leads to Your devices, and a swipe on a profile sets Sync this profile. Like a browser, it runs no
+plugins, so its Your devices lists none that profiles need. Its Bonjour lists devices waiting nearby.
+
+Once after the update that left octo-fiesta's relay, Your devices says that devices pair by code
+(`Client::moved_notice`). The settings mark it due when they open over a database from before
+(`movedNotice` in `app_kv`), and a new install never sees it. It also says when the profile's
+octo-fiesta still runs the relay, which nori no longer uses: the relay's own refusal of
+`noriRemote.leave` tells it. Asking counts as showing it (`moved_notice_seen`).
+
+A paired device uses its group's server. The `syncServer` setting names the server a new code is made
+on: nori's own unless another is named. With `sync` off, nothing connects and pairing answers
+`SyncOff`.
+
+## Tests
+
+`cargo test -j4 -p nori-sync` runs two or three devices through the in-memory hub. The tests pair them,
+sync them, and move the server's clock by hand, with no network and no sleeping. `syncing/tests.rs` runs
+whole devices, each on a simulated executor, through a stand-in server that speaks the protocol over
+the hub (`HubSockets`). They pair, sync both ways, drop and come back, and meet the daily wall. A phone
+playing with the screen off has no timer waiting. Other crates' tests use `hub.rs` through the
+`testing` feature. `nori-backup` does, and `crates/core/tests/remote.rs` runs remote control through it,
+counting the messages a server would bill (`HubSockets::sent`).

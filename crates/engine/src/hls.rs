@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::source::{ByteSource, Cancel, OpenError};
+use crate::source::{ByteSource, Cancel};
 
 /// How an HLS playlist starts.
 pub(crate) const MARK: &[u8] = b"#EXTM3U";
@@ -123,7 +123,7 @@ impl Segments {
 
     fn open(&mut self) -> io::Result<()> {
         let body = self.bytes.open_plain(&self.playlist.segments[self.segment], 0, &self.cancel).map_err(|e| {
-            if matches!(e, OpenError::Status(403)) {
+            if e.refusal() {
                 (self.refused)();
             }
             io::Error::other(format!("segment {}: {e}", self.segment))

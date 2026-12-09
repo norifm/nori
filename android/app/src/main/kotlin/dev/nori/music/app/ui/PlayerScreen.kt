@@ -3050,14 +3050,10 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
         val j = jam
-        val start by remote.jamStarting.collectAsStateWithLifecycle()
         if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
         else if (state.jamGuest) {
             if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        } else if (start == dev.nori.music.ffi.JamStart.STARTING) Text(
-            words(dev.nori.music.app.R.string.jam_starting), Modifier.padding(vertical = 8.dp),
-            color = look.color(CoverLook.ON_VARIANT), style = MaterialTheme.typography.bodyMedium,
-        )
+        }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.
@@ -3315,6 +3311,8 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                                 val by = added[s.id]
                                 if (by != null) AddedBy(by, ink, plate)
                                 else if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
+                                // A jam guest that can't get this song of the host's: it is skipped here.
+                                if (jam?.unplayable?.contains(s.id) == true) LookText(words(R.string.jam_skipped_here) + " · ", quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                 LookText(s.artist, quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                         }

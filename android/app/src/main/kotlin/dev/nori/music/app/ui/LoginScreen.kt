@@ -113,6 +113,10 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
             subtitle = words.signedOutAgain.takeIf { ui.account == AccountState.ENDED },
         )
     }
+    val other by vm.otherAccount.collectAsStateWithLifecycle()
+    other?.takeIf { it.profile == profile }?.let {
+        Text(say.syncOtherAccount(it.syncsWith), Modifier.padding(horizontal = Space.gutter).padding(top = 8.dp).testTag("other-account"), color = MaterialTheme.colorScheme.error)
+    }
     NoriSheet(open, { open = false }) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             if (signedIn) AccountSheet(vm, info, ui) { open = false }
@@ -402,7 +406,8 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
                 if (!asksNothing) sections.filter { !it.advanced }.forEach { Section(it) }
                 val folded = sections.filter { it.advanced }
-                if (folded.isNotEmpty()) {
+                // The provider's advanced fields, and Sync this profile.
+                run {
                     GroupCard(Modifier.padding(top = 20.dp)) {
                         GroupRow(say.advanced, { advanced = !advanced }, Modifier.testTag("advanced"), divider = false) {
                             val turned by animateFloatAsState(if (advanced) 180f else 0f, AppMotion.move(), label = "advanced")
@@ -413,7 +418,12 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                         advanced,
                         enter = expandVertically(AppMotion.move()) + fadeIn(AppMotion.move()),
                         exit = shrinkVertically(AppMotion.move()) + fadeOut(AppMotion.move()),
-                    ) { Column { folded.forEach { Section(it) } } }
+                    ) {
+                        Column {
+                            folded.forEach { Section(it) }
+                            GroupCard(Modifier.padding(top = 12.dp)) { SyncProfileSwitch(saved, !p.syncOff) { on -> p = p.copy(syncOff = !on) } }
+                        }
+                    }
                 }
                 // A group's members scrobble on their own.
                 if (saved != null && saved.kind != ServerKind.Group) ScrobblingPart(vm, saved)
@@ -663,7 +673,7 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
                 say.profileWaitAction(name, wait)?.let { action ->
                     PillButton(action, null, {
                         when (wait) {
-                            dev.nori.music.ffi.ProfileWait.INSTALL -> installing = true
+                            dev.nori.music.ffi.ProfileWait.INSTALL -> plugins.bring(id) { installing = true }
                             dev.nori.music.ffi.ProfileWait.TURN_ON -> plugins.turn(id, true)
                             dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> plugins.allOff(vm, false)
                             dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> {}

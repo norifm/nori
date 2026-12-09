@@ -223,6 +223,15 @@ struct Jam {
     let playing: Bool
     /// Paused here while the jam plays on: play joins it again.
     let pausedHere: Bool
+    /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host,
+    /// 4 away from the host's network its songs need `plugin`.
+    let note: Int
+    /// The host's plugin, by name, this iPod would need away from the host's network.
+    let plugin: String
+    /// The host's songs this iPod can't get, by id: skipped here.
+    let unplayable: Set<String>
+    /// Who knocks under Ask me first, for this iPod to let in while it is an admin.
+    let knocking: [(id: String, name: String)]
 
     init(_ d: [String: Any]) {
         host = d["host"] as? String ?? ""
@@ -235,6 +244,10 @@ struct Jam {
         seek = d["seek"] as? Int ?? 0
         playing = d["playing"] as? Bool ?? false
         pausedHere = d["pausedHere"] as? Bool ?? false
+        note = d["note"] as? Int ?? 0
+        plugin = d["plugin"] as? String ?? ""
+        unplayable = Set(d["unplayable"] as? [String] ?? [])
+        knocking = (d["knocking"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
     }
 
     var strip: String { pausedHere ? Say.jamPausedHere : listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count) }
@@ -349,6 +362,17 @@ final class Core {
     private(set) var jam: Jam?
     /// An invite opened before a session was: joined once one is.
     var inviteWaiting: String?
+    /// The notice Your devices shows this run after the update: 0 none, 1 devices pair by code, 2 that and
+    /// the server's relay can go.
+    private(set) var moved = 0
+    private var movedAsked = false
+
+    /// Asks once a run whether Your devices owes the notice after the update.
+    func askMoved() {
+        guard !movedAsked else { return }
+        movedAsked = true
+        nori_ios_moved_notice()
+    }
 
     /// Whether the song is one this guest asked for and the host has yet to take.
     func isAsked(_ item: Item) -> Bool { item.kind == "song" && jam?.asked.contains(item.id) == true }
@@ -562,13 +586,29 @@ final class Core {
             switchProfile(nil)
         case NORI_REPORT_JAM_JOINED:
             Toast.show(Say.jamJoinFailed(flag, code: count, detail: text))
-        case NORI_REPORT_PAIRED where flag != 0:
-            Toast.show(Say.pairedWith(text))
-            NotificationCenter.default.post(name: .noriDevices, object: nil)
-        case NORI_REPORT_PAIRED:
-            Toast.show(Say.pairFailed(count, name: text))
         case NORI_REPORT_JAM_LEFT:
             switchProfile(count == 0 ? Say.jamLeft : Say.jamEnded(text))
+        case NORI_REPORT_SYNC where flag == NORI_SYNC_PROFILES && count != 0:
+            switchProfile(nil)
+            NotificationCenter.default.post(name: .noriSync, object: nil)
+        case NORI_REPORT_SYNC where flag == NORI_SYNC_MOVED:
+            moved = Int(count)
+            NotificationCenter.default.post(name: .noriSync, object: nil)
+        case NORI_REPORT_SYNC where flag == NORI_SYNC_EVENT:
+            let e = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+            let field = { (key: String) in e[key] as? String ?? "" }
+            switch field("kind") {
+            case "Conflict":
+                askUseOther(id: field("id"), title: Say.syncConflict(field("profile"), kept: field("kept"), other: field("other")), action: Say.syncUseOther)
+            case "RemovedWhileChanged":
+                askUseOther(id: field("id"), title: Say.syncRemovedWhileChanged(field("profile"), removed: field("removed"), changed: field("changed")), action: Say.syncRestore)
+            case "CertificateDropped":
+                Toast.show(Say.syncCertificateDropped(field("profile")))
+            default:
+                if let words = Say.syncEvent(field("kind"), name: field("name"), refused: field("refused")) { Toast.show(words) }
+            }
+        case NORI_REPORT_SYNC:
+            NotificationCenter.default.post(name: .noriSync, object: nil)
         case NORI_REPORT_SUPPORT:
             NotificationCenter.default.post(name: .noriSupport, object: SupportAnswer(flag: flag, text: text, index: Int(count)))
         case NORI_REPORT_VOLUME:
@@ -604,6 +644,17 @@ final class Core {
         let ask = UIAlertController(title: offered ? Say.curveOffered : Say.curveApplied, message: curve, preferredStyle: .alert)
         ask.addAction(UIAlertAction(title: offered ? Say.curveApply : Say.curveUndo, style: .default) { _ in nori_ios_curve_answer() })
         ask.addAction(UIAlertAction(title: offered ? Say.curveNotNow : Say.curveKeep, style: .cancel))
+        shown.present(ask, animated: true)
+    }
+
+    /// Sync kept one side of synced profile `id`: `action` takes the other.
+    private func askUseOther(id: String, title: String, action: String) {
+        var top = UIApplication.shared.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let shown = top else { return }
+        let ask = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: Say.syncKeep, style: .cancel))
+        ask.addAction(UIAlertAction(title: action, style: .default) { _ in nori_ios_sync_use_other(id) })
         shown.present(ask, animated: true)
     }
 

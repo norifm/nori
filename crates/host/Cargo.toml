@@ -83,6 +83,8 @@ nori-testdir = { path = "../testdir" }
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # A cover too large for the media controls, made in the test (remote.rs).
 image-webp = "0.2"
+# A sync server in memory, which my devices in the tests are grouped through.
+nori-sync = { path = "../sync", features = ["testing"] }
 
 # The media controls' cover read by Windows' own decoder (remote.rs).
 [target.'cfg(target_os = "windows")'.dev-dependencies]

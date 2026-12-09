@@ -141,7 +141,8 @@
           </span>
         </span>
         <!-- Who asked for it in the jam. -->
-        {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>{/if}
+        {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>
+        {:else if q.id && remote.jam?.unplayable.includes(q.id)}<span class="by clip">{W.jamSkippedHere}</span>{/if}
         {#if q.id}
           <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q) })}><Icon name="more-horiz" /></button>
         {/if}

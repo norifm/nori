@@ -3,7 +3,7 @@
 //! (socks.rs), and its server's requests, decided at each redirect, carry its headers over an agent of
 //! their own with its TLS exceptions (its client certificate read by nori_core::cert). A group has no
 //! server of its own: each of its members has its agents, and a request goes over the member's whose
-//! server it is for.
+//! server it is for. And the sync server's WebSockets (socket.rs).
 
 mod socks;
 
@@ -27,6 +27,9 @@ use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, RustlsConnector};
 use ureq::http::{self, Method, Response};
 use ureq::{Agent, AsSendBody, ProxyProtocol};
+
+mod socket;
+pub use socket::WebSockets;
 
 /// Largest API response body read.
 const MAX_ANSWER: u64 = 256 * 1024 * 1024;

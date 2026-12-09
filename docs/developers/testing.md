@@ -67,8 +67,10 @@ The tests need two things that are easy to miss:
 
 - `crates/player/tests/pipeline` runs the whole player on a simulated output.
 - `crates/engine/tests` runs the player on its own thread, on the virtual clock in `tests/common`.
-- `crates/core/tests/scenario.rs` runs whole flows against an in-memory server, and `tests/remote.rs`
-  runs remote control and jams over an in-memory relay.
+- `crates/core/tests/scenario.rs` runs whole flows against an in-memory server. `tests/remote.rs` runs
+  remote control between paired devices and jams through an in-memory sync server (`nori_sync::hub`).
+  A jam's host there reaches the server late, in order, as over a slow mobile network
+  (`HubSockets::lag`), so a message that depends on arriving before another shows its bug.
 - `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
   every JNI door against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.
@@ -259,8 +261,9 @@ tools/device-check.sh audio --only tuning,restart
   (`tools/feature-e2e.sh`) before you look for it.
 - A device that goes away for more than 30 s, such as an emulator that crashed, stops the run with a
   message. A restart of adbd (`adb root`) is shorter and does not stop it.
-- The jam checks need an octo-fiesta relay on `localhost:5274`. `tools/jam-server.sh` starts one from the
-  octo-fiesta checkout beside this one, or the one `NORI_OCTO_ROOT` names.
+- The jam checks meet on the self-hosted sync server of the nori-sync checkout beside this one, or the
+  one `NORI_SYNC_ROOT` names. They build it and start it on a free port that the phone reaches through
+  `adb reverse` (`sync_server_open` in `tools/feature-e2e.sh`, which `sync` uses too).
 - The `remote` and `youtube-music` sections run the terminal app as the other device, in tmux.
   `host_peer` (`tools/e2e-lib.sh`) starts it, always with `--silent-output`, so no sound card opens.
 
@@ -378,6 +381,7 @@ with that reason.
 | `switch-queue` | Each of two profiles gets its own queue back, same songs and place, after a switch to the other, a restart, and Try Again after a failed open; a profile with no queue stays empty and is never given another's; quick switches back and forth settle on the last one's queue; a queue played from the app or the car the moment a profile is switched to is that profile's, the other's left as it was; a switch mid-song stops the song and keeps its place; the profile playing removed hands over to the next one's own queue; a group opened again for a member change plays on (local server) | The queue and its saving are Rust's (`crates/queue`); here the playback service's media3 items and the queue session, saved on the core of the profile they were played on, let go of together on a switch, restored as each profile opens, and kept when the same profile opens again |
 | `first-sign-in` | With the app's data cleared, signing in on screen starts the playback service and announces the phone over mDNS, with no restart; the first song played then gets autofill's songs after it (local server; runs last, signing the fixture in afresh) | Binding the service from the activity, NsdManager, and the service owning its first queue as media3 reports the song |
 | `offline-launch` (opt-in) | Thirty cold starts with no network: none stops answering or crashes (`NORI_OFFLINE_LAUNCHES` sets how many) | What the main thread waits for at start, and the first frame against the threads opening the profile, are the platform's scheduling, not anything Rust runs |
+| `sync` | Pairing from the welcome, Your devices and Pair a device both ways round, a used code, Sync this profile, removing, Reset pairing, the server going | The screens, OkHttp's WebSockets through `adb reverse` |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
 | `remote-closed` | While the phone shows the terminal app playing (local server): another app playing on the phone (AOSP Music) leaves it playing, and nori holds no audio focus; closing the app (its task removed) ends the service, the media session and the phone's mDNS name while the peer plays on; closed while the phone itself plays, the music goes on | Audio focus, the task's removal and the service's end are the platform's; that a device no longer serving stops following is Rust's (`crates/core/tests/remote.rs`) |
 | `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
@@ -392,18 +396,56 @@ Some sections need more than the emulator:
 - `plugins` serves a plugin repo from this computer. It takes orbit and the showcase from
   `nori-dev-plugins/dist` beside this checkout (or `NORI_DEV_PLUGINS_DIST`), and the official plugins
   from `nori-plugins/dist` (or `NORI_PLUGINS_DIST`).
-- `remote` resolves the terminal app's live mDNS announcement. It uses `dns-sd` on macOS and Python's
-  zeroconf on Linux. `python3 tools/test-mdns.py` checks that a stale announcement is rejected.
+- `sync` runs the self-hosted sync server from the `nori-sync` checkout beside this one (or
+  `NORI_SYNC_ROOT`), and `nori-cli --sync` as the other device. It starts the phone in no group by
+  removing the group from the stopped app's database.
+- `remote` first pairs the terminal app's data folder with the phone through a sync server on this
+  computer (`tools/pair-peer.py`). It needs the sync server that `tools/sync-check.sh` builds. The phone
+  then opens the terminal's profile through `adb reverse`. The section resolves the terminal's live mDNS
+  announcement. It uses `dns-sd` on macOS and Python's zeroconf on Linux. `python3 tools/test-mdns.py`
+  checks that a stale announcement is rejected.
 - `group-headers` starts two `tools/header-proxy.py` in front of the local Navidrome, on free ports. One
   lets through only requests with the header `X-Nori-Verify: secret`; the other refuses any request with it.
   Their logs are `build/e2e/<serial>/group-headers-h.log` and `group-headers-p.log`.
-- `jam` needs the relay from `tools/jam-server.sh`. Its guests are `tools/jam-guest.py`, and its host is
-  `tools/jam-host.py`. `NORI_JAM_ADMINS=1` makes every guest an admin.
+- `jam` starts that sync server. Its guests and the host of the jam the phone joins are `nori-cli --sync`
+  peers on this computer (`jam_peer_start`), driven line by line through their `jam` commands
+  (`crates/cli/src/sync_control.rs`); their answers are in `build/e2e/<serial>/jam/<name>.log`. The host
+  plays from the fixture Navidrome as `localhost:4533`, which the phone reaches through `adb reverse`.
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the
-visible seal and the media session's buttons through JNI. It roots the emulator for a moment to find the
+visible seal and the media session's buttons through JNI. It pairs the phone with a terminal data folder
+as `remote` does, and signs as the group's devices sign. It roots the emulator for a moment to find the
 app's listener, then restores adb's previous state.
+
+### The sync server check
+
+`tools/sync-check.sh` checks pairing and profile sync against a real sync server. It builds and starts the
+self-hosted program of the neighbouring `nori-sync` checkout (`NORI_SYNC_ROOT` names another) on a free
+local port, with two members to a group room. It then drives headless `nori-cli --sync` instances:
+
+- Two devices pair, see each other online, and sync a profile both ways.
+- The server stops. Both wait quietly, then come back by themselves when it starts again.
+- A third device pairs and shows the full group room as a refusal (`Refused { refused: Limit, .. }`).
+- Two more devices pair both ways round: each shows its code once and takes the other's once.
+- Two paired terminals open a profile of the fixture Navidrome (`tools/dev-server.sh`). One plays, and
+  the other sees it, pauses it, mirrors it and moves the music to itself. The server then stops: they
+  control each other and sync a profile through their LAN doors. A profile that stops syncing offers no
+  device.
+
+`tools/sync-check.sh --android SERIAL` then clears the app's debug build on that device and pairs it into
+the group through `tools/app.sh sync`. The app plays the group's profile, and a terminal controls it and
+takes the music. The emulator hears no mDNS from the computer, so that goes through the server. With the
+server stopped, the app is handed the terminal's door (`tools/mdns-door.py`) and takes the music back
+through it. `adb reverse` gives the device the server's and Navidrome's ports, so both sides reach them
+at one address. The Rust tests cover the protocol and the rules. This check covers what only a real
+server, real sockets and a real network show.
+
+`tools/sync-check.sh --web URL [--shots DIR]` also runs `web/check/sync.mjs` against the web client served
+at `URL` (`python3 web/serve.py --port 8082 --server http://localhost:4533`). A new browser pairs from the
+welcome with a terminal and opens the profile that came. A new terminal then pairs into the browser's
+group by its pasted link. The browser's Sync this profile and Reset pairing go through their questions.
+`--shots` keeps the pairing sheet and Your devices in Day and Night.
 
 ### Checked by hand
 
@@ -489,6 +531,7 @@ python3 tools/desktop-app.py do pause
 | `appearance` | 0 System, 1 Day, 2 Night or 3 Midnight |
 | `click` | An x and y in the window's logical pixels, and presses and releases the left button there |
 | `state` | Nothing, and prints the UI's state |
+| `sync` | `state`, `code`, `take <link>`, `confirm [keep]`, `cancel` or `reset`, and prints sync's state, the pairing and the devices |
 
 - `login` fills the sign-in form shown and sends it.
 - Each instance needs its own socket and data folder. The app never replaces an existing socket.
@@ -540,13 +583,12 @@ The checks time sound to tens of milliseconds. On a computer where other work bu
 `python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
 line's tap and a crossfade miss their times or run dry.
 
-Two more scripts need the relay. Start it, then serve the client through it:
+Two more scripts need a sync server (`tools/sync-check.sh --web <url>` starts one and runs `jam.mjs`):
 
 ```sh
-tools/jam-server.sh
-python3 web/serve.py --port 8081 --server http://localhost:5274
-node web/check/jam.mjs http://localhost:8081/                 # Play On and a jam between two browser profiles
-node web/check/shots.mjs http://localhost:8081/ <folder>      # screenshots of both layouts in Day, Night, Midnight and two seasons
+python3 web/serve.py --port 8081 --server http://localhost:4533
+node web/check/jam.mjs http://localhost:8081/ <sync server>            # Play On and a jam between two browser profiles
+node web/check/shots.mjs http://localhost:8081/ <folder> <sync server> # screenshots of both layouts in Day, Night, Midnight and two seasons
 ```
 
 `node web/check/plugins.mjs <url>` checks the plugin host in the browser. Its default address is

@@ -6,12 +6,27 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import type { Jam } from "../state/types";
 
   const j = $derived(remote.jam);
   const mine = $derived(j?.guest ? j.pending.filter((p) => p.fromId === j.you) : []);
   const decide = (request: number, accept: boolean) => void remote.act(() => ask("jam_decide", request, accept));
+  const admit = (member: string, accept: boolean) => void remote.act(() => ask("jam_admit", member, accept));
   $effect(() => void remote.read());
 </script>
+
+<!-- The jam's note, and who knocks under Ask me first for the host and its admins to let in. -->
+{#snippet notes(j: Jam)}
+  {#if j.note}<p class="sub" id="jam-note">{W.jamNote(j.note)}</p>{/if}
+  {#each j.knocking as m (m.id)}
+    <div class="request knock">
+      <Icon name="user" />
+      <div class="text"><span class="clip">{W.jamKnocking(m.name)}</span></div>
+      <button class="glyph" aria-label={W.decline} title={W.decline} onclick={() => admit(m.id, false)}><Icon name="xmark" /></button>
+      <button class="glyph solid" aria-label={W.jamLetIn} title={W.jamLetIn} onclick={() => admit(m.id, true)}><Icon name="check" /></button>
+    </div>
+  {/each}
+{/snippet}
 
 {#if j?.guest}
   <div class="jam-head" id="jam">
@@ -28,6 +43,8 @@
     <p class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</p>
     {#if j.listening === "Watching" && j.along}<p class="sub">{W.jamWatching}</p>{/if}
     {#if j.listening === "HostOff"}<p class="sub">{W.jamHostOff}</p>{/if}
+    {#if j.listening === "Refused"}<p class="sub">{W.jamRefused}</p>{/if}
+    {@render notes(j)}
     {#if mine.length}
       <h4>{W.jamYoursWaiting}</h4>
       {#each mine as p (p.request)}
@@ -38,9 +55,10 @@
       {/each}
     {/if}
   </div>
-{:else if j?.hosting && j.pending.length}
+{:else if j?.hosting && (j.pending.length || j.knocking.length || j.note)}
   <div class="jam-head" id="jam">
-    <h4>{W.jamRequests}</h4>
+    {@render notes(j)}
+    {#if j.pending.length}<h4>{W.jamRequests}</h4>{/if}
     {#each j.pending as p (p.request)}
       <div class="request">
         <span class="art"><Cover src={p.song.cover} /></span>

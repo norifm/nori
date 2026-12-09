@@ -18,6 +18,7 @@ mod play;
 #[cfg(feature = "engine")]
 mod stream;
 mod support;
+mod sync;
 
 use std::sync::Arc;
 
@@ -108,6 +109,8 @@ struct PluginNamed {
 pub struct Nori {
     /// The app's queue session over its settings.
     app: Arc<nori_core::queue::Session>,
+    /// Pairing and profile sync: nothing runs unless this browser is paired with sync on.
+    sync: Arc<nori_core::sync::Syncing>,
     /// The databases are kept in the origin's private file system, not in memory.
     stored: bool,
     /// The search box's: what it holds and the answers it has had.
@@ -125,6 +128,9 @@ pub struct Nori {
     /// Each album grid's pages, by the grid's number; the oldest fall off.
     grids: std::cell::RefCell<std::collections::VecDeque<(u32, nori_core::paged::Paged<u32>)>>,
 }
+
+/// What this browser is called to the other devices: in a jam, under remote control and in its group.
+pub(crate) const DEVICE_NAME: &str = "Browser";
 
 /// Album grids whose pages are kept.
 const KEPT_GRIDS: usize = 8;
@@ -153,10 +159,12 @@ impl Nori {
             Err(_) => settings.open(""),
         }
         .map_err(error)?;
+        let sync = sync::syncing(settings.clone(), tell.clone());
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
         let _ = (tell, wake);
         Ok(Nori {
+            sync,
             #[cfg(feature = "engine")]
             live: play::Live::new(tell, wake),
             app,
@@ -174,6 +182,105 @@ impl Nori {
     #[wasm_bindgen(getter)]
     pub fn stored(&self) -> bool {
         self.stored
+    }
+
+    /// Where sync stands (`sync::state`).
+    pub fn sync_state(&self) -> String {
+        sync::state(&self.sync, &self.app.settings)
+    }
+
+    /// `text` as a QR code (a jam's invite, a pairing code): `{ size, dark }`, `dark` a string of `1` and `0`
+    /// row by row; null when too long.
+    pub fn qr(&self, text: String) -> String {
+        nori_core::remote::qr_code(text).map_or_else(|| "null".into(), |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() }).to_string())
+    }
+
+    /// The notice Your devices owes after the update that left octo-fiesta's relay: "PairByCode",
+    /// "RelayLeft", or null; asking counts as showing it.
+    pub async fn moved_notice(&self) -> Option<String> {
+        let client = self.client()?;
+        let notice = client.moved_notice().await?;
+        client.moved_notice_seen();
+        Some(format!("{notice:?}"))
+    }
+
+    /// Use a sync server on or off: off, nothing connects.
+    pub fn sync_on(&self, on: bool) {
+        self.app.settings.change(|p| nori_core::settings::StoredPrefs { sync: on, ..p.clone() });
+        self.sync.settings_changed();
+    }
+
+    /// The sync server's address; blank for nori's own.
+    pub fn sync_server(&self, address: String) {
+        let kept = Some(address.trim().to_string()).filter(|a| !a.is_empty());
+        self.app.settings.change(|p| nori_core::settings::StoredPrefs { sync_server: kept.clone(), ..p.clone() });
+        self.sync.settings_changed();
+    }
+
+    /// Shows a code to pair this browser into a group; `sync_state` then holds it.
+    pub fn sync_code(&self) {
+        self.sync.pair_show(DEVICE_NAME.into());
+    }
+
+    /// Takes another device's code, pasted; why it was refused at once, if it was.
+    pub fn sync_take(&self, link: String) -> Option<String> {
+        self.sync.pair_take(link, nori_core::sync::Came::Link, DEVICE_NAME.into()).map(|r| format!("{r:?}"))
+    }
+
+    /// The user confirmed the pairing `sync_state` asked about; `keep` keeps a copy at a first pairing.
+    pub fn sync_confirm(&self, keep: bool) {
+        self.sync.pair_confirm(keep);
+    }
+
+    /// The user said yes to joining the group whose device took this browser's code.
+    pub fn sync_join(&self) {
+        self.sync.pair_join();
+    }
+
+    /// Takes the side of synced profile `id` that a conflict or a removal set aside.
+    pub fn sync_use_other(&self, id: String) {
+        self.sync.use_other(id);
+    }
+
+    pub fn sync_cancel(&self) {
+        self.sync.pair_cancel();
+    }
+
+    /// Reset pairing: this browser leaves its group for one of its own.
+    pub fn sync_reset(&self) {
+        self.sync.reset();
+    }
+
+    /// Turns the group's kept copy on or off.
+    pub fn sync_keep_copy(&self, on: bool) {
+        self.sync.keep_copy(on);
+    }
+
+    /// What Reset pairing does, for its confirmation: `{ others, signedIn: [label] }`, the profiles whose
+    /// sign-ins the other devices hold by name; null while not paired.
+    pub fn sync_reset_notice(&self) -> Option<String> {
+        let notice = self.sync.reset_notice()?;
+        let servers = self.app.settings.current().unwrap_or_default().servers;
+        let named: Vec<String> = notice.signed_in.iter().filter_map(|id| servers.iter().find(|p| p.id == *id)).map(|p| nori_core::settings::label(&p.name, &p.url)).collect();
+        Some(json!({ "others": notice.others, "signedIn": named }).to_string())
+    }
+
+    /// Makes profiles `a` and `b` one on every device (the core keeps the one open).
+    pub fn sync_merge(&self, a: String, b: String) {
+        self.sync.merge(nori_core::sync::MergeOffer { a, b });
+    }
+
+    /// Profiles `a` and `b` are not one.
+    pub fn sync_keep_apart(&self, a: String, b: String) {
+        self.sync.keep_apart(a, b);
+    }
+
+    /// Sync this profile on or off for profile `id`; off with `elsewhere`, the other devices remove it too.
+    pub fn sync_profile(&self, id: String, on: bool, elsewhere: bool) -> Result<(), JsValue> {
+        if !on {
+            self.sync.sync_off(id.clone(), elsewhere);
+        }
+        self.profile_changed(&id, |p| SavedServer { sync_off: !on, ..p })
     }
 
     /// What repairing the damaged databases did as they opened, as JSON `{ lost, saved }` (`lost`: the
@@ -241,8 +348,8 @@ impl Nori {
     }
 
     /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it,
-    /// as `{ picks, icons, list: [{ id, kind, label, user, host, icon, letter, picture, own, on, moves,
-    /// members, group, called, under, noUser }], saved }`. `moves` when it has a place to move to
+    /// as `{ picks, icons, list: [{ id, kind, label, user, host, icon, letter, picture, own, on, unavailable,
+    /// syncOff, moves, members, group, called, under, noUser }], saved }`. `moves` when it has a place to move to
     /// (`profile_places`); `members` the members a group's line names as `{ label, kind }` (`group_line`;
     /// null: none, they are its name), each called as among them (`member_label`; empty: its kind names it);
     /// a member's `group` the group it is under, `called` what it is called there, `under` the line under
@@ -252,11 +359,19 @@ impl Nori {
         use nori_core::settings::{group_line, member_label, profile_icons};
         let prefs = self.app.settings.current().unwrap_or_default();
         let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
+        let kinds = self.kinds();
+        let row_of = |p: &SavedServer| {
+            let mut row = profile_row(p, &prefs.active_server_id);
+            // A plugin's profile, synced here, which a browser cannot play.
+            row["unavailable"] = Value::Bool(kinds.waits(p.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins));
+            row["syncOff"] = Value::Bool(p.sync_off);
+            row
+        };
         let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])
             .iter()
             .filter_map(|r| {
                 let p = find(&r.id)?;
-                let mut row = profile_row(p, &prefs.active_server_id);
+                let mut row = row_of(p);
                 row["moves"] = Value::Bool(!nori_core::providers::profile_places(prefs.servers.clone(), p.id.clone()).is_empty());
                 row["members"] = group_line(prefs.servers.clone(), p.clone())
                     .map(|line| line.iter().map(|m| json!({ "label": member_label(line.clone(), m.clone()), "kind": m.kind.id() })).collect::<Vec<_>>())
@@ -275,7 +390,7 @@ impl Nori {
             })
             .collect();
         let icons: Vec<String> = profile_icons().iter().map(|i| format!("{i:?}")).collect();
-        let saved: Vec<Value> = prefs.servers.iter().map(|p| profile_row(p, &prefs.active_server_id)).collect();
+        let saved: Vec<Value> = prefs.servers.iter().map(row_of).collect();
         let marks = nori_core::settings::source_marks_shown(nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() });
         json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved, "marks": marks }).to_string()
     }
@@ -642,7 +757,9 @@ impl Nori {
     /// `[{ step, answers }]` by name. A browser streams over no mobile data of its own.
     pub fn setup_steps(&self) -> String {
         use nori_core::setup::{setup_answers, setup_steps};
-        let steps: Vec<Value> = setup_steps(false)
+        // A browser pairs as the last step while it is in no group.
+        let pairs = !nori_core::sync::paired(&self.app.settings);
+        let steps: Vec<Value> = setup_steps(false, pairs)
             .into_iter()
             .map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>() }))
             .collect();
@@ -658,7 +775,7 @@ impl Nori {
     /// [`Nori::setting`] does.
     pub fn setup_answer(&self, answer: String) -> Result<(), JsValue> {
         use nori_core::setup::{setup_answers, setup_settings, setup_steps};
-        let answer = setup_steps(true).into_iter().flat_map(setup_answers).find(|a| format!("{a:?}") == answer).ok_or_else(|| error(format!("no answer {answer}")))?;
+        let answer = setup_steps(true, false).into_iter().flat_map(setup_answers).find(|a| format!("{a:?}") == answer).ok_or_else(|| error(format!("no answer {answer}")))?;
         for pick in setup_settings(answer) {
             if !self.setting(pick.name.clone(), pick.value) {
                 return Err(error(format!("no setting {}", pick.name)));
@@ -1545,6 +1662,7 @@ fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored) -> Option<Valu
         }
         RowItem::Unsent { waiting, dropped } => json!({ "kind": "unsent", "waiting": waiting, "dropped": dropped }),
         RowItem::Action { action: SettingsAction::ClearLyrics } => json!({ "kind": "action", "action": "ClearLyrics", "size": size(stored.lyrics) }),
+        RowItem::Link { to: settings_pages::SettingsLink::YourDevices } => json!({ "kind": "link", "to": "devices" }),
         _ => return None,
     };
     Some(json!({ "item": item, "shown": r.shown, "enabled": r.enabled, "depth": r.depth }))

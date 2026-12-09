@@ -26,6 +26,8 @@ pub enum Action {
     Images,
     /// Answers the AutoEQ note: apply the curve offered, or undo the one applied.
     Curve,
+    /// Answers the sync note: the side a conflict or a removal set aside.
+    UseOther,
     Noise,
     Shuffle,
     Repeat,
@@ -184,6 +186,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "esc / h / ⌫", Action::Back, "Back: out of the full player, out of a page", [(Esc, N), (Char('h'), N), (Backspace, N)]),
     b!(Global, "t", Action::Radio, "Instant mix from the playing song, where the server has it", [(Char('t'), N)]),
     b!(Global, "R", Action::Refresh, "Ask the server again", [(Char('R'), S), (Char('R'), N)]),
+    b!(Global, "O", Action::UseOther, "Sync just kept one device's change: take the other, or restore the profile removed", [(Char('O'), S), (Char('O'), N)]),
     b!(Global, "E", Action::Curve, "AutoEQ for the headphones just connected: apply it, or undo it", [(Char('E'), S), (Char('E'), N)]),
     b!(Global, "m", Action::Menu, "The menu of what is selected, or of the song playing in the player", [(Char('m'), N)]),
     b!(Global, "M", Action::Mouse, "Mouse on or off (off: the terminal selects text)", [(Char('M'), S), (Char('M'), N)]),

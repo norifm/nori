@@ -243,7 +243,7 @@ impl App {
     /// Asks before downloads `ids` are removed.
     pub(crate) fn ask_remove(&mut self, ids: Vec<nori_core::ItemKey>) {
         let (title, note) = crate::text::remove_downloads(ids.len());
-        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: crate::text::remove().into(), cmd: Box::new(Cmd::DownloadRemove(ids)) });
+        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: crate::text::remove().into(), cmd: Box::new(Cmd::DownloadRemove(ids)), other: None });
     }
 }
 

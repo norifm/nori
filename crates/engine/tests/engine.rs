@@ -107,10 +107,29 @@ struct Server {
     /// This song's first answer breaks at the byte, and its next request starts [`Server::refusing`] with
     /// the status for the time.
     outage: Mutex<Option<(String, u64, u16, Duration)>>,
+    /// This song's first answer breaks at the byte, and its next request is answered as a jam guest's
+    /// resolver answers when that way is refused and another is left ([`nori_engine::OpenError::Moved`]).
+    moves: Mutex<Option<(String, u64)>>,
     /// Requests answered with an error status, and when, ms on the rig's clock.
     refused: Mutex<Vec<(String, i64)>>,
     /// Songs streamed from another address now (another quality chosen): id, address.
     moved: Mutex<Vec<(String, String)>>,
+    /// How a request from a later byte is answered.
+    ranges: Mutex<Ranges>,
+    /// Songs fetched whole from their start ([`ByteSource::whole`]).
+    whole: Mutex<Vec<String>>,
+}
+
+/// How a server answers a request for a song from a later byte.
+#[derive(Debug, Clone, Copy, Default)]
+enum Ranges {
+    /// With the song from there.
+    #[default]
+    Kept,
+    /// With the whole song.
+    Ignored,
+    /// With the song from there, labeled as the whole file (octo-fiesta in front of Navidrome).
+    PartAsWhole,
 }
 
 impl Server {
@@ -191,6 +210,11 @@ impl ByteSource for Server {
             *self.outage.lock() = None;
             *self.refusing.lock() = Some((status, now_ns + d.as_nanos() as i64));
         }
+        let moves = self.moves.lock().clone().filter(|m| m.0 == url);
+        if moves.is_some() && !first {
+            *self.moves.lock() = None;
+            return Err(nori_engine::OpenError::Moved);
+        }
         if let Some((status, _)) = self.refusing.lock().filter(|r| now_ns < r.1) {
             self.refused.lock().push((url.to_string(), now_ns / 1_000_000));
             return Err(nori_engine::OpenError::Status(status));
@@ -225,12 +249,21 @@ impl ByteSource for Server {
         let file = self.files.lock().iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
         let len = file.len() as u64;
         let mut c = Cursor::new(Bytes(file));
-        c.set_position(from);
+        // Where the body starts in the song, and the length the answer says.
+        let (start, said) = match *self.ranges.lock() {
+            Ranges::Kept => (from, len),
+            Ranges::Ignored => (0, len),
+            Ranges::PartAsWhole => (0, len - from),
+        };
+        c.set_position(if matches!(*self.ranges.lock(), Ranges::Ignored) { 0 } else { from });
         if let (Some(steps), Some(clock)) = (self.paced.lock().iter().find(|(u, _)| u == url).map(|p| p.1.clone()), self.clock.lock().clone()) {
             let reader = Paced { inner: c, delivery: clock.delivery(), steps, at_ns: clock.now_ns() };
-            return Ok(Body { start: from, len: Some(len), reader: Box::new(reader) });
+            return Ok(Body { start, len: Some(said), reader: Box::new(reader) });
         }
-        if let Some(at) = gap.map(|g| g.0).or(outage.map(|o| o.1)).filter(|_| first) {
+        if start != from {
+            return Ok(Body { start, len: Some(said), reader: Box::new(c) });
+        }
+        if let Some(at) = gap.map(|g| g.0).or(outage.map(|o| o.1)).or(moves.map(|m| m.1)).filter(|_| first) {
             return Ok(Body { start: from, len: Some(len), reader: Box::new(Broken(c, at)) });
         }
         if let Some(at) = self.cut.lock().iter().find(|(u, _)| u == url).map(|s| s.1) {
@@ -240,6 +273,10 @@ impl ByteSource for Server {
             return Ok(Body { start: from, len: Some(len), reader: Box::new(Broken(c, at)) });
         }
         Ok(Body { start: from, len: Some(len), reader: Box::new(Answer(c, self.let_go.clone())) })
+    }
+
+    fn whole(&self, url: &str) -> bool {
+        self.whole.lock().iter().any(|w| w == url)
     }
 }
 
@@ -875,6 +912,32 @@ fn mp3_opened_mid_way_streams_from_there() {
     }
 }
 
+/// A song opened mid-way (a jam's guest joining mid-song) plays from there however its server answers a
+/// request from a later byte. One fetched whole, from a server that labels a part as the whole file, is
+/// only ever asked for from its start.
+#[test]
+fn a_song_opened_mid_way_plays_from_there_however_ranges_are_answered() {
+    let a = music(24.0, 93);
+    for (ranges, whole) in [(Ranges::Kept, false), (Ranges::Ignored, false), (Ranges::PartAsWhole, true)] {
+        let extra = Extra::default();
+        *extra.server.ranges.lock() = ranges;
+        // 16 s of the song take 1.4 s to come.
+        extra.server.paced.lock().push(("a".into(), vec![(0, 2_000_000)]));
+        if whole {
+            extra.server.whole.lock().push("a".into());
+        }
+        let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, 16_000);
+        let second = 2 * RATE as usize;
+        assert!(rig.wait_for(20, |r| r.heard.lock().len() > 2 * second), "{ranges:?}");
+        let from = 16 * second;
+        let heard = rig.heard.lock().clone();
+        let asked = rig.server.requests.lock().clone();
+        assert!(heard[second..2 * second] == a[from + second..from + 2 * second], "{ranges:?}: the song from 16 s");
+        assert!(!whole || asked.iter().all(|(_, from)| *from == 0), "{ranges:?}: from the start only: {asked:?}");
+    }
+}
+
 #[test]
 fn transcode_opened_mid_way_streams_from_there() {
     let a = music(60.0, 87);
@@ -1255,6 +1318,33 @@ fn plain_playback_wakes_once_per_burst() {
     rig.run(60_000);
     let bursts = 60_000_000 / (nori_player::burst::BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
     assert!(rig.time.clock.sleeps() - sleeps <= bursts, "{} wakes in a minute", rig.time.clock.sleeps() - sleeps);
+}
+
+/// Work riding on the engine's wakes (sync's keep-alive) is called once per wake and adds none.
+#[test]
+fn a_wake_hook_rides_on_the_bursts() {
+    let a = vec![8000i16; RATE as usize * 2 * 90];
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 10));
+    rig.server.let_go.reach(1);
+    let called = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counted = called.clone();
+    rig.engine.on_wake(Some(Box::new(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })));
+    rig.run(1_000);
+    let (sleeps, calls) = (rig.time.clock.sleeps(), called.load(std::sync::atomic::Ordering::Relaxed));
+    rig.run(60_000);
+    let (woke, hooked) = (rig.time.clock.sleeps() - sleeps, called.load(std::sync::atomic::Ordering::Relaxed) - calls);
+    let bursts = 60_000_000 / (nori_player::burst::BUFFER_US - nori_engine::output::WAKE_LOW_US) as u64 + 1;
+    assert!(woke <= bursts, "{woke} wakes in a minute: the hook woke the engine");
+    assert!(hooked > 0 && hooked.abs_diff(woke) <= 1, "{hooked} calls for {woke} wakes: once each");
+    rig.engine.on_wake(None);
+    rig.run(1_000);
+    let calls = called.load(std::sync::atomic::Ordering::Relaxed);
+    rig.run(30_000);
+    assert_eq!(called.load(std::sync::atomic::Ordering::Relaxed), calls, "let go, it is called no more");
 }
 
 /// The status is as old as the last wake; `look` refreshes it at once.
@@ -4711,6 +4801,26 @@ fn a_server_failing_for_seconds_at_the_start_plays_the_first_song() {
     refused_with_gaps(&rig, "a", &[1_000, 2_000], "asked over 1 + 2 s, served at the next ask");
     let heard = rig.heard.lock();
     assert!(heard.len() == a.len() + b.len() && heard[..a.len()] == a[..] && heard[a.len()..] == b[..], "a from its start, then b: {} samples", heard.len());
+}
+
+/// A song whose source changes part way (a jam guest's way to it refused, another left) is not spliced
+/// onto the next source's bytes: it opens again from scratch where the ear was, and is heard to its end.
+#[test]
+fn a_song_whose_source_changes_part_way_opens_again_from_scratch() {
+    let a = music(20.0, 71);
+    let songs: [(&str, &[i16]); 1] = [("a", &a)];
+    let extra = Extra::default();
+    let cut = 44 + 6 * RATE as u64 * 4;
+    *extra.server.moves.lock() = Some(("a".into(), cut));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+    assert_eq!(failures(&rig), (vec![], vec![]), "nothing failed");
+    let asked: Vec<u64> = rig.server.requests.lock().iter().filter(|(u, _)| u == "a").map(|r| r.1).collect();
+    assert_eq!(asked[..3], [0, cut, 0], "the next way, refused past bytes that came, opens the song again from its start");
+    let heard = rig.heard.lock();
+    let tail = RATE as usize * 4;
+    assert!(heard.len() >= a.len() - RATE as usize && heard[heard.len() - tail..] == a[a.len() - tail..], "heard on to its end: {} of {} samples", heard.len(), a.len());
 }
 
 /// A song cut short by a server failing for good, the last in the queue: playback stops there, and play,

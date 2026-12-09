@@ -104,12 +104,12 @@ pub enum Msg {
     Cast,
     /// The jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
+    /// The notice Your devices owes after the update, if any (`Client::moved_notice`).
+    Moved(Option<nori_core::moved::MovedNotice>),
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
     WelcomeInstalled { plugin: String, on: bool },
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// The jam this guest is in ended (its host's name, if seen).
@@ -171,6 +171,17 @@ pub enum Msg {
     Restored(Result<Box<nori_core::backup::Restored>, nori_host::desktop::BackupFailure>),
     /// A later launch named this server on its command line.
     ServerGiven(nori_host::GivenServer),
+    /// Sync changed the saved profiles, which the settings now keep.
+    Synced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands or the pairing changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// Install on Your devices is done.
+    NeededInstalled,
+    /// A sign-in here was to another account than the profile syncs with, named when known, and was
+    /// signed out.
+    OtherAccount(Option<String>),
     /// A message from the session with this id; dropped once another session is open.
     From(u64, Box<Msg>),
 }
@@ -251,7 +262,7 @@ impl std::ops::Deref for Session {
 impl Session {
     /// Opens the profile without touching the network, so an unreachable server still opens.
     /// `mpris`: the process's media controls, driven by this session while it is open.
-    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>) -> Result<Session, String> {
+    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, sync: Arc<nori_core::sync::Syncing>) -> Result<Session, String> {
         static IDS: AtomicU64 = AtomicU64::new(0);
         let id = IDS.fetch_add(1, Ordering::Relaxed);
         let to = tx.clone();
@@ -265,7 +276,8 @@ impl Session {
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
             mpris,
-            kind: DeviceKind::Desktop,
+            device: nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: DeviceKind::Desktop },
+            sync: Some(sync),
             out,
         };
         Ok(Session { id, host: nori_host::desktop::open(o)?, tx })
@@ -315,10 +327,30 @@ impl Session {
         self.host.remote()
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
+    /// Asks whether Your devices owes the notice after the update; [`Msg::Moved`] says, and it counts as
+    /// shown.
+    pub fn moved_notice(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-moved", move || {
+            let notice = block_on(client.moved_notice());
+            if notice.is_some() {
+                client.moved_notice_seen();
+            }
+            send(Msg::Moved(notice))
+        });
+    }
+
+    /// Starts hosting a jam with the start sheet's `choice`; [`Msg::Jam`] says whether it opened.
+    pub fn jam_open(&self, choice: crate::jam::Choice) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
+        nori_host::spawn("nori-jam", move || {
+            let opened = block_on(r.clone().jam_open());
+            // Nobody has the invite before it shows: the settings are in place before anyone can join.
+            if matches!(opened, Ok(Some(_))) {
+                choice.apply(&r);
+            }
+            send(Msg::Jam(opened.map(drop)))
+        });
     }
 
     pub fn playlist_choices(&self, songs: Vec<nori_core::Song>) {
@@ -365,6 +397,7 @@ impl Session {
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
                 folded: Vec::new(),
+                sync: Default::default(),
             })));
         });
     }

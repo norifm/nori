@@ -335,10 +335,24 @@ pub fn resolving(client: &Arc<Client>, bytes: Arc<dyn ByteSource>) -> Arc<dyn By
 /// A byte source over a provider's stream addresses: each opens at the URL it resolves to now, on the
 /// opening thread. A refused URL is forgotten, so the loader's next try resolves it anew. An address
 /// served as an HLS playlist reads as its segments' stream ([`crate::hls`]). Other URLs pass through.
+/// Pushed to a platform where nothing blocks (the web), each open resolves on its events instead.
+#[derive(Clone)]
 pub struct Resolving {
     bytes: Arc<dyn ByteSource>,
     resolver: Arc<dyn ResolveStream>,
     playlists: Playlists,
+    moved: Moved,
+}
+
+/// The addresses a body read refused with another way to the song left: their next open is
+/// [`OpenError::Moved`].
+type Moved = Arc<Mutex<HashSet<String>>>;
+
+/// `resolver` told that `address` was refused; marked in `moved` when another way to the song is left.
+fn refused_reading(resolver: &dyn ResolveStream, moved: &Moved, address: &str) {
+    if resolver.refused(address) {
+        moved.lock().insert(address.to_string());
+    }
 }
 
 /// The addresses lately served as HLS playlists, newest last, with what was learned of them.
@@ -373,6 +387,10 @@ impl ByteSource for Resolving {
         }
     }
 
+    fn whole(&self, url: &str) -> bool {
+        self.bytes.whole(url)
+    }
+
     fn forget(&self, url: &str) -> bool {
         self.bytes.forget(url)
     }
@@ -380,20 +398,41 @@ impl ByteSource for Resolving {
     fn files(&self, url: &str) -> Option<Vec<std::path::PathBuf>> {
         self.bytes.files(url)
     }
+
+    fn push(&self, fill: crate::source::Filling) -> Option<crate::source::Filling> {
+        // Given back, the loader's thread opens through this source, which resolves.
+        self.bytes.push(fill.resolved_by(Some(Arc::new(self.clone())))).map(|fill| fill.resolved_by(None))
+    }
+
+    fn resolve(&self, url: &str) -> Result<String, OpenError> {
+        match self.resolver.resolve(url) {
+            Some(served) => served.map_err(provider_error),
+            None => Ok(url.to_string()),
+        }
+    }
+
+    fn refused(&self, url: &str) -> bool {
+        self.resolver.refused(url)
+    }
 }
 
 impl Resolving {
+    /// `url` opened at what it resolves to now; a refusal with another way to the song left is
+    /// [`OpenError::Moved`], also when a body read before was refused that way.
     fn open_resolved(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
+        if self.moved.lock().remove(url) {
+            return Err(OpenError::Moved);
+        }
         let Some(served) = self.resolver.resolve(url) else { return self.bytes.open_cancellable(url, key, from, cancel) };
         let served = served.map_err(provider_error)?;
         let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
             Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
             None => self.open_whole(url, &served, key, from, cancel),
         };
-        if matches!(opened, Err(OpenError::Status(403))) {
-            self.resolver.refused(url);
+        match opened {
+            Err(e) if e.refusal() && self.resolver.refused(url) => Err(OpenError::Moved),
+            opened => opened,
         }
-        opened
     }
 }
 
@@ -408,7 +447,7 @@ fn provider_error(e: nori_core::transport::NetError) -> OpenError {
 
 impl Resolving {
     pub fn new(bytes: Arc<dyn ByteSource>, resolver: Arc<dyn ResolveStream>) -> Resolving {
-        Resolving { bytes, resolver, playlists: Arc::default() }
+        Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default() }
     }
 
     /// `address` (served at `served`) from byte `from` in one request, or as its segments when it is an
@@ -459,10 +498,10 @@ impl Resolving {
     /// `playlist`'s stream from byte `from`. A segment refused on the way forgets the playlist and reports
     /// the address refused, so the loader's next open resolves a new one.
     fn segments(&self, address: &str, playlist: Arc<hls::Playlist>, from: u64, cancel: &crate::source::Cancel) -> crate::source::Body {
-        let (resolver, playlists, address) = (self.resolver.clone(), self.playlists.clone(), address.to_string());
+        let (resolver, playlists, moved, address) = (self.resolver.clone(), self.playlists.clone(), self.moved.clone(), address.to_string());
         let refused = Box::new(move || {
             playlists.lock().retain(|(a, _)| *a != address);
-            resolver.refused(&address);
+            refused_reading(&*resolver, &moved, &address);
         });
         let len = playlist.len();
         crate::source::Body { start: from, len, reader: Box::new(hls::Segments::new(self.bytes.clone(), playlist, from, cancel.clone(), refused)) }
@@ -479,6 +518,7 @@ impl Resolving {
         let reader = Parts {
             bytes: self.bytes.clone(),
             resolver: self.resolver.clone(),
+            moved: self.moved.clone(),
             address: address.to_string(),
             key: key.map(str::to_string),
             cancel: cancel.clone(),
@@ -496,6 +536,7 @@ impl Resolving {
 struct Parts {
     bytes: Arc<dyn ByteSource>,
     resolver: Arc<dyn ResolveStream>,
+    moved: Moved,
     address: String,
     key: Option<String>,
     cancel: crate::source::Cancel,
@@ -516,8 +557,8 @@ impl std::io::Read for Parts {
             let served = self.resolver.resolve(&self.address).unwrap_or_else(|| Ok(self.address.clone())).map_err(|e| std::io::Error::other(e.to_string()))?;
             let end = self.parts.len.min(self.at + self.parts.most);
             let next = self.bytes.open_part(&served, self.key.as_deref(), self.at, end, &self.cancel).map_err(|e| {
-                if matches!(e, OpenError::Status(403)) {
-                    self.resolver.refused(&self.address);
+                if e.refusal() {
+                    refused_reading(&*self.resolver, &self.moved, &self.address);
                 }
                 std::io::Error::other(e.to_string())
             })?;

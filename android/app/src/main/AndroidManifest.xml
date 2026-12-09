@@ -35,6 +35,14 @@
                 <data android:scheme="nori" android:host="jam" />
                 <data android:scheme="nori" android:host="pair" />
             </intent-filter>
+            <!-- A jam invite on the public sync server's page opens here directly: the server's assetlinks.json names
+              this app's signing key. Other servers' invites open their page, whose Open in nori leads to nori://jam. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="sync.norifm.com" android:path="/jam" />
+            </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <!-- A car's own screen (Android Automotive) shows the app while it moves only when it says it is made for
               that: playing and choosing music is what a driver comes to it for. -->

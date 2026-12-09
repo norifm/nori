@@ -403,6 +403,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 snackbar.showSnackbar(msg, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Short)
             }
         }
+        // Sync kept one side of a profile: the snackbar's button takes the other.
+        LaunchedEffect(Unit) {
+            actions.syncOffers.collect { o ->
+                val result = snackbar.showSnackbar(o.words, actionLabel = o.action, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) actions.useOther(o.id)
+            }
+        }
         // Headphones or a DAC connected with nothing chosen for them: the service decided (see DeviceSound);
         // this only says so - "use its AutoEQ curve?", or "using AutoEQ for X" with an undo.
         // Marked as seen only once it has been on screen; unplugging the device takes it away with it.
@@ -485,7 +492,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalEinkScreen provides (prefs.motion == dev.nori.music.ffi.settings.Motion.EINK),
             LocalHiddenBars provides hiddenBars,
         ) {
-            PairingRequest()
             MobileDownloadQuestion(actions)
             RemoveDownloadsQuestion(actions)
             AnalysisOfferQuestion(actions)
@@ -624,6 +630,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                         SettingsGroupScreen(settings, e.arguments!!.getString("id")!!, e.arguments?.getString("key").orEmpty(), actions)
                     }
                     page("equalizer") { EqualizerScreen(settings) }
+                    page("pair-device") { PairDevice() }
                     page("plugins") { PluginsScreen(plugins, settings, LocalNav.current.pluginPages()) }
                     page("plugin-browser") { PluginBrowser(plugins, LocalNav.current.pluginPages()) }
                     page("plugin-repos") { PluginRepos(plugins) }

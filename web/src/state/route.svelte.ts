@@ -31,7 +31,7 @@ class Route {
    * own. Kept in the history entry, so Back and Forward find it again. */
   from = $state("");
   /** The tab the page sits under on a phone. */
-  tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" ? "settings" : this.from);
+  tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" || this.from === "devices" ? "settings" : this.from);
 
   read() {
     const [, top = "", a = "", b = "", c = ""] = location.hash.replace(/^#\/?/, "/").split("/");

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{nowhere, sized, Answer, Provider, ProviderInfo};
+use super::{nowhere, sized, Answer, Provider, ProviderInfo, SignInCopy};
 use crate::browse::ProfileRules;
 use crate::cache_policy::Read;
 use crate::client::{Client, NetResult, Write};
@@ -19,7 +19,7 @@ pub(crate) struct Group;
 impl Provider for Group {
     /// Never offered: a group is made of saved profiles, not added.
     fn info(&self) -> ProviderInfo {
-        ProviderInfo { kind: ServerKind::Group, fields: Vec::new(), sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Group, fields: Vec::new(), sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     fn ready(&self, _: &SavedServer) -> bool {

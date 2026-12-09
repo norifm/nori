@@ -459,7 +459,7 @@ mod tests {
         s.click("Advanced settings");
         assert!(s.lines().is_empty(), "folded again");
 
-        let plugin = ProviderInfo { kind: ServerKind::Plugin { id: "a.b".into() }, fields: vec![FieldSpec { what: FormField::Address, advanced: false }, FieldSpec { what: FormField::Proxy, advanced: true }], sign_in: Vec::new(), identities: None };
+        let plugin = ProviderInfo { kind: ServerKind::Plugin { id: "a.b".into() }, fields: vec![FieldSpec { what: FormField::Address, advanced: false }, FieldSpec { what: FormField::Proxy, advanced: true }], sign_in: Vec::new(), identities: None, sign_in_copy: nori_core::providers::SignInCopy::EachDevice };
         let s = Shown::new(plugin, SavedServer::default(), true, data.path());
         s.click("Advanced settings");
         assert_eq!((s.boxes(), s.lines()), (1, vec!["Proxy".to_string()]));

@@ -62,15 +62,22 @@ typedef struct NoriReport {
 #define NORI_REPORT_CURVE 22
 #define NORI_REPORT_STARRED 23
 #define NORI_REPORT_WAITING 24
-/// A device paired (flag 1, text its name) or not (flag 0: count is why, a NORI_PAIR_FAILED_* code, text the
-/// device's name when its code says it).
-#define NORI_REPORT_PAIRED 25
 /// Downloaded songs offered an analysis: count of them, about ms minutes; flag 1 when an update changed the
 /// analysis, 0 when AutoMix was turned on. nori_ios_analyse_downloads is the yes.
 #define NORI_REPORT_ANALYSIS_OFFER 26
 /// The support service answered: flag NORI_SUPPORT_*, text the page to open or why not, index 1 when a
 /// monthly payment runs in another currency.
 #define NORI_REPORT_SUPPORT 27
+/// Sync told the app something: flag NORI_SYNC_CHANGED (text is nori_ios_sync_state's JSON),
+/// NORI_SYNC_PROFILES (the saved profiles changed; count 1 when the one in use did: nori_ios_reopen) or
+/// NORI_SYNC_EVENT (text is {kind, name, refused}, kind the SyncEvent by name, to word).
+#define NORI_REPORT_SYNC 29
+#define NORI_SYNC_CHANGED 0
+#define NORI_SYNC_PROFILES 1
+#define NORI_SYNC_EVENT 2
+/// Your devices owes the notice after the update that left octo-fiesta's relay: index 1 devices pair by
+/// code, 2 that and the server's relay can go (nori_ios_moved_notice).
+#define NORI_SYNC_MOVED 3
 #define NORI_SUPPORT_FAILED 0
 #define NORI_SUPPORT_GIVEN 1
 #define NORI_SUPPORT_REFRESHED 2
@@ -135,12 +142,67 @@ void nori_ios_memory_warning(void);
 /// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
 char *nori_ios_reopen(const char *data_dir);
 
+/// Starts pairing and profile sync over the database under data_dir: nothing runs unless this iPod is paired
+/// with sync on. NULL on success; otherwise an error to free with nori_ios_free.
+char *nori_ios_sync_open(const char *data_dir);
+/// Where sync stands, as JSON to free: {state, refused, retryMs, devices: [{name, online, lastMs}], nearby:
+/// [{name, link}], pairing, paired, on, server, opens, gives, keepsCopy, offers: [{a, b}], synced: [id]};
+/// opens is the side a pairing screen opens on ("Show" or "Take"), gives whether the iPod has profiles.
+char *nori_ios_sync_state(void);
+/// The pairing screen opened (1) or closed: while open, nearby lists the devices waiting to be paired that
+/// have a server account of this iPod's.
+void nori_ios_sync_look(int32_t on);
+/// Takes the code of a device listed nearby; its words are checked as for a link.
+void nori_ios_sync_take_nearby(const char *link);
+/// Join a Jam opened (1) or closed: while open, nearbyJams in the state lists the jams shown nearby.
+void nori_ios_sync_jam_look(int32_t on);
+/// The nearby way of pairing and nearby jams over the app's Bonjour, service 0 a device waiting to be
+/// paired, 1 a jam: announce(service, name, port, txt JSON) while the code or the jam shows, name NULL
+/// withdraws it; browse(service, on) while a pairing screen or Join a Jam looks. Found (hosts a JSON array
+/// of IPv4 addresses) and lost go to the two below.
+typedef void (*NoriNearbyAnnounceFn)(int32_t service, const char *name, uint16_t port, const char *txt);
+typedef void (*NoriNearbyBrowseFn)(int32_t service, int32_t on);
+void nori_ios_sync_on_nearby(NoriNearbyAnnounceFn announce, NoriNearbyBrowseFn browse);
+void nori_ios_sync_nearby_found(int32_t service, const char *name, const char *hosts, uint16_t port, const char *txt);
+void nori_ios_sync_nearby_lost(int32_t service, const char *name);
+/// Asks whether Your devices owes the notice after the update; NORI_REPORT_SYNC NORI_SYNC_MOVED says when.
+void nori_ios_moved_notice(void);
+/// Shows a code to pair this iPod into a group; NORI_REPORT_SYNC follows with it.
+void nori_ios_sync_code(void);
+/// Takes another device's pasted code: NULL when it reads, otherwise why not, to free.
+char *nori_ios_sync_take(const char *link);
+/// Yes to joining the group whose device took this iPod's code.
+void nori_ios_sync_join(void);
+void nori_ios_sync_use_other(const char *id);
+/// Confirms the pairing asked; keep non-zero keeps a copy on the server at a group's first pairing.
+void nori_ios_sync_confirm(int32_t keep);
+void nori_ios_sync_cancel(void);
+/// Reset pairing: this iPod leaves its group for one of its own.
+void nori_ios_sync_reset(void);
+/// The sync or sync server setting changed.
+void nori_ios_sync_settings_changed(void);
+/// Turns the group's kept copy on (1) or off.
+void nori_ios_sync_keep_copy(int32_t on);
+/// Use a sync server on (1) or off: off, nothing connects.
+void nori_ios_sync_on(int32_t on);
+/// The sync server's address; blank for nori's own.
+void nori_ios_sync_server(const char *address);
+/// Makes saved profiles a and b one on every device; the one in use stays.
+void nori_ios_sync_merge(const char *a, const char *b);
+/// Saved profiles a and b are not one.
+void nori_ios_sync_keep_apart(const char *a, const char *b);
+/// What Reset pairing does, as JSON to free: {others, signedIn: [label]}; NULL while not paired.
+char *nori_ios_sync_reset_notice(void);
+/// Sync this profile on (1) or off for saved server id; off with elsewhere 1, the other devices remove it too.
+void nori_ios_profile_sync(const char *data_dir, const char *id, int32_t on, int32_t elsewhere);
+
 /// The profiles page's rows, top to bottom, as JSON to free: [{id, label, name, url, active, kind, waits, icon,
-/// letter, picture, own, drops, group}]; an empty label: call it by its kind. `icon` one of
+/// letter, picture, own, drops, group, syncOff}]; an empty label: call it by its kind. `icon` one of
 /// nori_ios_profile_icons' ids or "picture", `letter` the letter its circle shows (empty for none),
 /// `picture` a cover id its circle shows instead (null for none), `own` whether it keeps a picked
 /// picture, `drops` what dropping it on another row does by that row's id ("into" its group, "group" the
 /// two), `group` the group a member is under (empty for none), each group's members right after it.
+/// `syncOff` that Sync this profile is off.
 char *nori_ios_servers(const char *data_dir);
 /// The icons a profile's circle can show, in the picker's order, as JSON to free: ["letter", ...].
 char *nori_ios_profile_icons(void);
@@ -233,27 +295,6 @@ void nori_ios_remote_watch(int32_t on);
 char *nori_ios_remote_devices(void);
 /// Moves the music to device `id`, or here (empty).
 void nori_ios_remote_pick(const char *id);
-/// This iPod's pairing code, to free; NULL where pairing is unavailable.
-char *nori_ios_pairing(void);
-/// The devices paired with this iPod, as JSON to free; NULL where pairing is unavailable:
-/// [{id, name, kind, reach, active, days}], reach 0 answers (a pick moves the music there), 1 found, not
-/// answering, 2 not found; active it plays or is followed; days whole days since it was last nearby.
-char *nori_ios_paired(void);
-/// Pairs with the device whose code `link` is. NORI_PAIR_STARTED: NORI_REPORT_PAIRED says how it went.
-int32_t nori_ios_pair(const char *link);
-#define NORI_PAIR_STARTED 0
-#define NORI_PAIR_NOT_A_CODE 1
-#define NORI_PAIR_CLOSED 2
-#define NORI_PAIR_FAILED 3
-/// Why pairing failed, as NORI_REPORT_PAIRED's count says it.
-#define NORI_PAIR_FAILED_NOT_A_CODE 0
-#define NORI_PAIR_FAILED_OWN 1
-#define NORI_PAIR_FAILED_UNAVAILABLE 2
-#define NORI_PAIR_FAILED_UNREACHABLE 3
-#define NORI_PAIR_FAILED_TIMED_OUT 4
-#define NORI_PAIR_FAILED_REFUSED 5
-#define NORI_PAIR_FAILED_INCOMPATIBLE 6
-
 /// Playback failure kinds (`NORI_REPORT_ERROR` index).
 #define NORI_PLAYBACK_OUTPUT 1
 #define NORI_PLAYBACK_NETWORK 2
@@ -271,8 +312,6 @@ int32_t nori_ios_pair(const char *link);
 #define NORI_DOWNLOAD_STORAGE 6
 #define NORI_DOWNLOAD_HTTP 7
 #define NORI_DOWNLOAD_OTHER 8
-/// Forgets paired device `id`.
-void nori_ios_forget(const char *id);
 
 /// Note report codes (`flag`; `index` is the count where there is one).
 #define NORI_NOTE_QUEUED_NEXT 1
@@ -682,9 +721,8 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_JAM_JOINED 1
 #define NORI_JAM_ENDED 2
 #define NORI_JAM_INVALID_INVITE 3
-#define NORI_JAM_UNSUPPORTED_RELAY 4
+#define NORI_JAM_NO_SYNC_SERVER 4
 #define NORI_JAM_BROWSER_LAN 5
-#define NORI_JAM_INVALID_REPLY 6
 #define NORI_JAM_LOCAL 7
 #define NORI_JAM_OWN 8
 
@@ -694,7 +732,9 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 char *nori_ios_rules(void);
 /// The jam this iPod is a guest in, as JSON to free, NULL in none: {host, listeners: [names], asked: [song
 /// ids], asks: [{t, s, c}], listening: 0 only shown, 1 playing here, 2 the host lets no one, 3 the server
-/// lets no guest, 4 the host's songs don't play on this device}. Its asks are its own requests the host has yet to take.
+/// lets no guest, 4 the host's songs don't play on this device, note: 0 none, 1 waiting to be let in, 2 the
+/// host is gone, 3 paused by the host, unplayable: [song ids skipped here], knocking: [{id, name}] for an
+/// admin to let in}. Its asks are its own requests the host has yet to take.
 char *nori_ios_jam(void);
 /// Joins the jam invite `link` is to, its guest profile named `name`. NORI_JOIN_STARTED: NORI_REPORT_JAM_JOINED says
 /// how it went (flag 1 joined: open the active profile; flag 2: the jam has ended; flag 0: index a
@@ -711,6 +751,8 @@ int32_t nori_ios_jam_join(const char *link, const char *name);
 void nori_ios_jam_leave(void);
 /// Plays the jam here, in step with its host (1), or only shows it (0).
 void nori_ios_jam_listen(int32_t on);
+/// Lets member `member`, who knocks under Ask me first, into the jam (1), or turns them away (0); an admin's.
+void nori_ios_jam_admit(const char *member, int32_t accept);
 
 /// Pings the server and, when it answers, saves that profile: a new one as the active one
 /// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;

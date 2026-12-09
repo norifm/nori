@@ -594,5 +594,101 @@
       <string>Gracias por %d meses de apoyo.</string>
     </dict>
   </dict>
+  <key>sync_confirm_leaves</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%1$s dejará de sincronizarse con su %2$d otro dispositivo.</string>
+      <key>other</key>
+      <string>%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</string>
+    </dict>
+  </dict>
+  <key>sync_confirm_title</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>¿Dar a «%1$s» tus inicios de sesión de %2$d perfil?</string>
+      <key>other</key>
+      <string>¿Dar a «%1$s» tus inicios de sesión de %2$d perfiles?</string>
+    </dict>
+  </dict>
+  <key>sync_devices</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d dispositivo</string>
+      <key>other</key>
+      <string>%d dispositivos</string>
+    </dict>
+  </dict>
+  <key>sync_seen_days</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>Visto hace %d día</string>
+      <key>other</key>
+      <string>Visto hace %d días</string>
+    </dict>
+  </dict>
+  <key>sync_seen_hours</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>Visto hace %d hora</string>
+      <key>other</key>
+      <string>Visto hace %d horas</string>
+    </dict>
+  </dict>
+  <key>sync_seen_minutes</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>Visto hace %d minuto</string>
+      <key>other</key>
+      <string>Visto hace %d minutos</string>
+    </dict>
+  </dict>
 </dict>
 </plist>

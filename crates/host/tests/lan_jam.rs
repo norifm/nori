@@ -12,7 +12,7 @@ use nori_core::providers::StreamParts;
 use nori_core::remote::{self, JamJoin, Remote, RemoteMe, RemotePlayer, RemoteShown};
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::settings_store::Settings;
-use nori_core::transport::{block_on, Exchange, NetError, Network, Transport, TransportError, TransportResponse};
+use nori_core::transport::{block_on, NetError, Transport};
 use nori_core::{Core, Song};
 use nori_remote::wire::{DeviceKind, Op};
 
@@ -31,8 +31,8 @@ fn wait(changed: &mpsc::Receiver<()>, ready: impl Fn() -> bool) {
     while !ready() { changed.recv_timeout(until.saturating_duration_since(Instant::now())).expect("LAN state changed before deadline"); }
 }
 /// A device's remote, signing its LAN requests by the wall clock every test device keeps.
-fn device(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn remote::Discovery>>) -> Arc<Remote> {
-    Remote::with_tasks(client, me, player, shown, discovery, Standing::new())
+fn device(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn remote::Discovery>>, sync: Option<Arc<nori_core::sync::Syncing>>) -> Arc<Remote> {
+    Remote::with_tasks(client, me, player, shown, discovery, sync, Standing::new())
 }
 /// A provider without a Subsonic server, whose jams are hosted on the LAN: the test plugin's.
 fn music_plugin() -> ServerKind {
@@ -73,15 +73,13 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let host_session = host_client.session().clone();
     let (ops, received) = mpsc::channel();
     let (changes, host_changed) = mpsc::channel();
-    let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
+    let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, None);
     let link = block_on(host.clone().jam_open()).unwrap().unwrap();
-    let pairing = host.pairing_link().unwrap();
     assert!(!link.contains("private-account") && !link.contains("private-cookie"));
-    assert!(!pairing.contains("private-account") && !pairing.contains("private-cookie"));
     host.clone().serve(true);
     host.clone().serve(false);
     host.clone().serve(true);
-    let (servers, invite) = nori_remote::parse_invite(&link).unwrap();
+    let Some(nori_remote::Invite::Lan { doors: servers, invite }) = nori_remote::parse_invite(&link) else { panic!("a LAN invite") };
     let port = servers[0].rsplit(':').next().unwrap();
     // The host on two networks: the guest joins at the address that answers, and keeps it.
     let here = format!("http://127.0.0.1:{port}");
@@ -93,7 +91,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let home_profile = SavedServer { id: "home".into(), kind: music_plugin(), ..Default::default() };
     let (home_ops, _) = mpsc::channel();
     let (home_changes, _) = mpsc::channel();
-    let home = device(client(guest_path.clone(), home_profile, guest_settings.clone()), RemoteMe { name: "Guest".into(), kind: DeviceKind::Desktop }, Arc::new(Player(home_ops)), Arc::new(Shown(home_changes, Mutex::new(false))), None);
+    let home = device(client(guest_path.clone(), home_profile, guest_settings.clone()), RemoteMe { name: "Guest".into(), kind: DeviceKind::Desktop }, Arc::new(Player(home_ops)), Arc::new(Shown(home_changes, Mutex::new(false))), None, None);
     let joined = block_on(remote::jam_join(Patient::new(), guest_settings.clone(), Some(home.clone()), link.clone(), "Guest".into())).unwrap();
     home.stop();
     let JamJoin::Joined { pass } = joined else { panic!("guest joined: {joined:?}") };
@@ -106,7 +104,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let (ops, _) = mpsc::channel();
     let (changes, guest_changed) = mpsc::channel();
     let guest_shown = Arc::new(Shown(changes, Mutex::new(false)));
-    let guest = device(guest_client.clone(), RemoteMe { name: "Guest".into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), guest_shown.clone(), None);
+    let guest = device(guest_client.clone(), RemoteMe { name: "Guest".into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), guest_shown.clone(), None, None);
     guest.clone().watch(true);
     wait(&guest_changed, || guest.jam_view().is_some_and(|v| v.members.len() == 2));
     guest.clone().jam_act(Op::Pause);
@@ -139,16 +137,51 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     host.stop();
 }
 
-/// `link` with its door on this machine's loopback, where a test's doors listen too.
-fn here(link: String) -> String {
-    let mut code = nori_remote::lan::parse_pairing(&link).unwrap();
-    code.doors = vec![std::net::SocketAddr::from(([127, 0, 0, 1], code.doors[0].port()))];
-    nori_remote::lan::pairing_link(&code)
+/// Two devices of one group, each with a profile of the test plugin's that is one synced profile, whose
+/// remotes run on the network `lan` gives them (none: they are not found); their remotes, what each player
+/// was told, and when each changed. Their sync runs on `sim`, through `hub`.
+struct Group {
+    dirs: [nori_testdir::TempDir; 2],
+    remotes: Vec<Arc<Remote>>,
+    ops: Vec<mpsc::Receiver<Op>>,
+    changed: Vec<mpsc::Receiver<()>>,
+    _syncs: Vec<Arc<nori_core::sync::Syncing>>,
 }
 
-/// `remote` pairs with the device whose code `link` is.
-fn pair(remote: &Arc<Remote>, link: String) -> Result<remote::PairedDevice, remote::PairError> {
-    block_on(remote.clone().pair(link))
+impl Group {
+    fn new(names: [(&str, DeviceKind); 2], lan: impl Fn(usize) -> Option<Arc<dyn remote::Discovery>>) -> Group {
+        let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("lan-group-sync").unwrap()));
+        let dirs = [nori_testdir::TempDir::new("lan-group-a"), nori_testdir::TempDir::new("lan-group-b")];
+        let settings: Vec<Arc<Settings>> = dirs.iter().enumerate().map(|(i, dir)| {
+            let settings = Settings::new();
+            let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+            prefs.sync = true;
+            if i == 0 {
+                let profile = SavedServer { id: "first".into(), kind: music_plugin(), ..Default::default() };
+                (prefs.servers, prefs.active_server_id) = (vec![profile], "first".into());
+            }
+            settings.put(prefs);
+            settings
+        }).collect();
+        let syncs = nori_sync::hub::grouped(&hub, &sim, &[&settings[0], &settings[1]]);
+        let (mut remotes, mut ops, mut changed) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, (name, kind)) in names.into_iter().enumerate() {
+            let profile = settings[i].with_prefs(|p| p.servers[0].clone()).unwrap();
+            settings[i].change(|p| nori_core::settings::StoredPrefs { active_server_id: profile.id.clone(), ..p.clone() });
+            let client = client(nori_host::db_path(dirs[i].path()), profile, settings[i].clone());
+            let (op, heard) = mpsc::channel();
+            let (change, told) = mpsc::channel();
+            remotes.push(device(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(op)), Arc::new(Shown(change, Mutex::new(false))), lan(i), Some(syncs[i].clone())));
+            ops.push(heard);
+            changed.push(told);
+        }
+        Group { dirs, remotes, ops, changed, _syncs: syncs }
+    }
+
+    fn stop(self) {
+        self.remotes.iter().for_each(|r| r.clone().stop());
+        drop(self.dirs);
+    }
 }
 
 #[derive(Default)]
@@ -159,139 +192,31 @@ impl remote::Discovery for Discovery {
 }
 
 #[test]
-fn paired_devices_control_each_other_and_can_be_forgotten() {
-    let a_dir = nori_testdir::TempDir::new("lan-pair-a");
-    let b_dir = nori_testdir::TempDir::new("lan-pair-b");
-    let make = |dir: &nori_testdir::TempDir, id: &str| {
-        let settings = Settings::new();
-        let path = nori_host::db_path(dir.path());
-        settings.open(&path).unwrap();
-        client(path, SavedServer { id: id.into(), kind: music_plugin(), ..Default::default() }, settings)
-    };
-    let (a_ops, a_commands) = mpsc::channel();
-    let (a_changes, a_changed) = mpsc::channel();
-    let discovery = Arc::new(Discovery::default());
-    let a = device(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changes, Mutex::new(false))), Some(discovery.clone()));
-    let (b_ops, _) = mpsc::channel();
-    let (b_changes, b_changed) = mpsc::channel();
-    let b = device(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
-    assert_eq!(a.pairing_link(), None, "no code while the door is closed");
-    a.clone().serve(true);
-    let mut code = nori_remote::lan::parse_pairing(&here(a.pairing_link().unwrap())).unwrap();
-    // A on two networks, the first of its addresses not reached from B's.
-    code.doors.insert(0, nowhere());
-    let pairing = nori_remote::lan::pairing_link(&code);
-    let invite = code.invite;
-    assert_eq!(remote::pairing_name(pairing.clone()).as_deref(), Some("A"));
-    let paired = pair(&b, pairing.clone()).unwrap();
-    assert_eq!((paired.id, paired.name.as_str(), paired.kind), (a.id(), "A", DeviceKind::Desktop));
-    assert_eq!(a.paired().iter().map(|d| (d.name.as_str(), d.kind)).collect::<Vec<_>>(), [("B", DeviceKind::Terminal)], "the device showing the code lists the other too");
-    assert_eq!(pair(&b, pairing.clone()), Err(remote::PairError::Refused), "a code pairs one device");
-    assert_ne!(nori_remote::lan::parse_pairing(&a.pairing_link().unwrap()).unwrap().invite, invite, "a new code shows in its place");
-    let announced = discovery.0.lock().unwrap().clone().unwrap();
-    assert!(announced.txt.iter().all(|param| !param.value.contains(&invite)), "discovery does not contain the pairing credential");
-    b.clone().watch(true);
-    assert_eq!(b.paired()[0].reach, remote::PairedReach::Away);
-    // Found where its door does not answer: it is not offered to pick.
-    b.clone().lan_found("shut".into(), vec!["127.0.0.1".into()], nowhere().port(), announced.txt.clone());
-    assert_ne!(b.paired()[0].reach, remote::PairedReach::Answers, "found, not answering");
-    wait(&b_changed, || b.paired()[0].reach == remote::PairedReach::Away);
-    // Found at each of its addresses: its link-local IPv6 one, where its door does not listen, is passed over.
-    b.clone().lan_found("host".into(), vec!["fe80::1".into(), "fe80::1%en0".into(), "127.0.0.1".into()], announced.port, announced.txt);
-    wait(&b_changed, || b.devices().len() == 1);
-    assert_eq!(b.paired()[0].reach, remote::PairedReach::Answers, "its door answers");
-    assert!(!b.paired()[0].active);
-    // Picked in the paired list, as in the devices list: nothing plays here, so it is followed.
-    b.clone().pick(Some(b.paired()[0].id.clone()));
-    assert!(b.paired()[0].active, "the device this one follows");
-    b.clone().send(a.id(), Op::Pause);
-    assert!(matches!(a_commands.recv_timeout(nori_testdir::STUCK).unwrap(), Op::Pause));
-    b.clone().forget(a.id());
-    assert!(b.paired().is_empty() && b.devices().is_empty());
-    wait(&a_changed, || a.paired().is_empty());
-    b.stop();
-    a.stop();
-}
-
-/// Why pairing failed, as each client says it: the code, this profile, or the other device's door.
-#[test]
-fn pairing_says_why_it_failed() {
-    let dirs = [nori_testdir::TempDir::new("lan-pair-fail-a"), nori_testdir::TempDir::new("lan-pair-fail-b")];
-    let devices: Vec<_> = [("A", DeviceKind::Desktop), ("Guest", DeviceKind::Guest)]
-        .into_iter()
-        .zip(&dirs)
-        .map(|((name, kind), dir)| {
-            let settings = Settings::new();
-            let path = nori_host::db_path(dir.path());
-            settings.open(&path).unwrap();
-            let client = client(path, SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() }, settings);
-            let (ops, _) = mpsc::channel();
-            let (changes, _) = mpsc::channel();
-            device(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None)
-        })
-        .collect();
-    let (a, guest) = (&devices[0], &devices[1]);
-    a.clone().serve(true);
-    let own = here(a.pairing_link().unwrap());
-    let mut gone = nori_remote::lan::parse_pairing(&own).unwrap();
-    gone.doors = vec![nowhere()];
-    assert_eq!(pair(a, "hello".into()), Err(remote::PairError::NotACode));
-    assert_eq!(pair(a, own.clone()), Err(remote::PairError::Own));
-    gone.id = "elsewhere".into();
-    assert_eq!(pair(guest, own), Err(remote::PairError::Unavailable), "a jam guest pairs with nothing");
-    let other_dir = nori_testdir::TempDir::new("lan-pair-fail-c");
-    let settings = Settings::new();
-    let path = nori_host::db_path(other_dir.path());
-    settings.open(&path).unwrap();
-    let (ops, _) = mpsc::channel();
-    let (changes, _) = mpsc::channel();
-    let c = device(client(path, SavedServer { id: "c".into(), kind: music_plugin(), ..Default::default() }, settings), RemoteMe { name: "C".into(), kind: DeviceKind::Phone }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
-    assert_eq!(pair(&c, nori_remote::lan::pairing_link(&gone)), Err(remote::PairError::Unreachable), "nothing listens where the code says");
-    assert!(c.paired().is_empty() && a.paired().is_empty());
-    c.stop();
-    for d in devices {
-        d.stop();
-    }
-}
-
-#[test]
 fn a_speaker_reached_through_a_device_is_cast_to_there() {
-    let (a_dir, b_dir) = (nori_testdir::TempDir::new("nori-lan-outputs-a"), nori_testdir::TempDir::new("nori-lan-outputs-b"));
-    let make = |dir: &nori_testdir::TempDir, id: &str| {
-        let settings = Settings::new();
-        let path = nori_host::db_path(dir.path());
-        settings.open(&path).unwrap();
-        client(path, SavedServer { id: id.into(), kind: music_plugin(), ..Default::default() }, settings)
-    };
-    let (a_ops, a_commands) = mpsc::channel();
-    let (a_changed, _) = mpsc::channel();
     let discovery = Arc::new(Discovery::default());
-    let a = device(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changed, Mutex::new(false))), Some(discovery.clone()));
-    let (b_ops, _) = mpsc::channel();
-    let (b_changes, b_changed) = mpsc::channel();
-    let b = device(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
+    let announced_by = discovery.clone();
+    let group = Group::new([("A", DeviceKind::Desktop), ("B", DeviceKind::Terminal)], move |i| (i == 0).then(|| announced_by.clone() as Arc<dyn remote::Discovery>));
+    let (a, b) = (&group.remotes[0], &group.remotes[1]);
     a.clone().serve(true);
-    pair(&b, here(a.pairing_link().unwrap())).unwrap();
     let announced = discovery.0.lock().unwrap().clone().unwrap();
     b.clone().watch(true);
     b.clone().lan_found("host".into(), vec!["127.0.0.1".into()], announced.port, announced.txt);
-    wait(&b_changed, || b.devices().len() == 1);
+    wait(&group.changed[1], || b.devices().iter().any(|d| d.nearby));
     assert!(b.outputs().is_empty());
     let speaker = nori_remote::wire::CastOutput { plugin: "p".into(), id: "kitchen".into(), name: "Kitchen".into(), look: Default::default() };
     a.clone().outputs_changed(vec![speaker.clone()]);
-    wait(&b_changed, || !b.outputs().is_empty());
+    wait(&group.changed[1], || !b.outputs().is_empty());
     let reached = b.outputs().remove(0);
     assert_eq!((reached.via.as_str(), &reached.output), ("A", &speaker));
     b.clone().cast_on(reached);
     let until = Instant::now() + nori_testdir::STUCK;
     loop {
-        match a_commands.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the cast asked for") {
+        match group.ops[0].recv_timeout(until.saturating_duration_since(Instant::now())).expect("the cast asked for") {
             Op::CastTo { output } => break assert_eq!(output, speaker),
             _ => continue,
         }
     }
-    b.stop();
-    a.stop();
+    group.stop();
 }
 
 /// One device's place on a [`Lan`].
@@ -339,72 +264,142 @@ impl remote::Discovery for Port {
     }
 }
 
-/// Runs a check before the scanner sees its pairing response.
-struct PairReply {
-    http: Arc<Patient>,
-    before: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+/// My devices on one network find each other's doors, and only by their group's key: a device of no
+/// group is not listed.
+#[test]
+fn my_devices_on_one_network_find_each_others_doors() {
+    let lan = Arc::new(Lan::default());
+    let seats = lan.clone();
+    let group = Group::new([("Desk", DeviceKind::Desktop), ("Phone", DeviceKind::Phone)], move |i| {
+        seats.0.lock().unwrap().push(Seat::default());
+        Some(Arc::new(Port(seats.clone(), i)) as Arc<dyn remote::Discovery>)
+    });
+    for (i, r) in group.remotes.iter().enumerate() {
+        lan.0.lock().unwrap()[i].remote = Arc::downgrade(r);
+    }
+    let stranger_dir = nori_testdir::TempDir::new("lan-stranger");
+    let settings = Settings::new();
+    let path = nori_host::db_path(stranger_dir.path());
+    settings.open(&path).unwrap();
+    lan.0.lock().unwrap().push(Seat::default());
+    let (ops, _) = mpsc::channel();
+    let (changes, _) = mpsc::channel();
+    let stranger = device(client(path, SavedServer { id: "s".into(), kind: music_plugin(), ..Default::default() }, settings), RemoteMe { name: "Stranger".into(), kind: DeviceKind::Phone }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), Some(Arc::new(Port(lan.clone(), 2))), None);
+    lan.0.lock().unwrap()[2].remote = Arc::downgrade(&stranger);
+    stranger.clone().serve(true);
+    for r in &group.remotes {
+        r.clone().serve(true);
+        r.clone().watch(true);
+    }
+    for (me, other) in [(0, 1), (1, 0)] {
+        let other = group.remotes[other].id();
+        wait(&group.changed[me], || group.remotes[me].devices().iter().any(|d| d.id == other && d.nearby));
+    }
+    assert!(group.remotes.iter().all(|r| r.devices().iter().all(|d| d.id != stranger.id())), "a device of no group is no device of mine");
+    stranger.stop();
+    group.stop();
 }
+
+/// A device of no account with its own sync, opened on `hub`, whose settings live in `dir`.
+fn synced(hub: &nori_sync::hub::Hub, sim: &Arc<nori_tasks::Native>, dir: &nori_testdir::TempDir, profile: Option<SavedServer>) -> (Arc<Settings>, Arc<nori_core::sync::Syncing>) {
+    let settings = Settings::new();
+    let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+    prefs.sync = true;
+    settings.put(prefs);
+    let sync = nori_sync::hub::grouped(hub, sim, &[&settings]).remove(0);
+    if let Some(profile) = profile {
+        settings.change(|p| nori_core::settings::StoredPrefs { active_server_id: profile.id.clone(), servers: vec![profile.clone()], ..p.clone() });
+    }
+    (settings, sync)
+}
+
+/// A device away from the host's network: nothing answers at a door.
+struct Away(Arc<Patient>);
 
 #[async_trait::async_trait]
-impl Transport for PairReply {
-    async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
-        self.http.get(url, timeout_ms).await
+impl Transport for Away {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        Away::reached(&url)?;
+        self.0.get(url, timeout_ms).await
     }
 
-    async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
-        let pairing = e.url.contains("/rest/noriRemote.pair?");
-        let response = self.http.send(e).await;
-        if pairing && response.as_ref().is_ok_and(|r| r.status == 200) {
-            let before = self.before.lock().unwrap().take();
-            if let Some(before) = before {
-                before();
-            }
-        }
-        response
+    async fn send(&self, e: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        Away::reached(&e.url)?;
+        self.0.send(e).await
     }
 
-    fn address_changed(&self) { self.http.address_changed(); }
-    fn network(&self) -> Network { self.http.network() }
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        self.0.network()
+    }
 }
 
-#[test]
-fn scanning_a_code_pairs_both_devices() {
-    // Either device may show its code to the other.
-    for scanner in [1, 0] {
-        let dirs = [nori_testdir::TempDir::new("lan-scan-a"), nori_testdir::TempDir::new("lan-scan-b")];
-        let lan = Arc::new(Lan::default());
-        let reply = Arc::new(PairReply { http: Patient::new(), before: Mutex::default() });
-        let mut devices: Vec<_> = [("Desk", DeviceKind::Desktop), ("Phone", DeviceKind::Phone)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, kind))| {
-                let settings = Settings::new();
-                let path = nori_host::db_path(dirs[i].path());
-                settings.open(&path).unwrap();
-                let net: Arc<dyn Transport> = if i == scanner { reply.clone() } else { Patient::new() };
-                let profile = SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() };
-                let client = client_with(kinds(&dirs[i], settings.clone()), path, profile, settings, net);
-                lan.0.lock().unwrap().push(Seat::default());
-                let (ops, _) = mpsc::channel();
-                let (changes, changed) = mpsc::channel();
-                let remote = device(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), Some(Arc::new(Port(lan.clone(), i))));
-                lan.0.lock().unwrap()[i].remote = Arc::downgrade(&remote);
-                (remote, changed)
-            })
-            .collect();
-        for (device, _) in &devices {
-            device.clone().serve(true);
-            device.clone().watch(true);
+impl Away {
+    fn reached(url: &str) -> Result<(), nori_core::transport::TransportError> {
+        match url.contains("/rest/noriRemote.") {
+            true => Err(nori_core::transport::TransportError::Failed { kind: nori_core::transport::FailureKind::Connect, detail: None }),
+            false => Ok(()),
         }
-        assert!(devices.iter().all(|(d, _)| d.devices().is_empty()), "not paired: neither lists the other");
-        let ((shower, shower_changed), (scanning, scanning_changed)) = (devices.remove(1 - scanner), devices.remove(0));
-        let (showing, scanning_id) = (shower.clone(), scanning.id());
-        *reply.before.lock().unwrap() = Some(Box::new(move || {
-            wait(&shower_changed, || showing.devices().iter().any(|d| d.id == scanning_id));
-        }));
-        pair(&scanning, here(shower.pairing_link().unwrap())).unwrap();
-        wait(&scanning_changed, || scanning.devices().iter().any(|d| d.id == shower.id()));
-        scanning.stop();
-        shower.stop();
     }
+}
+
+/// A plugin profile's jam meets on the sync server like any other: guests on the host's network play
+/// its songs through the host's device; away from it, a guest looks each song up with its own copy of
+/// the plugin, and one without it hears it would need it, while the host hears why it can't listen.
+#[test]
+fn a_plugin_profiles_jam_meets_on_the_sync_server() {
+    let (hub, sim) = (nori_sync::hub::Hub::real_time(), Arc::new(nori_tasks::Native::new("plugin-jam-sync").unwrap()));
+    let host_dir = nori_testdir::TempDir::new("plugin-jam-host");
+    let profile = SavedServer { id: "host".into(), kind: music_plugin(), ..Default::default() };
+    let (host_settings, host_sync) = synced(&hub, &sim, &host_dir, Some(profile.clone()));
+    let host_client = client(nori_host::db_path(host_dir.path()), profile, host_settings);
+    let (ops, _received) = mpsc::channel();
+    let (changes, host_changed) = mpsc::channel();
+    let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(host_sync));
+    let link = block_on(host.clone().jam_open()).unwrap().unwrap();
+    assert!(matches!(nori_remote::parse_invite(&link), Some(nori_remote::Invite::Sync { .. })), "not a LAN jam: {link}");
+    let found = block_on(host_client.read_now(Read::Search { query: "blue".into(), songs: 10, albums: 0, artists: 0 })).unwrap();
+    let Page::Found { v } = found else { panic!("a search page: {found:?}") };
+    let song: Song = v.songs.into_iter().next().unwrap();
+    host_client.session().register(vec![song.clone()]);
+    host_client.session().set(vec![nori_core::Keyed::key(&song)], Some(0), false, None);
+
+    let guest = |name: &str, with_plugin: bool, away: bool| {
+        let dir = nori_testdir::TempDir::new("plugin-jam-guest");
+        let (settings, sync) = synced(&hub, &sim, &dir, None);
+        let JamJoin::Joined { pass } = block_on(remote::jam_join(Patient::new(), settings.clone(), None, link.clone(), name.into())).unwrap() else { panic!("joined") };
+        let profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
+        let path = nori_host::db_path(dir.path());
+        let kinds = if with_plugin { kinds(&dir.path().join("own"), settings.clone()) } else { nori_core::providers::Kinds::builtin() };
+        let net: Arc<dyn Transport> = if away { Arc::new(Away(Patient::new())) } else { Patient::new() };
+        let client = client_with(kinds, path, profile, settings, net);
+        let (ops, _) = mpsc::channel();
+        let (changes, changed) = mpsc::channel();
+        let remote = device(client.clone(), RemoteMe { name: name.into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, Some(sync));
+        remote.clone().watch(true);
+        (dir, client, remote, changed)
+    };
+    // (guest, the plugin on its device, away from the host's network, where it streams from)
+    let cases = [
+        ("Pia", true, false, Some("https://allowed.example/song/test-blue")),
+        ("Gus", false, false, Some("https://allowed.example/song/test-blue")),
+        ("Ola", true, true, Some("https://allowed.example/song/test-blue")),
+        ("Abe", false, true, None),
+    ];
+    for (name, with_plugin, away, streams) in cases {
+        let (_dir, client, remote, changed) = guest(name, with_plugin, away);
+        wait(&changed, || remote.jam_view().is_some_and(|v| v.members.len() >= 2 && v.queue.is_some()));
+        let needs = remote.jam_view().unwrap().needs_plugin;
+        assert_eq!(needs.as_deref(), (!with_plugin).then_some("Test"), "{name} needs the plugin, by its name");
+        let target = client.resolve_now(&nori_core::Keyed::key(&song)).unwrap();
+        let resolver = client.stream_resolver().expect("a guest resolves through the jam");
+        let url = resolver.resolve(&target.url).and_then(Result::ok);
+        assert_eq!(url.as_deref(), streams, "where {name} streams from");
+        if streams.is_none() {
+            wait(&host_changed, || host.jam_view().is_some_and(|v| v.guests == nori_core::remote::JamGuests::Unreachable { why: nori_remote::wire::Unreachable::NoPlugin }));
+        }
+        remote.stop();
+    }
+    host.stop();
 }

@@ -11,10 +11,10 @@
 <script lang="ts">
   // The first run, while the install has no profile: where the music is, any number of sources picked, then
   // Continue (the core's `WelcomeFlow`). A browser plays from nori's own kinds only, the core's list of them
-  // (`sources`): a provider plugin can't run here.
+  // (`sources`): a provider plugin can't run here. Pair a device brings another device's profiles instead.
   import Icon from "./Icon.svelte";
 
-  let { sources, picked, toggle, next }: { sources: string[]; picked: string[]; toggle: (source: string) => void; next: () => void } = $props();
+  let { sources, picked, toggle, next, pair }: { sources: string[]; picked: string[]; toggle: (source: string) => void; next: () => void; pair: () => void } = $props();
 </script>
 
 <div id="welcome" class="welcome">
@@ -31,6 +31,7 @@
         </button>
       {/each}
     </div>
+    <button class="text-action" id="welcome-pair" onclick={pair}>{W.syncPair}</button>
   </div>
   <div class="end"><button class="pill" id="welcome-continue" disabled={!picked.length} onclick={next}>{W.continueOn}</button></div>
 </div>

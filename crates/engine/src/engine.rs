@@ -453,8 +453,12 @@ enum Command {
     NetworkBack,
     Focus(nori_player::focus::Focus),
     AskFocus(Box<dyn FocusRequest>),
+    OnWake(Option<Woken>),
     Stop,
 }
+
+/// Called at the end of each of the engine's wakes ([`Engine::on_wake`]).
+pub type Woken = Box<dyn Fn() + Send>;
 
 impl Command {
     /// Sent by [`Engine::press`]: the status shows it until the worker takes it.
@@ -709,6 +713,12 @@ impl Engine {
     /// Asks the platform's audio focus of `request` before playing, and gives it back on pause.
     pub fn ask_focus_of(&self, request: Box<dyn FocusRequest>) {
         self.send(Command::AskFocus(request));
+    }
+
+    /// Calls `woken` at the end of each wake from now on, None no more: work that may ride on the wakes
+    /// the audio causes anyway (sync's keep-alive), on the engine's thread, so it must be cheap.
+    pub fn on_wake(&self, woken: Option<Woken>) {
+        self.send(Command::OnWake(woken));
     }
 
     pub fn toggle(&self) {
@@ -1105,6 +1115,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     facts: OutputFacts,
     idle_release_ms: i64,
     watch: Option<crate::watch::Watcher>,
+    /// See [`Engine::on_wake`].
+    woken: Option<Woken>,
     playback: Playback,
     dip: Option<Dip>,
     parked: Option<Parked>,
@@ -1168,6 +1180,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             facts: OutputFacts::default(),
             idle_release_ms,
             watch,
+            woken: None,
             playback: Playback::Idle,
             dip: None,
             parked: None,
@@ -1229,6 +1242,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let took = self.now() - started;
         if took >= SLOW_TURN_MS {
             self.p.app.log(&format!("one turn of the engine took {took} ms"));
+        }
+        // Once per wake: a turn that goes on at once is part of the same wake.
+        if let (Some(woken), Some(w)) = (&self.woken, wake) {
+            if w != Some(0) {
+                woken();
+            }
         }
         wake
     }
@@ -1294,6 +1313,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.follow_lead(now);
         self.say_followed();
         self.follow_why();
+        self.restart_if_moved();
         self.restart_if_stalled(now);
         self.watch(now);
         self.follow_awake();
@@ -1732,6 +1752,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         [Some(r), next].into_iter().flatten().any(|i| self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.fetching()))
     }
 
+    /// The song's source changed after some of its bytes came ([`crate::Loader::moved`]): it opens again
+    /// from scratch where the ear is, from the next way to it, its bytes and decoder new.
+    fn restart_if_moved(&mut self) {
+        let Some(i) = self.current() else { return };
+        if self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.moved()) {
+            self.start_again("its source changed");
+        }
+    }
+
     /// While music should move, opens the song again from scratch ([`Worker::start_again`]) once the
     /// position stood still [`STALL_RESTART_MS`] with no bytes on their way.
     fn restart_if_stalled(&mut self, now: i64) {
@@ -1804,6 +1833,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         match c {
             Command::Focus(change) => return self.focus_changed(change, now),
             Command::AskFocus(request) => return self.ask_focus_of(request),
+            Command::OnWake(woken) => return self.woken = woken,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
             Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
@@ -2000,7 +2030,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.leave(now);
                 self.obey_away(Command::Elsewhere(playing, ms), now);
             }
-            Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) => {}
+            Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) | Command::OnWake(_) => {}
         }
     }
 

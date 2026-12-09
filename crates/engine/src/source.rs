@@ -58,12 +58,44 @@ pub enum OpenError {
     /// No answer or next byte within [`Waits::stall_ms`]. Fails a song whose first bytes never come;
     /// a body that stalls half way is asked again from where it stopped.
     TimedOut,
+    /// The source refused the song and another way to it is left ([`ResolveStream::refused`]): no
+    /// failure of the song's. Before any of its bytes came the loader opens that way at once; after,
+    /// the song opens again from scratch, as another source's bytes need not go on from these.
+    ///
+    /// [`ResolveStream::refused`]: nori_core::providers::ResolveStream::refused
+    Moved,
 }
 
 impl OpenError {
+    /// The source would not serve the song (a client error status, or an answer in place of audio), as
+    /// against the network or the server failing.
+    pub fn refusal(&self) -> bool {
+        matches!(self, OpenError::Status(400..=499) | OpenError::Refused(_))
+    }
+
     pub fn stream_response() -> Self {
         Self::Refused("The server returned an API response in place of audio".into())
     }
+}
+
+/// Where an HTTP answer to a request for a song from byte `from` starts in the song, and the song's
+/// length: from its `status`, its `Content-Range` (`range`) and its `Content-Length` (`length`). A 206
+/// whose range cannot be read (a browser hides it on another origin's answer, as on Navidrome's share
+/// addresses) starts at the byte asked for.
+pub fn answer_span(from: u64, status: u16, range: Option<&str>, length: Option<u64>) -> Result<(u64, Option<u64>), OpenError> {
+    match status {
+        200 => Ok((0, length)),
+        206 => Ok(range.and_then(content_range).unwrap_or((from, length.map(|l| from + l)))),
+        416 => Err(OpenError::PastEnd { len: range.and_then(|r| r.strip_prefix("bytes */")).and_then(|n| n.parse().ok()) }),
+        status => Err(OpenError::Status(status)),
+    }
+}
+
+/// `bytes 100-199/5000` as its first byte and the whole length (None for `*`).
+fn content_range(range: &str) -> Option<(u64, Option<u64>)> {
+    let (span, len) = range.strip_prefix("bytes ")?.split_once('/')?;
+    let start = span.split_once('-')?.0.parse().ok()?;
+    Some((start, len.parse().ok()))
 }
 
 impl From<String> for OpenError {
@@ -86,6 +118,7 @@ impl std::fmt::Display for OpenError {
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
             OpenError::TimedOut => f.write_str("The audio stream timed out"),
+            OpenError::Moved => f.write_str("The song's source refused it; another is left"),
         }
     }
 }
@@ -586,6 +619,13 @@ pub trait ByteSource: Send + Sync {
         self.open(url, 0).map(|b| (b, None)).map_err(|e| e.to_string())
     }
 
+    /// Whether `url` is asked for from its start only and read forward to where it is wanted: its server
+    /// answers a request for part of it with that part labeled as the whole file (octo-fiesta in front of
+    /// Navidrome), so no `Range` is ever sent for it.
+    fn whole(&self, _url: &str) -> bool {
+        false
+    }
+
     /// Drops the copy of `url` the client's own cache holds (media3's on Android); true if one went.
     fn forget(&self, _url: &str) -> bool {
         false
@@ -601,6 +641,18 @@ pub trait ByteSource: Send + Sync {
     /// web's fetch). Given back, the loader reads [`ByteSource::open`]'s bodies on a thread of its own.
     fn push(&self, fill: Filling) -> Option<Filling> {
         Some(fill)
+    }
+
+    /// The URL a pushed loader asks for `url` at now ([`Filling::at`]): `url` itself unless a provider
+    /// resolves it.
+    fn resolve(&self, url: &str) -> Result<String, OpenError> {
+        Ok(url.to_string())
+    }
+
+    /// The URL `url` resolved to was refused: the next [`ByteSource::resolve`] asks anew. True when
+    /// another way to the song is left to ask for at once.
+    fn refused(&self, _url: &str) -> bool {
+        false
     }
 }
 
@@ -747,6 +799,9 @@ struct State {
     provider: bool,
     /// Some of the song's bytes came.
     came: bool,
+    /// Its source changed after some of its bytes came ([`OpenError::Moved`]): nothing more is fetched,
+    /// and the song opens again from scratch ([`Loader::moved`]).
+    moved: bool,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
     /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
@@ -1059,11 +1114,30 @@ pub struct Filling {
     /// The cache entry and the taker, made at the first step.
     start: Option<(Option<Keep>, Option<Listening>)>,
     skipping: Option<Skip>,
+    /// Asked for from its start only ([`ByteSource::whole`]).
+    whole: bool,
+    /// The byte wanted when the open asked for the start instead.
+    rewound: Option<u64>,
+    /// What resolves `url` at each open, for a pushed loader of a provider's address.
+    resolving: Option<Arc<dyn ByteSource>>,
 }
 
 impl Filling {
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Pushed, its address resolves with `by` at each open ([`Filling::at`]).
+    pub fn resolved_by(self, by: Option<Arc<dyn ByteSource>>) -> Filling {
+        Filling { resolving: by, ..self }
+    }
+
+    /// The URL to ask for at [`Next::Open`].
+    pub fn at(&self) -> Result<String, OpenError> {
+        match &self.resolving {
+            Some(by) => by.resolve(&self.url),
+            None => Ok(self.url.clone()),
+        }
     }
 
     /// The body is still wanted; once not, the platform drops it.
@@ -1088,6 +1162,11 @@ impl Filling {
     /// The answer to [`Next::Open`] from `from`: where its body starts and the song's length, or why there
     /// is none. Rest this long before the next step, if any.
     pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
+        let answer = match (answer, &self.resolving) {
+            (Err(e), Some(by)) if e.refusal() && by.refused(&self.url) => Err(OpenError::Moved),
+            (answer, _) => answer,
+        };
+        let from = self.rewound.take().unwrap_or(from);
         match answer {
             // A rangeless answer: read forward to `from`.
             Ok((start, len)) if start < from => {
@@ -1163,7 +1242,14 @@ impl Filling {
         match &self.skipping {
             Some(_) if s.closed => Next::Stop,
             Some(k) => Next::Read(k.at),
-            None => self.loaded.next(s, &mut self.run),
+            None => match self.loaded.next(s, &mut self.run) {
+                // Read forward from the start, as a server that ignores ranges is.
+                Next::Open(from) if self.whole && from > 0 => {
+                    self.rewound = Some(from);
+                    Next::Open(0)
+                }
+                next => next,
+            },
         }
     }
 }
@@ -1252,7 +1338,7 @@ impl Loader {
         let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
-        let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
+        let fill = Filling { loaded: loaded.clone(), run, whole: source.whole(&url), url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
@@ -1271,11 +1357,17 @@ impl Loader {
         Arc::new(Loader(loaded, source, url))
     }
 
-    /// Bytes are still on their way: wanted, not failed, not complete.
+    /// Bytes are still on their way: wanted, not failed, not complete, its source not changed.
     pub fn fetching(&self) -> bool {
         self.0.fetching.look();
         let s = self.0.state.lock();
-        !s.closed && !s.failed() && !s.at_end()
+        !s.closed && !s.failed() && !s.at_end() && !s.moved
+    }
+
+    /// Its source changed after some of its bytes came ([`OpenError::Moved`]): the song is to open again
+    /// from scratch, its bytes and cache entry dropped.
+    pub fn moved(&self) -> bool {
+        self.0.state.lock().moved
     }
 
     /// A live stream at `url` among `fetching`'s, loaded while held.
@@ -1706,6 +1798,10 @@ impl Loaded {
         if s.closed {
             return Next::Stop;
         }
+        if s.moved {
+            run.let_go(s);
+            return Next::Wait;
+        }
         let low = s.window(run.load, run.duration_ms).low;
         // An opening reading on its own thread asks for what it misses itself, wherever it jumps next.
         if s.restart.is_none() && (s.pushed || s.opening == 0) {
@@ -1770,6 +1866,15 @@ impl Loaded {
     /// the next step, if any.
     fn opened(&self, run: &mut Run, from: u64, answer: Result<Option<u64>, OpenError>) -> Option<Duration> {
         match answer {
+            // Another way to the song: opened at once before any bytes came; after, not spliced on.
+            Err(OpenError::Moved) => {
+                let mut s = self.state.lock();
+                if s.came {
+                    s.moved = true;
+                    self.wake(&mut s);
+                }
+                None
+            }
             Ok(len) => {
                 run.go_on = false;
                 run.brought = false;
@@ -2317,6 +2422,23 @@ mod tests {
     use crate::testing::{Still, Virtual};
     use nori_testdir::STUCK;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn an_answer_says_where_its_body_starts() {
+        for (status, range, length, span) in [
+            (200, None, Some(5_000), Ok((0, Some(5_000)))),
+            (206, Some("bytes 1000-4999/5000"), Some(4_000), Ok((1_000, Some(5_000)))),
+            (206, Some("bytes 1000-4999/*"), Some(4_000), Ok((1_000, None))),
+            // A browser hid the range: the byte asked for, and the length from there.
+            (206, None, Some(4_000), Ok((1_000, Some(5_000)))),
+            (206, None, None, Ok((1_000, None))),
+            (416, Some("bytes */900"), None, Err(OpenError::PastEnd { len: Some(900) })),
+            (416, None, None, Err(OpenError::PastEnd { len: None })),
+            (503, None, None, Err(OpenError::Status(503))),
+        ] {
+            assert_eq!(answer_span(1_000, status, range, length), span, "{status} {range:?} {length:?}");
+        }
+    }
 
     /// A count a test waits on.
     #[derive(Default)]

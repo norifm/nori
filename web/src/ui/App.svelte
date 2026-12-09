@@ -4,6 +4,7 @@
   // elsewhere asks for the server's address. An install with no profile yet welcomes first (the core's
   // `WelcomeFlow`): one source picked signs in on its own page, several are listed, each with its own (a
   // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
+  // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   import { ask, boot, facts, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -14,6 +15,8 @@
   import { refreshTheme } from "../state/theme.svelte";
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
+  import { sync } from "../state/sync.svelte";
+  import PairDevice from "./PairDevice.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
   import AddProfile from "./AddProfile.svelte";
@@ -243,6 +246,7 @@
     const configReady = hostConfig.load();
     player.listen();
     remote.follow();
+    sync.follow((open) => void synced(open).catch(() => {}));
     onMovedAway(() => {
       facts.movedAway = true;
       phase = "elsewhere";
@@ -284,6 +288,18 @@
       if (first) await welcomeOn({ kind: "read" });
       phase = "login";
     }
+  }
+
+  /** Sync changed the saved profiles; `open`: the one in use changed, or another took its place. It opens
+   * (in place of the welcome on a new browser); with none left, the next start signs in. */
+  async function synced(open: boolean) {
+    if (!open) return;
+    if (!(await ask<boolean>("resume"))) {
+      location.hash = "";
+      return location.reload();
+    }
+    if (phase === "in") remote.switched();
+    else enter();
   }
 
   /** Tells the welcome what happened (`{ kind, source }`) and shows where it is now. */
@@ -335,7 +351,7 @@
   <Shell />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
 {:else if phase === "login" && first && welcome.page === "picking"}
-  <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} />
+  <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} pair={() => (sync.pairing = true)} />
 {:else if phase === "login" && several && connecting === null}
   <div class="gate" id="sign-ins">
     <h1>{W.welcomeSignIn}</h1>
@@ -383,6 +399,7 @@
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
   </div>
 {/if}
+{#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}
 
 <style>
   .gate {

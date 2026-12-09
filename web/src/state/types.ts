@@ -128,7 +128,7 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
 export type Jam = {
-  start: "Offered" | "Starting" | "Hosting" | "Unsupported" | "Unavailable";
+  start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;
   link: string | null;
@@ -138,8 +138,19 @@ export type Jam = {
   pending: { request: number; from: string; fromId: string; provider: boolean; song: Song }[];
   along: boolean;
   remoteSongs: boolean;
+  /** The profile's server is octo-fiesta: "Allow remote songs" shows. */
+  remoteSongsOffered: boolean;
   listening: string | null;
   asks: boolean;
+  askFirst: boolean;
+  /** Who knocks under Ask me first, for the host and its admins. */
+  knocking: { id: string; name: string }[];
+  /** The line under the jam's header (the core's `JamNote`). */
+  note: { kind: "Waiting" | "HostGone" | "Paused" | "NeedsPlugin" | "RequestsOnly" | "Unreachable"; host?: string; plugin?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" | "SameNetworkOnly" | "NoPlugin" } | null;
+  /** The host's songs this guest can't get, by id: skipped here. */
+  unplayable: string[];
+  /** The server's address, when it works only on a home network. */
+  homeOnly: string | null;
 };
 
 export type Devices = { on: boolean; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
@@ -193,8 +204,9 @@ export type Equalizer = {
 export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think" | "Picture";
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
  * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
- * shown or not, `on` the one open. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+ * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
+ * `syncOff` when Sync this profile is off for it. */
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

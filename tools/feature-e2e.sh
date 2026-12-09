@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -169,17 +169,14 @@ cleanup_feature() {
   [ "${open_fault:-0}" = 0 ] || adb shell run-as "$pkg" rm -f files/fail-open
   [ "${turned:-0}" = 0 ] || { adb shell settings put system user_rotation 0; adb shell settings put system accelerometer_rotation 1; }
   [ "${feature_finished:-0}" = 0 ] || return 0
+  [ -z "${sync_server:-}" ] || sync_cleanup
   if [ -n "${peer:-}" ]; then
     "$app" remote pick here >/dev/null
     "$app" set remoteControl false >/dev/null
     tmux kill-session -t "$peer" 2>/dev/null
   fi
-  for guest_pid in "${gus:-}" "${dee:-}" "${host:-}"; do
-    [ -z "$guest_pid" ] || kill "$guest_pid" 2>/dev/null
-  done
-  if [ -n "${app_jam:-}" ]; then
-    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
-  fi
+  [ -z "${jam_peers:-}" ] || jam_peers_stop
+  [ -z "${jam_reversed:-}" ] || adb reverse --remove "tcp:$jam_reversed" >/dev/null 2>&1
   [ -z "${added_profiles:-}" ] || forget_added
   [ -z "${seals_before[*]:-}" ] || seals "${seals_before[@]}"
 }
@@ -256,12 +253,16 @@ INDEX
 }
 plugin_is() { "$app" plugin cards | grep -q "$1"; }
 # $1 on screen, scrolling down to it (back up with $2 = up): a page's rows past the fold aren't in the tree.
-scrolled_to() {
-  local size w h low high
-  size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${size%x*}; h=${size#*x}
+# One swipe that scrolls the page down (`up`: back up), in the screen's turn as it is now.
+swiped() {
+  local w h low high
+  read -r w h < <(ui | grep -oE 'bounds="\[0,0\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+' | tail -2 | tr '\n' ' ')
   low=$((h * 3 / 4)); high=$((h / 3))
-  [ "${2:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
-  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300; done
+  [ "${1:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
+  adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300
+}
+scrolled_to() {
+  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; swiped "${2:-}"; done
   on_screen "$1"
 }
 # Installs and turns on plugin $1's newest package, pushed into the app's cache: the id.
@@ -564,51 +565,6 @@ WIDGET
   check "a YouTube instant mix plays through the AudioTrack" sounds 20
   check "the song the instant mix started from plays on" wait_for positionMs ">$((radio_from + 30000))" 45
   check "without moving on" wait_for songId "$radio_seed" 1
-  # Crossplay without a server: the terminal client on a YouTube profile, paired with its code.
-  # Pairing, its failures, signing and the door's refusals are Rust's (crates/host tests/lan_jam.rs); here
-  # the phone pairs through JNI with the terminal's door, follows it, hands its YouTube queue over, and
-  # forgets it.
-  ytpeer="nori-e2e-ytpeer-$ANDROID_SERIAL"; ytdata="$here/../build/e2e/$ANDROID_SERIAL/ytpeer"
-  tmux kill-session -t "$ytpeer" 2>/dev/null; rm -rf "$ytdata"; mkdir -p "$ytdata"
-  python3 - "$ytdata/nori.db" <<'PY'
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-    db.execute("INSERT OR REPLACE INTO settings VALUES('remoteControl', '{\"b\":true}')")
-PY
-  # The peer plays from the same plugin, installed in its own data folder and on.
-  host_peer "$ytpeer" "$ytdata" --install-plugin "$(plugin_package youtube-music)" --provider fm.nori.youtube-music --no-images --no-mpris
-  check "the YouTube terminal peer plays to the silent output" wait_until 30 peer_silent "$ytdata"
-  "$app" set remoteControl true >/dev/null
-  ytresolved=$(python3 "$here/mdns-door.py" "$ytdata/nori.db")
-  check "the YouTube terminal peer announces its door" test -n "$ytresolved"
-  field_of() { printf '%s' "$ytresolved" | python3 -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
-  ytname=$(field_of name); ytdoor=$(field_of door); ytlink=$(field_of pair)
-  ytpeer_id=$(printf '%s' "$ytdoor" | python3 -c 'import sys; print(dict(p.split("=",1) for p in sys.stdin.read().split("|",2)[2].split(";"))["id"])')
-  check "the phone pairs with the terminal's code" test "$("$app" remote pair "$ytlink")" = "paired $ytname"
-  check "a code pairs one device" test "$("$app" remote pair "$ytlink")" = "not paired: Refused"
-  check "the phone lists the terminal as paired" bash -c "'$app' remote paired | grep -Fq '$ytname'"
-  "$app" remote watch on >/dev/null
-  "$app" remote found "$ytdoor" >/dev/null
-  check "the paired YouTube peer is listed" wait_until 15 bash -c "'$app' remote devices | grep -Fq '$ytname'"
-  check "the paired list offers it to pick" bash -c "'$app' remote paired | grep -Fq '$ytname (answers)'"
-  "$app" remote watch off >/dev/null
-  "$app" remote pick "$ytpeer_id" >/dev/null
-  check "the phone hands its YouTube queue to the terminal" wait_for playingOn "$ytname" 15
-  check "the paired list shows it as the one playing" bash -c "'$app' remote paired | grep -Fq '$ytname (answers) active'"
-  check "this phone's output is let go" silent 10
-  check "the terminal resolves and plays the YouTube song" wait_until 45 bash -c "'$app' remote devices | grep -Fq '$ytname (nearby): playing'"
-  "$app" remote pick here >/dev/null
-  check "\"This phone\" brings the YouTube queue back" wait_for playingOn "" 15
-  check "and it sounds here" sounds 20
-  check "forgetting the terminal answers" test "$("$app" remote forget "$ytpeer_id")" = forgot
-  check "it is no longer paired" test "$("$app" remote paired)" = none
-  "$app" remote watch on >/dev/null
-  "$app" remote found "$ytdoor" >/dev/null
-  check "once forgotten the terminal is no longer controllable" wait_until 15 bash -c "! '$app' remote devices | grep -Fq '$ytname'"
-  "$app" remote watch off >/dev/null
-  tmux kill-session -t "$ytpeer" 2>/dev/null
-  "$app" set remoteControl false >/dev/null
   check "the server's profile opens again, YouTube Music's forgotten" forget_added
   "$app" play "$SONG" >/dev/null
   check "and its songs play" sounds 20
@@ -1951,10 +1907,18 @@ fi
 
 # The terminal client on this computer as the account's other device (the local server): started on the
 # silent output, found, and handed the music by this phone, which then shows it playing. Sets peer, data,
-# name, door and peer_id.
+# name, door and peer_id, and the sync server's sync_pid, sync_port and url_port.
 peer_playing() {
   peer="nori-e2e-peer-$ANDROID_SERIAL"; data="$here/../build/e2e/$ANDROID_SERIAL/peer"
-  tmux kill-session -t "$peer" 2>/dev/null; mkdir -p "$data"
+  tmux kill-session -t "$peer" 2>/dev/null; rm -rf "$data"; mkdir -p "$data"
+  # Remote control reaches only paired devices: the peer is paired with this phone through a sync server
+  # on this computer, and its profile, this computer's server, syncs to the phone, which opens it
+  # through adb reverse.
+  local cli; cli=$(sync_cli) || return 1
+  paired=$(python3 "$here/pair-peer.py" "$cli" "$data" http://localhost:4533 "$USER" "$PASS") || { check "the peer pairs with this phone" false; return 1; }
+  read -r sync_pid sync_port url_port <<<"$paired"
+  "$app" login "http://localhost:4533|$USER|$PASS" >/dev/null
+  check "this phone opens the peer's profile" wait_for server http://localhost:4533 30 || return 1
   # Seed the peer's setting before startup; no screen navigation or stale selection.
   python3 - "$data/nori.db" <<'PY'
 import sqlite3, sys
@@ -1967,8 +1931,8 @@ with sqlite3.connect(sys.argv[1]) as db:
   db.execute("CREATE TABLE IF NOT EXISTS app_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
   db.execute("INSERT OR REPLACE INTO app_kv VALUES('tui.volume', '0.5')")
 PY
-  host_peer "$peer" "$data" --url http://localhost:4533 --user "$USER" --password "$PASS" --no-images --no-mpris || return 1
-  check "the CLI peer starts" wait_until 15 bash -c "tmux capture-pane -p -t $peer | grep -q 'localhost:4533'" || return 1
+  host_peer "$peer" "$data" --no-images --no-mpris || return 1
+  check "the CLI peer starts on its profile" wait_until 15 bash -c "tmux capture-pane -p -t $peer | grep -q 'Listen now'" || return 1
   check "the CLI peer plays to the silent output" wait_until 10 peer_silent "$data" || return 1
   # Its door as mDNS has it; the emulator hears no multicast from here, so the app is handed it.
   resolved=$(python3 "$here/mdns-door.py" "$data/nori.db") || { check "the CLI peer announces its door" false; return 1; }
@@ -1990,11 +1954,229 @@ PY
   check "the player shows the peer playing" wait_for playingOn "$name" 15 || return 1
   check "the media session is the peer's: remote, playing its song" wait_until 10 remote_session
 }
+# The peer's sync server and ports gone, and this phone's own profile open again, however the section ended.
+peer_unpaired() {
+  [ -n "${sync_pid:-}" ] || return 0
+  kill "$sync_pid" 2>/dev/null
+  adb reverse --remove "tcp:$sync_port" >/dev/null 2>&1; adb reverse --remove "tcp:$url_port" >/dev/null 2>&1
+  sync_pid=
+  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+  check "this phone's own profile opens again" wait_for server "$APP_URL" 30
+}
 # This app's media session as the system has it: its state, volume type and song.
 session_block() { adb shell dumpsys media_session | awk -v p="package=$pkg" '$1 == p { on = 1; next } on && /^ *package=/ { exit } on'; }
 remote_session() { local b; b=$(session_block); [[ "$b" == *"volumeType=REMOTE"* && "$b" == *"state=PLAYING("* && "$b" == *"description=$(field title)"* ]]; }
 # The peer's play button: ▶ while paused, ⏸ while playing.
 peer_shows() { tmux capture-pane -p -t "$peer" | grep -q "$1"; }
+
+# The self-hosted sync server of the neighbouring nori-sync checkout (NORI_SYNC_ROOT names another), built,
+# on a free port of this computer that the phone reaches at the same address (adb reverse): a code or an
+# invite carries its server, which both sides reach as one. Its address is $sync_address, its data in $1;
+# sync_cleanup stops it. Returns 2 without a nori-sync checkout.
+sync_server_open() {
+  sync_root="${NORI_SYNC_ROOT:-$(dirname "$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")")/nori-sync}"
+  [ -f "$sync_root/PROTOCOL.md" ] || { echo "  NOTE  needs a nori-sync checkout (NORI_SYNC_ROOT)"; return 2; }
+  python3 "$here/with-resource.py" build bash -c "cd '$sync_root' && cargo build -j4 --release -p nori-sync-server" >/dev/null 2>&1 || return 1
+  sync_data="$1"
+  sync_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  sync_address="http://127.0.0.1:$sync_port"
+  adb reverse "tcp:$sync_port" "tcp:$sync_port" >/dev/null
+  check "the sync server starts" sync_server_start
+}
+sync_server_up() { curl -sf "$sync_address/" 2>/dev/null | grep -q 'nori-sync v1'; }
+sync_server_start() {
+  NORI_SYNC_BIND=127.0.0.1 NORI_SYNC_PORT=$sync_port NORI_SYNC_DATA="$sync_data" NORI_SYNC_ROOMS_PER_MINUTE=1000 \
+    "$sync_root/target/release/nori-sync-server" >/dev/null 2>&1 & sync_server=$!
+  wait_until 30 sync_server_up
+}
+
+sync_checks() {
+  section "pairing and profile sync: Your devices, Pair a device, against a sync server on this computer"
+  # Pairing, the merge and what each refusal is are the core's (crates/sync tests). Here: the screens
+  # driving it through the app's own sockets, both ways round, with nori-cli --sync as the other device.
+  local cli work address opened
+  cli=$(sync_cli) || return 1; work="$here/../build/e2e/$ANDROID_SERIAL/sync"
+  rm -rf "$work"; mkdir -p "$work"
+  sync_server_open "$work/server"; opened=$?
+  [ "$opened" != 2 ] || return 0
+  [ "$opened" = 0 ] || return 1
+  address=$sync_address
+  # The other device: one nori-cli --sync at a time on fds 7 (to it) and 8 (from it), its answers read a
+  # line each, "told" lines aside. Named pipes: the Mac's bash 3.2 has no coproc.
+  peer_start() {
+    peer_stop
+    rm -f "$work/to-peer" "$work/from-peer"; mkfifo "$work/to-peer" "$work/from-peer"
+    "$cli" --sync --data "$work/$1" --name "$1" < "$work/to-peer" > "$work/from-peer" 2>>"$work/peer.err" & sync_peer=$!
+    exec 7> "$work/to-peer" 8< "$work/from-peer"
+    peer "server $address" >/dev/null
+  }
+  peer() {
+    local line
+    printf '%s\n' "$*" >&7
+    while IFS= read -r -t 20 line <&8; do
+      if [[ "$line" == "told "* ]]; then printf '%s\n' "$line" >> "$work/told"; else printf '%s\n' "$line"; return 0; fi
+    done
+    return 1
+  }
+  peer_says() { [[ "$(peer "$1")" =~ $2 ]]; }
+  peer_told() { grep -q -- "$1" "$work/told" 2>/dev/null; }
+  peer_stop() { if [ -n "${sync_peer:-}" ]; then printf 'quit\n' >&7 2>/dev/null; exec 7>&- 8<&-; wait "$sync_peer" 2>/dev/null; sync_peer=; fi; }
+  app_profiles() { "$app" sync profiles; }
+  app_has() { [[ ",$(app_profiles | sed 's/^profiles //')," == *",$1,"* ]]; }
+  devices_page() { "$app" open home >/dev/null; "$app" open settings/devices >/dev/null; wait_until 10 on_screen 'text="Your devices"'; }
+  # The editor of saved profile $1, from the Profiles page: its More button is its place in the list.
+  edit_profile() {
+    local at; at=$(app_profiles | sed 's/^profiles //' | tr ',' '\n' | grep -nx -- "$1" | cut -d: -f1)
+    "$app" open settings/servers >/dev/null
+    wait_until 10 on_screen "text=\"$1\"" && tapnode content-desc More "$at" && tapnode text "${2:-Edit}"
+  }
+  tap_or_scroll() { tapnode_now text "$1" && return 0; adb shell input swipe 540 1800 540 900 300; return 1; }
+  sync_off() { # sync_off <profile> <Keep there|Remove there>
+    edit_profile "$1" && tapnode text Advanced && wait_until 15 tap_or_scroll "Sync this profile" &&
+      wait_until 10 on_screen "Stop syncing $1?" && tapnode text "$2" && adb shell input keyevent KEYCODE_BACK ||
+      { adb exec-out screencap -p > "$work/sync-off-$1.png"; return 1; }
+  }
+
+  # A new phone pairs from the welcome, before any profile: the Mac's profile comes, and the app opens on
+  # it. It is the suite's own account, which signing in again keeps.
+  adb shell pm clear "$pkg" >/dev/null
+  grant_prompts
+  "$app" launch >/dev/null
+  check "a new phone's welcome offers Pair a device" wait_until 30 on_screen 'text="Pair a device"'
+  "$app" sync server "$address" >/dev/null
+  tapnode text "Pair a device"
+  welcome_code() { "$app" sync pairing | grep -q 'pairing Code'; }
+  check "and shows its code at once" wait_until 20 welcome_code
+  check "with how long it works" wait_until 10 on_screen 'The code works for five minutes.'
+  peer_start Mac
+  peer "add Welcome $APP_URL $USER $PASS" >/dev/null
+  peer "take $("$app" sync pairing | cut -d' ' -f3)" >/dev/null
+  check "the Mac asks to confirm" wait_until 20 peer_says pairing Confirm
+  peer "confirm" >/dev/null
+  check "the phone asks to join the Mac's devices" wait_until 20 on_screen 'Join Mac’s devices?'
+  tapnode text Join
+  check "the phone is paired from the welcome" wait_until 30 app_has Welcome
+  check "and opens the profile that came" wait_for loggedIn True 30
+  peer_stop
+  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+  wait_for server "$APP_URL" 30 >/dev/null
+
+  sync_forget
+  devices_page
+  check "a device in no group says so" wait_until 10 on_screen 'isn’t paired with another'
+  tapnode text "Sync server address"; wait_until 5 field_focused; fill_field "$address"
+  adb shell input keyevent KEYCODE_ENTER
+  devices_page
+  check "the sync server address is kept" wait_until 10 on_screen "text=\"$address\""
+
+  # The phone has the profiles: it takes the new device's pasted link; both confirm with the same three words.
+  peer_start iPad
+  local shown link words w
+  peer_code() { shown=$(peer pairing); [[ "$shown" == "pairing Code "* ]]; }
+  peer code >/dev/null
+  wait_until 20 peer_code
+  link=$(cut -d' ' -f3 <<< "$shown")
+  check "the other device shows a code" test -n "$link" || return 1
+  tapnode text "Pair a device"
+  check "a device in no group shows its code at once" wait_until 15 on_screen 'The code works for five minutes.'
+  tapnode text "Paste a link"; wait_until 5 field_focused; fill_field "$link"
+  # Done takes the link (Pair is under the keyboard).
+  adb shell input keyevent KEYCODE_ENTER
+  check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give ‘iPad’ your sign-ins for'
+  peer_join() { shown=$(peer pairing); [[ "$shown" == "pairing Join "* ]]; }
+  check "the new device asks to join" wait_until 20 peer_join
+  words=$(cut -d' ' -f3-5 <<< "$shown")
+  for w in $words; do check "both show the word $w" on_screen "$w"; done
+  check "the first pairing asks about the encrypted copy" on_screen 'Keep an encrypted copy on the sync server'
+  tapnode text Pair
+  check "the phone waits for the new device's yes" wait_until 10 on_screen 'Waiting for iPad to confirm'
+  peer join >/dev/null
+  check "the phone says the new device was paired" wait_until 15 on_screen 'New device paired: iPad'
+  check "the new device is paired" wait_until 20 peer_says pairing '^pairing Paired'
+  check "it has this phone's profiles" wait_until 20 peer_says profiles '^profiles .+'
+  check "the group keeps an encrypted copy" wait_until 10 bash -c "'$app' sync keeps | grep -q true"
+  devices_page
+  check "Your devices lists it" wait_until 15 on_screen 'text="iPad"'
+
+  # The phone as the new device: it shows its code, which the Mac takes, and leaves the iPad's group.
+  peer_start Mac
+  peer "add Home http://home.example u p" >/dev/null
+  tapnode text "Pair a device"
+  tapnode text "Show this device’s code"
+  check "the phone shows its code" wait_until 20 bash -c "'$app' sync pairing | grep -q 'pairing Code'"
+  link=$("$app" sync pairing | cut -d' ' -f3)
+  peer "take $link" >/dev/null
+  check "the Mac asks to confirm" wait_until 20 peer_says pairing Confirm
+  peer "confirm keep" >/dev/null
+  check "the phone asks to join the Mac's devices, with the words" wait_until 20 on_screen 'Join Mac’s devices?'
+  tapnode text Join
+  check "the phone is paired" wait_until 20 on_screen 'text="Paired"'
+  check "Your devices lists the Mac" wait_until 20 on_screen 'text="Mac"'
+  # The code was used: taken again, it says so before asking anything.
+  peer "take $link" >/dev/null
+  check "a used code is refused before any question" wait_until 20 peer_says pairing 'Refused.*Gone'
+  peer cancel >/dev/null
+  check "and not the iPad it left" off_screen 'text="iPad"'
+  check "the phone has the Mac's profile" wait_until 20 app_has Home
+  peer "add Spare http://spare.example u p" >/dev/null
+  check "a profile added on the Mac reaches the phone" wait_until 20 app_has Spare
+
+  # Removing a profile that syncs removes it everywhere.
+  edit_profile Spare Remove
+  check "removing says it goes from every device" wait_until 10 on_screen 'removed from all your devices'
+  tapnode text Remove
+  removed_there() { ! peer_says profiles 'Spare'; }
+  check "the profile removed on the phone goes from the Mac" wait_until 20 removed_there
+
+  # Sync this profile off, keeping it on the other devices: what they change no longer reaches the phone.
+  check "Sync this profile off asks about the other devices" sync_off Home "Keep there"
+  peer "rename Home Den" >/dev/null
+  peer "add Probe http://probe.example u p" >/dev/null
+  check "what still syncs reaches the phone" wait_until 20 app_has Probe
+  check "the Mac keeps the profile" peer_says profiles 'Den'
+  check "and its change stays there" bash -c "! '$app' sync profiles | grep -q Den"
+  # And removing it there.
+  check "Sync this profile off, removing it elsewhere" sync_off Probe "Remove there"
+  gone_there() { ! peer_says profiles 'Probe'; }
+  check "the Mac removes it" wait_until 20 gone_there
+  check "the phone keeps it" app_has Probe
+
+  # The server stopped and back: the page says where sync stands.
+  devices_page
+  check "connected" wait_until 20 on_screen 'text="Connected"'
+  kill "$sync_server"; wait "$sync_server" 2>/dev/null
+  check "the server stopped, the page says offline" wait_until 30 on_screen 'text="Offline"'
+  check "the sync server starts again" sync_server_start
+  check "and connected again" wait_until 60 on_screen 'text="Connected"'
+
+  # Reset pairing.
+  tapnode text "Reset pairing"
+  check "Reset pairing says the others keep their data" wait_until 10 on_screen 'keep their data and stop syncing with this one'
+  tapnode text Reset
+  heard_left() { peer devices >/dev/null; peer_told DeviceLeft; }
+  check "the Mac hears the phone left" wait_until 20 heard_left
+  check "Your devices lists no other device" wait_until 20 off_screen 'text="Mac"'
+}
+# This phone in no group, as one that never paired: the group and the sync server address leave the app
+# database while the app is stopped, so nothing of it is open or being written.
+sync_forget() {
+  adb shell am force-stop "$pkg"
+  adb shell "run-as $pkg sqlite3 files/nori.db \"DELETE FROM app_kv WHERE key='syncGroup'; DELETE FROM settings WHERE key='syncServer';\""
+  app_up >/dev/null
+}
+sync_cleanup() {
+  peer_stop 2>/dev/null
+  [ -z "${sync_server:-}" ] || { kill "$sync_server" 2>/dev/null; wait "$sync_server" 2>/dev/null; }
+  [ -z "${sync_port:-}" ] || adb reverse --remove "tcp:$sync_port" >/dev/null 2>&1
+  sync_forget
+  local p; for p in Home Den Spare Probe; do "$app" sync drop "$p" >/dev/null; done
+  sync_server=; sync_port=
+}
+if want sync; then
+  failures_before=$fail
+  sync_checks || { [ "$fail" -gt "$failures_before" ] || check "sync setup succeeds" false; }
+  sync_cleanup
+fi
 
 remote_checks() {
   section "playing on another device: the terminal client on this computer"
@@ -2104,7 +2286,8 @@ remote_checks() {
     check "\"This phone\" brings it back" wait_for playingOn "" 15
     check "with the peer's latest song again" wait_for title "Long Track 04" 10
     check "and it sounds here again" sounds 15
-    check "the peer paused" wait_until 10 bash -c "tmux capture-pane -p -t $peer | grep -q '▶'"
+    # Its own player pauses; its screen follows the music here, as a device that handed it on does.
+    check "the peer paused" wait_until 10 bash -c "'$app' remote devices | grep -Eq '$name( \(nearby\))?: paused'"
     "$app" remote pick "$peer_id" >/dev/null
     check "the phone can hand playback back to the peer" wait_for playingOn "$name" 10
     check "the phone releases its output again" silent 10
@@ -2123,6 +2306,7 @@ if want remote; then
   "$app" remote pick here >/dev/null
   "$app" set remoteControl false >/dev/null
   [ -z "${peer:-}" ] || tmux kill-session -t "$peer" 2>/dev/null
+  peer_unpaired
 fi
 
 # Another app on this phone playing, and this phone's app closed, while it shows the peer playing. Which
@@ -2200,245 +2384,284 @@ if want remote-closed; then
     "$app" remote pick here >/dev/null
     "$app" set remoteControl false >/dev/null
     [ -z "${peer:-}" ] || tmux kill-session -t "$peer" 2>/dev/null
+    peer_unpaired
   fi
 fi
 
+# The jam's other devices: nori-cli --sync peers on this computer, each in $jam_dir/<name>, its commands
+# appended to <name>.in and its answers to <name>.log (several at once: the Mac's bash 3.2 has no coproc).
+jam_peer_start() { # jam_peer_start <name>
+  : > "$jam_dir/$1.in"; : > "$jam_dir/$1.log"
+  ( tail -f "$jam_dir/$1.in" | "$jam_cli" --sync --data "$jam_dir/$1" --name "$1" >> "$jam_dir/$1.log" 2>> "$jam_dir/$1.err" ) &
+  jam_peers="${jam_peers:-} $!"
+  jam_peer "$1" "server $sync_address" >/dev/null
+}
+jam_peer() { # jam_peer <name> <command...>: its answer
+  local log="$jam_dir/$1.log" n
+  n=$(grep -cv '^told ' "$log")
+  printf '%s\n' "${*:2}" >> "$jam_dir/$1.in"
+  jam_answered() { [ "$(grep -cv '^told ' "$log")" -gt "$n" ]; }
+  wait_until 20 jam_answered || return 1
+  grep -v '^told ' "$log" | sed -n "$((n + 1))p"
+}
+jam_peer_says() { [[ "$(jam_peer "$1" "$2")" =~ $3 ]]; } # jam_peer_says <name> <command> <regex>
+jam_peers_stop() {
+  local p; for p in ${jam_peers:-}; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done
+  jam_peers=
+}
+
 jam_checks() {
   section "a jam hosted here: started from the devices sheet, guests ask, the host decides by tapping"
-  # The jam's roles, requests, who added what, and that a provider's song is not looked up before it is
-  # accepted are the core's (crates/core tests/remote.rs). Here: the jam in the player, its queue and the
-  # devices sheet, the invite's link, requests arriving live and decided by tapping, and the accepted song
-  # playing, against octo-fiesta's real relay (NORI_E2E_JAM, the local one on 5274) with two guests on this
-  # Mac (tools/jam-guest.py).
-  jam_server=${NORI_E2E_JAM:-http://localhost:5274}
-  if [ "$NORI_E2E_SERVER" != local ] || ! curl -sf "$jam_server/rest/noriRemote.poll?u=admin&p=admin&v=1.16.1&c=e2e&f=json&dev=e2e-probe" | grep -q seq; then
-    if [ "$NORI_E2E_SERVER" = local ]; then
-      check "octo-fiesta relay is available at $jam_server" false
-      return 1
-    fi
-    echo "  NOTE  needs the local server, and octo-fiesta with the relay in front of it at $jam_server"
-  else
-    check "the relay serves its invite page" bash -c "curl -fsS '$jam_server/nori/jam' | grep -q 'Open in nori'" || return 1
-    app_jam=$(echo "$jam_server" | sed 's#localhost#10.0.2.2#')
-    start_jam() {
-      tapnode text "Start a jam" || return 1
-      wait_until 10 on_screen 'text="Your jam"'
-    }
-    lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
-    # A provider's song for Dee to ask for: only its id and words travel, nothing streams it.
-    provider='{"id":"ext-e2e-refused","title":"Refused provider request","artist":"Nori E2E","duration":170,"isExternal":true}'
-    "$app" login "$app_jam|admin|admin" >/dev/null; wait_for server "$app_jam" 30 >/dev/null
-    added_profiles=admin
-    "$app" set remoteControl true >/dev/null
-    "$app" play "song:$first" >/dev/null; sounds 20
-    "$app" open devices >/dev/null
-    check "the devices sheet offers to start a jam" wait_until 10 on_screen 'text="Start a jam"' || return 1
-    check "starting the jam expands the existing devices sheet" start_jam || return 1
-    check "the devices sheet shows the hosted jam" wait_until 10 on_screen 'text="Your jam"' || return 1
-    check "nobody listens yet" on_screen 'text="Jam · no one yet"'
-    check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
-    tapnode text Invite
-    check "Invite shows the code and the link" wait_until 10 on_screen 'text="Copy link"'
-    link=$(ui | grep -oE 'text="https?://[^"]*/nori/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
-    adb shell input keyevent KEYCODE_BACK
-    check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your jam"'
-    check "the invite content is replaced" off_screen 'text="Copy link"'
-    adb shell input keyevent KEYCODE_BACK
-    if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
-    # Its own invite opened here is refused: this phone stays the host, on its own profile.
-    check "the invite reaches nori" open_invite "$link" app || return 1
-    check "its own invite is refused" wait_until 10 on_screen 'text="That’s your own Jam"' || return 1
-    check "and it still hosts" bash -c "'$app' remote view | grep -q 'hosting=true'"
-    check "on its own profile" wait_for server "$app_jam" 5
-    "$app" open devices >/dev/null
-    tapnode content-desc Settings
-    check "room settings replace the drawer" wait_until 10 on_screen 'text="Allow remote songs"'
-    tapnode text "Allow remote songs"
-    adb shell input keyevent KEYCODE_BACK
-    check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your jam"'
-    adb shell input keyevent KEYCODE_BACK
-    "$app" open queue >/dev/null
-    guests="$here/../build/e2e/$ANDROID_SERIAL/jam"; mkdir -p "$guests"
-    python3 "$here/jam-guest.py" "$link" Gus "{\"id\":\"$lib_song\",\"title\":\"Far Song Two\",\"artist\":\"Nori E2E Two\",\"duration\":170}" > "$guests/gus.log" 2>&1 & gus=$!
-    check "Gus's request comes in by itself" wait_until 20 on_screen 'text="Asked by Gus"' || return 1
-    python3 "$here/jam-guest.py" "$link" Dee "$provider" > "$guests/dee.log" 2>&1 & dee=$!
-    check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
-    check "the provider's song says accepting downloads it" on_screen 'text="Downloaded to your server if accepted"'
-    "$app" open devices >/dev/null
-    check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 listening"'
-    adb shell input keyevent KEYCODE_BACK
-    check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
-    check "Dee's Refuse button can be tapped" tapnode content-desc Refuse 2 || return 1
-    check "Refuse takes Dee's request away" wait_until 10 off_screen 'text="Asked by Dee"'
-    tapnode content-desc Accept
-    queued() { [[ "$(field upNext)" == *"$lib_song"* ]]; }
-    check "Accept queues Gus's song" wait_until 15 queued
-    check "nothing of the provider's was queued" bash -c "! '$app' state | grep -q 'ext-'"
-    check "its row says Gus added it" wait_until 10 on_screen 'content-desc="Added by Gus"'
-    check "Gus sees it in the host's queue, by him" wait_until 15 grep -q "Far Song Two by Gus" "$guests/gus.log"
-    tapnode text "Far Song Two"
-    check "and it plays" wait_for title "Far Song Two" 15
-    "$app" open devices >/dev/null
-    tapnode content-desc End
-    adb shell input keyevent KEYCODE_BACK
-    check "End Jam ends it for the guests" wait_until 15 grep -q "the jam is over" "$guests/gus.log"
-    check "and here" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
-    kill $gus $dee 2>/dev/null
-    # Its own invite to the jam it ended changes nothing, and a new one starts at once.
-    check "the ended invite reaches nori" open_invite "$link" app || return 1
-    check "its ended jam's invite says so" wait_until 10 on_screen 'text="This Jam has ended"'
-    check "on its own profile, in no jam" bash -c "'$app' remote view | grep -q 'no jam'"
-    check "no jam under the song" off_screen 'text="Jam · '
-    "$app" open devices >/dev/null
-    check "the devices sheet offers a jam again" wait_until 10 on_screen 'text="Start a jam"'
-    check "restarting the jam expands the existing devices sheet" start_jam || return 1
-    check "and it starts at once" wait_until 5 on_screen 'text="Your jam"'
-    tapnode content-desc End
-    adb shell input keyevent KEYCODE_BACK
-    check "and ends" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
-    "$app" login "$APP_URL|$USER|$PASS" >/dev/null; wait_for server "$APP_URL" 30 >/dev/null
-
-    # This phone a guest of a jam on another server (the relay's), hosted on this computer (tools/jam-host.py),
-    # while its own profile is the home server's.
-    echo "  -- a guest of a jam on another server"
-    relay_song() { curl -s "$jam_server/rest/search3?u=admin&p=admin&v=1.16.1&c=e2e&f=json&songCount=1&albumCount=0&artistCount=0&query=$1" | python3 -c "
-import sys,json
-s=json.load(sys.stdin)['subsonic-response']['searchResult3']['song'][0]
-print(json.dumps({k:s.get(k) for k in ['id','title','artist','album','albumId','coverArt','duration']}))"; }
-    rm -f "$guests/host.log"
-    python3 "$here/jam-host.py" "$jam_server" admin admin "$(relay_song 'Long%20Track%2004')" "$(relay_song 'Long%20Track%2005')" > "$guests/host.log" 2>&1 & host=$!
-    wait_until 15 grep -qs invite: "$guests/host.log"
-    link=$(grep invite: "$guests/host.log" | cut -d' ' -f2)
-    # The invite is the relay's page: the browser opens it, and the page hands the invite to the app.
-    check "the guest invite reaches nori" open_invite "$link" || return 1
-    check "the invite opens the player on the host's jam" wait_until 20 on_screen 'text="Mac Host’s Jam"' || return 1
-    check "playing what the host plays" wait_for title "Long Track 04" 15
-    check "the jam button says so" wait_until 10 on_screen 'content-desc="Jam · Mac Host · Not playing here"'
-    no_controls() { off_screen 'content-desc="Next"' && off_screen 'content-desc="Shuffle"' && off_screen 'content-desc="Remove"'; }
-    check "with no controls of its own" no_controls
-    check "watching is clearly marked" wait_until 10 on_screen 'text="Watching the Jam · Tap Listen here to hear the music"'
-    check "the host's clock advances while watching" wait_for advancing True 10
-    "$app" open library >/dev/null
-    guest_library() { on_screen 'text="Albums"' && on_screen 'text="Artists"' && on_screen 'text="Genres"' && off_screen 'text="Playlists"'; }
-    check "its Library is the host's, without the account's playlists" wait_until 10 guest_library
-    far=$(relay_song 'Far%20Song%20Two' | python3 -c 'import sys,json; print(json.load(sys.stdin)["albumId"])')
-    "$app" open "album/$far" >/dev/null
-    scrolled_to 'text="Far Song Two"'
-    tapnode text "Far Song Two"
-    check "a tap asks the host, and the row says so" wait_until 10 on_screen 'text="Asked"'
-    check "the host takes it" wait_until 20 grep -q "accepted: Far Song Two" "$guests/host.log"
-    check "and the row lets go" wait_until 10 off_screen 'text="Asked"'
-    "$app" open queue >/dev/null
-    # The song taken is the queue's last row, which a small screen keeps under the player: the panel is pushed up.
-    asked_row() {
-      local size; size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
-      for _ in 1 2 3 4; do wait_until 3 on_screen 'content-desc="Added by ' && return 0
-        adb shell input swipe $((${size%x*} / 2)) $((${size#*x} / 2)) $((${size%x*} / 2)) $((${size#*x} * 7 / 20)) 800; done
-      return 1
-    }
-    check "the host's queue says it was asked for here" asked_row
-    watch_from_now
-    tapnode text "Listen here"
-    check "Listen here plays the host's music on this phone" sounds 30
-    check "the guest follows before it starts" wait_until 10 grep -q 'following: Start' "$watching"
-    check "the guest timeline never seeks back to the song's start" bash -c '! grep -Eq "rust player: to song [0-9]+ at 0 ms" "$1"' _ "$watching"
-    # Listening along is playback as any other: the service in the foreground, its notification the
-    # jam's song with whose jam it is, on through the background and the screen off (the deep buffer's
-    # bursts keep coming).
-    jam_notified() { adb shell dumpsys notification --noredact | grep -A40 'pkg=dev.nori.music' | grep -q 'android.subText=String (Jam · Mac Host)'; }
-    check "the notification says whose jam it is" wait_until 10 jam_notified
-    in_foreground() { adb shell dumpsys activity services dev.nori.music | grep -q 'isForeground=true'; }
-    adb shell input keyevent 3
-    check "the screen goes off" screen_off
-    check "in the background, screen off, the service stays in the foreground" in_foreground
-    check "and the music goes on" bursts_continue
-    check "and on" bursts_continue
-    "$app" wake >/dev/null
-    "$app" launch >/dev/null
-    check "back in the app, the jam plays here" wait_for playing True 10
-    # A plain guest's pause holds its own listening (the host plays on); play joins the jam where it is then.
-    "$app" do pause >/dev/null
-    check "a guest's pause is its own" silent 10
-    check "the player says the jam plays on" wait_until 10 on_screen 'text="Paused here · Jam still playing"'
-    "$app" do resume >/dev/null
-    check "play joins the jam again" sounds 15
-    check "the strip says the jam again" wait_until 10 off_screen 'text="Paused here · Jam still playing"'
-    tapnode content-desc Leave
-    check "leaving returns to the home server" wait_for server "$APP_URL" 20
-    check "and its music stops at once" silent 5
-    check "the host saw it leave" wait_until 15 grep -q "left:" "$guests/host.log"
-    kill $host 2>/dev/null
-
-    # An admin's controls are the host's: its pause pauses the jam (and so here), its play and skip too.
-    echo "  -- an admin of a jam on another server"
-    rm -f "$guests/admin-host.log"
-    NORI_JAM_ADMINS=1 python3 "$here/jam-host.py" "$jam_server" admin admin "$(relay_song 'Long%20Track%2004')" "$(relay_song 'Long%20Track%2005')" > "$guests/admin-host.log" 2>&1 & host=$!
-    wait_until 15 grep -qs invite: "$guests/admin-host.log"
-    link=$(grep invite: "$guests/admin-host.log" | cut -d' ' -f2)
-    check "the admin invite reaches nori" open_invite "$link" || return 1
-    check "the invite opens the player on the host's jam" wait_until 20 on_screen 'text="Listen here"'
-    tapnode text "Listen here"
-    check "Listen here plays the host's music" sounds 30
-    check "an admin skips" wait_until 10 on_screen 'content-desc="Next"'
-    "$app" do pause >/dev/null
-    check "an admin's pause is the host's" wait_until 15 grep -q "obeyed: pause" "$guests/admin-host.log"
-    check "and pauses here with it" silent 15
-    "$app" do resume >/dev/null
-    check "its play is the host's" wait_until 15 grep -q "obeyed: play" "$guests/admin-host.log"
-    check "and plays here with it" sounds 15
-    "$app" do next >/dev/null
-    check "its skip is the host's" wait_until 15 grep -q "obeyed: next" "$guests/admin-host.log"
-    check "and here it plays the host's next song" wait_for title "Long Track 05" 20
-    "$app" open "album/$far" >/dev/null
-    scrolled_to 'text="Far Song Two"'
-    tapnode text "Far Song Two"
-    check "an admin's song tap directly plays on the host" wait_until 15 grep -q "obeyed: replace" "$guests/admin-host.log"
-    check "the admin sees the new song" wait_for title "Far Song Two" 15
-    check "the admin's tap sends no approval request" bash -c '! grep -q "asked:" "$1"' _ "$guests/admin-host.log"
-    "$app" open queue >/dev/null
-    "$app" do "enqueue search:Long Track 04" >/dev/null
-    check "an admin's queue addition goes straight to the host" wait_until 15 grep -q "obeyed: add" "$guests/admin-host.log"
-    check "the admin sees the updated queue" wait_for queue 4 15
-    check "the admin sees the queue confirmation" wait_until 5 on_screen 'text="Added to queue"'
-    tapnode content-desc Leave
-    check "leaving returns to the home server" wait_for server "$APP_URL" 20
-    kill $host 2>/dev/null
-
-    "$app" play "$LYRICS_SONG" >/dev/null
-    check "a song played after leaving plays here" sounds 20
-    check "it is the one picked" wait_for title "${LYRICS_SONG#search:}" 10
-    "$app" do pause >/dev/null
-    kill $host 2>/dev/null
-
-    # A guest whose jam ends goes home by itself: at once when the host ends it, and on opening the app
-    # when the relay dropped it meanwhile (its key no longer signs in).
-    host_jam() { # host_jam <log>: a jam hosted on this computer, joined from this phone
-      rm -f "$1"
-      python3 "$here/jam-host.py" "$jam_server" admin admin "$(relay_song 'Long%20Track%2004')" > "$1" 2>&1 & host=$!
-      wait_until 15 grep -qs invite: "$1"
-      check "the invite reaches nori" open_invite "$(grep invite: "$1" | cut -d' ' -f2)" || return 1
-      check "a guest again" wait_until 20 bash -c "'$app' remote view | grep -q 'Mac Host:HOST'"
-    }
-    host_jam "$guests/host-ends.log" || return 1
-    kill $host
-    check "the host ending the jam takes the guest home" wait_for server "$APP_URL" 15
-    check "and says who ended it" wait_until 5 on_screen 'text="Mac Host ended the Jam"'
-    host_jam "$guests/host-gone.log" || return 1
-    kill -9 $host; wait $host 2>/dev/null
-    adb shell am force-stop "$pkg"
-    curl -sf "$jam_server/rest/noriRemote.close?u=admin&p=admin&v=1.16.1&c=e2e&f=json&room=$(grep room: "$guests/host-gone.log" | cut -d' ' -f2)" >/dev/null
-    "$app" wake >/dev/null
-    "$app" launch >/dev/null
-    wait_until 20 bash -c "'$app' state 2>/dev/null | grep -q '\"route\"'" || return 1
-    check "a guest profile whose jam the relay dropped opens the user's own" wait_for server "$APP_URL" 20
+  # The jam's roles, requests, who added what, that a provider's song is not looked up before it is
+  # accepted, and the door's per-guest keys are the core's (crates/core tests/remote.rs). Here: the jam in
+  # the player, its queue and the devices sheet, the invite's link, requests arriving live and decided by
+  # tapping, and the accepted song playing, on the self-hosted sync server on this computer
+  # (sync_server_open) with two guests on this Mac (nori-cli --sync).
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  needs the local server"
+    return 0
   fi
+  local opened
+  jam_cli=$(sync_cli) || return 1
+  jam_dir="$here/../build/e2e/$ANDROID_SERIAL/jam"; rm -rf "$jam_dir"; mkdir -p "$jam_dir"
+  sync_server_open "$jam_dir/server"; opened=$?
+  [ "$opened" != 2 ] || return 0
+  [ "$opened" = 0 ] || return 1
+  check "the sync server serves its invite page" bash -c "curl -fsS '$sync_address/jam' | grep -q 'Open in nori'" || return 1
+  "$app" sync server "$sync_address" >/dev/null
+  start_jam() {
+    tapnode text "Start a jam" || return 1
+    wait_until 10 on_screen 'text="Who can join"' || return 1
+    # The button that starts it: the last "Start a jam", once it shows under the choices' explanation (the
+    # sheet's title, also "Start a jam", scrolls away first).
+    start_button() {
+      local tree; tree=$(ui)
+      [[ "${tree#*Guests stream from your server}" == *'text="Start a jam"'* ]] || return 1
+      tapnode_now text "Start a jam" "$(grep -o 'text="Start a jam"' <<< "$tree" | wc -l | tr -d ' ')"
+    }
+    for _ in 1 2 3 4; do start_button && break; swiped; done
+    wait_until 10 on_screen 'text="Your jam"'
+  }
+  lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
+  "$app" set remoteControl true >/dev/null
+  "$app" play "song:$first" >/dev/null; sounds 20
+  "$app" open devices >/dev/null
+  check "the devices sheet offers to start a jam" wait_until 10 on_screen 'text="Start a jam"' || return 1
+  check "starting the jam expands the existing devices sheet" start_jam || return 1
+  check "the devices sheet shows the hosted jam" wait_until 10 on_screen 'text="Your jam"' || return 1
+  check "nobody listens yet" on_screen 'text="Jam · no one yet"'
+  check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
+  tapnode text Invite
+  wait_until 10 on_screen 'text="Invite to your Jam"'
+  # A wide screen shows the code first; the link and Copy link below it.
+  check "Invite shows the code and the link" scrolled_to 'text="Copy link"'
+  link=$(ui | grep -oE 'text="https?://[^"]*/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+  check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
+  adb shell input keyevent KEYCODE_BACK
+  check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your jam"'
+  check "the invite content is replaced" off_screen 'text="Copy link"'
+  adb shell input keyevent KEYCODE_BACK
+  if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
+  # Its own invite opened here is refused: this phone stays the host, on its own profile.
+  check "the invite reaches nori" open_invite "$link" app || return 1
+  check "its own invite is refused" wait_until 10 on_screen 'text="That’s your own Jam"' || return 1
+  check "and it still hosts" bash -c "'$app' remote view | grep -q 'hosting=true'"
+  check "on its own profile" wait_for server "$APP_URL" 5
+  "$app" open devices >/dev/null
+  tapnode content-desc Settings
+  check "room settings replace the drawer" wait_until 10 on_screen 'text="Who can join"'
+  # Remote songs are octo-fiesta's; this profile is Navidrome's. The switch would sit between these two.
+  no_remote_songs() { local tree; tree=$(ui); [[ "$tree" == *"Let guests listen along"*"Show to people nearby"* && "$tree" != *"Allow remote songs"* ]]; }
+  check "they offer no remote songs on navidrome" no_remote_songs
+  adb shell input keyevent KEYCODE_BACK
+  check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your jam"'
+  adb shell input keyevent KEYCODE_BACK
+  "$app" open queue >/dev/null
+  jam_peer_start Gus; jam_peer_start Dee
+  check "Gus joins with the link" jam_peer_says Gus "jam join $link" '^jam joined' || return 1
+  check "and sees the host's queue" wait_until 20 jam_peer_says Gus "jam view" 'queue=[^ ]'
+  jam_peer Gus "jam ask $lib_song Far Song Two" >/dev/null
+  check "Gus's request comes in by itself" wait_until 20 on_screen 'text="Asked by Gus"' || return 1
+  # A provider's song Dee asks for is refused without remote songs (only its id and words travel, nothing
+  # streams it); Dee's library song after it comes in alone.
+  jam_peer Dee "jam join $link" >/dev/null
+  wait_until 20 jam_peer_says Dee "jam view" 'queue=[^ ]'
+  jam_peer Dee "jam ask ext-e2e-refused Refused provider request" >/dev/null
+  jam_peer Dee "jam ask $(song_id "Far Song One") Far Song One" >/dev/null
+  check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
+  check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
+  "$app" open devices >/dev/null
+  check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 listening"'
+  adb shell input keyevent KEYCODE_BACK
+  check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
+  check "Dee's Refuse button can be tapped" tapnode content-desc Refuse 2 || return 1
+  check "Refuse takes Dee's request away" wait_until 10 off_screen 'text="Asked by Dee"'
+  tapnode content-desc Accept
+  queued() { [[ "$(field upNext)" == *"$lib_song"* ]]; }
+  check "Accept queues Gus's song" wait_until 15 queued
+  check "nothing of the provider's was queued" bash -c "! '$app' state | grep -q 'ext-'"
+  check "its row says Gus added it" wait_until 10 on_screen 'content-desc="Added by Gus"'
+  check "Gus sees it in the host's queue, by him" wait_until 15 jam_peer_says Gus "jam view" 'Far Song Two by Gus'
+  tapnode text "Far Song Two"
+  check "and it plays" wait_for title "Far Song Two" 15
+  "$app" open devices >/dev/null
+  tapnode content-desc End
+  adb shell input keyevent KEYCODE_BACK
+  check "End Jam ends it for the guests" wait_until 15 jam_peer_says Gus "jam view" '^jam none'
+  check "and here" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
+  jam_peers_stop
+  # Its own invite to the jam it ended changes nothing, and a new one starts at once.
+  check "the ended invite reaches nori" open_invite "$link" app || return 1
+  check "its ended jam's invite says so" wait_until 10 on_screen 'text="This Jam has ended"'
+  check "on its own profile, in no jam" bash -c "'$app' remote view | grep -q 'no jam'"
+  check "no jam under the song" off_screen 'text="Jam · '
+  "$app" open devices >/dev/null
+  check "the devices sheet offers a jam again" wait_until 10 on_screen 'text="Start a jam"'
+  check "restarting the jam expands the existing devices sheet" start_jam || return 1
+  check "and it starts at once" wait_until 5 on_screen 'text="Your jam"'
+  tapnode content-desc End
+  adb shell input keyevent KEYCODE_BACK
+  check "and ends" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
+
+  # This phone a guest of a jam hosted on this computer (nori-cli --sync) on another profile, of the
+  # fixture Navidrome as this computer reaches it, while its own profile is the home server's.
+  echo "  -- a guest of a jam on another server"
+  adb reverse tcp:4533 tcp:4533 >/dev/null; jam_reversed=4533
+  host_jam() { # host_jam <name>: a jam hosted on this computer by peer <name>, playing two songs; its link in $link
+    jam_peer_start "$1"
+    jam_peer "$1" "set autoFill OFF" >/dev/null
+    jam_peer "$1" "add Home http://localhost:4533 admin admin" >/dev/null
+    jam_peer "$1" open >/dev/null
+    jam_peer "$1" "play Long Track 04" >/dev/null
+    jam_peer "$1" "enqueue Long Track 05" >/dev/null
+    link=$(jam_peer "$1" "jam host" | sed -n 's/^jam link //p')
+    [ -n "$link" ]
+  }
+  # The host's peer, named as the jam shows it.
+  jam_host="Mac Host"
+  check "the host's jam opens" host_jam "$jam_host" || return 1
+  # The invite is the sync server's page: the browser opens it, and the page hands the invite to the app.
+  check "the guest invite reaches nori" open_invite "$link" || return 1
+  check "the invite opens the player on the host's jam" wait_until 20 on_screen 'text="Mac Host’s Jam"' || return 1
+  check "playing what the host plays" wait_for title "Long Track 04" 15
+  check "the jam button says so" wait_until 10 on_screen 'content-desc="Jam · Mac Host · Not playing here"'
+  no_controls() { off_screen 'content-desc="Next"' && off_screen 'content-desc="Shuffle"' && off_screen 'content-desc="Remove"'; }
+  check "with no controls of its own" no_controls
+  check "watching is clearly marked" wait_until 10 on_screen 'text="Watching the Jam · Tap Listen here to hear the music"'
+  check "the host's clock advances while watching" wait_for advancing True 10
+  "$app" open library >/dev/null
+  # A guest has no library of its own: it searches the host's, and opens its pages.
+  guest_library() { on_screen 'text="Nothing is kept here: search for songs, albums and artists to play."' && off_screen 'text="Playlists"'; }
+  check "its Library sends it to the host's search, without the account's playlists" wait_until 10 guest_library
+  far=$(api search3 "&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two" | python3 -c 'import sys,json; print(json.load(sys.stdin)["subsonic-response"]["searchResult3"]["song"][0]["albumId"])')
+  "$app" open "album/$far" >/dev/null
+  scrolled_to 'text="Far Song Two"'
+  tapnode text "Far Song Two"
+  check "a tap asks the host, and the row says so" wait_until 10 on_screen 'text="Asked"'
+  check "the host has the request" wait_until 20 jam_peer_says "$jam_host" "jam view" 'pending=Far Song Two from '
+  jam_peer "$jam_host" "jam accept" >/dev/null
+  check "the host takes it" wait_until 20 jam_peer_says "$jam_host" "jam view" 'queue=.*Far Song Two by '
+  check "and the row lets go" wait_until 10 off_screen 'text="Asked"'
+  "$app" open queue >/dev/null
+  # The song taken is the queue's last row, which a small screen keeps under the player: the panel is pushed up.
+  asked_row() {
+    local size; size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
+    for _ in 1 2 3 4; do wait_until 3 on_screen 'content-desc="Added by ' && return 0
+      adb shell input swipe $((${size%x*} / 2)) $((${size#*x} / 2)) $((${size%x*} / 2)) $((${size#*x} * 7 / 20)) 800; done
+    return 1
+  }
+  check "the host's queue says it was asked for here" asked_row
+  watch_from_now
+  tapnode text "Listen here"
+  check "Listen here plays the host's music on this phone" sounds 30
+  check "the guest follows before it starts" wait_until 10 grep -q 'following: Start' "$watching"
+  check "the guest timeline never seeks back to the song's start" bash -c '! grep -Eq "rust player: to song [0-9]+ at 0 ms" "$1"' _ "$watching"
+  # Listening along is playback as any other: the service in the foreground, its notification the
+  # jam's song with whose jam it is, on through the background and the screen off (the deep buffer's
+  # bursts keep coming).
+  jam_notified() { adb shell dumpsys notification --noredact | grep -A40 'pkg=dev.nori.music' | grep -q 'android.subText=String (Jam · Mac Host)'; }
+  check "the notification says whose jam it is" wait_until 10 jam_notified
+  in_foreground() { adb shell dumpsys activity services dev.nori.music | grep -q 'isForeground=true'; }
+  adb shell input keyevent 3
+  check "the screen goes off" screen_off
+  check "in the background, screen off, the service stays in the foreground" in_foreground
+  check "and the music goes on" bursts_continue
+  check "and on" bursts_continue
+  "$app" wake >/dev/null
+  "$app" launch >/dev/null
+  check "back in the app, the jam plays here" wait_for playing True 10
+  # A plain guest's pause holds its own listening (the host plays on); play joins the jam where it is then.
+  "$app" do pause >/dev/null
+  check "a guest's pause is its own" silent 10
+  check "the player says the jam plays on" wait_until 10 on_screen 'text="Paused here · Jam still playing"'
+  check "and the host plays on" jam_peer_says "$jam_host" now ' playing '
+  "$app" do resume >/dev/null
+  check "play joins the jam again" sounds 15
+  check "the strip says the jam again" wait_until 10 off_screen 'text="Paused here · Jam still playing"'
+  tapnode content-desc Leave
+  check "leaving returns to the home server" wait_for server "$APP_URL" 20
+  check "and its music stops at once" silent 5
+  check "the host saw it leave" wait_until 15 jam_peer_says "$jam_host" "jam view" 'members=Mac Host:Host pending='
+  jam_peer "$jam_host" "jam end" >/dev/null
+  jam_peers_stop
+
+  # An admin's controls are the host's: its pause pauses the jam (and so here), its play and skip too.
+  echo "  -- an admin of a jam on another server"
+  check "the host's jam opens" host_jam "$jam_host" || return 1
+  check "the admin invite reaches nori" open_invite "$link" || return 1
+  check "the invite opens the player on the host's jam" wait_until 20 on_screen 'text="Listen here"'
+  check "the phone is in the host's jam" wait_until 20 jam_peer_says "$jam_host" "jam view" 'members=Mac Host:Host,'
+  jam_peer "$jam_host" "jam admins on" >/dev/null
+  tapnode text "Listen here"
+  check "Listen here plays the host's music" sounds 30
+  check "an admin skips" wait_until 10 on_screen 'content-desc="Next"'
+  "$app" do pause >/dev/null
+  check "an admin's pause is the host's" wait_until 15 jam_peer_says "$jam_host" now ' paused Long Track 04'
+  check "and pauses here with it" silent 15
+  "$app" do resume >/dev/null
+  check "its play is the host's" wait_until 15 jam_peer_says "$jam_host" now ' playing Long Track 04'
+  check "and plays here with it" sounds 15
+  "$app" do next >/dev/null
+  check "its skip is the host's" wait_until 15 jam_peer_says "$jam_host" now ' playing Long Track 05'
+  check "and here it plays the host's next song" wait_for title "Long Track 05" 20
+  "$app" open "album/$far" >/dev/null
+  scrolled_to 'text="Far Song Two"'
+  tapnode text "Far Song Two"
+  check "an admin's song tap directly plays on the host" wait_until 15 jam_peer_says "$jam_host" now ' playing Far Song Two'
+  check "the admin sees the new song" wait_for title "Far Song Two" 15
+  check "the admin's tap sends no approval request" jam_peer_says "$jam_host" "jam view" 'pending= '
+  "$app" open queue >/dev/null
+  queue_before=$(field queue)
+  "$app" do "enqueue search:Long Track 04" >/dev/null
+  check "an admin's queue addition goes straight to the host" wait_until 15 jam_peer_says "$jam_host" "jam view" 'queue=.*Long Track 04'
+  check "the admin sees the updated queue" wait_for queue "$((queue_before + 1))" 15
+  check "the admin sees the queue confirmation" wait_until 5 on_screen 'text="Added to queue"'
+  tapnode content-desc Leave
+  check "leaving returns to the home server" wait_for server "$APP_URL" 20
+  jam_peer "$jam_host" "jam end" >/dev/null
+  jam_peers_stop
+
+  "$app" play "$LYRICS_SONG" >/dev/null
+  check "a song played after leaving plays here" sounds 20
+  check "it is the one picked" wait_for title "${LYRICS_SONG#search:}" 10
+  "$app" do pause >/dev/null
+
+  # A guest whose jam ends goes home by itself when the host ends it.
+  check "the host's jam opens" host_jam "$jam_host" || return 1
+  check "the invite reaches nori" open_invite "$link" || return 1
+  check "a guest again" wait_until 20 bash -c "'$app' remote view | grep -q 'Mac Host:HOST'"
+  jam_peer "$jam_host" "jam end" >/dev/null
+  check "the host ending the jam takes the guest home" wait_for server "$APP_URL" 15
+  check "and says who ended it" wait_until 5 on_screen 'text="Mac Host ended the Jam"'
+  jam_peers_stop
 }
 if want jam; then
   failures_before=$fail
   jam_checks || { [ "$fail" -gt "$failures_before" ] || check "Jam setup succeeds" false; }
-  for guest_pid in "${gus:-}" "${dee:-}" "${host:-}"; do
-    [ -z "$guest_pid" ] || kill "$guest_pid" 2>/dev/null
-  done
+  jam_peers_stop
+  [ -z "${jam_reversed:-}" ] || adb reverse --remove "tcp:$jam_reversed" >/dev/null 2>&1
+  jam_reversed=
+  [ -z "${sync_server:-}" ] || sync_cleanup
   "$app" set remoteControl false >/dev/null
   forget_added
 fi
@@ -2453,7 +2676,7 @@ if want first-sign-in; then section "the first sign-in: this phone is another de
     data_cleared() { [ "$(adb shell pm clear "$pkg" | tr -d '\r')" = Success ]; }
     check "the app's data is cleared" data_cleared
     fixture_logged_in=0
-    adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+    grant_prompts
     "$app" wake >/dev/null; "$app" launch >/dev/null
     check "the app opens signed out" wait_until 20 on_screen 'text="Welcome to nori"'
     service_stopped() { ! service_runs; }

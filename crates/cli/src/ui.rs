@@ -1766,13 +1766,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&crate::text::jam_strip(listeners), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
-        DeviceRow::PairedTitle => Line::from(Span::styled(format!("  {}", crate::text::paired_title()), t.dim())),
-        DeviceRow::Paired(k) => {
-            let x = &d.paired[k];
-            let title = if x.reach == nori_core::remote::PairedReach::Answers { name(&x.name, x.active) } else { Span::styled(x.name.clone(), t.dim()) };
-            spread(vec![tick(x.active), title], Span::styled(crate::text::paired_line(x), t.dim()), w)
-        }
-        DeviceRow::Pair => Line::from(vec![Span::raw("  "), Span::styled(crate::text::pair_device(), Style::default().fg(t.ink))]),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
             spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(crate::text::battery(&x.battery), t.dim()), w)
@@ -1889,6 +1882,7 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let listeners: Vec<String> = app.devices.listeners().iter().map(|m| crate::text::jam_member(&m.name, m.role)).collect();
     let note = app.downloads_note();
     let along = app.along_note();
+    let jam_note = app.jam_note();
     let chosen = app.queue_sel.at;
     let App { queue, queue_sel, hits, devices, .. } = app;
     let current = queue.as_ref().map_or(-1, |q| q.index);
@@ -1908,6 +1902,12 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             spread(vec![Span::raw("  "), Span::styled(words, style)], Span::styled(if row == chosen { keys } else { "" }, t.dim()), w)
         }
         QueueRow::AlongNote(n) => Line::from(Span::styled(format!("{:>w$}{}", "", along[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
+        QueueRow::JamNote(n) => Line::from(Span::styled(format!("{:>w$}{}", "", jam_note[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
+        QueueRow::Knock(k) => {
+            let name = devices.jam.as_ref().and_then(|j| j.knocking.get(k)).map_or("", |m| m.name.as_str());
+            let keys = if row == chosen { crate::text::jam_admit() } else { "" };
+            spread(vec![Span::raw("  "), Span::styled(crate::text::jam_knocking(name), Style::default().fg(t.ink))], Span::styled(keys, t.dim()), w)
+        }
         QueueRow::Asking => Line::from(Span::styled(format!("  {}", crate::text::you_asked()), t.dim().add_modifier(Modifier::BOLD))),
         // The keys show on the request chosen.
         QueueRow::Ask(k) => {
@@ -1926,7 +1926,8 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
             // Who asked for it before the artist, which is cut first.
             let by = devices.added.get(&s.id).map(|by| Span::styled(format!(" · {by}"), t.dim()));
-            let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
+            let skipped = devices.jam.as_ref().filter(|j| j.unplayable.contains(&s.id)).map(|_| Span::styled(crate::text::skipped_here(), t.dim()));
+            let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
             spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
         }
     });
@@ -2458,6 +2459,10 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let rr = Rect { x: col.x + 1, y, width: restore.width() as u16, height: 1 };
         put(f, Paragraph::new(Span::styled(restore, t.dim())), rr);
         app.hits.push((rr, Hit::Button(Button::WelcomeRestore)));
+        let pair = format!(" {} ", crate::text::PAIR_A_DEVICE);
+        let pr = Rect { x: rr.x + rr.width + 2, y, width: pair.width() as u16, height: 1 };
+        put(f, Paragraph::new(Span::styled(pair, t.dim())), pr);
+        app.hits.push((pr, Hit::Button(Button::WelcomePair)));
     }
     if let Some((said, error, _)) = &app.note {
         text(f, Rect { x: col.x + 2, y: y + 1, width: col.width.saturating_sub(2), height: 1 }, said, if *error { Style::default().fg(Color::LightRed) } else { t.dim() });
@@ -2471,7 +2476,10 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     pill(f, continues, words, enabled, app.login.choice.at == lines.len(), t);
     app.hits.push((continues, Hit::Button(Button::WelcomeContinue)));
     let keys = if signing { crate::text::welcome_sign_in_keys() } else { crate::text::welcome_keys() };
-    put(f, Paragraph::new(add_line(app, keys, t)), row_of(continues, 1));
+    let line = add_line(app, keys, t);
+    // A hint longer than the column runs on past it, as far as the screen goes.
+    let width = (line.width() as u16).max(continues.width).min(area.right().saturating_sub(continues.x));
+    put(f, Paragraph::new(line), Rect { width, ..row_of(continues, 1) });
 }
 
 /// The first screen when adding another profile: what it plays from, those not on yet quieter, then the
@@ -2516,7 +2524,7 @@ fn provider_choice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let Some(s) = app.setup.clone() else { return };
     let step = s.step();
-    let look = step == nori_core::setup::SetupStep::Look;
+    let look = matches!(step, nori_core::setup::SetupStep::Look | nori_core::setup::SetupStep::Pair);
     let answers = nori_core::setup::setup_answers(step);
     let height = if look { 17 } else { 14 + 3 * answers.len() as u16 };
     let col = centred(Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area }, 64, height);
@@ -2653,9 +2661,12 @@ fn look_page(f: &mut Frame, area: Rect, app: &mut App, s: &crate::app::Setup, t:
         }
         y += 1;
     }
-    let start = Rect { y, height: 1, ..area };
-    pill(f, start, crate::text::setup_start(), true, s.line == at, t);
-    app.hits.push((start, Hit::Button(Button::SetupStart)));
+    for (i, (words, button)) in app.setup_ends().into_iter().enumerate() {
+        let end = Rect { y: y + 2 * i as u16, height: 1, ..area };
+        let enabled = button != Button::WelcomePair || app.prefs.sync;
+        pill(f, end, words, enabled, s.line == at + i, t);
+        app.hits.push((end, Hit::Button(button)));
+    }
 }
 
 /// The chosen kind's page: its form, or with an account and nothing to fill, two ways on.
@@ -2774,6 +2785,131 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     put(f, Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), room);
 }
 
+/// The Pair a device sheet: the two sides as tabs where this computer has profiles to give, then this
+/// computer's code (the QR code, its three words, how long it works, its link), the devices waiting
+/// nearby and the pasted link, or the question on the device with the profiles; the keys at its foot.
+fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &crate::pairing::SyncShown, gives: bool, sheet: &Overlay, t: &Theme) {
+    use crate::pairing::{stage, Stage};
+        use nori_core::sync::PairSide as Role;
+    let Overlay::Pair { role, text: typed, at, keep, shown } = sheet else { return };
+    let (role, at, keep) = (*role, *at, *keep);
+    let now = stage(role, &sync.pairing, shown.as_ref());
+    let ink = Style::default().fg(t.ink);
+    let red = Style::default().fg(Color::LightRed);
+    let qr = match &now {
+        Stage::Code { link, .. } => nori_core::remote::qr_code(link.clone()).as_ref().map(qr_lines).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let qr_w = qr.first().map_or(0, |l| l.width() as u16);
+    let w = (qr_w + 6).max(72).min(area.width);
+    let iw = w.saturating_sub(4).max(1) as usize;
+    let fits = qr_w + 4 <= area.width && qr.len() as u16 + 16 <= area.height;
+    let mut lines: Vec<Line> = Vec::new();
+    let said = |lines: &mut Vec<Line>, words: &str, style: Style| lines.extend(wrap(words, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
+    let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_));
+    if tabs {
+        lines.push(Line::from(""));
+    }
+    let keys = match &now {
+        Stage::Confirm { question, words, leaves, asks_keep } => {
+            lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            lines.push(Line::from(""));
+            if let Some(l) = leaves {
+                said(&mut lines, l, ink);
+                lines.push(Line::from(""));
+            }
+            if *asks_keep {
+                let mark = if keep { "[✓] " } else { "[ ] " };
+                lines.push(Line::from(vec![Span::styled(mark, if keep { t.current() } else { t.dim() }), Span::styled(crate::text::KEEP_COPY_ASK, ink)]));
+                said(&mut lines, &format!("    {}", crate::text::KEEP_COPY_ASK_DETAIL), t.dim());
+                lines.push(Line::from(""));
+            }
+            crate::text::PAIR_CONFIRM_KEYS
+        }
+        Stage::Join { question, words } => {
+            lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            lines.push(Line::from(""));
+            crate::text::PAIR_JOIN_KEYS
+        }
+        Stage::Asked(waiting) => {
+            said(&mut lines, waiting, t.dim());
+            lines.push(Line::from(""));
+            crate::text::PAIR_WAITING_KEYS
+        }
+        Stage::Code { link, note } => {
+            if fits {
+                lines.extend(qr.into_iter().map(|l| l.alignment(Alignment::Center)));
+            } else {
+                lines.push(Line::from(Span::styled(crate::text::PAIR_ROOM, t.dim())).alignment(Alignment::Center));
+            }
+            lines.push(Line::from(""));
+            if let Some(n) = note {
+                lines.push(Line::from(Span::styled(n.clone(), red)).alignment(Alignment::Center));
+            }
+            lines.push(Line::from(Span::styled(crate::text::CODE_VALID, t.dim())).alignment(Alignment::Center));
+            lines.push(Line::from(""));
+            said(&mut lines, link, t.dim());
+            lines.push(Line::from(""));
+            if gives { crate::text::PAIR_CODE_KEYS } else { crate::text::PAIR_CODE_ONLY_KEYS }
+        }
+        Stage::Stopped(why) => {
+            said(&mut lines, why, red);
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(format!(" {} ", crate::text::NEW_CODE), t.select(true))));
+            lines.push(Line::from(""));
+            crate::text::PAIR_STOPPED_KEYS
+        }
+        Stage::Waiting if role == Role::Show => {
+            lines.push(Line::from(Span::styled(crate::text::PAIR_REACHING_SERVER, t.dim())));
+            lines.push(Line::from(""));
+            crate::text::PAIR_CODE_ONLY_KEYS
+        }
+        Stage::Taking(_) | Stage::Waiting => {
+            if !sync.nearby.is_empty() {
+                lines.push(Line::from(Span::styled(crate::text::WAITING_NEARBY.to_uppercase(), t.dim())));
+                for (i, d) in sync.nearby.iter().enumerate() {
+                    let picked = i == at.min(sync.nearby.len() - 1) && typed.trim().is_empty();
+                    lines.push(Line::from(vec![Span::styled(if picked { " › " } else { "   " }, t.current()), Span::styled(d.name.clone(), ink)]));
+                }
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(crate::text::PAIRING_LINK.to_uppercase(), t.dim())));
+            let end: String = typed.chars().rev().take(iw.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
+            lines.push(Line::from(Span::styled(format!("{end}▏"), ink)));
+            lines.push(Line::from(""));
+            match &now {
+                Stage::Taking(Some(why)) => said(&mut lines, why, red),
+                Stage::Waiting => said(&mut lines, crate::text::PAIR_REACHING_SERVER, t.dim()),
+                _ => {}
+            }
+            lines.push(Line::from(""));
+            crate::text::PAIR_TAKE_KEYS
+        }
+        Stage::Done => "",
+    };
+    said(&mut lines, keys, t.dim());
+    let r = centred(area, w, lines.len() as u16 + 3);
+    let inner = popup(f, r, Span::styled(crate::text::PAIR_TITLE, bold().fg(t.ink)), t);
+    let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
+    put(f, Paragraph::new(lines), body);
+    if tabs {
+        let mut x = body.x;
+        for (side, words) in [(Role::Show, crate::text::SHOW_CODE), (Role::Take, crate::text::PASTE_LINK)] {
+            let label = format!(" {words} ");
+            let tab = Rect { x, y: body.y, width: (label.width() as u16).min(body.width), height: 1 };
+            put(f, Paragraph::new(Span::styled(label.clone(), if side == role { t.select(true) } else { t.dim() })), tab);
+            hits.push((tab, Hit::Button(Button::PairRole(side))));
+            x += label.width() as u16 + 2;
+        }
+    }
+}
+
 /// Light modules around the code, so a camera finds its edges on a dark terminal.
 const QR_QUIET: usize = 2;
 
@@ -2792,7 +2928,7 @@ fn qr_lines(code: &nori_core::remote::QrCode) -> Vec<Line<'static>> {
 
 fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let missing = app.page_missing();
-    let App { overlay, hits, devices, settings, login, view, note, .. } = app;
+    let App { overlay, hits, devices, settings, login, view, note, prefs, .. } = app;
     let kinds = &*settings.own.kinds;
     let Some(o) = overlay else { return };
     match o {
@@ -2849,9 +2985,9 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
         }
         Overlay::JamSettings => {
-            let r = centred(area, 64, 8);
+            let r = centred(area, 64, 10);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);
-            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs).into_iter().map(Line::from).collect());
+            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, devices.remote_songs_offered.then_some(j.remote_songs), j.ask_first, j.nearby).into_iter().map(Line::from).collect());
             lines.push(Line::from(""));
             lines.push(Line::from(crate::text::jam_settings_back()));
             put(f, Paragraph::new(lines), inner);
@@ -2894,33 +3030,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(crate::text::invite_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines).alignment(Alignment::Center), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner });
         }
-        Overlay::Pair { text: typed, error, busy } => {
-            let code = devices.pairing.clone().and_then(nori_core::remote::qr_code);
-            let qr = code.as_ref().map(qr_lines).unwrap_or_default();
-            let qr_w = qr.first().map_or(0, |l| l.width() as u16);
-            let w = (qr_w + 6).max(72).min(area.width);
-            let fits = qr_w + 4 <= area.width && qr.len() as u16 + 10 <= area.height;
-            let iw = w.saturating_sub(4) as usize;
-            let shown: String = typed.chars().rev().take(iw.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
-            let (said, style) = match (error, *busy) {
-                (Some(e), _) => (e.clone(), Style::default().fg(Color::LightRed)),
-                (None, true) => (crate::text::pairing().to_string(), t.dim()),
-                (None, false) => (String::new(), t.dim()),
-            };
-            let mut lines: Vec<Line> = Vec::new();
-            if fits {
-                lines.extend(qr.into_iter().map(|l| l.alignment(Alignment::Center)));
-                lines.push(Line::from(""));
-            } else if code.is_some() {
-                lines.push(Line::from(Span::styled(crate::text::pair_room(), t.dim())));
-            }
-            lines.extend(wrap(crate::text::pair_show(), iw).into_iter().map(|l| Line::from(Span::styled(l, t.dim()))));
-            lines.push(Line::from(Span::styled(format!("{shown}▏"), Style::default().fg(t.ink))));
-            lines.extend(wrap(&said, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
-            let r = centred(area, w, lines.len() as u16 + 3);
-            let inner = popup(f, r, Span::styled(crate::text::pair_title(), bold().fg(t.ink)), t);
-            put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
-        }
+        Overlay::Pair { .. } => pair_sheet(f, area, hits, &settings.own.sync, !prefs.servers.is_empty(), o, t),
         Overlay::Proxy(d) => {
             let w = 64.min(area.width);
             let mut lines: Vec<Line> = Vec::new();
@@ -2989,9 +3099,21 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(crate::text::add_repo_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
         }
-        Overlay::Join { text: typed, error, busy } => {
+        Overlay::Join { text: typed, at, error, busy } => {
             let w = 72.min(area.width);
-            let r = centred(area, w, 7);
+            // The jams shown nearby, at the top for one key; ↑ ↓ pick while nothing is typed.
+            let jams = &app.settings.own.sync.jams;
+            let mut nearby: Vec<Line> = Vec::new();
+            if !jams.is_empty() {
+                nearby.push(Line::from(Span::styled(crate::text::jams_nearby().to_uppercase(), t.dim())));
+                for (i, j) in jams.iter().enumerate() {
+                    let picked = i == (*at).min(jams.len() - 1) && typed.trim().is_empty();
+                    let style = if picked { bold().fg(t.ink) } else { Style::default().fg(t.ink) };
+                    nearby.push(Line::from(Span::styled(format!("{} {}", if picked { "›" } else { " " }, crate::text::nearby_jam(&j.host)), style)));
+                }
+                nearby.push(Line::from(""));
+            }
+            let r = centred(area, w, 7 + nearby.len() as u16);
             let inner = popup(f, r, Span::styled(crate::text::join_title(), bold().fg(t.ink)), t);
             let iw = inner.width.saturating_sub(2) as usize;
             // The end of a long link, where typing goes.
@@ -3001,12 +3123,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 (None, true) => (crate::text::joining().to_string(), t.dim()),
                 (None, false) => (String::new(), t.dim()),
             };
-            let lines = vec![
+            let mut lines = nearby;
+            lines.extend([
                 Line::from(Span::styled(crate::text::join_how(), t.dim())),
                 Line::from(Span::styled(format!("{shown}▏"), Style::default().fg(t.ink))),
                 Line::from(""),
                 Line::from(Span::styled(said, style)),
-            ];
+            ]);
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });
         }
         Overlay::Account { kind, ways, user, pasting, text: typed, flow, no_window } => {
@@ -3117,7 +3240,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
             put(f, Paragraph::new(lines), inner);
         }
-        Overlay::Confirm { title, lines: said, yes, link, scroll, .. } => {
+        Overlay::Confirm { title, lines: said, yes, link, scroll, other, .. } => {
             let w = 64.min(area.width);
             let iw = w.saturating_sub(4).max(1) as usize;
             let mut lines = Vec::new();
@@ -3140,7 +3263,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             *scroll = (*scroll).min(rows.saturating_sub(room)).min(u16::MAX as usize);
             let text = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), height: room as u16, ..inner };
             put(f, Paragraph::new(lines).scroll((*scroll as u16, 0)), text);
-            put(f, Paragraph::new(Span::styled(crate::text::confirm_keys(yes), t.dim())), Rect { y: text.y + text.height, height: 1, ..text });
+            put(f, Paragraph::new(Span::styled(crate::text::confirm_keys(yes, other.as_ref().map(|o| o.0.as_str())), t.dim())), Rect { y: text.y + text.height, height: 1, ..text });
         }
     }
 }
