@@ -51,6 +51,9 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** Takes a remote's or a keyboard's focus into the player. */
     val focus = androidx.compose.ui.focus.FocusRequester()
 
+    /** Play and pause, where a remote's focus starts in the player. */
+    val play = androidx.compose.ui.focus.FocusRequester()
+
     /** The mini player's artwork, in root coordinates: where the cover flies from and back to. */
     var miniCover by mutableStateOf(Rect.Zero)
 

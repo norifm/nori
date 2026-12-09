@@ -169,6 +169,22 @@ pub fn seek_times(dragging: bool, drag: f32, held_ms: i64, position_ms: i64, dur
     SeekTimes { at_s: shown / 1000, left_s: (duration_ms - shown).max(0) / 1000 }
 }
 
+/// How far a remote's Left or Right moves the song while its seek bar is focused (a TV's D-pad).
+pub const REMOTE_SEEK_MS: i64 = 15_000;
+
+/// Where a seek `delta_ms` from `position_ms` lands in a song `duration_ms` long: never before its start, and
+/// a second short of its end, so a seek forward never skips the song (none of it with no length known).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn seek_by(position_ms: i64, delta_ms: i64, duration_ms: i64) -> i64 {
+    (position_ms.saturating_add(delta_ms)).clamp(0, (duration_ms - 1000).max(0))
+}
+
+/// A remote's Left (back) or Right (`forward`) on the focused seek bar: [`REMOTE_SEEK_MS`] that way ([`seek_by`]).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn remote_seek(position_ms: i64, forward: bool, duration_ms: i64) -> i64 {
+    seek_by(position_ms, if forward { REMOTE_SEEK_MS } else { -REMOTE_SEEK_MS }, duration_ms)
+}
+
 /// The queue panel's rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -251,6 +267,17 @@ mod tests {
         assert_eq!(seek_times(false, 0.5, 9_000, 1_000, 200_000), SeekTimes { at_s: 9, left_s: 191 });
         assert_eq!(seek_times(false, 0.5, -1, 61_500, 200_000), SeekTimes { at_s: 61, left_s: 138 });
         assert_eq!(seek_times(false, 0.0, -1, 5_000, 0), SeekTimes { at_s: 5, left_s: 0 });
+    }
+
+    #[test]
+    fn seeks_stay_in_the_song() {
+        assert_eq!(remote_seek(60_000, true, 200_000), 75_000);
+        assert_eq!(remote_seek(60_000, false, 200_000), 45_000);
+        // Not before the start, and a second short of the end, so a step forward does not skip the song.
+        assert_eq!(remote_seek(10_000, false, 200_000), 0);
+        assert_eq!(remote_seek(190_000, true, 200_000), 199_000);
+        assert_eq!(seek_by(5_000, 30_000, 0), 0);
+        assert_eq!(seek_by(i64::MAX, 1, 200_000), 199_000);
     }
 
     #[test]

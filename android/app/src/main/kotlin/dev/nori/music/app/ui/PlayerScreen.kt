@@ -57,6 +57,15 @@ import dev.nori.music.app.R
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -139,6 +148,8 @@ enum class Panel { ART, QUEUE, LYRICS }
 @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
+    // A TV's is its own, laid out for a remote across the room.
+    if (LocalTv.current) { TvPlayer(vm, actions); return }
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
@@ -752,7 +763,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         },
                         Modifier.size(56.dp),
                     ) { LookIcon(Iconoir.RewindSolid, say.previous, Modifier.size(38.dp), ink) }
-                    if (state.offersPlayPause) IconButton(vm::toggle, Modifier.size(68.dp)) {
+                    if (state.offersPlayPause) IconButton(vm::toggle, Modifier.size(68.dp).focusRequester(sheet.play)) {
                         PlayPauseGlyph(state.playing, state.buffering, 60.dp, 26.dp, ink)
                     }
                     if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
@@ -852,14 +863,14 @@ private fun Modifier.footOnScreen(): Modifier = layout { measurable, constraints
     layout(column.width, constraints.maxHeight) { column.place(0, minOf(0, constraints.maxHeight - column.height)) }
 }
 
-private data class PlayerTitleMeta(
+internal data class PlayerTitleMeta(
     val key: String?, val title: String, val artist: String, val album: String,
     val artistId: String?, val albumId: String?,
     /** The source the song comes from (null: the profile's own), where its artist and album open. */
     val source: String?,
 )
 
-private fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
+internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
     PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
 } ?: PlayerTitleMeta(null, say.playerIdle(radio), "", "", null, null, null)
 
@@ -878,6 +889,7 @@ private fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?
 internal fun OutputButton(
     otherDevice: dev.nori.music.ffi.remote.DeviceKind?, otherName: String?, size: androidx.compose.ui.unit.Dp,
     idle: androidx.compose.ui.graphics.ColorProducer, lit: androidx.compose.ui.graphics.ColorProducer,
+    modifier: Modifier = Modifier,
 ) {
     val settings: SettingsViewModel = viewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
@@ -886,7 +898,7 @@ internal fun OutputButton(
     // Where a plugin casts is where the music plays, whatever this phone's own output is.
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val playingOn = otherName ?: cast?.device
-    val icon = otherDevice?.let(::kindIcon) ?: cast?.let { castIcon(it.look) } ?: outputIcon(o.glyph)
+    val icon = otherDevice?.let(::kindIcon) ?: cast?.let { castIcon(it.look) } ?: outputIcon(o.glyph, LocalTv.current)
     val description = remember(o, playingOn) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
@@ -902,7 +914,7 @@ internal fun OutputButton(
     val color = if (otherDevice != null) lit else idle
     // The device's name beside the glyph, both one target.
     Row(
-        Modifier.clip(RoundedCornerShape(Radius.pill)).clickable(onClick = open).heightIn(min = 48.dp).padding(horizontal = 14.dp),
+        modifier.clip(RoundedCornerShape(Radius.pill)).clickable(onClick = open).heightIn(min = 48.dp).padding(horizontal = 14.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         LookIcon(icon, description, Modifier.size(size), color)
@@ -951,7 +963,7 @@ internal fun openOutputPicker(context: android.content.Context, output: String, 
  * screen's width in from each edge - measured on `w4` - which on a 411 dp wide phone is 33 dp; ours sat
  * at 26 and 16, so everything read as pushed against the sides.
  */
-private val PLAYER_GUTTER = 33.dp
+internal val PLAYER_GUTTER = 33.dp
 
 /** How long the artwork, the lyrics and the queue take to dissolve into one another: a move's, as the cover travels between them. */
 private val PANEL_MS: Int get() = stage.moveMs
@@ -2512,20 +2524,27 @@ internal fun TitleButton(icon: ImageVector, label: String, selected: Boolean, st
  */
 @Composable
 private fun OutputRow(vm: PlayerViewModel) {
-    val look = LocalLook.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val jam by vm.jamStrip.collectAsStateWithLifecycle()
     Column {
     Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
-        val jamOn = jam
-        if (jamOn != null) JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ACCENT) })
-        else if (!state.jamGuest) OutputButton(
-            state.playingOnKind, state.playingOn, 22.dp,
-            idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) },
-        )
+        OutputChoice(vm)
     }
     PluginStatus(vm, state.current?.id)
     }
+}
+
+/** A jam's button while one is on, else where the music plays; nothing for a jam guest, whose sound is its own. */
+@Composable
+internal fun OutputChoice(vm: PlayerViewModel, modifier: Modifier = Modifier) {
+    val look = LocalLook.current
+    val state by vm.state.collectAsStateWithLifecycle()
+    val jam by vm.jamStrip.collectAsStateWithLifecycle()
+    val jamOn = jam
+    if (jamOn != null) JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ACCENT) })
+    else if (!state.jamGuest) OutputButton(
+        state.playingOnKind, state.playingOn, 22.dp,
+        idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier,
+    )
 }
 
 /** How far the status lines sit up into the output row's touch target, which is taller than its name. */
@@ -2668,10 +2687,26 @@ private class ReadOut(val key: String) {
 /** How many times a line too long for its width reads itself out before it settles; see [readable]. */
 internal const val READ_OUT = 2
 
+/**
+ * On a TV, the transport's focused glyph stands on a faint rounded plate, as a focused tab stands on its pill;
+ * elsewhere nothing (a touch focuses nothing).
+ */
 @Composable
-private fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled: Boolean = true, lower: androidx.compose.ui.unit.Dp = 0.dp, onClick: () -> Unit) {
+internal fun Modifier.remoteFocus(): Modifier {
+    if (!LocalTv.current) return this
     val look = LocalLook.current
-    IconButton(onClick, enabled = enabled) {
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.hasFocus }
+        .drawBehind { if (focused) drawRoundRect(look.color(CoverLook.ON), alpha = REMOTE_FOCUS_WASH, cornerRadius = CornerRadius(Radius.tile.toPx())) }
+}
+
+/** The plate under a glyph a remote has focused: its share of the player's ink. */
+private const val REMOTE_FOCUS_WASH = 0.14f
+
+@Composable
+internal fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled: Boolean = true, lower: androidx.compose.ui.unit.Dp = 0.dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val look = LocalLook.current
+    IconButton(onClick, modifier, enabled = enabled) {
         // [lower]: a glyph whose weight sits high in its box (Lyrics) is set down to read level with its neighbor.
         LookIcon(icon, label, Modifier.offset(y = lower).size(24.dp)) { look.color(if (!enabled) CoverLook.ON_22 else if (on) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
     }
@@ -2696,7 +2731,7 @@ private fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled: 
  * which, opened in the middle of a song change, was the middle of the last song.
  */
 @Composable
-private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean) {
+internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean) {
     val state by vm.state.collectAsStateWithLifecycle()
     val look = LocalLook.current
     // Read through the gesture rather than keyed: a track that learns its real length mid-scrub
@@ -2737,7 +2772,12 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
     }
     /** The bar's length on screen, in pixels, for how often it needs drawing. */
     val barWidth = remember { mutableFloatStateOf(1000f) }
-    val free = !dragging.value && held.value == null
+    // On a TV the bar is a stop for the remote: focused it is held as under a finger, and Left and Right move the
+    // song back and on by the core's step (`remote_seek`), each press from where the last one asked for.
+    val tv = LocalTv.current
+    val keyFocus = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by keyFocus.collectIsFocusedAsState()
+    val free = !dragging.value && held.value == null && !focused
     // As the screen is now, not false until the effect below runs: a bar made while the player is up (a
     // panel changing builds the controls again) is live on its first frame, not drawn once at 0:00.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -2814,8 +2854,8 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
 
     // Held, the bar thickens and the dot grows, the way Apple's does, so the scrub is felt as well as
     // seen. Animated both ways: nothing here changes size in one frame.
-    val thickness = animateFloatAsState(if (dragging.value) 11f else SEEK_THICKNESS, AppMotion.settle(), label = "seek")
-    val knob = animateFloatAsState(if (dragging.value) 1.5f else 0f, AppMotion.settle(), label = "knob")
+    val thickness = animateFloatAsState(if (dragging.value || focused) 11f else SEEK_THICKNESS, AppMotion.settle(), label = "seek")
+    val knob = animateFloatAsState(if (dragging.value || focused) 1.5f else 0f, AppMotion.settle(), label = "knob")
     // A layer of its own: the bar changing, or its island handing it back as anything round it starts to move,
     // redraws the bar and its times, not the panel round them with its title and buttons.
     Column(Modifier.island(slot).onGloballyPositioned { drawing.origin = it.placeInWindow() }.graphicsLayer().padding(horizontal = PLAYER_GUTTER, vertical = 4.dp)) {
@@ -2824,6 +2864,18 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
             Modifier.fillMaxWidth().height(34.dp)
                 .onSizeChanged { barWidth.floatValue = it.width.toFloat() }
                 .onGloballyPositioned { drawing.strip = it.placeInWindow(); drawing.stripSize = it.size }
+                .then(
+                    if (!tv || !seekable) Modifier else Modifier.onKeyEvent { e ->
+                        val forward = when (e.key) { Key.DirectionRight -> true; Key.DirectionLeft -> false; else -> return@onKeyEvent false }
+                        if (e.type == KeyEventType.KeyDown) {
+                            val target = vm.remoteSeek(forward, held.value ?: vm.positionMs)
+                            pace.hold((target / d).coerceIn(0f, 1f), target, length)
+                            publish()
+                            held.value = target
+                        }
+                        true
+                    }.focusable(interactionSource = keyFocus),
+                )
                 .pointerInput(seekable, pace) {
                     if (!seekable) return@pointerInput
                     // Written out rather than assembled from the drag and tap detectors, because both
@@ -2995,7 +3047,7 @@ private const val MIXING_FADE_MS = 360f
 
 /** [showPlayer]: the song playing was tapped, which goes back to the player rather than starting it again. */
 @Composable
-private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: () -> Unit) {
+internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     // The player's answers to the moves and removals made here, read with [state].
     val answered by vm.answered.collectAsStateWithLifecycle()

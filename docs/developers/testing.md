@@ -437,7 +437,10 @@ app's listener, then restores adb's previous state.
   it is `NetworkWatchTest`'s.
 - **A TV.** Use an Android TV emulator (a `tv` system image, 1080p). The key events 19 to 23 (up,
   down, left, right, center) walk the remote's focus: `adb shell input keyevent 19`. Leaving a text field
-  with the D-pad needs a real remote.
+  with the D-pad needs a real remote. Focus starts on the bar along the top; in the player on play, and
+  left and right on the focused seek bar move 15 s. Check one TV image below Android 14 too (API 31's
+  `google-tv`): calls newer than API 30 that are not gated crash there, as `MediaRoute2Info.Builder.setType`
+  did while another device played.
 
 ## Test the desktop app
 

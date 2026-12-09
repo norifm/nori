@@ -50,7 +50,7 @@ fun UpdateBanner(vm: SettingsViewModel, modifier: Modifier = Modifier) {
         else -> false
     }
     // It comes and goes without animating: nothing moves that the user did not touch.
-    if (shown) androidx.compose.foundation.layout.Box(modifier.windowInsetsPadding(statusBarRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).widthIn(max = 560.dp)) { BannerCard(vm, s) }
+    if (shown) androidx.compose.foundation.layout.Box(modifier.windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).widthIn(max = 560.dp)) { BannerCard(vm, s) }
 }
 
 @Composable

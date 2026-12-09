@@ -70,9 +70,14 @@ fun NoriTheme(prefs: StoredPrefs, look: suspend (Palette, Boolean) -> Palette? =
  * Material's own wash is a tenth. A touch focuses nothing, so a phone draws as before: the other strengths
  * are Material's.
  */
+private val FocusShown = ripple(FOCUS_WASH)
+
+/** For controls that draw a remote's focus themselves (the player's transport on a TV): no focus wash of Material's. */
+val FocusDrawnApart = ripple(0f)
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-private val FocusShown = androidx.compose.material3.RippleConfiguration(
-    rippleAlpha = androidx.compose.material.ripple.RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = FOCUS_WASH, hoveredAlpha = 0.08f, pressedAlpha = 0.10f),
+private fun ripple(focused: Float) = androidx.compose.material3.RippleConfiguration(
+    rippleAlpha = androidx.compose.material.ripple.RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = focused, hoveredAlpha = 0.08f, pressedAlpha = 0.10f),
 )
 
 private const val FOCUS_WASH = 0.26f

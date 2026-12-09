@@ -84,7 +84,7 @@ private fun DeviceItem(d: DeviceRow, divider: Boolean = true, onClick: () -> Uni
         ) {
             if (d.current) {
                 val glyph = remember(d.output) { outputLook(d.output).glyph }
-                Icon(outputIcon(glyph), null, Modifier.padding(end = 14.dp).size(20.dp), tint = scheme.primary)
+                Icon(outputIcon(glyph, LocalTv.current), null, Modifier.padding(end = 14.dp).size(20.dp), tint = scheme.primary)
             }
             Column(Modifier.weight(1f)) {
                 Text(d.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -108,8 +108,8 @@ private fun DeviceItem(d: DeviceRow, divider: Boolean = true, onClick: () -> Uni
 }
 
 /** The glyph for how an output is connected. */
-internal fun outputIcon(glyph: OutputGlyph): ImageVector = when (glyph) {
-    OutputGlyph.PHONE -> Iconoir.SmartphoneDevice
+internal fun outputIcon(glyph: OutputGlyph, tv: Boolean): ImageVector = when (glyph) {
+    OutputGlyph.PHONE -> if (tv) Iconoir.Tv else Iconoir.SmartphoneDevice
     OutputGlyph.HEADPHONES -> Iconoir.Headset
     OutputGlyph.BLUETOOTH -> Iconoir.Bluetooth
     OutputGlyph.CAST -> Iconoir.Airplay

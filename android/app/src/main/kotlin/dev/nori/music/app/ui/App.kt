@@ -71,7 +71,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 /** Plain screens sit below the status bar; album, artist and playlist pages draw under it. */
 @Composable
 private fun Inset(content: @Composable () -> Unit) {
-    val room = statusBarRoom
+    val room = pageRoom
     val density = androidx.compose.ui.platform.LocalDensity.current
     val top = with(density) { room.getTop(this).toDp() }
     val page = MaterialTheme.colorScheme.background
@@ -370,7 +370,11 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val input = androidx.compose.ui.platform.LocalInputModeManager.current
         LaunchedEffect(sheet) {
             androidx.compose.runtime.snapshotFlow { sheet.isOpen }.collect { open ->
-                if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard) (if (open) sheet.focus else pages.focus).requestFocus()
+                // In the player it starts on play and pause, the one most pressed; without one, on the first control.
+                if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
+                    if (!open) pages.focus.requestFocus()
+                    else if (runCatching { sheet.play.requestFocus() }.isFailure) sheet.focus.requestFocus()
+                }
                 else if (open) focusManager.clearFocus(force = true)
                 if (open) keyboard?.hide()
             }
@@ -473,9 +477,9 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val lyricsKeepOn = remember { mutableStateOf(false) }
         val config = androidx.compose.ui.platform.LocalConfiguration.current
         val wide = isWide(config.screenWidthDp, config.screenHeightDp)
-        // A phone on its side puts the chrome beside the page; a TV keeps it below, docked (ChromeDock), where a
-        // remote finds it and its words read across.
-        val tv = (config.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        // A phone on its side puts the chrome beside the page; a TV keeps it across, docked (ChromeDock) along the
+        // top, where a remote starts and its words read across.
+        val tv = LocalTv.current
         val side = wide && !tv
         // The bars the app has put away, set below where they are decided, read by its dialogs' windows.
         val hiddenBars = remember { mutableStateOf(HiddenBars(status = false)) }
@@ -581,8 +585,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
             var sideRoom by remember { mutableStateOf(0.dp) }
             val cutout = androidx.compose.foundation.layout.WindowInsets.displayCutout.asPaddingValues()
-            val pageStart = if (!side) 0.dp else if (chromeLeft) sideRoom else cutout.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
-            val pageEnd = if (!side) 0.dp else if (chromeLeft) cutout.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr) else sideRoom
+            // A TV keeps its pages in the dock's column; what runs sideways or bleeds still reaches the screen's edges.
+            val dockRoom = if (tv) tvPageRoom(config.screenWidthDp.dp) else 0.dp
+            val pageStart = if (tv) dockRoom else if (!side) 0.dp else if (chromeLeft) sideRoom else cutout.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+            val pageEnd = if (tv) dockRoom else if (!side) 0.dp else if (chromeLeft) cutout.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr) else sideRoom
             // A turn of the phone: the system dissolves the old layout into the new (MainActivity), the chrome is
             // laid out again where it already lay, and its glyphs turn upright from where they were.
             val turn = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -619,7 +625,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   Box(strip.width(pageStart).align(Alignment.CenterStart))
                   Box(strip.width(pageEnd).align(Alignment.CenterEnd))
               }
-              CompositionLocalProvider(LocalChromeInset provides chromeHeight) {
+              // On a TV the chrome is along the top: the pages keep their room above them (pageRoom), none below.
+              CompositionLocalProvider(LocalChromeInset provides if (tv) 0.dp else chromeHeight, LocalTopChrome provides if (tv) chromeHeight else 0.dp) {
               // The pages span the whole width and keep their content off the strips themselves (Page): the stack
               // clips to its own bounds while some of its changes run, and a page's colour and rows run on under the strips.
               Box(
@@ -686,7 +693,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               }
               // Upright, what runs on under the bar fades into the page's colour across the bar's room, as a row on its
               // side does under the strip the chrome stands in (bleedsToEdges); the page's colour is the chrome's look's.
-              if (!side) Box(
+              if (!side && !tv) Box(
                   Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(chromeHeight + EDGE_REACH).coversPage().drawBehind {
                       val reach = EDGE_REACH.toPx()
                       val fade = edgeFade(chromeLook.color(CoverLook.CHROME_PAGE), size.height - reach, reach)
@@ -694,12 +701,12 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   },
               )
               Box(
-                  Modifier.align(Alignment.BottomCenter).padding(start = pageStart, end = pageEnd).coversPage()
+                  Modifier.align(if (tv) Alignment.TopCenter else Alignment.BottomCenter).padding(start = pageStart, end = pageEnd).coversPage()
                       .onGloballyPositioned { chromeHeight = with(density) { it.size.height.toDp() } }
                       .then(if (side) Modifier else Modifier.keepsTouches())
-                      // Up from it goes into the page, whose rows run on under it; Back on a tab's own page
-                      // comes down to it (ChromeBack).
-                      .focusProperties { up = pages.focus }.focusRequester(chromeFocus),
+                      // Up from it goes into the page, whose rows run on under it (down from it, on a TV's top bar);
+                      // Back on a tab's own page comes back to it (ChromeBack).
+                      .focusProperties { if (tv) down = pages.focus else up = pages.focus }.focusRequester(chromeFocus),
               ) {
                   // The now playing bar has a heart now, and it reads the stars the user has just
                   // changed from here like every other one. Outside this, it saw only the server's
@@ -724,7 +731,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               // Top: less in the way of the now-playing bar; swipe or the X dismisses.
               SnackbarHost(
                   snackbar,
-                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(statusBarRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp)
                       .offset { androidx.compose.ui.unit.IntOffset(0, noticeRoom.intValue) }.coversPage(),
               ) { data ->
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
@@ -753,7 +760,11 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               }
             }
             EdgeBack(pages, sheet)
-            if (tv) ChromeBack(pages, sheet, chromeFocus)
+            if (tv) {
+                ChromeBack(pages, sheet, chromeFocus)
+                // A remote starts on the bar along the top: where to go and what plays are a press or two away.
+                LaunchedEffect(chromeFocus) { androidx.compose.runtime.withFrameNanos { }; runCatching { chromeFocus.requestFocus() } }
+            }
             SheetBack(sheet)
             SelectionBack(actions, sheet, controller)
             // The rest of the welcome once a profile is in, then the first run's questions, over the app opening under them.
@@ -907,7 +918,7 @@ private fun PlayerLayer(sheet: PlayerSheet, content: @Composable () -> Unit) {
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
             .focusRequester(sheet.focus).fenced { sheet.isOpen },
     ) {
-        CompositionLocalProvider(LocalChromeInset provides 0.dp, LocalPlayerShown provides shown) { content() }
+        CompositionLocalProvider(LocalChromeInset provides 0.dp, LocalTopChrome provides 0.dp, LocalPlayerShown provides shown) { content() }
     }
 }
 
