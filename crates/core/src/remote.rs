@@ -4013,13 +4013,10 @@ impl Remote {
                     if i.timing != generation {
                         return;
                     }
-                    if i.wants_time() {
-                        // A jam's host is known once it has said its state: a guest listening along waits.
-                        match i.timed() {
-                            None if i.guest.listen().is_none() => return,
-                            None => {}
-                            Some(target) => break target,
-                        }
+                    // A jam's host waits to be let into its room, a guest listening along for its host's
+                    // state: each is told again then.
+                    if let Some(target) = i.wants_time().then(|| i.timed()).flatten() {
+                        break target;
                     }
                 }
                 timing.await;
