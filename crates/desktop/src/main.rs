@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
         Ok(Claim::Running(_)) => return Err(format!("nori is running in a terminal on {}", data.display())),
         Err(e) => return Err(format!("{}: {e}", data.display())),
     };
-    nori_host::keep_log(&data);
+    let crashed = nori_host::keep_log(&data);
     alog::crash(CrashEvent::DesktopStarted);
     // After a run that crashed in the GPU's OpenGL driver, Mesa draws on the CPU. Set before the driver
     // loads; SAFETY: the only other thread, the launch listener, waits in accept and reads no environment.
@@ -128,7 +128,7 @@ fn run() -> Result<(), String> {
     let shower = compositor.shower();
     let ui = AppWindow::new().inspect_err(|_| alog::crash(CrashEvent::WindowStartFailed)).map_err(|e| e.to_string())?;
     // Held for the whole run: the exit hook only has a weak handle.
-    let _app = app::start(&ui, root, compositor);
+    let _app = app::start(&ui, root, compositor, crashed);
     if let Some(held) = &held {
         app::serve_launches(&_app, held, shower);
     }

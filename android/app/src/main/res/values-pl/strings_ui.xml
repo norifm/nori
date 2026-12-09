@@ -41,6 +41,8 @@
     <string name="add">Dodaj</string>
     <string name="copy_it">Skopiuj</string>
     <string name="report_problem">Zgłoś problem</string>
+    <string name="crash_closed">nori nieoczekiwanie się zamknęło</string>
+    <string name="crash_report">Zgłoś</string>
     <string name="support_title">Wesprzyj nori</string>
     <string name="support_line">nori jest i zawsze będzie darmowe.</string>
     <string name="support_amount">Kwota</string>

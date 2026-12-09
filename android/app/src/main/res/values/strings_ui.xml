@@ -44,6 +44,8 @@
     <string name="add">Add</string>
     <string name="copy_it">Copy</string>
     <string name="report_problem">Report a problem</string>
+    <string name="crash_closed">nori closed unexpectedly</string>
+    <string name="crash_report">Report</string>
     <string name="support_title">Support nori</string>
     <string name="support_line">nori is and always will be free.</string>
     <string name="support_amount">Amount</string>

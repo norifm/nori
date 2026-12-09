@@ -24,6 +24,14 @@ body:
       placeholder: Desktop on Windows 11
     validations:
       required: true
+  - type: input
+    id: source
+    attributes:
+      label: Server or music source
+      description: The server and its version (Navidrome, octo-fiesta, gonic and so on), local files, or the plugin the profile plays from. nori's own report says it: Report a problem in About on Android, or the copied version line in About elsewhere.
+      placeholder: Navidrome 0.55.2 behind octo-fiesta
+    validations:
+      required: true
   - type: textarea
     id: steps
     attributes:

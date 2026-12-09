@@ -456,14 +456,11 @@ class PluginHost(
 }
 
 /**
- * How the app's process before this one ended, from Android's exit reasons (API 30+): a force stop, low
+ * How the app's process before this one ended ([dev.nori.music.Report.previousExit]): a force stop, low
  * memory or an update is no crash, so safe mode leaves the plugins it was calling on.
  */
 private fun previousExit(context: android.content.Context): LastExit {
-    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return LastExit.UNKNOWN
-    val am = context.getSystemService(android.app.ActivityManager::class.java)
-    // The list also holds the package's other processes, such as WebView's sandbox.
-    val last = runCatching { am.getHistoricalProcessExitReasons(context.packageName, 0, 8).firstOrNull { it.processName == context.packageName } }.getOrNull() ?: return LastExit.UNKNOWN
+    val last = dev.nori.music.Report.previousExit(context) ?: return LastExit.UNKNOWN
     return when (last.reason) {
         android.app.ApplicationExitInfo.REASON_CRASH,
         android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,

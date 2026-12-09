@@ -569,6 +569,8 @@ export const W = localized({
   aboutTitle: (version: string) => tf("nori %1$s", version),
   aboutBuild: (browser: string) => `${t("Web")} · ${browser}`,
   copyIt: "Copy",
+  crashClosed: "nori closed unexpectedly",
+  crashReport: "Report",
   underTheHood: "Under the hood",
   playback: "Playback",
   libraryAndSearch: "Library and search",
@@ -578,7 +580,8 @@ export const W = localized({
   aboutLibrary: "SQLite with full-text search, kept in this browser · the Rust core in a worker, compiled to WebAssembly",
   aboutAutomix: "Beat and key analysis with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust",
   aboutUi: "Svelte 5 · covers fetched and kept by the browser",
-  aboutReport: (title: string, build: string, lines: [string, string][]) => [`${title} (${build})`, ...lines.map(([what, line]) => `${what}: ${line}`)].join("\n"),
+  aboutReport: (title: string, build: string, lines: [string, string][], source: string) =>
+    [`${title} (${build})`, ...lines.map(([what, line]) => `${what}: ${line}`), ...(source ? [`Source: ${source.trimEnd()}`] : [])].join("\n"),
   openSource: "Open source",
   freeSoftware: "nori is free software",
   licenceLine: "AGPL-3.0 license · Copyright (c) 2026 norifm",

@@ -104,6 +104,21 @@ struct PluginNamed {
     about: Option<String>,
 }
 
+/// A panic, said to the page before the module aborts (`{ panicked }`), for the crash's report: where and
+/// what, as the other clients' logs say it.
+fn said_panic(info: &std::panic::PanicHookInfo) {
+    let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+    let at = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+    let said = format!("Rust panic at {at}: {what}");
+    web_sys::console::error_1(&said.as_str().into());
+    let message = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&message, &"panicked".into(), &said.into());
+    let post = js_sys::Reflect::get(&js_sys::global(), &"postMessage".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    if let Some(post) = post {
+        let _ = post.call1(&js_sys::global(), &message);
+    }
+}
+
 #[wasm_bindgen]
 pub struct Nori {
     /// The app's queue session over its settings.
@@ -135,6 +150,7 @@ impl Nori {
     /// sync-access-handle pool, which needs a Dedicated Worker); in memory where it cannot. `tell` gets
     /// the session's reports as JSON; `wake` schedules the engine's next turn.
     pub async fn open(tell: js_sys::Function, wake: js_sys::Function) -> Result<Nori, JsValue> {
+        std::panic::set_hook(Box::new(said_panic));
         let kept = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&Default::default(), true).await;
         if let Ok(pool) = &kept {
             // The pool holds a fixed number of files: room for a repair's new file and journal, the
@@ -1267,6 +1283,18 @@ impl Nori {
     pub async fn mix_page(&self, id: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         pages::mix(&client, id).await
+    }
+
+    /// What the profile plays from, as a bug report says it (`Core::source_report`); empty before one is open.
+    pub fn source_report(&self) -> String {
+        self.client().map(|c| c.core().source_report()).unwrap_or_default()
+    }
+
+    /// A new bug report about `crash`, a worker's before this one, in the `browser` (its user agent)
+    /// (`report::crash_issue_link`).
+    pub fn crash_issue_link(&self, browser: String, crash: String) -> String {
+        let version = format!("{} (web)", env!("CARGO_PKG_VERSION"));
+        nori_core::report::crash_issue_link(version, format!("Web on {browser}"), self.source_report(), crash)
     }
 
     /// The Library page's sections a browser has, in their order (`browse::library_sections_shown`), by

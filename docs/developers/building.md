@@ -239,6 +239,18 @@ once and, after a second crash in the same version, until the version changes. w
 lowest-power GPU, then on the other one (a laptop's discrete GPU). Past both, Windows draws with
 OpenGL, then on the CPU (WARP), and macOS on the first GPU again, as it has nothing else; Linux without
 OpenGL on a GPU draws with Mesa's software OpenGL.
+
+The run started again after a crash offers its report: the note's Report, the terminal's `B`. It opens
+a new issue from the repository's bug report form in the browser, filled in by
+`nori_core::report::crash_issue_link`: the version, the platform, what the profile plays from
+(`Core::source_report`, read when the report opens, once the server has answered) and the crashed
+run's lines in the crash journal, its last panic or fault first (`alog::last_run_crash`). Android offers
+it for the process before when Android's exit reasons (API 30+) say it crashed, crashed natively or
+stopped answering, with the trace its uncaught-exception handler kept; each crash once
+(`crash_first_offer`). The web offers it when a worker crashed and another took over, with the panic
+the worker posted before its module aborted. The iPod offers none: iOS 12 tells an app nothing of how
+its last run ended.
+
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
 
