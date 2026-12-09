@@ -45,6 +45,8 @@ pub const ICON_SIDE: u32 = 96;
 
 pub enum Msg {
     Engine(Event),
+    /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
+    Opened(u64, Box<Result<Session, String>>),
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
     PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),
@@ -251,11 +253,16 @@ impl std::ops::Deref for Session {
 }
 
 impl Session {
-    /// Opens the profile without touching the network, so an unreachable server still opens.
-    /// `mpris`: the process's media controls, driven by this session while it is open.
-    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>) -> Result<Session, String> {
+    /// The id of the next session to open.
+    pub fn next_id() -> u64 {
         static IDS: AtomicU64 = AtomicU64::new(0);
-        let id = IDS.fetch_add(1, Ordering::Relaxed);
+        IDS.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Opens the profile as session `id` ([`Session::next_id`]) without touching the network, so an
+    /// unreachable server still opens. `mpris`: the process's media controls, driven by this session
+    /// while it is open. Run off the window's thread: a damaged database is repaired as it opens.
+    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, id: u64) -> Result<Session, String> {
         let to = tx.clone();
         let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(worded(s)))));
         let settings = &root.app.settings;
