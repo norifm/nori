@@ -242,6 +242,8 @@ fixture_logged_in=0
 app_up() {
   # A fresh install would ask first, and the prompt covers the app.
   adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  # Android 17 holds back the local server (10.0.2.2) without it.
+  adb shell pm grant "$pkg" android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null || true
   "$app" wake >/dev/null
   "$app" launch >/dev/null
   wait_until 20 bash -c "'$app' state 2>/dev/null | grep -q '\"route\"'" || return 1
