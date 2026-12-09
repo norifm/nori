@@ -1256,6 +1256,8 @@ pub struct Devices {
     pub hearts: HashMap<nori_core::ItemKey, bool>,
     /// The jam this computer hosts, or is a guest in.
     pub jam: Option<JamView>,
+    /// The profile's server is octo-fiesta: the jam's settings offer remote songs.
+    pub remote_songs_offered: bool,
     /// Who asked for each song that came in through the jam, by song id.
     pub added: HashMap<String, String>,
     /// A jam guest's controls by its role: what its keys reach, and what the player says.
@@ -4003,7 +4005,7 @@ impl App {
                 KeyCode::Char('l') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('r') if self.devices.remote_songs_offered => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
                 }
                 KeyCode::Char('a') => {

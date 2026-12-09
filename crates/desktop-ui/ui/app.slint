@@ -778,6 +778,11 @@ export global Jam {
     callback set-along(bool);
     in property <bool> remote-songs;
     callback set-remote-songs(bool);
+    // The profile's server is octo-fiesta: "Allow remote songs" shows.
+    in property <bool> remote-songs-offered;
+    // The hosted jam is shown to people nearby.
+    in property <bool> nearby;
+    callback set-nearby(bool);
     // Who joins waits until the host or an admin lets them in.
     in property <bool> ask-first;
     callback set-ask-first(bool);
@@ -791,6 +796,7 @@ export global Jam {
     in-out property <bool> start-ask-first;
     in-out property <bool> start-along: true;
     in-out property <bool> start-remote-songs;
+    in-out property <bool> start-nearby;
     // A guest plays the jam here, in step with the host; why it cannot when it asked to.
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
@@ -5365,7 +5371,7 @@ component JamHeader inherits VerticalLayout {
                         toggled(v) => { Jam.set-along(v); }
                     }
                 }
-                if !Jam.guest: HorizontalLayout {
+                if !Jam.guest && Jam.remote-songs-offered: HorizontalLayout {
                     padding: 8px;
                     spacing: 10px;
                     VerticalLayout {
@@ -5374,6 +5380,16 @@ component JamHeader inherits VerticalLayout {
                         Text { text: L10n.t("Guests can request songs from external providers."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.remote-songs; toggled(v) => { Jam.set-remote-songs(v); } }
+                }
+                if !Jam.guest: HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: L10n.t("Show to people nearby"); color: Theme.text; font-size: 13px; }
+                        Text { text: L10n.t("Anyone on your network can join"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                    }
+                    Toggle { on: Jam.nearby; toggled(v) => { Jam.set-nearby(v); } }
                 }
                 Text {
                     text: L10n.t("People");
@@ -7209,11 +7225,17 @@ component DevicesView inherits Rectangle {
                         Text { horizontal-stretch: 1; text: L10n.t("Let guests listen along"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
                         Toggle { on: Jam.start-along; toggled(v) => { Jam.start-along = v; } }
                     }
-                    HorizontalLayout {
+                    if Jam.remote-songs-offered: HorizontalLayout {
                         padding-left: 8px;
                         spacing: 10px;
                         Text { horizontal-stretch: 1; text: L10n.t("Allow remote songs"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
                         Toggle { on: Jam.start-remote-songs; toggled(v) => { Jam.start-remote-songs = v; } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Show to people nearby"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-nearby; toggled(v) => { Jam.start-nearby = v; } }
                     }
                     Text {
                         text: L10n.t("Guests stream from your server, at original quality, through a link that works while the jam runs.");
@@ -10080,6 +10102,12 @@ export component AppWindow inherits Window {
     in property <string> join-error;
     in property <bool> join-busy;
     callback join-jam(string);
+    // The jams shown to people nearby, by their hosts' names, listed while Join a jam is open (looked for
+    // while `join-look` is on); one picked by its place.
+    in property <[string]> join-nearby;
+    callback join-look(bool);
+    callback join-nearby-picked(int);
+    changed join-open => { root.join-look(self.join-open); }
     // A queue row's song taken out or moved (list indexes), and the last one taken out put back.
     callback remove-queued(int);
     callback move-queued(int, int);
@@ -15454,6 +15482,18 @@ export component AppWindow inherits Window {
                 font-size: 12px;
                 wrap: word-wrap;
                 horizontal-alignment: center;
+            }
+            if root.join-nearby.length > 0: Text {
+                text: L10n.t("Nearby");
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            for name[i] in root.join-nearby: PanelRow {
+                icon: Icons.antenna-signal;
+                title: name;
+                enabled: !root.join-busy;
+                clicked => { root.join-nearby-picked(i); }
             }
             Field {
                 height: 34px;

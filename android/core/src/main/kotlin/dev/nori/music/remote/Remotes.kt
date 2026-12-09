@@ -75,6 +75,11 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Where starting a jam here stands (the core's `jam_start`): every screen that offers it reads this. */
     val jamStart: StateFlow<dev.nori.music.ffi.JamStart> = _jamStart.asStateFlow()
 
+    private val _jamRemoteSongs = MutableStateFlow(false)
+
+    /** Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta (the core's `jam_remote_songs_offered`). */
+    val jamRemoteSongsOffered: StateFlow<Boolean> = _jamRemoteSongs.asStateFlow()
+
     /** The playback service's player while it runs; ops go to it, starting the service when it is not. */
     @Volatile var service: RemotePlayer? = null
 
@@ -163,7 +168,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
         val playing = if (j?.hosting == false) r.jamPlaying() else null
         val controls = if (j?.hosting == false) r.jamControls() else null
         val start = r?.jamStart() ?: dev.nori.music.ffi.JamStart.UNAVAILABLE
-        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _jamStart.value = start }
+        val remoteSongs = start != dev.nori.music.ffi.JamStart.UNAVAILABLE && r?.jamRemoteSongsOffered() == true
+        main.post { _jam.value = j; _jamAdded.value = added; _jamPlaying.value = playing; _jamControls.value = controls; _jamStart.value = start; _jamRemoteSongs.value = remoteSongs }
         if (j?.listening == dev.nori.music.ffi.Listening.PLAYING) {
             // The queue as the follower set it in the session, not as last saved.
             val rev = PlaylistJni.rev(nori.sessionHandle)
@@ -275,7 +281,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote?.stop()
         remote = null
         client = null
-        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE }
+        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE; _jamRemoteSongs.value = false }
     }
 
     /** Whether the playback service is up: the device is controllable then, while remote control is on. */

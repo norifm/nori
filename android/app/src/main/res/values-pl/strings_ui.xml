@@ -973,6 +973,9 @@
     <string name="jam_along_refused">Utwory gospodarza nie grają na tym urządzeniu, bo jest w innej sieci. Nadal możesz prosić o utwory.</string>
     <string name="jam_let_listen">Zezwalaj gościom na wspólne słuchanie</string>
     <string name="jam_let_listen_line">Na własnych telefonach słyszą to samo co Ty, w tym samym czasie</string>
+    <string name="jam_nearby">Pokaż osobom w pobliżu</string>
+    <string name="jam_nearby_line">Każdy w Twojej sieci może dołączyć</string>
+    <string name="jam_nearby_host">Wspólne słuchanie – %1$s</string>
     <string name="jam_yours_waiting">Twoja prośba o</string>
     <string name="jam_waiting_for_host">Oczekiwanie na gospodarza</string>
     <string name="jam_asked">Wysłano do gospodarza prośbę o „%1$s”</string>

@@ -70,10 +70,51 @@ final class DevicesSheet: Sheet {
 
 }
 
+/// Join a Jam, as Android's: the jams shown to people nearby (looked for while it is open), then a pasted
+/// invite link.
+final class JoinJamSheet: Sheet {
+    init() { super.init(Say.joinJam) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(read), name: .noriSync, object: nil)
+        read()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        nori_ios_sync_jam_look(1)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        nori_ios_sync_jam_look(0)
+    }
+
+    @objc private func read() {
+        let jams = SyncView.read().nearbyJams
+        refill {
+            for jam in jams {
+                let link = jam["link"] as? String ?? ""
+                add(Say.nearbyJam(jam["host"] as? String ?? ""), glyph: Glyph.draw(Iconoir.antennaSignal, 20)) { JamJoin.join(link) }
+            }
+            add(Say.pasteInviteLink, glyph: Glyph.jam, stays: true) { [weak self] in
+                if let self { JamJoin.paste(from: self) }
+            }
+        }
+    }
+}
+
 /// Joining someone's jam with the invite link its host sent: the guest profile opens once joined
 /// (`Core`'s report 20).
 enum JamJoin {
+    /// Join a Jam: the jams nearby, or a pasted link.
     static func ask(from host: UIViewController) {
+        JoinJamSheet().show(from: host)
+    }
+
+    static func paste(from host: UIViewController) {
         let ask = UIAlertController(title: Say.joinJam, message: Say.joinJamHow, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in

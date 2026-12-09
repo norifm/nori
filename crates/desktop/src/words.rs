@@ -1496,6 +1496,10 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
     }
 }
 
+/// A jam shown to people nearby, by its host's name: "Pixel's jam".
+pub fn nearby_jam(host: &str) -> String {
+    tr("{host}'s jam").replace("{host}", host)
+}
 pub fn jam_unsupported() -> &'static str {
     tr("Songs from this library don't play on other devices, so it can't host a jam.")
 }

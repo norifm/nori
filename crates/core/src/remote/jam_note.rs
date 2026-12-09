@@ -77,6 +77,7 @@ mod tests {
             along: true,
             listening: Listening::Watching,
             ask_first: false,
+            nearby: false,
             knocking: Vec::new(),
             guests: JamGuests::Listen,
             waiting: false,

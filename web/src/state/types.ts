@@ -138,6 +138,8 @@ export type Jam = {
   pending: { request: number; from: string; fromId: string; provider: boolean; song: Song }[];
   along: boolean;
   remoteSongs: boolean;
+  /** The profile's server is octo-fiesta: "Allow remote songs" shows. */
+  remoteSongsOffered: boolean;
   listening: string | null;
   asks: boolean;
   askFirst: boolean;

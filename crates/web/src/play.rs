@@ -743,7 +743,8 @@ impl Nori {
 #[wasm_bindgen]
 impl Nori {
     /// The jam as the page shows it: `{ start, hosting, guest, link, host, you, members: [{ id, name,
-    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongs, listening, asks }`.
+    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongs, remoteSongsOffered,
+    /// listening, asks }`.
     pub fn jam(&self) -> String {
         self.with(|h| {
             let r = h.remote();
@@ -761,6 +762,7 @@ impl Nori {
                 "pending": view.as_ref().map_or(Vec::new(), |v| v.pending.iter().map(|p| json!({ "request": p.request, "from": p.from_name, "fromId": p.from, "provider": p.provider, "song": crate::pages::song(h.core.as_ref(), &p.song.song()) })).collect()),
                 "along": view.as_ref().is_some_and(|v| v.along),
                 "remoteSongs": view.as_ref().is_some_and(|v| v.remote_songs),
+                "remoteSongsOffered": start != nori_core::remote::JamStart::Unavailable && r.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered()),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
                 "askFirst": view.as_ref().is_some_and(|v| v.ask_first),

@@ -1895,6 +1895,11 @@ fn room_settings_replace_the_invite() {
     a.overlay = Some(Overlay::Invite { link: a.devices.jam.as_ref().unwrap().link.clone().unwrap() });
     key(&mut a, KeyCode::Char('s'));
     let screen = draw(&mut a, 100, 30);
+    assert!(!screen.contains("Allow remote songs"), "only on octo-fiesta:\n{screen}");
+    key(&mut a, KeyCode::Char('r'));
+    assert!(a.cmds.is_empty());
+    a.devices.remote_songs_offered = true;
+    let screen = draw(&mut a, 100, 30);
     assert!(screen.contains("Allow remote songs: off"));
     key(&mut a, KeyCode::Char('l'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamAlong(false))));

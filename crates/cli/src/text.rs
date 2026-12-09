@@ -2370,14 +2370,14 @@ pub fn jam_settings_back() -> &'static str {
     tr("Esc  Back to invite")
 }
 
-pub fn room_settings(along: bool, remote_songs: bool, ask_first: bool, nearby: bool) -> [String; 4] {
+/// The jam's settings, one line each; remote songs only where the server offers them (`Some`).
+pub fn room_settings(along: bool, remote_songs: Option<bool>, ask_first: bool, nearby: bool) -> Vec<String> {
     let state = |on| if on { tr("on") } else { tr("off") };
-    [
-        tr("l  Let guests listen along: {value}").replace("{value}", state(along)),
-        tr("r  Allow remote songs: {value}").replace("{value}", state(remote_songs)),
-        tr("a  Ask me first: {value}").replace("{value}", state(ask_first)),
-        tr("n  Show to people nearby: {value}").replace("{value}", state(nearby)),
-    ]
+    let mut lines = vec![tr("l  Let guests listen along: {value}").replace("{value}", state(along))];
+    lines.extend(remote_songs.map(|on| tr("r  Allow remote songs: {value}").replace("{value}", state(on))));
+    lines.push(tr("a  Ask me first: {value}").replace("{value}", state(ask_first)));
+    lines.push(tr("n  Show to people nearby: {value}").replace("{value}", state(nearby)));
+    lines
 }
 
 /// Who waits to be let into the jam: "Ana wants to join".
