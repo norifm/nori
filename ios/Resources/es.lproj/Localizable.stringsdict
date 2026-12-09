@@ -605,7 +605,7 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$s dejará de sincronizarse con su otro dispositivo.</string>
+      <string>%1$s dejará de sincronizarse con su %2$d otro dispositivo.</string>
       <key>other</key>
       <string>%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</string>
     </dict>

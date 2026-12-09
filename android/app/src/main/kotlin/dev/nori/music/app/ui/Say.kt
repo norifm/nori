@@ -1386,6 +1386,8 @@ class Say(private val r: Resources) {
 
     val syncThisDevice: String get() = r.getString(R.string.sync_this_device)
     val syncNotPaired: String get() = r.getString(R.string.sync_not_paired)
+    val syncMoved: String get() = r.getString(R.string.sync_moved)
+    val syncMovedRelay: String get() = r.getString(R.string.sync_moved_relay)
     val syncPair: String get() = r.getString(R.string.sync_pair)
     val syncReset: String get() = r.getString(R.string.sync_reset)
     val syncResetTitle: String get() = r.getString(R.string.sync_reset_title)

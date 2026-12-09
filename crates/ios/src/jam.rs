@@ -99,10 +99,38 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
     let asked: Vec<&str> = v.asks().map(|p| p.song.id.as_str()).collect();
     let c = controls.map(|c| c.controls);
     let code = |f: fn(&Controls) -> Reach| c.as_ref().map_or(0, |c| reach_code(f(c)));
+    let knocking: Vec<Value> = if v.admits() { v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect() } else { Vec::new() };
     json!({
         "host": v.host(), "listeners": listeners, "asked": asked, "asks": asks, "listening": listening_code(v.listening),
         "play": code(|c| c.play_pause), "skip": code(|c| c.skip), "seek": code(|c| c.seek),
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
+        "note": v.note().map_or(0, |n| note_code(&n)), "unplayable": v.unplayable, "knocking": knocking,
+    })
+}
+
+/// A guest's [`JamNote`](nori_core::remote::JamNote): 0 none, 1 waiting to be let in, 2 the host is
+/// gone, 3 paused by the host (a hosting note never reaches a guest).
+fn note_code(n: &nori_core::remote::JamNote) -> u8 {
+    use nori_core::remote::JamNote;
+    match n {
+        JamNote::Waiting => 1,
+        JamNote::HostGone => 2,
+        JamNote::Paused { .. } => 3,
+        JamNote::RequestsOnly | JamNote::Unreachable { .. } => 0,
+    }
+}
+
+/// Lets `member`, who knocks under Ask me first, into the jam (`accept` 1), or turns them away; an admin's.
+///
+/// # Safety
+/// `member` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_jam_admit(member: *const c_char, accept: i32) {
+    nori_core::door::door(|| {
+        let member = c_text(member);
+        if let Some(r) = with_session(|s| s.remote()).flatten() {
+            r.jam_act(nori_core::remote::wire::Op::Admit { member, accept: accept != 0 });
+        }
     })
 }
 
@@ -226,6 +254,7 @@ mod tests {
             json!({
                 "host": "Desk", "listeners": ["iPod", "Dee"], "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true,
+                "note": 0, "unplayable": [], "knocking": [],
             })
         );
         let admin = JamControls { controls: Controls::of(Role::Admin, false),

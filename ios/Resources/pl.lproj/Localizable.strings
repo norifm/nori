@@ -12,6 +12,7 @@
 "%@ left" = "Pozostało: %@";
 "%@ needs a newer nori to keep syncing." = "%@ potrzebuje nowszej wersji nori, aby dalej synchronizować.";
 "%@ stopped syncing with this iPod." = "%@ przestało synchronizować się z tym iPodem.";
+"%@ wants to join" = "%@ chce dołączyć";
 "%@ will stop syncing with its %lld other devices." = "%@ przestanie synchronizować się z pozostałymi urządzeniami (%lld).";
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";
 "%@ · %lld of %lld" = "%@ · %lld z %lld";
@@ -162,6 +163,7 @@
 "Details" = "Szczegóły";
 "Detecting beats for %@…" = "Wykrywanie rytmu w %@…";
 "Devices" = "Urządzenia";
+"Devices now pair by code, once each. Pair your other devices again to sync them." = "Urządzenia parują się teraz kodem, każde raz. Sparuj ponownie pozostałe urządzenia, aby je synchronizować.";
 "Discover" = "Odkryj";
 "Display and sources" = "Ekran i źródła";
 "Done" = "Gotowe";
@@ -250,6 +252,7 @@
 "It’s removed from all your devices, with what nori keeps for it." = "Zostanie usunięty ze wszystkich Twoich urządzeń wraz z tym, co nori dla niego przechowuje.";
 "Jam" = "Wspólne słuchanie";
 "Jam · %@ · %@" = "Wspólne słuchanie · %@ · %@";
+"Jams meet on the sync server. Turn on sync in Settings." = "Wspólne słuchanie odbywa się na serwerze synchronizacji. Włącz synchronizację w Ustawieniach.";
 "January" = "Styczeń";
 "Japanese Yen" = "Yen japoński";
 "Join" = "Dołącz";
@@ -272,6 +275,7 @@
 "Left only" = "Tylko lewy";
 "Legacy authentication" = "Starsze uwierzytelnianie";
 "Less" = "Mniej";
+"Let in" = "Wpuść";
 "Letter" = "Litera";
 "Level" = "Poziom";
 "Library" = "Biblioteka";
@@ -385,6 +389,7 @@
 "Paste the invite link the host sent you." = "Wklej link z zaproszeniem od gospodarza.";
 "Path" = "Ścieżka";
 "Pause" = "Wstrzymaj";
+"Paused by %@" = "Wstrzymane przez: %@";
 "Paused here · Jam still playing" = "Tutaj wstrzymano · wspólne słuchanie trwa";
 "Paused while nori is in the background" = "Wstrzymano, gdy nori działa w tle";
 "Peak" = "Szczytowy";
@@ -420,6 +425,7 @@
 "Recently played" = "Ostatnio odtwarzane";
 "Refresh list" = "Odśwież listę";
 "Refresh the offline index" = "Odśwież indeks offline";
+"Refuse" = "Odmów";
 "Remixes" = "Remiksy";
 "Remote control" = "Zdalne sterowanie";
 "Remote control and jams" = "Zdalne sterowanie i wspólne słuchanie";
@@ -491,6 +497,7 @@
 "Size" = "Rozmiar";
 "Skip" = "Pomiń";
 "Skip explicit songs" = "Pomijaj utwory z oznaczeniem treści dla dorosłych";
+"Skipped here" = "Pominięty tutaj";
 "Sleep timer" = "Wyłącznik czasowy";
 "Small speakers" = "Małe głośniki";
 "Smart playlist" = "Inteligentna playlista";
@@ -544,9 +551,9 @@
 "The equalizer off on this device" = "Korektor jest wyłączony na tym urządzeniu";
 "The file can’t be read." = "Nie udało się odczytać pliku.";
 "The host doesn't let guests listen along right now. You can still ask for songs." = "Gospodarz nie zezwala teraz gościom na słuchanie. Nadal możesz prosić o utwory.";
+"The host is gone. The jam ends in 5 minutes unless they come back." = "Gospodarz zniknął. Wspólne słuchanie skończy się za 5 minut, jeśli nie wróci.";
 "The host's songs don't play on this device: it's on another network. You can still ask for songs." = "Utwory gospodarza nie grają na tym urządzeniu, bo jest w innej sieci. Nadal możesz prosić o utwory.";
 "The jam ended" = "Wspólne słuchanie zakończone";
-"The jam host returned an invalid reply." = "Gospodarz sesji zwrócił nieprawidłową odpowiedź.";
 "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm." = "Pobierz klucz i sekret na last.fm/api/account/create. Następnie zezwól nori na dostęp w Last.fm.";
 "The license text could not be read." = "Nie udało się odczytać tekstu licencji.";
 "The network request failed." = "Żądanie sieciowe nie powiodło się.";
@@ -598,8 +605,6 @@
 "This playlist is read-only for your account." = "Ta playlista jest tylko do odczytu dla Twojego konta.";
 "This profile" = "Ten profil";
 "This profile’s plugin isn’t installed here." = "Wtyczka tego profilu nie jest tu zainstalowana.";
-"This server does not support the nori jam relay." = "Ten serwer nie obsługuje przekaźnika wspólnego słuchania nori.";
-"This server doesn't let guests listen along. You can still ask for songs." = "Serwer nie zezwala gościom na słuchanie. Nadal możesz prosić o utwory.";
 "This server is set to Wi-Fi only." = "Połączenie z tym serwerem jest możliwe tylko przez Wi-Fi.";
 "This song could not be found." = "Nie znaleziono utworu.";
 "This song could not be played." = "Nie udało się odtworzyć utworu.";
@@ -641,6 +646,7 @@
 "Waiting for %@" = "Oczekiwanie na %@";
 "Waiting for %@ to confirm…" = "Czekam, aż %@ potwierdzi…";
 "Waiting for a network" = "Oczekiwanie na sieć";
+"Waiting for the host to let you in" = "Czekasz, aż gospodarz cię wpuści";
 "Waiting for the server…" = "Oczekiwanie na serwer…";
 "Waiting nearby" = "Czekające w pobliżu";
 "Wednesdays" = "środy";
@@ -661,6 +667,7 @@
 "You're offline" = "Jesteś offline";
 "Your devices" = "Twoje urządzenia";
 "Your monthly support is in another currency" = "Wspierasz co miesiąc w innej walucie";
+"Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta." = "Twoje octo-fiesta nadal uruchamia przekaźnik, którego nori już nie używa. Możesz zaktualizować octo-fiesta.";
 "Your other devices can keep it, or remove it too." = "Pozostałe urządzenia mogą go zachować albo też usunąć.";
 "Your other devices keep their data and stop syncing with this one." = "Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.";
 "Your picture" = "Twój obraz";

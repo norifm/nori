@@ -25,6 +25,9 @@ pub const SYNC_PROFILES: i32 = 1;
 /// Something happened in the group, to word: `text` is `{ kind, name?, refused? }`, `kind` the
 /// `SyncEvent` by name.
 pub const SYNC_EVENT: i32 = 2;
+/// The notice Your devices owes after the update that left octo-fiesta's relay: `index` 1 devices pair
+/// by code, 2 that and the server's relay can go (`nori_ios_moved_notice`).
+pub const SYNC_MOVED: i32 = 3;
 
 struct Told {
     data: PathBuf,
@@ -154,6 +157,24 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
 /// pairing, paired, on, server, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
 /// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
+/// Asks, on a thread of its own, whether Your devices owes the notice after the update; a [`SYNC_MOVED`]
+/// report says when it does, and asking counts as showing it.
+#[no_mangle]
+pub extern "C" fn nori_ios_moved_notice() {
+    nori_core::door::door(|| {
+        let Some((client, _)) = crate::session::server() else { return };
+        nori_host::spawn("nori-ios-moved", move || {
+            let Some(notice) = nori_core::transport::block_on(client.moved_notice()) else { return };
+            client.moved_notice_seen();
+            let code = match notice {
+                nori_core::moved::MovedNotice::PairByCode => 1,
+                nori_core::moved::MovedNotice::RelayLeft => 2,
+            };
+            report(REPORT_SYNC, SYNC_MOVED, code, "");
+        });
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
     nori_core::door::door(|| {

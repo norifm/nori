@@ -97,6 +97,7 @@ final class YourDevicesPage: CardsPage {
         super.viewDidLoad()
         title = Say.yourDevices
         NotificationCenter.default.addObserver(self, selector: #selector(lay), name: .noriSync, object: nil)
+        Core.shared.askMoved()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -106,11 +107,18 @@ final class YourDevicesPage: CardsPage {
 
     @objc private func lay() {
         let v = SyncView.read()
+        // Once after the update that left octo-fiesta's relay.
+        var notice: [UIView] = []
+        if Core.shared.moved != 0 {
+            let words = label(Fonts.font(15), Theme.secondary, lines: 0)
+            words.text = Core.shared.moved == 2 ? Say.syncMoved + "\n\n" + Say.syncMovedRelay : Say.syncMoved
+            notice.append(inset(words))
+        }
         let pair = { [weak self] in
             guard let self, v.on else { return }
             self.navigationController?.pushViewController(PairPage(), animated: true)
         }
-        var views: [UIView] = []
+        var views: [UIView] = notice
         let pairRow = GroupRow(Say.syncPair, icon: Glyph.draw(Iconoir.plus, 20), chevron: true, tapped: pair)
         pairRow.alpha = v.on ? 1 : 0.4
         if v.paired {

@@ -778,6 +778,19 @@ export global Jam {
     callback set-along(bool);
     in property <bool> remote-songs;
     callback set-remote-songs(bool);
+    // Who joins waits until the host or an admin lets them in.
+    in property <bool> ask-first;
+    callback set-ask-first(bool);
+    // Who knocks under Ask me first, for the host and its admins; let in (true) or turned away.
+    in property <[JamPerson]> knocking;
+    callback admit(string, bool);
+    // The line under the jam's header: waiting to be let in, the host gone or paused, guests that can't listen.
+    in property <string> said;
+    // The start sheet is open, and what it sets before the jam starts.
+    in-out property <bool> starting;
+    in-out property <bool> start-ask-first;
+    in-out property <bool> start-along: true;
+    in-out property <bool> start-remote-songs;
     // A guest plays the jam here, in step with the host; why it cannot when it asked to.
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
@@ -4655,6 +4668,29 @@ component SmallButton inherits Rectangle {
     }
 }
 
+// Who can join a jam: anyone with the link, or whoever the host or an admin lets in.
+component JamWhoJoins inherits VerticalLayout {
+    in property <bool> ask-first;
+    callback chose(bool);
+    padding: 8px;
+    spacing: 8px;
+    Text { text: L10n.t("Who can join"); color: Theme.text; font-size: 13px; }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Chip {
+            text: L10n.t("Anyone with the link");
+            lit: !root.ask-first;
+            clicked => { root.chose(false); }
+        }
+        Chip {
+            text: L10n.t("Ask me first");
+            lit: root.ask-first;
+            clicked => { root.chose(true); }
+        }
+    }
+}
+
 // A row of the devices panel: its glyph in a disc (lit in the accent for what is chosen), a title and a
 // line under it; what it holds after them (an icon button) sits at its end.
 component PanelRow inherits Rectangle {
@@ -5063,6 +5099,46 @@ component JamHeader inherits VerticalLayout {
         wrap: word-wrap;
         x: 4px;
     }
+    if Jam.said != "": Text {
+        text: Jam.said;
+        color: Theme.dim;
+        font-size: 11px;
+        wrap: word-wrap;
+        x: 4px;
+    }
+    for k[i] in Jam.knocking: Rectangle {
+        height: 44px;
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 2px;
+            spacing: 8px;
+            Avatar {
+                y: (parent.height - self.height) / 2;
+                side: 28px;
+                initial: k.initial;
+                place: i;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: k.role;
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            RoundButton {
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.xmark;
+                clicked => { Jam.admit(k.id, false); }
+            }
+            RoundButton {
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.check;
+                lit: true;
+                clicked => { Jam.admit(k.id, true); }
+            }
+        }
+    }
     // Who listens: their avatars overlapping and how many; the people popover on a click.
     HorizontalLayout {
         height: 34px;
@@ -5259,6 +5335,10 @@ component JamHeader inherits VerticalLayout {
             VerticalLayout {
                 padding: MenuShape.inset;
                 spacing: 0;
+                if !Jam.guest: JamWhoJoins {
+                    ask-first: Jam.ask-first;
+                    chose(v) => { Jam.set-ask-first(v); }
+                }
                 if !Jam.guest: HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 6px;
@@ -7090,16 +7170,18 @@ component DevicesView inherits Rectangle {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                if Jam.on || Jam.hosting: PanelRow {
+                if Jam.on || Jam.hosting || Jam.note != "": PanelRow {
                     icon: Icons.community;
                     title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
                     line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
                     lit: Jam.hosting;
+                    // Grayed where no guest could get anything: the note above says why.
+                    enabled: Jam.hosting || Jam.note == "";
                     clicked => {
                         if Jam.hosting {
                             root.open-jam();
                         } else {
-                            Jam.start();
+                            Jam.starting = !Jam.starting;
                         }
                     }
                     if Jam.hosting: IconButton {
@@ -7109,6 +7191,49 @@ component DevicesView inherits Rectangle {
                         icon: 16px;
                         ink: Theme.danger;
                         clicked => { Jam.end(); }
+                    }
+                }
+                // The start sheet: the jam's settings before it starts, and how guests get the music.
+                if Jam.starting && Jam.on && !Jam.hosting: VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    JamWhoJoins {
+                        ask-first: Jam.start-ask-first;
+                        chose(v) => { Jam.start-ask-first = v; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Let guests listen along"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-along; toggled(v) => { Jam.start-along = v; } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Allow remote songs"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-remote-songs; toggled(v) => { Jam.start-remote-songs = v; } }
+                    }
+                    Text {
+                        text: L10n.t("Guests stream from your server, at original quality, through a link that works while the jam runs.");
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if Jam.reach != "": Text {
+                        text: Jam.reach;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Capsule {
+                            text: L10n.t("Start a jam");
+                            icon: Icons.community;
+                            clicked => { Jam.start(); }
+                        }
                     }
                 }
                 // Someone else's jam, joined with their invite link.

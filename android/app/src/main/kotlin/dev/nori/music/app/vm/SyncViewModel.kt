@@ -18,6 +18,7 @@ import dev.nori.music.ffi.sync.SyncState
 import dev.nori.music.ffi.sync.Syncing
 import dev.nori.music.remote.Remotes
 import dev.nori.music.settings.label
+import dev.nori.music.logged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,6 +145,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     val step: StateFlow<PairStep> = _step.asStateFlow()
     private var opened = false
 
+    private val _moved = MutableStateFlow<dev.nori.music.ffi.MovedNotice?>(null)
+    /** The notice Your devices shows once after the update that left octo-fiesta's relay. */
+    val moved: StateFlow<dev.nori.music.ffi.MovedNotice?> = _moved.asStateFlow()
+
     /** Devices waiting nearby with their pairing screen open. */
     val nearby: StateFlow<List<NearbyDevice>> = sync.nearby
 
@@ -169,6 +174,20 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             (next.pairing as? PairingView.Code)?.let { shown = it }
             _step.value = pairStep(next.pairing, _role.value, shown)
         }
+    }
+
+    /** Asks the core for the notice after the update; asking counts as showing it, so it shows this once. */
+    fun askMoved() {
+        viewModelScope.launch {
+            val notice = logged("moved notice") { client().movedNotice() } ?: return@launch
+            _moved.value = notice
+            logged("moved notice seen") { client().movedNoticeSeen() }
+        }
+    }
+
+    /** The notice after the update was closed. */
+    fun movedSeen() {
+        _moved.value = null
     }
 
     /** Install: the plugins synced profiles need, each from its repo (the core's `Kinds::install_needed`). */

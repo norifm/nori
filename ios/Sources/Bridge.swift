@@ -223,6 +223,12 @@ struct Jam {
     let playing: Bool
     /// Paused here while the jam plays on: play joins it again.
     let pausedHere: Bool
+    /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host.
+    let note: Int
+    /// The host's songs this iPod can't get, by id: skipped here.
+    let unplayable: Set<String>
+    /// Who knocks under Ask me first, for this iPod to let in while it is an admin.
+    let knocking: [(id: String, name: String)]
 
     init(_ d: [String: Any]) {
         host = d["host"] as? String ?? ""
@@ -235,6 +241,9 @@ struct Jam {
         seek = d["seek"] as? Int ?? 0
         playing = d["playing"] as? Bool ?? false
         pausedHere = d["pausedHere"] as? Bool ?? false
+        note = d["note"] as? Int ?? 0
+        unplayable = Set(d["unplayable"] as? [String] ?? [])
+        knocking = (d["knocking"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
     }
 
     var strip: String { pausedHere ? Say.jamPausedHere : listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count) }
@@ -349,6 +358,17 @@ final class Core {
     private(set) var jam: Jam?
     /// An invite opened before a session was: joined once one is.
     var inviteWaiting: String?
+    /// The notice Your devices shows this run after the update: 0 none, 1 devices pair by code, 2 that and
+    /// the server's relay can go.
+    private(set) var moved = 0
+    private var movedAsked = false
+
+    /// Asks once a run whether Your devices owes the notice after the update.
+    func askMoved() {
+        guard !movedAsked else { return }
+        movedAsked = true
+        nori_ios_moved_notice()
+    }
 
     /// Whether the song is one this guest asked for and the host has yet to take.
     func isAsked(_ item: Item) -> Bool { item.kind == "song" && jam?.asked.contains(item.id) == true }
@@ -566,6 +586,9 @@ final class Core {
             switchProfile(count == 0 ? Say.jamLeft : Say.jamEnded(text))
         case NORI_REPORT_SYNC where flag == NORI_SYNC_PROFILES && count != 0:
             switchProfile(nil)
+            NotificationCenter.default.post(name: .noriSync, object: nil)
+        case NORI_REPORT_SYNC where flag == NORI_SYNC_MOVED:
+            moved = Int(count)
             NotificationCenter.default.post(name: .noriSync, object: nil)
         case NORI_REPORT_SYNC where flag == NORI_SYNC_EVENT:
             let e = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]

@@ -41,7 +41,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
     /// What the queue was when last read: a new read only when it changes, not at every position tick.
     private var seen = ""
 
-    private enum Part: Int, CaseIterable { case jam, asked, history, now, next }
+    private enum Part: Int, CaseIterable { case jam, knock, asked, history, now, next }
 
     /// The jam part's rows.
     private enum JamRow: Int, CaseIterable { case people, listen, leave }
@@ -215,7 +215,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     private func items(_ section: Int) -> [Item] {
         switch Part(rawValue: section) {
-        case .jam: return []
+        case .jam, .knock: return []
         case .asked: return jam?.asks ?? []
         case .history: return history
         case .now: return now
@@ -245,7 +245,11 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
     func numberOfSections(in tableView: UITableView) -> Int { Part.allCases.count }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        Part(rawValue: section) == .jam ? (jam == nil ? 0 : JamRow.allCases.count) : items(section).count
+        switch Part(rawValue: section) {
+        case .jam: return jam == nil ? 0 : JamRow.allCases.count
+        case .knock: return jam?.knocking.count ?? 0
+        default: return items(section).count
+        }
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
@@ -260,7 +264,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let part = Part(rawValue: section)
-        guard part != .now, part != .jam, !items(section).isEmpty else { return nil }
+        guard part != .now, part != .jam, part != .knock, !items(section).isEmpty else { return nil }
         let header = UIView()
         let label = UILabel()
         let words = part == .asked ? Say.youAskedFor : part == .history ? Say.history : Say.upNext
@@ -323,12 +327,23 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         if part == .jam, let jam {
             return jamCell(tableView, JamRow(rawValue: indexPath.row) ?? .people, jam)
         }
+        if part == .knock, let jam {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "knock") ?? UITableViewCell(style: .default, reuseIdentifier: "knock")
+            cell.backgroundColor = .clear
+            cell.textLabel?.textColor = Theme.Card.label
+            cell.textLabel?.font = Fonts.font(17, .regular)
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.text = Say.jamKnocking(jam.knocking[indexPath.row].name)
+            return cell
+        }
         let cell = tableView.dequeueReusableCell(withIdentifier: QueueCell.id, for: indexPath) as! QueueCell
         let item = items(indexPath.section)[indexPath.row]
         if part == .asked {
             cell.show(item, played: false, playing: false, movable: false, note: Say.waitingFor(jam?.host ?? ""))
         } else {
-            cell.show(item, played: part == .history, playing: part == .now, movable: part == .next && reorderable)
+            // A jam's song this iPod can't get is skipped here.
+            let skipped = jam?.unplayable.contains(item.id) == true ? Say.jamSkippedHere : nil
+            cell.show(item, played: part == .history, playing: part == .now, movable: part == .next && reorderable, note: skipped)
         }
         return cell
     }
@@ -348,7 +363,8 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         case .people:
             cell.textLabel?.text = Say.jamOf(jam.host)
             cell.textLabel?.font = Fonts.font(17, .semibold)
-            cell.detailTextLabel?.text = ([Say.listening(jam.listeners.count)] + jam.listeners).joined(separator: " · ")
+            let people = ([Say.listening(jam.listeners.count)] + jam.listeners).joined(separator: " · ")
+            cell.detailTextLabel?.text = [people, Say.jamNote(jam.note, host: jam.host)].compactMap { $0 }.joined(separator: "\n")
         case .listen:
             cell.textLabel?.text = jam.listening == 1 ? Say.playingHere : Say.listenHere
             cell.detailTextLabel?.text = Say.jamAlong(jam.listening)
@@ -372,6 +388,13 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if Part(rawValue: indexPath.section) == .knock, let m = jam?.knocking[indexPath.row] {
+            let sheet = Sheet(Say.jamKnocking(m.name), nil)
+            sheet.add(Say.jamLetIn) { m.id.withCString { nori_ios_jam_admit($0, 1) } }
+            sheet.add(Say.jamRefuse, destructive: true) { m.id.withCString { nori_ios_jam_admit($0, 0) } }
+            sheet.show(from: self)
+            return
+        }
         if Part(rawValue: indexPath.section) == .jam, JamRow(rawValue: indexPath.row) == .leave {
             nori_ios_jam_leave()
             parent?.dismiss(animated: true)

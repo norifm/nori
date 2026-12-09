@@ -35,7 +35,9 @@ use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Entry, GroupSaid, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, RemoteRoom, Syncing};
 
+mod jam_note;
 mod room;
+pub use jam_note::{jam_admits, jam_note, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
 use parking_lot::Mutex;

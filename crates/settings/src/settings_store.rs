@@ -117,6 +117,16 @@ fn forget_lan_pairings(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether Your devices still owes this device its one notice after the update that left octo-fiesta's
+/// relay for pairing by code: `due` on a device that had settings before, `seen` once shown or on a new
+/// install.
+const MOVED_NOTICE: &str = "movedNotice";
+
+fn note_moved(c: &Connection, new_install: bool) -> rusqlite::Result<()> {
+    c.execute("INSERT OR IGNORE INTO app_kv(key, value) VALUES(?1, ?2)", params![MOVED_NOTICE, if new_install { "seen" } else { "due" }])?;
+    Ok(())
+}
+
 /// Replaces every stored setting in one transaction.
 fn write(c: &mut Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
@@ -194,6 +204,7 @@ impl SettingsStore {
             migrate_profiles(&c)?;
         }
         forget_lan_pairings(&c)?;
+        note_moved(&c, raw.is_empty())?;
         Ok(SettingsStore { db: Arc::new(Mutex::new(c)), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
@@ -641,6 +652,16 @@ impl Settings {
         });
     }
 
+    /// Your devices owes this device its one notice after the update that left octo-fiesta's relay.
+    pub fn moved_notice_due(&self) -> bool {
+        self.app_value(MOVED_NOTICE).as_deref() == Some("due")
+    }
+
+    /// The notice after the update was shown.
+    pub fn moved_notice_seen(&self) {
+        self.keep_app_value(MOVED_NOTICE, "seen".into());
+    }
+
     /// Removes an `app_kv` value on the background thread.
     pub fn forget_app_value(&self, key: &'static str) {
         let Some(db) = self.app_db() else { return };
@@ -964,8 +985,29 @@ mod tests {
         }
         drop(s);
         let s = open(&dir);
-        let kept: Vec<String> = s.db.lock().prepare("SELECT key FROM app_kv").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let kept: Vec<String> = s.db.lock().prepare("SELECT key FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'syncGroup')").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(kept, ["syncGroup"], "a sync pairing stays");
+    }
+
+    #[test]
+    fn the_notice_after_the_update_is_due_once_on_a_device_that_had_settings() {
+        let dir = nori_testdir::TempDir::new("settings-moved-notice");
+        let path = dir.join("nori.db").display().to_string();
+        let due = |s: &Settings| s.moved_notice_due();
+        let fresh = Settings::new();
+        fresh.open(&path).unwrap();
+        assert!(!due(&fresh), "a new install has nothing to be told");
+        fresh.app_db().unwrap().lock().execute("DELETE FROM app_kv WHERE key=?1", [MOVED_NOTICE]).unwrap();
+        drop(fresh);
+        let updated = Settings::new();
+        updated.open(&path).unwrap();
+        assert!(due(&updated), "settings from before the update");
+        updated.moved_notice_seen();
+        updated.writer.flush();
+        drop(updated);
+        let again = Settings::new();
+        again.open(&path).unwrap();
+        assert!(!due(&again), "shown once");
     }
 
     #[test]

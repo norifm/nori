@@ -163,6 +163,9 @@ struct Runner {
     installing: bool,
     /// A backup restored here had a pairing, which it doesn't bring: Your devices says so.
     not_restored: bool,
+    /// The notice after the update, shown in Your devices this run; asked for once.
+    moved: Option<nori_core::moved::MovedNotice>,
+    moved_asked: bool,
 }
 
 /// The account sheet over `profile`, as its provider has the account, opened by `offer`.
@@ -243,7 +246,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, installing: false, not_restored: false, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, installing: false, not_restored: false, moved: None, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -320,6 +323,18 @@ impl Runner {
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
+                if !self.moved_asked {
+                    // Asking counts as showing it: Your devices shows it this run.
+                    self.moved_asked = true;
+                    let (client, tx) = (s.account().client().clone(), self.tx.clone());
+                    nori_host::spawn("nori-moved", move || {
+                        let notice = block_on(client.moved_notice());
+                        if notice.is_some() {
+                            client.moved_notice_seen();
+                        }
+                        let _ = tx.send(Msg::Moved(notice));
+                    });
+                }
                 if !app.in_sight {
                     s.in_sight(false);
                 }
@@ -676,6 +691,7 @@ impl Runner {
             needed: s.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, own.plugins.clone(), own.offers().to_vec()), n.repo.is_none())).collect(),
             installing: self.installing,
             not_restored: self.not_restored && !paired,
+            moved: self.moved,
             nearby: s.nearby(),
             name: nori_host::device_name(),
             now_ms,
@@ -802,6 +818,10 @@ impl Runner {
                     _ => None,
                 };
                 app.say(crate::text::sync_event(e), trouble);
+                return self.sync_read(app);
+            }
+            Msg::Moved(notice) => {
+                self.moved = *notice;
                 return self.sync_read(app);
             }
             Msg::NeededInstalled => {
@@ -1762,7 +1782,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, installing: false, not_restored: false, o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, installing: false, not_restored: false, moved: None, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

@@ -45,11 +45,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.RemoteViewModel
+import dev.nori.music.ffi.JamNote
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.Listening
 import dev.nori.music.ffi.remote.JamMember
 import dev.nori.music.ffi.remote.Pending
 import dev.nori.music.ffi.remote.Role
+import dev.nori.music.ffi.remote.Unreachable
 import dev.nori.music.look.CoverLook
 
 /*
@@ -147,13 +149,16 @@ internal fun AddedBy(name: String, ink: ColorProducer, plate: ColorProducer, mod
  */
 @Composable
 internal fun JamRequests(j: JamView, cover: (String?) -> String?) {
-    if (j.pending.isEmpty()) return
+    val noted = remember(j) { dev.nori.music.ffi.jamNote(j) != null }
+    if (j.pending.isEmpty() && j.knocking.isEmpty() && !noted) return
     val vm: RemoteViewModel = viewModel()
     val look = LocalLook.current
     val ink = ColorProducer { look.color(CoverLook.ON) }
     val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Caption(words(R.string.jam_requests), Modifier.padding(top = 4.dp, bottom = 2.dp))
+        JamNoteLine(j, quiet)
+        Knocking(j, ink, vm)
+        if (j.pending.isNotEmpty()) Caption(words(R.string.jam_requests), Modifier.padding(top = 4.dp, bottom = 2.dp))
         // A long line of requests scrolls within its own room, and the queue keeps the rest.
         Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
             j.pending.forEach { p -> key(p.request) { Request(p, cover(p.song.coverArt), decides = true, ink, quiet, vm) } }
@@ -245,6 +250,8 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
             Listening.REFUSED -> R.string.jam_along_refused
             else -> null
         }?.let { LookText(words(it), quiet, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium) }
+        JamNoteLine(j, quiet)
+        Knocking(j, ink, vm)
         j.refused?.let { r ->
             Text(refusal(r), Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
@@ -387,19 +394,72 @@ internal fun JamControls(j: JamView, onInvite: () -> Unit = {}, onSettings: () -
 @Composable
 internal fun JamSettings(j: JamView) {
     val vm: RemoteViewModel = viewModel()
-    Row(Modifier.fillMaxWidth().clickable { vm.jamAlong(!j.along) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(words(R.string.jam_let_listen), style = MaterialTheme.typography.bodyLarge)
-            Text(words(R.string.jam_let_listen_line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        NoriSwitch(j.along, null)
+    JamChoices(j.askFirst, j.along, j.remoteSongs, vm::jamAskFirst, vm::jamAlong, vm::jamRemoteSongs)
+}
+
+/** A jam's settings, before it starts and while it runs: who can join, listening along, remote songs. */
+@Composable
+internal fun JamChoices(
+    askFirst: Boolean, along: Boolean, remoteSongs: Boolean,
+    onAskFirst: (Boolean) -> Unit, onAlong: (Boolean) -> Unit, onRemoteSongs: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 12.dp)) {
+        Text(words(R.string.jam_who_joins), style = MaterialTheme.typography.bodyLarge)
+        ChipRow(listOf(words(R.string.jam_anyone), words(R.string.jam_ask_first)), { i -> (i == 1) == askFirst }) { i -> onAskFirst(i == 1) }
     }
-    Row(Modifier.fillMaxWidth().clickable { vm.jamRemoteSongs(!j.remoteSongs) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    JamSwitch(words(R.string.jam_let_listen), words(R.string.jam_let_listen_line), along, onAlong)
+    JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onRemoteSongs)
+}
+
+@Composable
+private fun JamSwitch(title: String, line: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(words(R.string.jam_remote_songs), style = MaterialTheme.typography.bodyLarge)
-            Text(words(R.string.jam_remote_songs_line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        NoriSwitch(j.remoteSongs, null)
+        NoriSwitch(on, null)
+    }
+}
+
+/** The jam's note under its header (the core's `jam_note`), in the player's quiet ink. */
+@Composable
+private fun JamNoteLine(j: JamView, quiet: ColorProducer, modifier: Modifier = Modifier) {
+    val note = remember(j) { dev.nori.music.ffi.jamNote(j) } ?: return
+    val said = when (note) {
+        is JamNote.Waiting -> words(R.string.jam_note_waiting)
+        is JamNote.HostGone -> words(R.string.jam_note_host_gone)
+        is JamNote.Paused -> words(R.string.jam_note_paused, note.host)
+        is JamNote.RequestsOnly -> words(R.string.jam_note_requests_only)
+        is JamNote.Unreachable -> words(
+            when (note.why) {
+                Unreachable.HOME_ONLY -> R.string.jam_note_home_only
+                Unreachable.SHARING_OFF -> R.string.jam_note_sharing_off
+                Unreachable.NO_ANSWER -> R.string.jam_note_no_answer
+            },
+        )
+    }
+    LookText(said, quiet, modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+}
+
+/** Who knocks under Ask me first, for the host and its admins to let in or turn away. */
+@Composable
+private fun Knocking(j: JamView, ink: ColorProducer, vm: RemoteViewModel) {
+    if (j.knocking.isEmpty() || !remember(j) { dev.nori.music.ffi.jamAdmits(j) }) return
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        j.knocking.forEach { m ->
+            key(m.id) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(m.name, 32.dp)
+                    LookText(
+                        words(R.string.jam_knocking, m.name), ink, Modifier.weight(1f).padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    GlyphButton(Iconoir.Xmark, words(R.string.jam_decline)) { vm.admit(m.id, false) }
+                    GlyphButton(Iconoir.Check, words(R.string.jam_let_in)) { vm.admit(m.id, true) }
+                }
+            }
+        }
     }
 }
 

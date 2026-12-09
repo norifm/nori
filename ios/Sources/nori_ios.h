@@ -75,6 +75,9 @@ typedef struct NoriReport {
 #define NORI_SYNC_CHANGED 0
 #define NORI_SYNC_PROFILES 1
 #define NORI_SYNC_EVENT 2
+/// Your devices owes the notice after the update that left octo-fiesta's relay: index 1 devices pair by
+/// code, 2 that and the server's relay can go (nori_ios_moved_notice).
+#define NORI_SYNC_MOVED 3
 #define NORI_SUPPORT_FAILED 0
 #define NORI_SUPPORT_GIVEN 1
 #define NORI_SUPPORT_REFRESHED 2
@@ -158,6 +161,8 @@ typedef void (*NoriPairBrowseFn)(int32_t on);
 void nori_ios_sync_on_nearby(NoriPairAnnounceFn announce, NoriPairBrowseFn browse);
 void nori_ios_sync_nearby_found(const char *service, const char *txt);
 void nori_ios_sync_nearby_lost(const char *service);
+/// Asks whether Your devices owes the notice after the update; NORI_REPORT_SYNC NORI_SYNC_MOVED says when.
+void nori_ios_moved_notice(void);
 /// Shows a code to pair this iPod into a group; NORI_REPORT_SYNC follows with it.
 void nori_ios_sync_code(void);
 /// Takes another device's pasted code: NULL when it reads, otherwise why not, to free.
@@ -723,7 +728,9 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 char *nori_ios_rules(void);
 /// The jam this iPod is a guest in, as JSON to free, NULL in none: {host, listeners: [names], asked: [song
 /// ids], asks: [{t, s, c}], listening: 0 only shown, 1 playing here, 2 the host lets no one, 3 the server
-/// lets no guest, 4 the host's songs don't play on this device}. Its asks are its own requests the host has yet to take.
+/// lets no guest, 4 the host's songs don't play on this device, note: 0 none, 1 waiting to be let in, 2 the
+/// host is gone, 3 paused by the host, unplayable: [song ids skipped here], knocking: [{id, name}] for an
+/// admin to let in}. Its asks are its own requests the host has yet to take.
 char *nori_ios_jam(void);
 /// Joins the jam invite `link` is to, its guest profile named `name`. NORI_JOIN_STARTED: NORI_REPORT_JAM_JOINED says
 /// how it went (flag 1 joined: open the active profile; flag 2: the jam has ended; flag 0: index a
@@ -740,6 +747,8 @@ int32_t nori_ios_jam_join(const char *link, const char *name);
 void nori_ios_jam_leave(void);
 /// Plays the jam here, in step with its host (1), or only shows it (0).
 void nori_ios_jam_listen(int32_t on);
+/// Lets member `member`, who knocks under Ask me first, into the jam (1), or turns them away (0); an admin's.
+void nori_ios_jam_admit(const char *member, int32_t accept);
 
 /// Pings the server and, when it answers, saves that profile: a new one as the active one
 /// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;

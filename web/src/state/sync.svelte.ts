@@ -70,7 +70,9 @@ class Sync {
       const said = event && W.syncEvent(event);
       if (event?.id && said) {
         // A conflict or a removal kept one side: the other is offered.
-        void ui.confirm(said, "", event.kind === "Conflict" ? W.syncUseOther : W.syncRestore).then((yes) => yes && this.act("sync_use_other", event.id));
+        void ui.confirm(said, "", event.kind === "Conflict" ? W.syncUseOther : W.syncRestore).then((yes) => {
+          if (yes) void this.act("sync_use_other", event.id);
+        });
       } else if (said) ui.say(said);
       if (typeof s.profiles === "string") {
         this.profiles++;

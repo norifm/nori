@@ -372,6 +372,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
     fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
     fun jamRemoteSongs(on: Boolean) = work { current()?.jamRemoteSongs(on) }
 
+    /** Who joins this jam waits until this phone or an admin lets them in ("Ask me first"), or not. */
+    fun jamAskFirst(on: Boolean) = work { current()?.jamAskFirst(on) }
+
     /** Moves the playback to [device], or to this phone (null). */
     /** The music goes to [output], through the device reaching it. */
     fun castOn(output: dev.nori.music.ffi.ReachedOutput) = work { current()?.castOn(output) }

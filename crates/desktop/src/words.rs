@@ -1522,6 +1522,40 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
 }
 /// Under the invite, when the server's address is a home network's.
+/// Who knocks under Ask me first: "Ana wants to join".
+pub fn jam_knocking(name: &str) -> String {
+    tr("{name} wants to join").replace("{name}", name)
+}
+
+/// Beside a song of the host's queue this guest can't get: it is skipped here.
+pub fn skipped_here() -> &'static str {
+    tr("Skipped here")
+}
+
+/// The line under the jam's header ([`nori_core::remote::JamView::note`]).
+pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
+    use nori_core::remote::{wire::Unreachable, JamNote};
+    match note {
+        JamNote::Waiting => tr("Waiting for the host to let you in").into(),
+        JamNote::HostGone => tr("The host is gone. The jam ends in 5 minutes unless they come back.").into(),
+        JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", host),
+        JamNote::RequestsOnly => tr("Guests can only ask for songs: this library's songs don't play on their devices.").into(),
+        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can't reach your server: it works only on your home network. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Guests can't play your songs: turn on sharing in Navidrome. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn't answer a guest. Guests can still ask for songs.").into(),
+    }
+}
+
+/// The notice Your devices shows once after the update that left octo-fiesta's relay: that devices pair
+/// by code, and whether the server's relay can go.
+pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static str) {
+    let relay = match n {
+        nori_core::moved::MovedNotice::PairByCode => "",
+        nori_core::moved::MovedNotice::RelayLeft => tr("Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta."),
+    };
+    (tr("Devices now pair by code, once each. Pair your other devices again to sync them."), relay)
+}
+
 pub fn jam_home_only(address: &str) -> String {
     tr("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.").replace("{address}", address)
 }

@@ -104,6 +104,8 @@ pub enum Msg {
     Cast,
     /// The jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
+    /// The notice Your devices owes after the update, if any (`Client::moved_notice`).
+    Moved(Option<nori_core::moved::MovedNotice>),
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
@@ -325,10 +327,30 @@ impl Session {
         self.host.remote()
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
+    /// Asks whether Your devices owes the notice after the update; [`Msg::Moved`] says, and it counts as
+    /// shown.
+    pub fn moved_notice(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-moved", move || {
+            let notice = block_on(client.moved_notice());
+            if notice.is_some() {
+                client.moved_notice_seen();
+            }
+            send(Msg::Moved(notice))
+        });
+    }
+
+    /// Starts hosting a jam with the start sheet's `choice`; [`Msg::Jam`] says whether it opened.
+    pub fn jam_open(&self, choice: crate::jam::Choice) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
+        nori_host::spawn("nori-jam", move || {
+            let opened = block_on(r.clone().jam_open());
+            // Nobody has the invite before it shows: the settings are in place before anyone can join.
+            if matches!(opened, Ok(Some(_))) {
+                choice.apply(&r);
+            }
+            send(Msg::Jam(opened.map(drop)))
+        });
     }
 
     pub fn playlist_choices(&self, songs: Vec<nori_core::Song>) {

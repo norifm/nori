@@ -137,7 +137,7 @@ if (!only || only.includes("playon")) {
 }
 
 if (!only || only.includes("jam")) {
-  const link = await ask(host, "jam_open");
+  const link = await ask(host, "jam_open", false, true, false);
   await until(host, async () => JSON.parse(await window.ask("jam")).hosting);
   report.host = { link: !!link, jam: await json(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");

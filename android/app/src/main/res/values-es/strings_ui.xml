@@ -917,7 +917,7 @@
     <string name="jam_asked_by">Preguntado por %1$s</string>
     <string name="jam_added_by">Añadido por %1$s</string>
     <string name="jam_failed">No se pudo iniciar la Jam.</string>
-    <string name="jam_no_sync_server">Las Jams se reúnen en el servidor de sincronización. Activa la sincronización en Ajustes.</string>
+    <string name="jam_no_sync_server">Los Jams se reúnen en el servidor de sincronización. Activa la sincronización en Ajustes.</string>
     <string name="jam_invalid_invite">El enlace de invitación a la Jam no es válido.</string>
     <string name="jam_native_required">Abre esta Jam de la red local en la aplicación de nori.</string>
     <string name="plugin_menu_unavailable">El complemento no está disponible.</string>
@@ -954,7 +954,21 @@
     <string name="jam_asked">Preguntó al anfitrión para “%1$s”</string>
     <string name="jam_asked_mark">Solicitado</string>
     <string name="jam_too_many">Has alcanzado el máximo de canciones pendientes en la Jam</string>
-    <string name="jam_unsupported">Las canciones de esta biblioteca no suenan en otros dispositivos, así que no puede alojar una Jam.</string>
+    <string name="jam_unsupported">Las canciones de esta biblioteca no se reproducen en otros dispositivos, así que no puede organizar un Jam.</string>
+    <string name="jam_who_joins">Quién puede unirse</string>
+    <string name="jam_anyone">Cualquiera con el enlace</string>
+    <string name="jam_ask_first">Preguntarme antes</string>
+    <string name="jam_streams">Los invitados escuchan desde tu servidor, en calidad original, mediante un enlace que funciona mientras dura el Jam.</string>
+    <string name="jam_knocking">%1$s quiere unirse</string>
+    <string name="jam_let_in">Dejar entrar</string>
+    <string name="jam_note_waiting">Esperando a que el anfitrión te deje entrar</string>
+    <string name="jam_note_host_gone">El anfitrión se ha ido. El Jam termina en 5 minutos si no vuelve.</string>
+    <string name="jam_note_paused">En pausa por %1$s</string>
+    <string name="jam_note_requests_only">Los invitados solo pueden pedir canciones: las canciones de esta biblioteca no se reproducen en sus dispositivos.</string>
+    <string name="jam_note_home_only">Los invitados no pueden acceder a tu servidor: solo funciona en tu red doméstica. Aún pueden pedir canciones.</string>
+    <string name="jam_note_sharing_off">Los invitados no pueden reproducir tus canciones: activa el uso compartido en Navidrome. Aún pueden pedir canciones.</string>
+    <string name="jam_note_no_answer">Tu servidor no respondió a un invitado. Los invitados aún pueden pedir canciones.</string>
+    <string name="jam_skipped_here">Omitida aquí</string>
     <string name="continue_label">Continuar</string>
     <string name="resume">Reanudar</string>
     <string name="offer_place">%1$s · %2$d de %3$d</string>
@@ -1075,6 +1089,8 @@
     <string name="plugins_restart">Reiniciar</string>
     <string name="sync_this_device">Este dispositivo</string>
     <string name="sync_not_paired">Este dispositivo no está vinculado con otro.</string>
+    <string name="sync_moved">Ahora los dispositivos se vinculan con un código, una vez cada uno. Vuelve a vincular tus otros dispositivos para sincronizarlos.</string>
+    <string name="sync_moved_relay">Tu octo-fiesta aún ejecuta el relé que nori ya no usa. Puedes actualizar octo-fiesta.</string>
     <string name="sync_pair">Pare un dispositivo</string>
     <string name="sync_reset">Restablecer la vinculación</string>
     <string name="sync_reset_title">¿Restablecer la vinculación?</string>
@@ -1136,7 +1152,7 @@
     <string name="sync_waiting_for">Esperando a que %1$s confirme…</string>
     <string name="sync_confirm_words">Comprueba que la otra pantalla muestra las mismas tres palabras.</string>
     <plurals name="sync_confirm_leaves">
-        <item quantity="one">%1$s dejará de sincronizarse con su otro dispositivo.</item>
+        <item quantity="one">%1$s dejará de sincronizarse con su %2$d otro dispositivo.</item>
         <item quantity="other">%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</item>
     </plurals>
     <string name="sync_keep_copy_ask">Guardar una copia cifrada en el servidor de sincronización</string>

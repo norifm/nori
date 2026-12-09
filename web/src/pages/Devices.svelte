@@ -12,6 +12,9 @@
 
   void sync.read();
   const v = $derived(sync.view);
+  // The notice after the update that left octo-fiesta's relay, once.
+  let moved = $state<string | null>(null);
+  void ask<string | null>("moved_notice").then((n) => (moved = n));
   const now = $derived.by(() => (void v, Date.now()));
 
   /** Reset pairing, asked first, naming the profiles whose sign-ins the other devices hold. */
@@ -25,6 +28,14 @@
 
 <Page title={W.yourDevices} back narrow ready={!!v}>
   {#if v}
+    {#if moved}
+      <div class="group moved" id="moved-notice">
+        <div class="group-row">
+          <span class="words"><span>{W.syncMoved}</span>{#if moved === "RelayLeft"}<span class="sub">{W.syncMovedRelay}</span>{/if}</span>
+          <button class="glyph" aria-label={W.close} title={W.close} onclick={() => (moved = null)}><Icon name="xmark" /></button>
+        </div>
+      </div>
+    {/if}
     {#if !v.paired}
       <p class="alone" id="not-paired">{W.syncNotPaired}</p>
       <button class="pill" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" />{W.syncPair}</button>
@@ -59,5 +70,8 @@
   }
   .reset {
     margin-top: 8px;
+  }
+  .moved {
+    margin-bottom: 8px;
   }
 </style>

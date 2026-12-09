@@ -10,6 +10,32 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{words, JamAsk, JamPerson};
 
+/// A jam's settings as the start sheet sets them, before it starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Choice {
+    pub ask_first: bool,
+    pub along: bool,
+    pub remote_songs: bool,
+}
+
+impl Choice {
+    /// What a jam starts with.
+    pub const STARTED: Choice = Choice { ask_first: false, along: true, remote_songs: false };
+
+    /// Sets what differs from [`Choice::STARTED`] on the jam `r` just opened.
+    pub fn apply(self, r: &std::sync::Arc<nori_core::remote::Remote>) {
+        if self.ask_first != Self::STARTED.ask_first {
+            r.clone().jam_ask_first(self.ask_first);
+        }
+        if self.along != Self::STARTED.along {
+            r.clone().jam_along(self.along);
+        }
+        if self.remote_songs != Self::STARTED.remote_songs {
+            r.clone().jam_remote_songs(self.remote_songs);
+        }
+    }
+}
+
 /// What the panels show of a jam.
 pub struct Shown {
     pub people: Vec<JamPerson>,
@@ -21,20 +47,24 @@ pub struct Shown {
     pub host: String,
     /// The songs a guest asked for that wait for the host.
     pub asked: HashSet<String>,
+    /// Who knocks under Ask me first, for the host and its admins.
+    pub knocking: Vec<JamPerson>,
+    /// The line under the jam's header ([`JamView::note`]).
+    pub note: String,
 }
 
 pub fn shown(v: &JamView) -> Shown {
     let host = v.host().to_string();
-    let people: Vec<JamPerson> = v
-        .listeners()
-        .map(|m| JamPerson {
-            id: m.id.as_str().into(),
-            name: m.name.as_str().into(),
-            initial: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
-            role: words::jam_role(m.role).into(),
-            admin: m.role == Role::Admin,
-        })
-        .collect();
+    let person = |m: &nori_core::remote::wire::JamMember, role: String| JamPerson {
+        id: m.id.as_str().into(),
+        name: m.name.as_str().into(),
+        initial: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+        role: role.into(),
+        admin: m.role == Role::Admin,
+    };
+    let people: Vec<JamPerson> = v.listeners().map(|m| person(m, words::jam_role(m.role).into())).collect();
+    let knocking = if v.admits() { v.knocking.iter().map(|m| person(m, words::jam_knocking(&m.name))).collect() } else { Vec::new() };
+    let note = v.note().map_or_else(String::new, |n| words::jam_note(&n));
     let asks = v
         .asks()
         .map(|p| JamAsk {
@@ -47,7 +77,7 @@ pub fn shown(v: &JamView) -> Shown {
         .collect();
     let asked = if v.hosting { HashSet::new() } else { v.asks().map(|p| p.song.id.clone()).collect() };
     let strip = if v.hosting { words::jam_strip(people.len()) } else { words::jam_guest_strip(&host, people.len()) };
-    Shown { strip, listening: words::jam_listening(people.len()), people, asks, host, asked }
+    Shown { strip, listening: words::jam_listening(people.len()), people, asks, host, asked, knocking, note }
 }
 
 /// The invite link as a QR code, a pixel a module (app.slint scales it up unsmoothed).
