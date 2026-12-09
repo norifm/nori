@@ -131,6 +131,19 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     fun jamEnd() = remotes.ask({ it.jamClose() })
 
+    /** Joins the jam invite [link] names as a guest; [then] gets what to say when it didn't join, or null once joined. */
+    fun join(link: String, then: (String?) -> Unit) = viewModelScope.launch {
+        val said = try {
+            say.jamJoin(nori.joinJam(link))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("could not join the jam", e)
+            say.jamFailure(e, joining = true)
+        }
+        then(said)
+    }
+
     /** Plays the jam this phone is a guest in here, in step with its host, or only shows it. */
     fun listen(on: Boolean) = remotes.listen(on)
 

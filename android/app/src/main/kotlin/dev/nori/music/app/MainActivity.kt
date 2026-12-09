@@ -15,13 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.nori.music.Nori
 import dev.nori.music.downloads.ACTION_OPEN_DOWNLOADS
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
-import dev.nori.music.app.ui.say
 import dev.nori.music.app.ui.App
 import dev.nori.music.settings.loggedIn
 
@@ -58,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private var started = false
     /** The same one App's messages come from: one per activity. */
     private val actions: dev.nori.music.app.vm.ActionsViewModel by viewModels()
+    private val remote: dev.nori.music.app.vm.RemoteViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     /** Refused, paired devices talk through the sync server (sync/LocalNetwork.kt). */
     private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -141,17 +140,7 @@ class MainActivity : ComponentActivity() {
         val uri = intent.data
         val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
         if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
-        lifecycleScope.launch {
-            val message = try {
-                say.jamJoin(Nori.get(this@MainActivity).joinJam(link))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                dev.nori.music.NoriLog.w("could not join the jam", e)
-                say.jamFailure(e, joining = true)
-            }
-            message?.let(actions::tell)
-        }
+        remote.join(link) { it?.let(actions::tell) }
     }
 
     /** What an intent from outside asks for: the download notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */

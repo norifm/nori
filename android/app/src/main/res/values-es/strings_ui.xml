@@ -927,6 +927,16 @@
     <string name="jam_own">Es tu propia Jam</string>
     <string name="jam_invite_ended">La Jam ha terminado</string>
     <string name="jam_starting">Iniciando la Jam…</string>
+    <string name="jam_join">Unirse a una Jam…</string>
+    <string name="jam_join_title">Unirse a una Jam</string>
+    <string name="jam_join_scan_hint">Apunte la cámara al código de invitación de la Jam.</string>
+    <string name="jam_join_scan_other">Eso no es una invitación a una Jam.</string>
+    <string name="jam_join_no_camera">Este teléfono no tiene cámara. Pegue el enlace de invitación que le enviaron.</string>
+    <string name="jam_join_camera_denied">Sin la cámara, pegue el enlace de invitación que le enviaron.</string>
+    <string name="jam_join_paste_hint">Pegue el enlace de invitación que le enviaron.</string>
+    <string name="jam_join_link">Pegue un enlace de invitación</string>
+    <string name="jam_join_action">Unirse</string>
+    <string name="jam_joining">Uniéndose…</string>
     <string name="search_is_the_way_in">Nada se guarda aquí: buscar canciones, álbumes y artistas para tocar.</string>
     <string name="home_closed_to_guests">El servidor del host no comparte su biblioteca con los huéspedes todavía. Buscar todavía funciona.</string>
     <string name="jam_leave">Salir</string>

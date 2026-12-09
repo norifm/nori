@@ -186,8 +186,8 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             }
             GroupLabel(say.syncSectionTake)
             when (taking) {
-                Came.CAMERA -> Scan(onFound = { vm.take(it, Came.CAMERA) }, onPaste = { taking = Came.LINK })
-                Came.LINK -> Paste { vm.take(it, Came.LINK) }
+                Came.CAMERA -> Scan(pairScan(), onFound = { vm.take(it, Came.CAMERA) }, onPaste = { taking = Came.LINK })
+                Came.LINK -> Paste(pairScan()) { vm.take(it, Came.LINK) }
                 else -> GroupCard {
                     GroupRow(say.syncScan, { taking = Came.CAMERA }, Modifier.testTag("scan-code"), icon = Iconoir.ScanQrCode)
                     GroupRow(say.syncPaste, { taking = Came.LINK }, Modifier.testTag("paste-link"), icon = Iconoir.Copy, divider = false)
@@ -249,9 +249,15 @@ private fun Words(words: List<String>, modifier: Modifier = Modifier) {
     )
 }
 
-/** The camera on the other device's code, asked for at the tap that opened it; refused or missing, the link instead. */
+/** What a scan-or-paste step says: the camera missing or refused, the hint under it, Paste, the field, its action. */
+internal class ScanWords(val noCamera: String, val denied: String, val hint: String, val paste: String, val link: String, val action: String)
+
+/** Pairing's words, for taking another device's code. */
+private fun pairScan() = ScanWords(say.syncNoCamera, say.syncCameraDenied, say.syncScanHint, say.syncPaste, say.syncLink, say.syncPairAction)
+
+/** The camera on a code, asked for at the tap that opened it; refused or missing, the link instead. */
 @Composable
-private fun Scan(onFound: (String) -> Unit, onPaste: () -> Unit) {
+internal fun Scan(w: ScanWords, onFound: (String) -> Unit, onPaste: () -> Unit) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val camera = remember { context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) }
@@ -267,29 +273,29 @@ private fun Scan(onFound: (String) -> Unit, onPaste: () -> Unit) {
     var taken by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
         when {
-            !camera -> Text(say.syncNoCamera, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            refused -> Text(say.syncCameraDenied, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            !camera -> Text(w.noCamera, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            refused -> Text(w.denied, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
             allowed -> {
-                QrScanner(onFound = { text -> if (text != taken) { taken = text; onFound(text) } }, noCamera = { Text(say.syncNoCamera, color = scheme.onSurfaceVariant) })
-                Text(say.syncScanHint, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                QrScanner(onFound = { text -> if (text != taken) { taken = text; onFound(text) } }, noCamera = { Text(w.noCamera, color = scheme.onSurfaceVariant) })
+                Text(w.hint, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
         }
-        TextAction(say.syncPaste, onPaste, Modifier.padding(top = 4.dp))
+        TextAction(w.paste, onPaste, Modifier.padding(top = 4.dp))
     }
 }
 
-/** The other device's pairing link, pasted. */
+/** A link pasted, starting from [prefill]; its action takes it once [takes] says it may. */
 @Composable
-private fun Paste(onTake: (String) -> Unit) {
-    var entered by remember { mutableStateOf("") }
+internal fun Paste(w: ScanWords, prefill: String = "", takes: (String) -> Boolean = String::isNotBlank, onTake: (String) -> Unit) {
+    var entered by remember { mutableStateOf(prefill) }
     GroupCard {
         GroupField(
-            entered, { entered = it }, Modifier.testTag("pair-link"), placeholder = say.syncLink, divider = false, autofocus = true,
+            entered, { entered = it }, Modifier.testTag("pair-link"), placeholder = w.link, divider = false, autofocus = prefill.isEmpty(),
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, autoCorrectEnabled = false),
-            onDone = { if (entered.isNotBlank()) onTake(entered) },
+            onDone = { if (takes(entered)) onTake(entered) },
         )
     }
-    PillButton(say.syncPairAction, null, { onTake(entered) }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-take"), prominent = true, enabled = entered.isNotBlank())
+    PillButton(w.action, null, { onTake(entered) }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-take"), prominent = true, enabled = takes(entered))
 }
 
 /**

@@ -951,6 +951,16 @@
     <string name="jam_own">To Twoja sesja wspólnego słuchania</string>
     <string name="jam_invite_ended">Sesja wspólnego słuchania się zakończyła</string>
     <string name="jam_starting">Rozpoczynanie wspólnego słuchania…</string>
+    <string name="jam_join">Dołącz do wspólnego słuchania…</string>
+    <string name="jam_join_title">Dołącz do wspólnego słuchania</string>
+    <string name="jam_join_scan_hint">Skieruj aparat na kod zaproszenia.</string>
+    <string name="jam_join_scan_other">To nie jest zaproszenie do wspólnego słuchania.</string>
+    <string name="jam_join_no_camera">Ten telefon nie ma aparatu. Wklej otrzymany link z zaproszeniem.</string>
+    <string name="jam_join_camera_denied">Bez aparatu wklej otrzymany link z zaproszeniem.</string>
+    <string name="jam_join_paste_hint">Wklej otrzymany link z zaproszeniem.</string>
+    <string name="jam_join_link">Wklej link z zaproszeniem</string>
+    <string name="jam_join_action">Dołącz</string>
+    <string name="jam_joining">Dołączanie…</string>
     <string name="search_is_the_way_in">Tutaj nic nie jest zapisywane. Wyszukaj utwory, albumy i wykonawców, których chcesz posłuchać.</string>
     <string name="home_closed_to_guests">Serwer gospodarza nie udostępnia jeszcze biblioteki gościom. Wyszukiwanie nadal działa.</string>
     <string name="jam_leave">Opuść</string>

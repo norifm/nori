@@ -81,11 +81,15 @@ internal fun refusal(r: Refusal): String = words(
  * picker), and the jam: "Start a Jam", or "Your Jam" with End while one is on. Up only while remote control
  * or jams are on.
  */
-/** The devices sheet's page: the devices, a hosted jam's invite or settings, or a controlled device's page. */
+/**
+ * The devices sheet's page: the devices, a hosted jam's invite or settings, joining a jam (its invite scanned
+ * or pasted), or a controlled device's page.
+ */
 private sealed interface RoomPage {
     data object Main : RoomPage
     data object Invite : RoomPage
     data object Settings : RoomPage
+    data object Join : RoomPage
     /** The page of the controlled device [id]. */
     data class Device(val id: String) : RoomPage
 }
@@ -124,6 +128,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
         val showing = when {
             pageDevice != null -> page
             hosted != null && (page == RoomPage.Invite || page == RoomPage.Settings) -> page
+            page == RoomPage.Join && jam == null -> page
             else -> RoomPage.Main
         }
         BackHandler(showing != RoomPage.Main) { page = RoomPage.Main }
@@ -154,6 +159,9 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             } else if (hosted != null && (p == RoomPage.Invite || p == RoomPage.Settings)) {
                 SheetTitle(words(if (p == RoomPage.Invite) R.string.jam_invite_title else R.string.settings))
                 if (p == RoomPage.Invite) hosted.link?.let { InviteBody(it) } else JamSettings(hosted)
+            } else if (p == RoomPage.Join) {
+                SheetTitle(words(R.string.jam_join_title))
+                JoinPage(vm, onDismiss)
             } else {
                 SheetTitle(words(R.string.devices_title))
                 here?.let { d -> DeviceControls(plugins, d, Modifier.padding(bottom = 12.dp)) { page = RoomPage.Device(d.id) } }
@@ -195,11 +203,14 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 }
                 val start by vm.jamStarting.collectAsStateWithLifecycle()
                 val offered = jams && hosted == null && start == dev.nori.music.ffi.JamStart.OFFERED
+                // A guest's way in, as the other clients have it: the invite's code scanned or its link pasted.
+                val joinable = jams && jam == null
                 // The phone's own speaker, headphones or Bluetooth: Android's picker. The speaker's outline, as the
                 // player's button has it idle: a filled glyph is one lit in the accent.
                 GroupCard {
-                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = offered || (jams && hosted != null), onClick = onOutput)
-                    if (offered) SheetRow(words(R.string.jam_start), Iconoir.Community, divider = false, onClick = vm::jamStart)
+                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = offered || joinable || (jams && hosted != null), onClick = onOutput)
+                    if (offered) SheetRow(words(R.string.jam_start), Iconoir.Community, divider = joinable, onClick = vm::jamStart)
+                    if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
                     if (jams && hosted != null) YourJam(hosted.members.count { it.role != Role.HOST }, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
                 if (jams && hosted == null) {
@@ -219,6 +230,57 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             }
         }
         }
+    }
+}
+
+/**
+ * Joining a jam: the camera on its invite code, or its link pasted (one already copied is offered). What
+ * is not an invite, joining, or why it did not join shows under it; joined, [onJoined] closes the sheet.
+ */
+@Composable
+private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    var pasting by remember { mutableStateOf(false) }
+    var trying by remember { mutableStateOf(false) }
+    var said by remember { mutableStateOf<String?>(null) }
+    val other = words(R.string.jam_join_scan_other)
+    val joining = words(R.string.jam_joining)
+    val w = ScanWords(
+        words(R.string.jam_join_no_camera), words(R.string.jam_join_camera_denied), words(R.string.jam_join_scan_hint),
+        say.syncPaste, words(R.string.jam_join_link), if (trying) joining else words(R.string.jam_join_action),
+    )
+    val join = { text: String ->
+        val link = text.trim()
+        if (!trying) {
+            if (!dev.nori.music.ffi.remote.isInvite(link)) said = other else {
+                trying = true
+                said = joining
+                vm.join(link) { failure ->
+                    trying = false
+                    said = failure
+                    if (failure == null) onJoined()
+                }
+            }
+        }
+    }
+    if (pasting) {
+        val copied = remember {
+            val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+            clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                ?.takeIf { dev.nori.music.ffi.remote.isInvite(it) }.orEmpty()
+        }
+        Text(
+            words(R.string.jam_join_paste_hint), Modifier.padding(horizontal = Space.gutter, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+        )
+        Paste(w, copied, takes = { !trying && dev.nori.music.ffi.remote.isInvite(it.trim()) }, onTake = join)
+    } else Scan(w, onFound = join, onPaste = { pasting = true; said = null })
+    said?.let {
+        Text(
+            it, Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.bodyMedium, color = if (trying) scheme.onSurfaceVariant else scheme.error,
+        )
     }
 }
 

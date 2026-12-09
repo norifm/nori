@@ -980,6 +980,16 @@
     <string name="jam_own">That’s your own Jam</string>
     <string name="jam_invite_ended">This Jam has ended</string>
     <string name="jam_starting">Starting the Jam…</string>
+    <string name="jam_join">Join a Jam…</string>
+    <string name="jam_join_title">Join a Jam</string>
+    <string name="jam_join_scan_hint">Point the camera at the Jam’s invite code.</string>
+    <string name="jam_join_scan_other">That’s not a Jam invite.</string>
+    <string name="jam_join_no_camera">This phone has no camera. Paste the invite link someone sent you.</string>
+    <string name="jam_join_camera_denied">Without the camera, paste the invite link someone sent you.</string>
+    <string name="jam_join_paste_hint">Paste the invite link someone sent you.</string>
+    <string name="jam_join_link">Paste an invite link</string>
+    <string name="jam_join_action">Join</string>
+    <string name="jam_joining">Joining…</string>
     <string name="search_is_the_way_in">Nothing is kept here: search for songs, albums and artists to play.</string>
     <string name="home_closed_to_guests">The host’s server doesn’t share its library with guests yet. Search still works.</string>
     <string name="jam_leave">Leave</string>
