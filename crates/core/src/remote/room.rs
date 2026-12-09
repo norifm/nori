@@ -4,8 +4,9 @@
 //! the last. A guest is its key: its hello proves it on its own connection, and its role and admission
 //! go with it. Guests send their commands and reads to the host's device, which decides and says the
 //! jam's state, sealed with a key it tells each guest it let in and makes anew when it sends one out.
-//! A guest plays the host's songs with its own account on the host's server, or from the jam's
-//! Navidrome share; a song it can get neither way is skipped here.
+//! A guest plays the host's songs through the host's device, with its own account on the host's
+//! server, from the jam's Navidrome share or its own copy of the host's plugin, the first that works;
+//! a song it can get no way is skipped here.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -88,14 +89,28 @@ pub(super) struct RoomJam {
     /// How this guest reaches the host's door, by the key it joined with.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser reaches no door"))]
     door: Option<(String, DoorWay)>,
-    /// The songs whose address from the host failed here, by id: this guest's plugin looks them up.
-    refused: HashSet<String>,
+    /// The way each song was last given by, by id, and the ways refused for it.
+    given: HashMap<String, Way>,
+    refused: HashSet<(String, Way)>,
+}
+
+/// A way a guest streams one of the host's songs, in the order they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Way {
+    /// The host's device, on its network.
+    Door,
+    /// The guest's own account on the host's server.
+    Own,
+    /// The address the jam's share or the host gave.
+    Address,
+    /// The guest's own copy of the host's plugin.
+    Lookup,
 }
 
 impl RoomJam {
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, epoch, keyed: HashSet::new(), guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, refused: HashSet::new() }
+        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, epoch, keyed: HashSet::new(), guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, given: HashMap::new(), refused: HashSet::new() }
     }
 
     /// `said` as this device says it in the room; None before it is in.
@@ -762,41 +777,32 @@ impl Remote {
     }
 
     /// Where this guest streams song `id` of the host's queue from at most `kbps`, the first way that
-    /// works: the host's device, on its network; its own account on the host's server; the address the
-    /// jam's share or the host gave; its own copy of the host's plugin. None when none has it: the song
-    /// is skipped here, and the host told why the first time.
+    /// works and was not refused for it ([`Way`]). None when none has it: the song is skipped here, and
+    /// the host told why the first time.
     pub(crate) fn jam_stream(self: &Arc<Self>, id: &str, kbps: u32) -> Option<HostSource> {
-        let found = {
-            let i = self.inner.lock();
-            let refused = i.room_jam.as_ref()?.refused.contains(id);
-            let st = i.joined().and_then(|(_, h)| h?.state.as_ref());
-            let music = st.and_then(|s| s.jam.as_ref()?.music.clone());
-            let entry = st.and_then(|s| s.entries.iter().find(|e| e.id == id)).map(|e| e.index);
-            (music, entry, refused)
-        };
-        let (Some(music), entry, refused) = found else {
+        let Some((music, state)) = self.jam_song(id) else {
             self.song_failed(id, None);
             return None;
         };
-        if let Some(source) = music.door.as_ref().and_then(|door| self.through_host(door, id, kbps)) {
-            return Some(source);
-        }
-        if let Some(url) = music.server.as_deref().and_then(|server| self.own_stream(server, id, kbps)) {
-            return Some(HostSource { url, parts: None });
-        }
-        let state = entry.and_then(|index| music.shared.iter().find(|s| s.index == index)).map(|s| &s.state);
-        if let Some(Shared::Ready { url, parts, .. }) = state.filter(|_| !refused) {
-            return Some(HostSource { url: url.clone(), parts: *parts });
-        }
-        let plugin_runs = music.plugin.as_ref().is_some_and(|p| self.plugin_runs(&p.id));
-        if let Some(p) = &music.plugin {
-            if let GuestSource::Lookup | GuestSource::HostAddress { then_lookup: true } = p.streams.source(false, plugin_runs) {
-                if let Some(source) = self.look_up(&p.id, id, kbps) {
-                    return Some(source);
+        for way in self.ways(id, &music, state.as_ref()) {
+            let source = match way {
+                Way::Door => music.door.as_ref().and_then(|door| self.through_host(door, id, kbps)),
+                Way::Own => music.server.as_deref().and_then(|server| self.own_stream(server, id, kbps)).map(|url| HostSource { url, parts: None }),
+                Way::Address => match &state {
+                    Some(Shared::Ready { url, parts, .. }) => Some(HostSource { url: url.clone(), parts: *parts }),
+                    _ => None,
+                },
+                Way::Lookup => music.plugin.as_ref().and_then(|p| self.look_up(&p.id, id, kbps)),
+            };
+            if let Some(source) = source {
+                if let Some(r) = self.inner.lock().room_jam.as_mut() {
+                    r.given.insert(id.to_string(), way);
                 }
+                return Some(source);
             }
         }
-        let why = match (state, &music.plugin) {
+        let plugin_runs = music.plugin.as_ref().is_some_and(|p| self.plugin_runs(&p.id));
+        let why = match (&state, &music.plugin) {
             (Some(Shared::Preparing | Shared::Skipped), _) => None,
             (_, Some(p)) => Some(match p.streams {
                 wire::GuestStreams::SameNetwork => wire::Unreachable::SameNetworkOnly,
@@ -813,18 +819,47 @@ impl Remote {
         None
     }
 
-    /// The address the host gave for song `id` failed here: its plugin here looks it up, where it can;
-    /// else the song is skipped.
-    pub(crate) fn address_refused(self: &Arc<Self>, id: &str) {
-        let lookup = {
-            let mut i = self.inner.lock();
-            let plugin = i.joined().and_then(|(_, h)| h?.state.as_ref()?.jam.as_ref()?.music.as_ref()?.plugin.clone());
-            if let Some(r) = i.room_jam.as_mut() {
-                r.refused.insert(id.to_string());
-            }
-            plugin.is_some_and(|p| p.streams.source(false, self.plugin_runs(&p.id)) == GuestSource::HostAddress { then_lookup: true })
+    /// The guests' way to the host's music, and what the host said of song `id`'s address.
+    fn jam_song(&self, id: &str) -> Option<(JamMusic, Option<Shared>)> {
+        let i = self.inner.lock();
+        let st = i.joined().and_then(|(_, h)| h?.state.as_ref())?;
+        let music = st.jam.as_ref()?.music.clone()?;
+        let index = st.entries.iter().find(|e| e.id == id).map(|e| e.index);
+        let state = index.and_then(|index| music.shared.iter().find(|s| s.index == index)).map(|s| s.state.clone());
+        Some((music, state))
+    }
+
+    /// The ways song `id` may stream here, in order, those refused for it left out.
+    fn ways(&self, id: &str, music: &JamMusic, state: Option<&Shared>) -> Vec<Way> {
+        let (refused, at_door) = {
+            let i = self.inner.lock();
+            let Some(r) = i.room_jam.as_ref() else { return Vec::new() };
+            let refused: HashSet<Way> = r.refused.iter().filter(|(song, _)| song == id).map(|(_, way)| *way).collect();
+            let gone = r.door.as_ref().is_some_and(|(with, way)| Some(with) == r.door_key.as_ref() && matches!(way, DoorWay::Out));
+            (refused, r.door_key.is_some() && !gone)
         };
-        if !lookup {
+        let lookup = music.plugin.as_ref().is_some_and(|p| matches!(p.streams.source(false, self.plugin_runs(&p.id)), GuestSource::Lookup | GuestSource::HostAddress { then_lookup: true }));
+        let possible = [
+            (Way::Door, music.door.is_some() && at_door),
+            (Way::Own, music.server.as_deref().is_some_and(|server| self.own_account(server).is_some())),
+            (Way::Address, matches!(state, Some(Shared::Ready { .. }))),
+            (Way::Lookup, lookup),
+        ];
+        possible.into_iter().filter(|(way, can)| *can && !refused.contains(way)).map(|(way, _)| way).collect()
+    }
+
+    /// The source song `id` was last given by refused it here: the next way is tried; with none left,
+    /// the song is skipped.
+    pub(crate) fn address_refused(self: &Arc<Self>, id: &str) {
+        {
+            let mut i = self.inner.lock();
+            let Some(r) = i.room_jam.as_mut() else { return };
+            if let Some(way) = r.given.remove(id) {
+                r.refused.insert((id.to_string(), way));
+            }
+        }
+        let left = self.jam_song(id).is_some_and(|(music, state)| !self.ways(id, &music, state.as_ref()).is_empty());
+        if !left {
             self.song_failed(id, Some(wire::Unreachable::NoAnswer));
         }
     }
@@ -915,13 +950,17 @@ impl Remote {
         DoorWay::Out
     }
 
+    /// This device's own account on `server`, when it has one there.
+    fn own_account(&self, server: &str) -> Option<crate::settings::SavedServer> {
+        let server = crate::api::normalize(server);
+        self.client.core.session.settings.prefs(|p| {
+            p.servers.iter().find(|s| s.kind == ServerKind::Subsonic && !nori_remote::is_guest_key(&s.api_key) && crate::api::normalize(&s.url) == server).cloned()
+        })
+    }
+
     /// Song `id`'s stream with this device's own account on `server`, when it has one there.
     fn own_stream(&self, server: &str, id: &str, kbps: u32) -> Option<String> {
-        let server = crate::api::normalize(server);
-        let own = self.client.core.session.settings.prefs(|p| {
-            p.servers.iter().find(|s| s.kind == ServerKind::Subsonic && !nori_remote::is_guest_key(&s.api_key) && crate::api::normalize(&s.url) == server).cloned()
-        });
-        own.map(|p| crate::providers::subsonic::own_stream_url(&p, id.to_string(), kbps))
+        self.own_account(server).map(|p| crate::providers::subsonic::own_stream_url(&p, id.to_string(), kbps))
     }
 
     /// Song `id` of the host's queue does not play here: it is skipped while it plays there, and the host

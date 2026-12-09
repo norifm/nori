@@ -128,6 +128,14 @@ impl Transport for Relay {
         if let Some(body) = self.lrclib.lock().clone().filter(|_| request.url.starts_with("https://lrclib.net/api/get")) {
             return Ok(TransportResponse { status: 200, body: body.into_bytes(), headers: Vec::new() });
         }
+        // A Navidrome's share holds s1.
+        if let Some(path) = request.url.strip_prefix(&format!("{SERVER}/share/")).filter(|_| self.navidrome.load(Ordering::Relaxed)) {
+            self.asked.lock().push(format!("share {path}"));
+            return Ok(match path {
+                "sh1/m3u" => TransportResponse { status: 200, body: b"/share/s/h.eyJpZCI6InMxIn0.sh1-0\n".to_vec(), headers: Vec::new() },
+                _ => song_bytes("s1", request.headers.get("Range")),
+            });
+        }
         let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")) else {
             return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("unreachable".into()) });
         };
@@ -3473,5 +3481,30 @@ fn a_hosts_word_said_again_by_another_is_dropped() {
     host.until("Gus's request reaches the host", |r| r.jam_view().filter(|v| v.pending.len() == 1));
     let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains("\"command\""))).count();
     assert_eq!(commands, 0, "Gus's way to the host stays the host's");
+    relay.close();
+}
+
+/// A guest whose own account on the host's server is refused streams from the jam's share next.
+#[test]
+fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let gus = Device::guest(&relay, link, "Gus");
+    relay.doors_refuse.store(true, Ordering::Relaxed);
+    let own = profile_of(&ServerConfig { user: "gus".into(), password: "old".into(), ..ann() });
+    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    let resolver = gus.client.stream_resolver().unwrap();
+    eventually(&relay, "the share holds the song", || relay.asked_for("updatePlaylist") > 0);
+    host.group.as_ref().unwrap().0.woke();
+    eventually(&relay, "the share read", || relay.asked().iter().any(|a| a.starts_with("share ")));
+    relay.sim.pass(Duration::from_secs(2));
+    let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
+    assert!(url.contains("u=gus"), "its own account first: {url}");
+    resolver.refused("jam-song:160/s1");
+    let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
+    assert!(!url.contains("u=gus") && url.contains("/share/"), "refused, the share's: {url}");
     relay.close();
 }
