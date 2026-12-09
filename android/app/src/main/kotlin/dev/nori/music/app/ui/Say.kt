@@ -255,7 +255,9 @@ class Say(private val r: Resources) {
     val downloads: String = r.getString(R.string.downloads)
     val filterArtists: String = r.getString(R.string.filter_artists)
     val newPlaylist: String = r.getString(R.string.new_playlist)
-    val importPlaylistFile: String = r.getString(R.string.import_playlist_file)
+    val importPlaylist: String = r.getString(R.string.import_playlist)
+    val importFromLink: String = r.getString(R.string.import_from_link)
+    val importFromFile: String = r.getString(R.string.import_from_file)
     val importFromSpotify: String = r.getString(R.string.import_from_spotify)
     val spotifyLink: String = r.getString(R.string.spotify_link)
     val linkNotAList: String = r.getString(R.string.link_not_a_list)
@@ -271,6 +273,10 @@ class Say(private val r: Resources) {
     fun importName(list: dev.nori.music.ffi.library.ImportList): String = list.name ?: likedSongs
     fun importFound(found: Int, songs: Int): String = r.getString(R.string.import_found, found, songs)
     fun importCut(songs: Int): String = r.getString(R.string.import_cut, songs)
+    /** "Finding songs: 48 of 201 · 3:40 left", the time once it can be said. */
+    fun importFinding(looked: Int, songs: Int, secondsLeft: Int?): String = StringBuilder(r.getString(R.string.import_finding, looked, songs)).also {
+        if (secondsLeft != null) { it.append(" · "); dev.nori.music.downloads.appendEta(r, it, secondsLeft.toLong()) }
+    }.toString()
     val favouriteSongs: String = r.getString(R.string.favourite_songs)
     val starredFavourites: String = r.getString(R.string.starred_favourites)
     val newStation: String = r.getString(R.string.new_station)

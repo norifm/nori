@@ -12,6 +12,14 @@
     <string name="notice_complete">Downloads complete</string>
     <string name="notice_cancel">Cancel</string>
 
+    <!-- A playlist import, its songs looked for while the app is away. -->
+    <string name="import_channel">Playlist imports</string>
+    <string name="import_matching_title">Finding songs</string>
+    <string name="import_matching">Finding the songs of “%1$s”</string>
+    <string name="import_ready">“%1$s” is ready to review</string>
+    <string name="import_ready_found">%1$d of %2$d found</string>
+    <string name="import_liked_songs">Liked Songs</string>
+
     <!-- How a batch went. -->
     <plurals name="summary_failed">
         <item quantity="one">%d song couldn’t be downloaded</item>

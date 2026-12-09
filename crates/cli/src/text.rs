@@ -987,14 +987,18 @@ pub fn identity_failed(e: &str) -> String {
     tr("Could not switch: {e}").replace("{e}", e)
 }
 
-/// What the downloads are doing, for the line along the bottom: what works on what, and what is left.
-pub fn progress(p: &nori_core::transfers::Progress) -> (String, String) {
-    use nori_core::transfers::{NoticeKind, Progress};
-    let left = |s: i64| match s {
+/// "12 s left", "1:30 left"; empty when not known.
+fn time_left(s: i64) -> String {
+    match s {
         ..0 => String::new(),
         0..60 => tr("{s} s left").replace("{s}", &s.to_string()),
         _ => tr("{value} left").replace("{value}", &numbers::clock(s, false)),
-    };
+    }
+}
+
+/// What the downloads are doing, for the line along the bottom: what works on what, and what is left.
+pub fn progress(p: &nori_core::transfers::Progress) -> (String, String) {
+    use nori_core::transfers::{NoticeKind, Progress};
     match p {
         Progress::Fetching(n) => {
             let what = match n.kind {
@@ -1004,7 +1008,7 @@ pub fn progress(p: &nori_core::transfers::Progress) -> (String, String) {
                 NoticeKind::Many if !n.label.is_empty() => message(tr("Downloading “{value1}” · {value2} of {value3}"), &[("value1", n.label.to_string()), ("value2", n.position.to_string()), ("value3", n.total.to_string())]),
                 NoticeKind::Many => message(tr("Downloading {value1} of {value2}"), &[("value1", n.position.to_string()), ("value2", n.total.to_string())]),
             };
-            (what, left(n.eta_s))
+            (what, time_left(n.eta_s))
         }
         Progress::Processing { work: w, .. } => {
             let what = if w.lyrics > 0 {
@@ -1014,7 +1018,7 @@ pub fn progress(p: &nori_core::transfers::Progress) -> (String, String) {
             } else {
                 tr("Detecting beats for {value}").replace("{value}", &count(w.beats as u64, "song", "songs"))
             };
-            (what, left(w.eta_s))
+            (what, time_left(w.eta_s))
         }
     }
 }
@@ -1746,10 +1750,21 @@ pub fn import_list_line(list: &nori_core::m3u::ImportList) -> String {
     format!("{} · {}", import_name(list), count(list.songs.len() as u64, "song", "songs"))
 }
 
-/// How many of an import's songs were found, and that Spotify gave only part of the list.
-pub fn import_caption(r: &nori_core::m3u::ImportReview) -> String {
-    let found = tr("{found} of {songs} found").replace("{found}", &r.found().to_string()).replace("{songs}", &r.picks.len().to_string());
-    if r.cut { format!("{found} · {}", tr("Spotify gave only the first {songs} songs.").replace("{songs}", &r.picks.len().to_string())) } else { found }
+/// How far looking for an import's songs is and about how long the rest takes (`seconds_left`), then how
+/// many were found; and that Spotify gave only part of the list.
+pub fn import_caption(r: &nori_core::m3u::ImportReview, seconds_left: Option<u32>) -> String {
+    let songs = r.picks.len().to_string();
+    let found = match r.looked() < r.picks.len() {
+        true => {
+            let finding = tr("Finding songs: {looked} of {songs}").replace("{looked}", &r.looked().to_string()).replace("{songs}", &songs);
+            match seconds_left.map(|s| time_left(s.into())) {
+                Some(left) => format!("{finding} · {left}"),
+                None => finding,
+            }
+        }
+        false => tr("{found} of {songs} found").replace("{found}", &r.found().to_string()).replace("{songs}", &songs),
+    };
+    if r.cut { format!("{found} · {}", tr("Spotify gave only the first {songs} songs.").replace("{songs}", &songs)) } else { found }
 }
 
 pub fn import_file_empty() -> &'static str {

@@ -1133,7 +1133,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Row { title, items, .. } => (title.clone(), String::new(), crate::text::count(items.len() as u64, "entry", "entries"), None),
         Page::Mix { detail: Load::Ready(m), .. } => (crate::text::mix_name(m.name).to_string(), String::new(), crate::text::songs_caption(m.songs.len() as u32, m.seconds), None),
         Page::Mix { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
-        Page::Import { review: Load::Ready(r), .. } => (crate::text::import_name(&r.list), String::new(), crate::text::import_caption(r), None),
+        Page::Import { review: Load::Ready(r), left, .. } => (crate::text::import_name(&r.list), String::new(), crate::text::import_caption(r, *left), None),
         Page::Import { review: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Genre { name, songs: Load::Ready(v), .. } => (name.clone(), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Decade { start, songs: Load::Ready(v), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
@@ -1180,6 +1180,15 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     line(row_of(area, 1), &by, plays);
     let head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
     line(row_of(area, 2), &caption, head);
+    // How many of an import's songs were looked for, while they are: a bar along the row under the caption.
+    if let Page::Import { review: Load::Ready(r), .. } = p {
+        if r.looked() < r.picks.len() {
+            let bar = row_of(area, 3);
+            let filled = (bar.width as usize * r.looked() / r.picks.len().max(1)) as u16;
+            let line = Line::from(vec![Span::styled("━".repeat(filled as usize), Style::default().fg(t.ink)), Span::styled("─".repeat(bar.width.saturating_sub(filled) as usize), t.dim())]);
+            f.render_widget(Paragraph::new(line), bar);
+        }
+    }
     let mut body = below(area, 4);
     if let Page::Artist { about: Some(a), whole, detail: Load::Ready(_), .. } = p {
         body = about(f, body, a, *whole, hits, t);

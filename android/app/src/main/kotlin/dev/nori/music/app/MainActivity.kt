@@ -27,6 +27,8 @@ import dev.nori.music.settings.loggedIn
 /** What the activity was asked for from outside (the download notification, a launcher shortcut, a widget); App carries it out. */
 sealed interface LaunchRoute {
     data object Downloads : LaunchRoute
+    /** The playlist import under way, from its notification. */
+    data object Import : LaunchRoute
     data object Search : LaunchRoute
     data object Player : LaunchRoute
     data object Lyrics : LaunchRoute
@@ -145,9 +147,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** What an intent from outside asks for: the download notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */
+    /** What an intent from outside asks for: the download or import notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */
     private fun routeOf(intent: Intent?): LaunchRoute? = when (intent?.action) {
         ACTION_OPEN_DOWNLOADS -> LaunchRoute.Downloads
+        dev.nori.music.data.ACTION_OPEN_IMPORT -> LaunchRoute.Import
         "dev.nori.music.SHORTCUT_SEARCH" -> LaunchRoute.Search
         "dev.nori.music.SHORTCUT_SHUFFLE_SONGS" -> LaunchRoute.ShuffleSongs
         "dev.nori.music.SHORTCUT_SHUFFLE_ALBUMS" -> LaunchRoute.ShuffleAlbums

@@ -9,6 +9,12 @@
     <string name="notice_chip_percent">%1$d %%</string>
     <string name="notice_complete">Descargas completas</string>
     <string name="notice_cancel">Cancelar</string>
+    <string name="import_channel">Importación de listas</string>
+    <string name="import_matching_title">Buscando canciones</string>
+    <string name="import_matching">Buscando las canciones de «%1$s»</string>
+    <string name="import_ready">«%1$s» está lista para revisar</string>
+    <string name="import_ready_found">%1$d de %2$d encontradas</string>
+    <string name="import_liked_songs">Canciones que te gustan</string>
     <plurals name="summary_failed">
         <item quantity="one">No se pudo descargar %d canción</item>
         <item quantity="other">No se pudieron descargar %d canciones</item>

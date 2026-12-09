@@ -4530,6 +4530,7 @@ impl App {
         ui.set_import_line("".into());
         ui.set_import_rows(ModelRc::default());
         ui.set_import_can_create(false);
+        ui.set_import_progress(-1.0);
         ui.set_sketch(ModelRc::new(VecModel::from(sketch_of(Some(nori_core::sketch::Reading::Songs)))));
         ui.set_loading(true);
         self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
@@ -4539,7 +4540,10 @@ impl App {
     /// this import stays open.
     fn import_review(&mut self, list: nori_core::m3u::ImportList, cut: bool) {
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
-        self.ui().set_loading(false);
+        // The page's own waiting ends; another page shown meanwhile keeps its own.
+        if self.ui().get_view() == View::Import {
+            self.ui().set_loading(false);
+        }
         let songs = list.songs.clone();
         self.review = Some(crate::import::Review::new(list, cut));
         self.review_shown();
@@ -4555,9 +4559,10 @@ impl App {
         });
     }
 
-    /// Whether an answer for import `serial` is for the one open.
+    /// Whether an answer for import `serial` is for the one open, on its page or not: its songs go on being
+    /// looked for while another page shows.
     fn import_current(&self, serial: u32) -> bool {
-        serial == self.import_serial.load(std::sync::atomic::Ordering::Relaxed) && self.ui().get_view() == View::Import
+        serial == self.import_serial.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn import_read(&mut self, serial: u32, read: Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>) {
@@ -4588,9 +4593,14 @@ impl App {
     fn import_failed(&mut self, why: String) {
         self.review = None;
         let ui = self.ui();
-        ui.set_loading(false);
         ui.set_import_rows(ModelRc::default());
-        ui.set_failed(why.into());
+        ui.set_import_progress(-1.0);
+        if ui.get_view() == View::Import {
+            ui.set_loading(false);
+            ui.set_failed(why.into());
+        } else {
+            self.say(&why, true);
+        }
     }
 
     fn review_shown(&self) {
@@ -4599,6 +4609,7 @@ impl App {
         ui.set_import_line(review.line().into());
         ui.set_import_rows(ModelRc::new(VecModel::from(review.rows())));
         ui.set_import_can_create(review.review.ready());
+        ui.set_import_progress(review.progress().unwrap_or(-1.0));
     }
 
     /// Row `i`'s stand-ins: the profile's search for its words.

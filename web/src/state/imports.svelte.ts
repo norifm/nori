@@ -1,7 +1,71 @@
-// The import the review page opens (pages/Import.svelte): a link the core reads, or a list a picked file held.
+// The import under way, apart from its review page (pages/Import.svelte) so its songs go on being looked
+// for, a page at a time, while another page shows: a link the core reads, or a list a picked file held.
 
-import type { ImportList } from "./types";
+import { ask } from "../rpc";
+import { library } from "./library.svelte";
+import type { ImportList, LinkRead, Song } from "./types";
+import { W } from "../words";
 
 export type ImportAsked = { link: string } | { list: ImportList };
 
-export const imports = $state<{ asked: ImportAsked | null }>({ asked: null });
+/** What one song of the list became: still looked for, the song standing for it, none found, left out. */
+export type Pick = { kind: "looking" } | { kind: "found"; song: Song } | { kind: "missing" } | { kind: "leftOut" };
+
+/**
+ * The import open: the list once read, whether Spotify gave only part of it, what each song became,
+ * about how many seconds looking for the rest takes (`m3u::import_seconds_left`), and why it failed.
+ */
+export const imports = $state<{
+  asked: ImportAsked | null;
+  list: ImportList | null;
+  cut: boolean;
+  picks: Pick[];
+  secondsLeft: number | null;
+  error: string | undefined;
+}>({ asked: null, list: null, cut: false, picks: [], secondsLeft: null, error: undefined });
+
+/** Counts the imports opened: a newer one ends the older one's looking. */
+let serial = 0;
+
+/** Opens the import of `asked` in place of any other, and looks for its songs. */
+export async function importOpen(asked: ImportAsked) {
+  const mine = ++serial;
+  const opened = library.opened;
+  Object.assign(imports, { asked, list: null, cut: false, picks: [], secondsLeft: null, error: undefined });
+  const current = () => mine === serial && opened === library.opened;
+  try {
+    let read: ImportList;
+    if ("link" in asked) {
+      const got = JSON.parse(await ask<string>("playlist_link_read", asked.link)) as LinkRead;
+      if (!current()) return;
+      if (got.kind !== "list") return void (imports.error = W.linkUnread(got.kind));
+      [read, imports.cut] = [got.list, got.cut];
+    } else read = asked.list;
+    imports.list = read;
+    imports.picks = read.songs.map(() => ({ kind: "looking" }));
+    const started = performance.now();
+    let from: number | null = 0;
+    while (from !== null && current()) {
+      const at: number = from;
+      const page = JSON.parse(await ask<string>("playlist_link_match", JSON.stringify(read.songs), at)) as { found: (Song | null)[]; next: number | null };
+      if (!current()) return;
+      imports.picks = imports.picks.map((p, i) => (i >= at && i < at + page.found.length ? (page.found[i - at] ? { kind: "found", song: page.found[i - at]! } : { kind: "missing" }) : p));
+      const looked = imports.picks.filter((p) => p.kind !== "looking").length;
+      imports.secondsLeft = (await ask<number | null>("import_seconds_left", looked, imports.picks.length, performance.now() - started)) ?? null;
+      from = page.next;
+    }
+  } catch (e) {
+    if (current()) imports.error = W.pageFailed(e);
+  }
+}
+
+/** Song `i` takes `song`, or is left out. */
+export function importChoose(i: number, song: Song | null) {
+  imports.picks = imports.picks.map((p, at) => (at === i ? (song ? { kind: "found", song } : { kind: "leftOut" }) : p));
+}
+
+/** The import is over: made a playlist. */
+export function importClose() {
+  serial++;
+  Object.assign(imports, { asked: null, list: null, cut: false, picks: [], secondsLeft: null, error: undefined });
+}

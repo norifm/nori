@@ -172,9 +172,11 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun smartEdit(id: String) = go("smartEdit/${Uri.encode(id.ifEmpty { "new" })}")
     fun stats() = go("stats")
     /** The review of an import from [source]. */
-    fun playlistImport(source: dev.nori.music.app.vm.ImportSource) { importAsked = source; go("import") }
-    /** The import [playlistImport] asked for; gone with the activity, when the page's view model already has it. */
-    var importAsked: dev.nori.music.app.vm.ImportSource? = null
+    fun playlistImport(source: dev.nori.music.data.ImportSource) { importAsked = source; go("import") }
+    /** The import under way, from its notification; the page already showing stays. */
+    fun importShown() { if (sheet.isOpen) sheet.close(); if (c.currentDestination?.route != "import") { importAsked = null; go("import") } }
+    /** The import [playlistImport] asked for; gone with the activity, when the import under way already has it. */
+    var importAsked: dev.nori.music.data.ImportSource? = null
     /** The download queue. Asked for again while it is showing (the notification tapped), it only puts the player away. */
     fun downloads() { if (c.currentDestination?.route == "downloads") { if (sheet.isOpen) sheet.close() } else go("downloads") }
     /** A settings group, optionally landing on one row of it (from the settings search). */
@@ -446,6 +448,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 if (route == null) return@collect
                 when (route) {
                     dev.nori.music.app.LaunchRoute.Downloads -> nav.downloads()
+                    dev.nori.music.app.LaunchRoute.Import -> nav.importShown()
                     // A tab, as a tap on it: the keyboard comes up with it.
                     dev.nori.music.app.LaunchRoute.Search -> nav.tab("search")
                     // A widget's song: the player, or the player turned to the lyrics.

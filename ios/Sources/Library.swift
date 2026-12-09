@@ -115,16 +115,25 @@ final class LibraryPage: UIViewController {
                 self?.navigationController?.pushViewController(PageController(kind: NORI_PAGE_SMARTS, title: Say.smartPlaylists), animated: true)
             })
         }
-        rows.append(GroupRow(Say.importFromSpotify, icon: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
-            self?.importLink(into: page)
+        rows.append(GroupRow(Say.importPlaylist, icon: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
+            self?.importFrom(into: page)
         })
-        rows.append(GroupRow(Say.importPlaylistFile, icon: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
+        return GroupCard(rows)
+    }
+
+    /// Where an import's songs come from: a Spotify link, or a file (an M3U, a Spotify data export).
+    private func importFrom(into page: PageController?) {
+        let sheet = Sheet(Say.importPlaylist)
+        sheet.add(Say.importFromLink, glyph: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
+            self?.importLink(into: page)
+        }
+        sheet.add(Say.importFromFile, glyph: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
             guard let self else { return }
             ImportFilePicker.pick(from: self) { [weak self, weak page] in
                 self?.navigationController?.pushViewController(ImportPage(playlists: page), animated: true)
             }
-        })
-        return GroupCard(rows)
+        }
+        sheet.show(from: self)
     }
 
     /// Asks for a Spotify playlist's or album's link and reviews what it holds; `page`, the playlists, reads

@@ -1,32 +1,50 @@
 //! An import under review, as Android's page: the list read, each song as the core found it, changed one
 //! at a time, then made a playlist.
 
-use nori_core::m3u::{ImportList, ImportPick, ImportReview};
+use std::time::Instant;
+
+use nori_core::m3u::{import_seconds_left, ImportList, ImportPick, ImportReview};
 use nori_core::Song;
 
 use crate::{words, ImportLine};
 
-/// The import under review, and the song whose stand-ins show with those found for it.
+/// The import under review, the song whose stand-ins show with those found for it, and when its songs
+/// began to be looked for.
 pub struct Review {
     pub review: ImportReview,
     pub standing: Option<usize>,
     pub stand_ins: Vec<Song>,
+    started: Instant,
 }
 
 impl Review {
     pub fn new(list: ImportList, cut: bool) -> Self {
-        Review { review: ImportReview::new(list, cut), standing: None, stand_ins: Vec::new() }
+        Review { review: ImportReview::new(list, cut), standing: None, stand_ins: Vec::new(), started: Instant::now() }
     }
 
     pub fn title(&self) -> String {
         words::import_name(&self.review.list)
     }
 
-    /// How many were found, and that Spotify gave only part of the list.
+    /// How far looking for the songs is and about how long the rest takes, then how many were found; and
+    /// that Spotify gave only part of the list.
     pub fn line(&self) -> String {
         let r = &self.review;
-        let found = words::import_found(r.found(), r.picks.len());
-        if r.cut { format!("{found} · {}", words::import_cut(r.picks.len())) } else { found }
+        let (looked, songs) = (r.looked(), r.picks.len());
+        let found = match looked < songs {
+            true => {
+                let left = import_seconds_left(looked as u32, songs as u32, self.started.elapsed().as_millis() as u64);
+                words::import_finding(looked, songs, left)
+            }
+            false => words::import_found(r.found(), songs),
+        };
+        if r.cut { format!("{found} · {}", words::import_cut(songs)) } else { found }
+    }
+
+    /// The share of the songs looked for while they are; None once all were.
+    pub fn progress(&self) -> Option<f32> {
+        let (looked, songs) = (self.review.looked(), self.review.picks.len());
+        (looked < songs).then(|| looked as f32 / songs as f32)
     }
 
     pub fn rows(&self) -> Vec<ImportLine> {

@@ -1,61 +1,34 @@
 <script lang="ts">
   // An import under review, as Android's page: the list read (a link's, by the core) or picked (a file's),
-  // each song as the core found it a page at a time, a click on one offering what may stand in for it or
-  // leaving it out; then Create playlist makes the playlist of those chosen.
+  // each song as the core found it a page at a time (state/imports, which goes on while another page
+  // shows), a click on one offering what may stand in for it or leaving it out; then Create playlist makes
+  // the playlist of those chosen.
   import { ask } from "../rpc";
-  import { imports } from "../state/imports.svelte";
-  import { library } from "../state/library.svelte";
+  import { imports, importChoose, importClose } from "../state/imports.svelte";
   import { changePlaylist } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { go } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { ImportEntry, ImportList, LinkRead, Song } from "../state/types";
+  import type { ImportEntry, Song } from "../state/types";
   import { W } from "../words";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
-  /** What one song of the list became: still looked for, the song standing for it, none found, left out. */
-  type Pick = { kind: "looking" } | { kind: "found"; song: Song } | { kind: "missing" } | { kind: "leftOut" };
+  if (!imports.asked) go("playlists");
 
-  let list = $state.raw<ImportList | null>(null);
-  let cut = $state(false);
-  let picks = $state.raw<Pick[]>([]);
-  let error = $state<string>();
-  const opened = library.opened;
-
-  async function open() {
-    const asked = imports.asked;
-    if (!asked) return void go("playlists");
-    try {
-      let read: ImportList;
-      if ("link" in asked) {
-        const got = JSON.parse(await ask<string>("playlist_link_read", asked.link)) as LinkRead;
-        if (got.kind !== "list") return void (error = W.linkUnread(got.kind));
-        [read, cut] = [got.list, got.cut];
-      } else read = asked.list;
-      list = read;
-      picks = read.songs.map(() => ({ kind: "looking" }));
-      let from: number | null = 0;
-      while (from !== null && opened === library.opened) {
-        const at: number = from;
-        const page = JSON.parse(await ask<string>("playlist_link_match", JSON.stringify(read.songs), at)) as { found: (Song | null)[]; next: number | null };
-        picks = picks.map((p, i) => (i >= at && i < at + page.found.length ? (page.found[i - at] ? { kind: "found", song: page.found[i - at]! } : { kind: "missing" }) : p));
-        from = page.next;
-      }
-    } catch (e) {
-      error = W.pageFailed(e);
-    }
-  }
-  void open();
-
+  const list = $derived(imports.list);
+  const picks = $derived(imports.picks);
   const chosen = $derived(picks.flatMap((p) => (p.kind === "found" ? [p.song] : [])));
-  const ready = $derived(chosen.length > 0 && !picks.some((p) => p.kind === "looking"));
+  const looked = $derived(picks.filter((p) => p.kind !== "looking").length);
+  const matching = $derived(looked < picks.length);
+  const ready = $derived(chosen.length > 0 && !matching);
   const name = $derived(list ? W.importName(list.name) : "");
 
   async function create() {
     if (await changePlaylist({ kind: "createPlaylist", name, songs: chosen })) {
       ui.say(W.playlistCreated(name));
+      importClose();
       go("playlists");
     }
   }
@@ -85,18 +58,20 @@
     }
   }
   function choose(song: Song | null) {
-    const i = standing!;
-    picks = picks.map((p, at) => (at === i ? (song ? { kind: "found", song } : { kind: "leftOut" }) : p));
+    importChoose(standing!, song);
     standing = null;
   }
 </script>
 
-<Page title={name} back ready={!!list || !!error} sketch="Songs" {error}>
+<Page title={name} back ready={!!list || !!imports.error} sketch="Songs" error={imports.error}>
   {#snippet head()}
     <button class="pill small" id="import-create" disabled={!ready} onclick={() => void create()}><Icon name="plus" />{W.createPlaylist}</button>
   {/snippet}
   {#if list}
-    <p class="line">{W.importFound(chosen.length, picks.length)}{#if cut}{" · "}{W.importCut(picks.length)}{/if}</p>
+    <p class="line">
+      {matching ? W.importFinding(looked, picks.length, imports.secondsLeft) : W.importFound(chosen.length, picks.length)}{#if imports.cut}{" · "}{W.importCut(picks.length)}{/if}
+    </p>
+    {#if matching}<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax={picks.length} aria-valuenow={looked}><span style:width="{(looked / picks.length) * 100}%"></span></div>{/if}
     <ol class="rows">
       {#each list.songs as entry, i (i)}
         {@const pick = picks[i]}
@@ -152,6 +127,19 @@
     color: var(--ink2);
     font-size: 13px;
   }
+  .progress {
+    height: 3px;
+    margin: 0 0 12px;
+    border-radius: 1.5px;
+    background: color-mix(in srgb, var(--ink) 22%, transparent);
+    overflow: hidden;
+  }
+  .progress span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--ink);
+  }
   .rows {
     list-style: none;
     margin: 0;
@@ -182,8 +170,12 @@
   .quiet {
     color: var(--ink2);
   }
+  /* One height whatever it holds, searching or one song or twenty: the dialog never jumps. */
   .card {
-    max-height: min(600px, calc(100dvh - 64px));
+    height: min(600px, calc(100dvh - 64px));
+  }
+  .card .end {
+    margin-top: auto;
   }
   .card .art {
     width: 36px;

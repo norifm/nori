@@ -290,7 +290,15 @@ export const W = localized({
   playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
   importFromSpotify: "Import from Spotify",
-  importPlaylistFile: "Import playlist file…",
+  importPlaylist: "Import playlist",
+  importFromLink: "From a Spotify link",
+  importFromFile: "From a file",
+  /** "Finding songs: 48 of 201 · 3:40 left", the time once it can be said. */
+  importFinding: (looked: number, songs: number, secondsLeft: number | null) => {
+    const finding = tf("Finding songs: %1$d of %2$d", looked, songs);
+    if (secondsLeft === null) return finding;
+    return `${finding} · ${secondsLeft < 60 ? tf("%1$d s left", secondsLeft) : tf("%1$s left", clock(secondsLeft * 1000))}`;
+  },
   importFileEmpty: "No playlists in this file",
   playlistsInFile: "Playlists in this file",
   /** Why a link gave no list to import (the worker's `playlist_link_read`). */

@@ -655,6 +655,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val nav = LocalNav.current
     var creating by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
@@ -663,16 +664,22 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     var fileLists by remember { mutableStateOf<List<dev.nori.music.ffi.library.ImportList>?>(null) }
     val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) actions.readImportFile(uri) { lists ->
-            if (lists.size == 1) nav.playlistImport(dev.nori.music.app.vm.ImportSource.Of(lists[0])) else fileLists = lists
+            if (lists.size == 1) nav.playlistImport(dev.nori.music.data.ImportSource.Of(lists[0])) else fileLists = lists
         }
     }
     NoriSheet(fileLists != null, { fileLists = null }) {
         SheetTitle(say.playlistsInFile)
         androidx.compose.foundation.lazy.LazyColumn {
             items(fileLists.orEmpty()) { list ->
-                NavRow(remember(list) { say.importName(list) }, { fileLists = null; nav.playlistImport(dev.nori.music.app.vm.ImportSource.Of(list)) }, subtitle = say.songs(list.songs.size), chevron = true)
+                NavRow(remember(list) { say.importName(list) }, { fileLists = null; nav.playlistImport(dev.nori.music.data.ImportSource.Of(list)) }, subtitle = say.songs(list.songs.size), chevron = true)
             }
         }
+    }
+    // Where an import's songs come from: a Spotify link, or a file (an M3U, a Spotify data export).
+    NoriSheet(importing, { importing = false }) {
+        SheetTitle(say.importPlaylist)
+        ActionRow(say.importFromLink, Iconoir.Globe, { importing = false; link = ""; linking = true })
+        ActionRow(say.importFromFile, Iconoir.Download, { importing = false; pickFile.launchPicker(arrayOf("*/*")) }, divider = false)
     }
     NoriDialog(creating, { creating = false }) {
         AlertCard(
@@ -683,7 +690,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         )
     }
     NoriDialog(linking, { linking = false }) {
-        val start = { linking = false; nav.playlistImport(dev.nori.music.app.vm.ImportSource.Link(link.trim())) }
+        val start = { linking = false; nav.playlistImport(dev.nori.music.data.ImportSource.Link(link.trim())) }
         AlertCard(
             title = { Text(say.importFromSpotify) },
             text = { FormField(link, { link = it }, label = { Text(say.spotifyLink) }, singleLine = true, autofocus = true, onDone = { if (link.isNotBlank()) start() }) },
@@ -698,8 +705,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             if (smart) GroupRow(say.smartPlaylists, { nav.librarySection(LibrarySection.SMART) }, icon = Iconoir.MagicWand, chevron = true)
             GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus)
             // An import's songs are found in the index or by the profile's search, which every profile has.
-            GroupRow(say.importPlaylistFile, { pickFile.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download)
-            GroupRow(say.importFromSpotify, { link = ""; linking = true }, icon = Iconoir.Globe, divider = false)
+            GroupRow(say.importPlaylist, { importing = true }, icon = Iconoir.Download, divider = false)
         }
     }
     val sortBar: @Composable () -> Unit = {

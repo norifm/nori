@@ -811,7 +811,9 @@ enum Say {
     static var importFromSpotify: String { L("Import from Spotify") }
     static var playlistLink: String { L("Playlist or album link") }
     static var importIt: String { L("Import") }
-    static var importPlaylistFile: String { L("Import playlist file…") }
+    static var importPlaylist: String { L("Import playlist") }
+    static var importFromLink: String { L("From a Spotify link") }
+    static var importFromFile: String { L("From a file") }
     /// Why a link gave no list (`nori_ios_import_link`'s `kind`).
     static func linkUnread(_ kind: String?) -> String {
         kind == "notAList" ? L("Not a Spotify playlist or album link") : L("Spotify doesn’t show this. A playlist may be private.")
@@ -820,6 +822,12 @@ enum Say {
     static func importName(_ name: String?) -> String { name ?? L("Liked Songs") }
     static func importFound(_ found: Int, of songs: Int) -> String { LF("%lld of %lld found", found, songs) }
     static func importCut(_ songs: Int) -> String { LF("Spotify gave only the first %lld songs.", songs) }
+    /// "Finding songs: 48 of 201 · 3:40 left", the time once it can be said.
+    static func importFinding(_ looked: Int, of songs: Int, secondsLeft: Int?) -> String {
+        let finding = LF("Finding songs: %lld of %lld", looked, songs)
+        guard let s = secondsLeft else { return finding }
+        return "\(finding) · \(s < 60 ? LF("%lld s left", s) : LF("%@ left", Fmt.clock(ms: s * 1000)))"
+    }
     static var importNotFound: String { L("Not found") }
     static var importLeftOut: String { L("Left out") }
     static var leaveOut: String { L("Leave out") }

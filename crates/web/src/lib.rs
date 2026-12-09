@@ -773,6 +773,11 @@ impl Nori {
         serde_json::to_string(&nori_core::m3u::playlist_file_read(name, bytes)).unwrap_or_default()
     }
 
+    /// About how many seconds looking for the rest of a list's songs takes (`m3u::import_seconds_left`).
+    pub fn import_seconds_left(&self, looked: u32, total: u32, spent_ms: f64) -> Option<u32> {
+        nori_core::m3u::import_seconds_left(looked, total, spent_ms as u64)
+    }
+
     /// What to search for `entry`'s song (JSON; `m3u::import_query`).
     pub fn import_query(&self, entry: String) -> Result<String, JsValue> {
         Ok(nori_core::m3u::import_query(serde_json::from_str(&entry).map_err(error)?))

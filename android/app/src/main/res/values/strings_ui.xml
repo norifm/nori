@@ -133,7 +133,9 @@
     <string name="downloads">Downloads</string>
     <string name="filter_artists">Filter artists</string>
     <string name="new_playlist">New playlist</string>
-    <string name="import_playlist_file">Import playlist file…</string>
+    <string name="import_playlist">Import playlist</string>
+    <string name="import_from_link">From a Spotify link</string>
+    <string name="import_from_file">From a file</string>
     <string name="import_from_spotify">Import from Spotify</string>
     <string name="spotify_link">Playlist or album link</string>
     <string name="favourite_songs">Favorite songs</string>
@@ -568,6 +570,7 @@
     <string name="import_file_empty">No playlists in this file</string>
     <string name="import_found">%1$d of %2$d found</string>
     <string name="import_cut">Spotify gave only the first %1$d songs.</string>
+    <string name="import_finding">Finding songs: %1$d of %2$d</string>
     <string name="import_not_found">Not found</string>
     <string name="import_left_out">Left out</string>
     <string name="leave_out">Leave out</string>

@@ -5,7 +5,7 @@
   import { reading } from "../state/library.svelte";
   import { newPlaylist } from "../state/menus";
   import { proxyAnswers } from "../plugins/host.svelte";
-  import { imports } from "../state/imports.svelte";
+  import { importOpen } from "../state/imports.svelte";
   import { go } from "../state/route.svelte";
   import type { ImportList, Playlist } from "../state/types";
   import { W } from "../words";
@@ -36,8 +36,15 @@
   async function importLink() {
     const link = (await ui.ask(W.importFromSpotify))?.trim();
     if (!link) return;
-    imports.asked = { link };
+    void importOpen({ link });
     go("import");
+  }
+  /** Where an import's songs come from: a Spotify link, or a file (an M3U, a Spotify data export). */
+  function importFrom(e: MouseEvent) {
+    ui.drop(e, [
+      ...(linkable ? [{ label: W.importFromLink, icon: "globe", run: () => void importLink() }] : []),
+      { label: W.importFromFile, icon: "download", run: () => filePicker?.click() },
+    ]);
   }
   /** A picked file's lists (the core's `playlist_file_read`): one is reviewed, several are offered first. */
   let fileLists = $state.raw<ImportList[] | null>(null);
@@ -57,7 +64,7 @@
   }
   function review(list: ImportList) {
     fileLists = null;
-    imports.asked = { list };
+    void importOpen({ list });
     go("import");
   }
 
@@ -68,9 +75,8 @@
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
-    <button class="pill small quiet" id="import-file" onclick={() => filePicker?.click()}><Icon name="download" />{W.importPlaylistFile}</button>
+    <button class="pill small quiet" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>
     <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
-    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="globe" />{W.importFromSpotify}</button>{/if}
   {/snippet}
   {#if sort}
     <div class="bar">

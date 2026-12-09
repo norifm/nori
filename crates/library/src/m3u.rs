@@ -65,6 +65,11 @@ impl ImportReview {
         self.picks.iter().filter_map(|p| if let ImportPick::Found(s) = p { Some(s.as_ref().clone()) } else { None }).collect()
     }
 
+    /// How many songs were looked for, found or not.
+    pub fn looked(&self) -> usize {
+        self.picks.iter().filter(|p| **p != ImportPick::Looking).count()
+    }
+
     pub fn found(&self) -> usize {
         self.picks.iter().filter(|p| matches!(p, ImportPick::Found(_))).count()
     }
@@ -73,6 +78,17 @@ impl ImportReview {
     pub fn ready(&self) -> bool {
         !self.picks.contains(&ImportPick::Looking) && self.found() > 0
     }
+}
+
+/// About how many seconds looking for the rest of a list's songs takes, at the pace so far: `looked` of
+/// `total` in `spent_ms`. None before the first was looked for and once all were.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn import_seconds_left(looked: u32, total: u32, spent_ms: u64) -> Option<u32> {
+    if looked == 0 || looked >= total {
+        return None;
+    }
+    let left_ms = u128::from(spent_ms) * u128::from(total - looked) / u128::from(looked);
+    Some(left_ms.div_ceil(1000) as u32)
 }
 
 /// The lists in a picked file `file`: an M3U's one, or a Spotify data export's (zip or JSON). Empty
@@ -301,6 +317,14 @@ mod tests {
     }
 
     #[test]
+    fn the_time_left_follows_the_pace_so_far() {
+        assert_eq!(import_seconds_left(0, 200, 0), None, "nothing looked for yet");
+        assert_eq!(import_seconds_left(24, 200, 30_000), Some(220), "176 more at 1.25 s each");
+        assert_eq!(import_seconds_left(199, 200, 1_000), Some(1), "part of a second reads as one");
+        assert_eq!(import_seconds_left(200, 200, 30_000), None, "all looked for");
+    }
+
+    #[test]
     fn bare_titles_drop_what_a_store_or_library_adds() {
         for (title, bare) in [
             ("Rio - 2009 Remaster", "Rio"),
@@ -382,7 +406,7 @@ mod tests {
         let rio = Song { id: "rio".into(), ..Default::default() };
         let mut r = ImportReview::new(ImportList { name: None, songs: vec![entry("Rio"), entry("Nowhere"), entry("Late")] }, false);
         r.matched(0, vec![Some(rio.clone()), None]);
-        assert!(!r.ready(), "one still looked for");
+        assert_eq!((r.ready(), r.looked()), (false, 2), "one still looked for");
         r.matched(2, vec![None]);
         assert_eq!((r.ready(), r.found()), (true, 1));
         assert_eq!(r.picks, [ImportPick::Found(Box::new(rio.clone())), ImportPick::Missing, ImportPick::Missing]);

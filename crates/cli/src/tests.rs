@@ -5360,10 +5360,13 @@ fn an_import_is_reviewed_before_its_playlist_is_made() {
     let Some(Cmd::ImportMatch { serial, songs, from: 0 }) = a.cmds.pop() else { panic!("matched first: {:?}", a.cmds) };
     assert_eq!(songs, list.songs);
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("Road trip") && s.contains("0 of 2 found") && !s.contains("Create playlist"), "{s}");
+    assert!(s.contains("Road trip") && s.contains("Finding songs: 0 of 2") && s.contains("───") && !s.contains("Create playlist"), "{s}");
 
+    // Matched while another page shows over it.
+    a.pages.push(crate::app::Page::Album { id: "al".into(), source: None, known: None, detail: Default::default(), sel: Default::default() });
     let one = song("1", "One", 200);
     a.handle(Msg::ImportMatched(serial, 0, Ok(LinkMatches { found: vec![Some(one.clone()), None], next: None })));
+    a.pages.pop();
     let s = draw(&mut a, 120, 30);
     assert!(s.contains("1 of 2 found") && s.contains("Two · Band") && s.contains("Not found") && s.contains("Create playlist"), "{s}");
 

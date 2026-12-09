@@ -63,11 +63,24 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
         table.reloadData()
     }
 
+    /// How far looking for the songs is and about how long the rest takes, with a bar, then how many were
+    /// found; and that Spotify gave only part of the list.
     private func caption(_ d: [String: Any]) -> UIView {
         let words = label(Fonts.font(13, .regular, .footnote), Theme.secondary, lines: 0)
-        let found = Say.importFound(d["found"] as? Int ?? 0, of: rows.count)
+        let looked = d["looked"] as? Int ?? 0
+        let finding = looked < rows.count
+        let found = finding ? Say.importFinding(looked, of: rows.count, secondsLeft: d["left"] as? Int) : Say.importFound(d["found"] as? Int ?? 0, of: rows.count)
         words.text = d["cut"] as? Bool == true ? "\(found) · \(Say.importCut(rows.count))" : found
         let pad = UIStackView(arrangedSubviews: [words])
+        pad.axis = .vertical
+        pad.spacing = 8
+        if finding {
+            let bar = UIProgressView(progressViewStyle: .bar)
+            bar.progressTintColor = Theme.label
+            bar.trackTintColor = Theme.label.withAlphaComponent(0.22)
+            bar.progress = Float(looked) / Float(max(rows.count, 1))
+            pad.addArrangedSubview(bar)
+        }
         pad.isLayoutMarginsRelativeArrangement = true
         pad.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: Space.gutter, bottom: 0, trailing: 0)
         return pad

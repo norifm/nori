@@ -223,6 +223,8 @@ class Nori private constructor(private val context: Context) {
     }
 
     val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
+    /** The playlist import under way, which goes on while the app is away. */
+    val imports = dev.nori.music.data.Imports(context, language, ::client)
     val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
     val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + caught)

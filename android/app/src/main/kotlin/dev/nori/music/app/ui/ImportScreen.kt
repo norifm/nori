@@ -4,11 +4,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,9 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
-import dev.nori.music.app.vm.ImportPick
-import dev.nori.music.app.vm.ImportSource
 import dev.nori.music.app.vm.ImportViewModel
+import dev.nori.music.data.ImportPick
+import dev.nori.music.data.ImportSource
 import dev.nori.music.ffi.model.M3uEntry
 import dev.nori.music.ffi.model.Song
 
@@ -42,9 +44,16 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
         val chosen = review.chosen
         Column {
             LargeTitle(name) {
-                TextAction(say.createPlaylist, { actions.saveImported(name, chosen); nav.back() }, enabled = !review.matching && chosen.isNotEmpty())
+                TextAction(say.createPlaylist, { actions.saveImported(name, chosen); vm.close(); nav.back() }, enabled = !review.matching && chosen.isNotEmpty())
             }
-            Caption(say.importFound(chosen.size, review.picks.size), Modifier.padding(horizontal = Space.gutter), caps = false)
+            if (review.matching) {
+                Caption(say.importFinding(review.looked, review.picks.size, review.secondsLeft), Modifier.padding(horizontal = Space.gutter), caps = false)
+                LinearProgressIndicator(
+                    progress = { review.looked.toFloat() / review.picks.size.coerceAtLeast(1) },
+                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurface, trackColor = MaterialTheme.colorScheme.outlineVariant,
+                )
+            } else Caption(say.importFound(chosen.size, review.picks.size), Modifier.padding(horizontal = Space.gutter), caps = false)
             if (review.cut) Caption(say.importCut(review.picks.size), Modifier.padding(horizontal = Space.gutter), caps = false)
             val scroll = rememberLazyListState()
             LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(top = 8.dp, bottom = Space.section + LocalChromeInset.current)) {
@@ -87,6 +96,9 @@ private fun ImportRow(entry: M3uEntry, pick: ImportPick, cover: (String?) -> Str
     }
 }
 
+/** The share of the screen the stand-ins' list takes. */
+private const val STAND_INS_HEIGHT = 0.6f
+
 /** What may stand in for [entry]'s song: the profile's search, its words changeable, and leaving the song out. */
 @Composable
 private fun StandIns(entry: M3uEntry, vm: ImportViewModel, onChoose: (Song?) -> Unit) {
@@ -103,7 +115,8 @@ private fun StandIns(entry: M3uEntry, vm: ImportViewModel, onChoose: (Song?) -> 
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     SearchField(query, { query = it }, say.search, Modifier.padding(horizontal = Space.gutter), onSearch = { asked = query.trim() })
-    LazyColumn(Modifier.padding(top = 8.dp)) {
+    // One height whatever it holds, the placeholders or one song or twenty: the sheet never jumps.
+    LazyColumn(Modifier.padding(top = 8.dp).fillMaxHeight(STAND_INS_HEIGHT)) {
         when (val songs = found) {
             null -> sketchItem(dev.nori.music.ffi.library.Reading.SEARCH)
             else -> {

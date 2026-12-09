@@ -529,8 +529,9 @@ pub enum Page {
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
     /// you's as Home has them.
     Row { title: String, items: Vec<Item>, row: Option<HomeRow>, pages: Paged<u32>, sel: Sel },
-    /// An import under review, its songs matched a page at a time; `serial` tells its answers apart.
-    Import { serial: u32, review: Load<Box<nori_core::m3u::ImportReview>>, sel: Sel },
+    /// An import under review, its songs matched a page at a time from `started` on, the rest taking about
+    /// `left` seconds; `serial` tells its answers apart.
+    Import { serial: u32, review: Load<Box<nori_core::m3u::ImportReview>>, sel: Sel, started: std::time::Instant, left: Option<u32> },
 }
 
 impl Page {
@@ -1560,10 +1561,10 @@ fn link_import(text: String) -> Overlay {
     Overlay::Input { title: tr("Import from Spotify").into(), text, secret: false, target: Target::PlaylistLink }
 }
 
-/// Where an import comes from: a playlist file, or a Spotify link (Android's two rows under Playlists).
+/// Where an import comes from: a Spotify link, or a file (Android's Import playlist sheet).
 fn import_from() -> Overlay {
-    let options = vec![(tr("Import playlist file…").to_string(), "file".to_string()), (tr("Import from Spotify").to_string(), "link".to_string())];
-    Overlay::Picker { title: tr("Playlists").into(), options, sel: Sel::default(), target: Target::ImportFrom }
+    let options = vec![(tr("From a Spotify link").to_string(), "link".to_string()), (tr("From a file").to_string(), "file".to_string())];
+    Overlay::Picker { title: tr("Import playlist").into(), options, sel: Sel::default(), target: Target::ImportFrom }
 }
 
 /// What a picker sets.
@@ -2396,15 +2397,16 @@ impl App {
             _ => Load::Loading,
         };
         self.cmds.extend(link.map(|link| Cmd::ImportLink { serial, link }));
-        self.open_page(Page::Import { serial, review, sel: Sel::default() });
+        self.open_page(Page::Import { serial, review, sel: Sel::default(), started: std::time::Instant::now(), left: None });
     }
 
-    /// The import page `serial`, while it is the one shown.
+    /// The import page `serial`, shown or under the pages opened after it: its songs go on being matched
+    /// until it is closed.
     fn import_page(&mut self, serial: u32) -> Option<&mut Load<Box<nori_core::m3u::ImportReview>>> {
-        match self.pages.last_mut() {
-            Some(Page::Import { serial: s, review, .. }) if *s == serial => Some(review),
+        self.pages.iter_mut().rev().find_map(|p| match p {
+            Page::Import { serial: s, review, .. } if *s == serial => Some(review),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn import_read(&mut self, serial: u32, read: Result<nori_core::m3u::LinkRead, String>) {
@@ -2426,10 +2428,11 @@ impl App {
     }
 
     pub(crate) fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, String>) {
-        let Some(review) = self.import_page(serial) else { return };
+        let Some(Page::Import { review, started, left, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)) else { return };
         let next = match (page, review) {
             (Ok(page), Load::Ready(r)) => {
                 r.matched(from, page.found);
+                *left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, started.elapsed().as_millis() as u64);
                 page.next.map(|next| Cmd::ImportMatch { serial, songs: r.list.songs.clone(), from: next })
             }
             (Err(e), review) => {
@@ -4094,7 +4097,7 @@ impl App {
                                 }
                                 Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
                                 Target::ProfilePlace(id) => self.profile_moving(id, &value),
-                                Target::ImportFrom if value == "file" => Some(Overlay::Input { title: tr("Import playlist file…").into(), text: String::new(), secret: false, target: Target::ImportFile }),
+                                Target::ImportFrom if value == "file" => Some(Overlay::Input { title: tr("From a file").into(), text: String::new(), secret: false, target: Target::ImportFile }),
                                 Target::ImportFrom => Some(link_import(String::new())),
                                 Target::ImportList(mut lists) => {
                                     if let Some(i) = value.parse::<usize>().ok().filter(|&i| i < lists.len()) {

@@ -1209,7 +1209,7 @@ internal inline fun StringBuilder.part(f: (StringBuilder) -> Unit) {
 }
 
 /** "45 s left", "12:34 left", "2:05:00 left" onto [out]; nothing when it cannot be said (negative). */
-internal fun appendEta(res: Resources, out: StringBuilder, sec: Long) {
+fun appendEta(res: Resources, out: StringBuilder, sec: Long) {
     when {
         sec < 0 -> Unit
         sec < 60 -> out.append(res.getString(R.string.eta_seconds, sec.toInt()))

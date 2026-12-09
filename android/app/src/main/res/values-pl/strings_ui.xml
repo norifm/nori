@@ -131,7 +131,9 @@
     <string name="downloads">Pobrane</string>
     <string name="filter_artists">Filtruj wykonawców</string>
     <string name="new_playlist">Nowa playlista</string>
-    <string name="import_playlist_file">Importuj plik playlisty…</string>
+    <string name="import_playlist">Importuj playlistę</string>
+    <string name="import_from_link">Z linku do Spotify</string>
+    <string name="import_from_file">Z pliku</string>
     <string name="import_from_spotify">Importuj ze Spotify</string>
     <string name="spotify_link">Link do playlisty lub albumu</string>
     <string name="favourite_songs">Ulubione utwory</string>
@@ -567,6 +569,7 @@
     <string name="import_file_empty">Brak playlist w tym pliku</string>
     <string name="import_found">Znaleziono %1$d z %2$d</string>
     <string name="import_cut">Spotify podał tylko pierwsze %1$d utworów.</string>
+    <string name="import_finding">Szukanie utworów: %1$d z %2$d</string>
     <string name="import_not_found">Nie znaleziono</string>
     <string name="import_left_out">Pominięto</string>
     <string name="leave_out">Pomiń</string>

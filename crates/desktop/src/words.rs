@@ -1239,6 +1239,15 @@ pub fn import_found(found: usize, songs: usize) -> String {
     tr("{found} of {songs} found").replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string())
 }
 
+/// "Finding songs: 48 of 201 · 3:40 left", the time once it can be said.
+pub fn import_finding(looked: usize, songs: usize, seconds_left: Option<u32>) -> String {
+    let finding = tr("Finding songs: {looked} of {songs}").replace("{looked}", &looked.to_string()).replace("{songs}", &songs.to_string());
+    match seconds_left {
+        Some(s) => format!("{finding} · {}", time_left(s.into())),
+        None => finding,
+    }
+}
+
 pub fn import_cut(songs: usize) -> String {
     tr("Spotify gave only the first {songs} songs.").replace("{songs}", &songs.to_string())
 }

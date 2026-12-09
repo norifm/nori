@@ -191,6 +191,7 @@
 "February" = "Febrero";
 "Filling the offline index…" = "Llenando el índice sin conexión…";
 "Finding lyrics for %@…" = "Buscando la letra de %@…";
+"Finding songs: %lld of %lld" = "Buscando canciones: %lld de %lld";
 "Finish in Safari, or scan to pay on your phone" = "Terminar en Safari, o escanear para pagar en el teléfono";
 "Flat" = "Plano";
 "Follow the calendar" = "Siga el calendario";
@@ -203,6 +204,8 @@
 "Format" = "Formato";
 "Fridays" = "viernes";
 "From %@" = "De %@";
+"From a Spotify link" = "Desde un enlace de Spotify";
+"From a file" = "De un archivo";
 "Genre" = "Género";
 "Genres" = "Géneros";
 "Get an API key" = "Obtener una clave de API";
@@ -232,7 +235,7 @@
 "Idle" = "En espera";
 "Import" = "Importar";
 "Import from Spotify" = "Importar de Spotify";
-"Import playlist file…" = "Importar archivo de lista…";
+"Import playlist" = "Importar lista";
 "Imported" = "Importados";
 "Include in mixes" = "Incluye mezclas";
 "Include remote songs" = "Incluir canciones remotas";

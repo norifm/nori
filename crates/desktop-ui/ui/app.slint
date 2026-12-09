@@ -2663,9 +2663,7 @@ component ListBar inherits HorizontalLayout {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
-    // Pills after the others doing what they say (Playlists' imports: from a file, from Spotify), when set.
-    in property <string> file-action;
-    callback file-acted();
+    // A pill after the others doing what it says (Playlists' Import playlist), when set.
     in property <string> action;
     callback acted();
     height: 34px;
@@ -2770,28 +2768,11 @@ component ListBar inherits HorizontalLayout {
             height: 13px;
         }
     }
-    if root.file-action != "": BarPill {
-        clicked => { root.file-acted(); }
-        Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.download;
-            colour: Theme.dim;
-            width: 16px;
-            height: 16px;
-        }
-        Text {
-            text: root.file-action;
-            color: Theme.text;
-            font-size: 14px;
-            font-weight: 500;
-            vertical-alignment: center;
-        }
-    }
     if root.action != "": BarPill {
         clicked => { root.acted(); }
         Icon {
             y: (parent.height - self.height) / 2;
-            glyph: Icons.globe;
+            glyph: Icons.download;
             colour: Theme.dim;
             width: 16px;
             height: 16px;
@@ -2943,8 +2924,6 @@ component Grid inherits Remembered {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
-    in property <string> file-action;
-    callback file-acted();
     in property <string> action;
     callback acted();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
@@ -3012,8 +2991,6 @@ component Grid inherits Remembered {
         meta-removed(f) => { root.meta-removed(f); }
         shuffle: root.shuffle;
         shuffled => { root.shuffled(); }
-        file-action: root.file-action;
-        file-acted => { root.file-acted(); }
         action: root.action;
         acted => { root.acted(); }
     }
@@ -9922,7 +9899,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9935,6 +9912,7 @@ export component AppWindow inherits Window {
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
+        root.import-open = false;
         root.link-import-open = false;
         root.import-lists = [];
         root.stand-in-open = false;
@@ -10029,11 +10007,13 @@ export component AppWindow inherits Window {
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
     callback delete-playlist(/* id */ string, /* name */ string);
-    // "Import from Spotify": the sheet open and its link.
+    // "Import playlist": where from, a Spotify link or a file.
+    in-out property <bool> import-open;
+    // "From a Spotify link": the sheet open and its link.
     in-out property <bool> link-import-open;
     in-out property <string> link-import-link;
     callback import-playlist-link(string);
-    // "Import playlist file…": a file asked for; one holding several lists (a Spotify data export) shows
+    // "From a file": a file asked for; one holding several lists (a Spotify data export) shows
     // them to choose from.
     callback import-playlist-file();
     in-out property <[ImportLine]> import-lists;
@@ -10044,6 +10024,8 @@ export component AppWindow inherits Window {
     in property <string> import-line;
     in property <[ImportLine]> import-rows;
     in property <bool> import-can-create;
+    // The share of its songs looked for while they are, else -1.
+    in property <float> import-progress: -1;
     callback import-create();
     callback import-row-clicked(int);
     // What may stand in for one song of it: the list's words, the search's, its songs (`stand-in-busy`
@@ -11413,10 +11395,8 @@ export component AppWindow inherits Window {
                         meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
-                        file-action: root.view == View.playlists ? L10n.t("Import playlist file…") : "";
-                        file-acted => { root.import-playlist-file(); }
-                        action: root.view == View.playlists ? L10n.t("Import from Spotify") : "";
-                        acted => { root.link-import-open = true; }
+                        action: root.view == View.playlists ? L10n.t("Import playlist") : "";
+                        acted => { root.import-open = true; }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -11474,10 +11454,8 @@ export component AppWindow inherits Window {
                                     ways: root.playlist-sort-ways;
                                     order: root.playlist-sort;
                                     ordered(i) => { root.playlist-sort-chosen(i); }
-                                    file-action: L10n.t("Import playlist file…");
-                                    file-acted => { root.import-playlist-file(); }
-                                    action: L10n.t("Import from Spotify");
-                                    acted => { root.link-import-open = true; }
+                                    action: L10n.t("Import playlist");
+                                    acted => { root.import-open = true; }
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
@@ -12114,6 +12092,24 @@ export component AppWindow inherits Window {
                                     color: Theme.dim;
                                     font-size: 13px;
                                     wrap: word-wrap;
+                                }
+                            }
+                            // How many songs were looked for, while they are.
+                            if root.import-progress >= 0: HorizontalLayout {
+                                padding-left: 8px + Frame.back-room;
+                                padding-right: 8px;
+                                padding-bottom: 12px;
+                                Rectangle {
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.text.with-alpha(0.22);
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.import-progress;
+                                        border-radius: parent.border-radius;
+                                        background: Theme.text;
+                                    }
                                 }
                             }
                             import-list := Rectangle {
@@ -15470,6 +15466,30 @@ export component AppWindow inherits Window {
                     ink: Theme.danger;
                     label: Theme.ground;
                     clicked => { root.delete-playlist(root.asked-playlist-id, root.asked-playlist-name); }
+                }
+            }
+        }
+
+        if root.import-open: Dialog {
+            title: L10n.t("Import playlist");
+            dismissed => { root.import-open = false; }
+            DialogGroup {
+                MenuLine {
+                    icon: Icons.globe;
+                    text: L10n.t("From a Spotify link");
+                    clicked => {
+                        root.import-open = false;
+                        root.link-import-open = true;
+                    }
+                }
+                MenuLine {
+                    icon: Icons.download;
+                    text: L10n.t("From a file");
+                    divider: false;
+                    clicked => {
+                        root.import-open = false;
+                        root.import-playlist-file();
+                    }
                 }
             }
         }

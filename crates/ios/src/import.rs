@@ -16,6 +16,8 @@ struct Import {
     /// A picked file's lists, to choose one from.
     lists: Vec<ImportList>,
     review: Option<ImportReview>,
+    /// When the review's songs began to be looked for: the time left follows the pace since.
+    started: Option<std::time::Instant>,
     /// Counts the reviews opened: a page matched for one before is dropped.
     serial: u64,
     /// The stand-ins last searched, by their place.
@@ -38,6 +40,7 @@ fn review(list: ImportList, cut: bool) {
     with_import(|i| {
         i.serial += 1;
         i.review = Some(ImportReview::new(list, cut));
+        i.started = Some(std::time::Instant::now());
     });
 }
 
@@ -92,9 +95,10 @@ pub extern "C" fn nori_ios_import_list(index: i32) -> bool {
     })
 }
 
-/// The review as JSON to free: `{ name, found, cut, ready, rows }`, `name` null for the liked songs, a
-/// row `{ t, s, state }` (0 looking, 1 found, 2 not found, 3 left out) with its `song` once found. Null
-/// with none kept.
+/// The review as JSON to free: `{ name, found, looked, left, cut, ready, rows }`, `name` null for the
+/// liked songs, `left` about how many seconds looking for the rest takes (null until it can be said and
+/// once all were looked for, `m3u::import_seconds_left`), a row `{ t, s, state }` (0 looking, 1 found, 2
+/// not found, 3 left out) with its `song` once found. Null with none kept.
 #[no_mangle]
 pub extern "C" fn nori_ios_import_review() -> *mut c_char {
     nori_core::door::door(|| {
@@ -116,7 +120,9 @@ pub extern "C" fn nori_ios_import_review() -> *mut c_char {
                     json!({ "t": e.title, "s": e.artist, "state": state, "song": song })
                 })
                 .collect();
-            owned(&json!({ "name": r.list.name, "found": r.found(), "cut": r.cut, "ready": r.ready(), "rows": rows }))
+            let spent = i.started.map_or(0, |t| t.elapsed().as_millis() as u64);
+            let left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, spent);
+            owned(&json!({ "name": r.list.name, "found": r.found(), "looked": r.looked(), "left": left, "cut": r.cut, "ready": r.ready(), "rows": rows }))
         })
     })
 }
