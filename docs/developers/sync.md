@@ -20,7 +20,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `hub.rs` | A sync server in memory, for tests (the `testing` feature) |
 | `keys.rs` | The group key, the room name, sealing, a new device's one-time lock |
 | `words.rs` | The three words both screens show while pairing |
-| `nearby.rs` | The announcement of a device waiting nearby, and the platform's mDNS and LAN door (`Nearby`) |
+| `nearby.rs` | The announcements of a device waiting nearby and of a jam shown nearby, the platform's mDNS (`Nearby`), and the pairing doors |
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
@@ -188,16 +188,21 @@ The third way a code travels is the local network (`nearby.rs`). It works only b
   confirm the words, as for a pasted link.
 
 The two meet on the server while sync is on. With sync off, or when the server refuses or cannot be
-reached before the meeting begins, they meet through the new device's LAN door instead:
-`Nearby::send` carries the messages to it, the new device answers with `Syncing::pair_direct`, and the
-answers come back through `nearby_answered` (`nearby_unreachable` ends the pairing). The device with the
-profiles asks the door again each second while the new device's user has not said yes.
+reached before the meeting begins, they meet through the new device's pairing door instead
+(`PairingDoor` in `crates/remote/src/lan/pairing.rs`). The door opens when the new device starts to join
+a group and closes when it stops; its port rides in the announcement, and the addresses mDNS resolved
+ride in `nearby_found`. The device with the profiles posts pairing's messages there
+(`pairing_exchange`, IPv4 only), the door answers with what the new device says, and a door that no
+longer answers ends the pairing (`Gone`). The device with the profiles asks the door again each second
+while the new device's user has not said yes. The door admits anyone: pairing's messages are made to
+cross a relay nobody trusts, and both users compare the words. Once paired, the two control each other
+on that network; sync and remote control away from it need the server.
 
 Nothing is announced or looked for outside a pairing screen, so no device is prompted by another. The
-client hands sync its mDNS and LAN door as a `Nearby`. The desktop and the terminal use mdns-sd
-(`nori_host::sync::computer`), Android NsdManager (`sync/NsdPairing.kt`), and the iPod Bonjour
-(`Devices.swift`). Their doors do not carry pairing yet: `send` answers `nearby_unreachable`, so a
-nearby pairing still needs the server. A browser has no local network and lists nothing.
+client hands sync its mDNS as a `Nearby` (`announce` and `browse` for each `NearbyService`); the door is
+the same Rust on every client. The desktop and the terminal use mdns-sd (`nori_host::sync::computer`),
+Android NsdManager (`sync/NsdNearby.kt`), and the iPod Bonjour (`Devices.swift`, over
+`nori_ios_sync_on_nearby`). A browser has no local network and lists nothing.
 
 ## The group on a device
 
@@ -454,6 +459,16 @@ skipped for that guest alone (`JamView::unplayable`). The core gives enums; ever
 
 The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
 
+### Nearby
+
+**Show to people nearby** is a choice of each jam, off when it starts (`Remote::jam_nearby`,
+`JamView::nearby`). While it is on and the jam runs, the host's sync announces the jam as a
+`_nori-jam._tcp` service (`NearbyService::Jam`): the host device's name and the invite link, nothing
+from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
+Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
+(`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
+withdraws it. A browser can neither announce nor look.
+
 ## What a client does
 
 The client owns the sockets, the screens and the words. It makes one `Syncing` when the app starts,
@@ -480,6 +495,8 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | A sign-in to a profile | `Client::synced_sign_in` |
 | Plugins the profiles need | `needed_plugins`, then `Kinds::install_needed` |
 | A pairing screen opened or closed | `pair_look`, then `nearby` lists the waiting devices |
+| Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
+| Show to people nearby, on the jam's sheet | `Remote::jam_nearby`; `JamView::nearby` says whether it is on |
 | A session's remote control | Hand the `Syncing` to the session (`nori_host::session::Open::sync`, Android's `Remote` constructor) |
 
 `SyncClient` hears what to do:
@@ -521,7 +538,9 @@ profiles from another before it has any.
 
 The terminal's screens are `crates/cli/src/pairing.rs` (what it shows, and the sheet's stage for each
 `PairingView`), Your devices in `settings_view.rs` and the sheet in `ui.rs`. It draws the QR code in half
-blocks, as the jam invite does, and copies the link through the terminal itself (OSC 52).
+blocks, as the jam invite does, and copies the link through the terminal itself (OSC 52). Its Join a jam
+sheet lists the jams nearby above the link (↑ ↓ and enter), and the jam's settings turn Show to people
+nearby on and off (`n`).
 
 The web client's are `pages/Devices.svelte`, `ui/PairDevice.svelte` and `ui/SyncServer.svelte` over
 `state/sync.svelte.ts`, which reads the worker's `sync_state` again whenever sync says something changed.

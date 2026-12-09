@@ -130,6 +130,8 @@ struct Runner {
     waiting: Option<SavedServer>,
     /// The lyrics panel was shown when last told to the session ([`Session::lyrics_view`]).
     lyrics_viewed: bool,
+    /// Join a jam is open: sync looks for jams nearby.
+    jams_looked: bool,
     /// Media controls for the process; each session drives them while open.
     mpris: Option<Arc<nori_mpris::Mpris>>,
     art: Option<Art>,
@@ -243,7 +245,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, installing: false, not_restored: false, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, installing: false, not_restored: false, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -677,6 +679,7 @@ impl Runner {
             installing: self.installing,
             not_restored: self.not_restored && !paired,
             nearby: s.nearby(),
+            jams: s.nearby_jams(),
             name: nori_host::device_name(),
             now_ms,
             offset_s: nori_core::library::local_offset_s(now_ms / 1000),
@@ -1076,6 +1079,12 @@ impl Runner {
             for c in std::mem::take(&mut app.cmds) {
                 self.carry(app, c);
             }
+        }
+        // Jams nearby are looked for only while Join a jam is open.
+        let joining = matches!(app.overlay, Some(crate::app::Overlay::Join { .. }));
+        if joining != self.jams_looked {
+            self.sync.jam_look(joining);
+            self.jams_looked = joining;
         }
         // The core warms the songs ahead's lyrics only while the panel is shown.
         let viewed = app.lyrics_shown();
@@ -1524,6 +1533,9 @@ impl Runner {
             Cmd::JamAskFirst(on) => {
                 if let Some(r) = s.remote() { r.jam_ask_first(on); }
             }
+            Cmd::JamNearby(on) => {
+                if let Some(r) = s.remote() { r.jam_nearby(on); }
+            }
             Cmd::JamAdmit(member, accept) => {
                 if let Some(r) = s.remote() { r.jam_act(Op::Admit { member, accept }); }
             }
@@ -1762,7 +1774,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, installing: false, not_restored: false, o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, installing: false, not_restored: false, o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

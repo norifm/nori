@@ -265,6 +265,8 @@ pub enum Cmd {
     JamRemoteSongs(bool),
     /// Who joins waits until the host or an admin lets them in.
     JamAskFirst(bool),
+    /// Shows the hosted jam to people nearby, or stops.
+    JamNearby(bool),
     /// Lets the member waiting by this id into the jam (true), or refuses it.
     JamAdmit(String, bool),
     Plugin(PluginCmd),
@@ -412,6 +414,7 @@ impl Cmd {
             Cmd::JamAlong(on) => format!("room listening along {on}"),
             Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
             Cmd::JamAskFirst(on) => format!("room ask first {on}"),
+            Cmd::JamNearby(on) => format!("room nearby {on}"),
             Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
@@ -1526,8 +1529,8 @@ pub enum Overlay {
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
     JamSettings,
-    /// An invite link pasted to join someone's jam, and why joining failed.
-    Join { text: String, error: Option<String>, busy: bool },
+    /// An invite link pasted to join someone's jam, the jam nearby picked (`at`), and why joining failed.
+    Join { text: String, at: usize, error: Option<String>, busy: bool },
     /// A plugin repo's address typed under the warning that it isn't nori's, while it is looked for
     /// (`busy`), and why it wasn't added.
     AddRepo { text: String, problem: Option<nori_plugins::RepoProblem>, busy: bool },
@@ -3152,7 +3155,7 @@ impl App {
             }
         } else if nori_core::remote::is_invite(&text) {
             // An invite pasted anywhere offers to join its jam, a pairing code to pair.
-            self.overlay = Some(Overlay::Join { text, error: None, busy: false });
+            self.overlay = Some(Overlay::Join { text, at: 0, error: None, busy: false });
         } else if nori_core::sync::is_pairing_code(text.trim().to_string()) && self.overlay.is_none() {
             self.pair_open();
             self.pair_role(nori_core::sync::PairSide::Take);
@@ -4006,6 +4009,9 @@ impl App {
                 KeyCode::Char('a') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAskFirst(!j.ask_first)); }
                 }
+                KeyCode::Char('n') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamNearby(!j.nearby)); }
+                }
                 KeyCode::Esc | KeyCode::Char('h') => self.invite(),
                 KeyCode::Char('q') => self.overlay = None,
                 _ => {}
@@ -4092,7 +4098,16 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Join { text, error, busy } => match k.code {
+            Overlay::Join { text, at, error, busy } => match k.code {
+                KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Down => *at = (*at + 1).min(self.settings.own.sync.jams.len().saturating_sub(1)),
+                KeyCode::Enter if text.trim().is_empty() && !self.settings.own.sync.jams.is_empty() => {
+                    let jams = &self.settings.own.sync.jams;
+                    let link = jams[(*at).min(jams.len() - 1)].link.clone();
+                    *busy = true;
+                    *error = None;
+                    self.cmds.push(Cmd::JoinJam(link));
+                }
                 KeyCode::Enter if nori_core::remote::is_invite(text) => {
                     *busy = true;
                     *error = None;
@@ -5736,7 +5751,7 @@ impl App {
 
     /// Asks for an invite link, to join someone's jam.
     fn join(&mut self) {
-        self.overlay = Some(Overlay::Join { text: String::new(), error: None, busy: false });
+        self.overlay = Some(Overlay::Join { text: String::new(), at: 0, error: None, busy: false });
     }
 
     /// Starts a jam; the one hosted shows its invite instead, and where jams cannot start, why. A guest

@@ -26,7 +26,7 @@ use crate::presence::{Pings, Presence, Reach};
 use crate::profile::{Here, NeededPlugin, SignInCheck};
 use crate::jam::{JamHeard, JamRoom};
 use crate::keys::RoomName;
-use crate::nearby::{self, Nearby, NearbyAnnouncement, NearbyDevice, NearbyTxt};
+use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 use crate::room::{Heard, Refusal, Relay, RoomKind};
 use crate::session::{Elsewhere, Open, Outcome, RemoteHeard, Session, SyncEvent};
 
@@ -216,20 +216,22 @@ struct Paired {
 /// A pairing under way and its connection to the meeting's server, if any.
 enum Pair {
     /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
-    /// through its LAN door, whose next answer `outbox` waits for.
+    /// through its pairing door, whose next answer `outbox` waits for.
     Joining { joining: Joining, link: Option<Link>, outbox: Vec<Vec<u8>> },
     /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
-    /// `nearby` names the service of a new device picked from the nearby list: met on the server while
-    /// sync is on, and through its LAN door when sync is off or the server is out of reach.
-    Admitting { admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<String> },
+    /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
+    /// server while sync is on, and through its pairing door when sync is off or the server is out of
+    /// reach.
+    Admitting { admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
 }
 
 /// How the device with the profiles reaches the new device.
 enum Via {
     Server(Link),
-    /// Through the LAN door of the device the nearby list found as `service`. `asking` while a request
-    /// is out; `poll_at` (the executor's clock) asks again while waiting for the new device's user.
-    Nearby { service: String, asking: bool, poll_at: Option<i64> },
+    /// Through the pairing door, at `doors`, of the device the nearby list found as `service`. `asking`
+    /// while a request is out; `poll_at` (the executor's clock) asks again while waiting for the new
+    /// device's user.
+    Nearby { service: String, doors: Vec<String>, asking: bool, poll_at: Option<i64> },
 }
 
 /// How often the device with the profiles asks a nearby new device's door whether its user said yes.
@@ -291,10 +293,39 @@ struct Inner {
 /// The nearby way a code travels (nearby.rs), as this device takes part in it.
 #[derive(Default)]
 struct NearbyState {
-    announced: Option<NearbyAnnouncement>,
+    /// The code announced.
+    announced: Option<String>,
+    /// This device's pairing door is open: while it joins a group.
+    door: bool,
     /// A pairing screen is open here.
     looking: bool,
-    found: Vec<NearbyDevice>,
+    /// The waiting devices found, with their pairing doors.
+    found: Vec<(NearbyDevice, Vec<String>)>,
+    /// The jam this device hosts, shown to people nearby: its host's name and invite.
+    jam: Option<(String, String)>,
+    jam_announced: Option<NearbyAnnouncement>,
+    /// Join a Jam is open here.
+    jams_looking: bool,
+    jams: Vec<NearbyJam>,
+}
+
+/// The platform's mDNS and the pairing doors.
+#[derive(Clone)]
+struct Lan {
+    mdns: Arc<dyn Nearby>,
+    doors: Arc<dyn Doors>,
+}
+
+/// What a client shows of sync: when it differs, the client hears that sync changed.
+#[derive(PartialEq)]
+struct Shown {
+    state: SyncState,
+    pairing: PairingView,
+    /// The group's devices, and which are online.
+    devices: Vec<(String, bool)>,
+    /// The devices waiting nearby.
+    nearby: Vec<NearbyDevice>,
+    jams: Vec<NearbyJam>,
 }
 
 /// What to tell the client once the state is let go.
@@ -304,10 +335,14 @@ enum Tell {
     Changed,
     Remote(Arc<dyn RemoteRoom>, ToRemote),
     Jam(Arc<dyn JamRoom>, JamHeard),
-    Announce(Arc<dyn Nearby>, Option<NearbyAnnouncement>),
-    Browse(Arc<dyn Nearby>, bool),
-    /// Pairing's messages to the waiting device found nearby as `service`.
-    NearbySend(Arc<dyn Nearby>, String, Vec<Vec<u8>>),
+    /// Opens this device's pairing door, or closes it.
+    PairDoor(Lan, bool),
+    /// Announces this device's code with its pairing door, or withdraws it.
+    ShowCode(Lan, Option<String>),
+    Announce(Lan, NearbyService, Option<NearbyAnnouncement>),
+    Browse(Lan, NearbyService, bool),
+    /// Pairing's messages to the waiting device found nearby as `service`, at its doors.
+    NearbySend(Lan, String, Vec<String>, Vec<Vec<u8>>),
 }
 
 /// A device's sync. See the module.
@@ -319,8 +354,10 @@ pub struct Syncing {
     /// Makes the executor sync runs on, when it starts.
     executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>,
     inner: Mutex<Inner>,
-    /// The platform's mDNS and LAN door; none where there is no local network (a browser).
-    nearby_hook: Mutex<Option<Arc<dyn Nearby>>>,
+    /// The platform's mDNS and the pairing doors; none where there is no local network (a browser).
+    nearby_hook: Mutex<Option<Lan>>,
+    /// This device's pairing door, open while it joins a group: its port, and the guard that keeps it.
+    pair_door: Mutex<Option<(u16, Box<dyn Send>)>>,
     /// Socket ids, unique across the links.
     sockets_made: Arc<AtomicU64>,
     /// Wakes the timer task: what it waits for may have changed.
@@ -336,17 +373,51 @@ pub struct Syncing {
 }
 
 impl Syncing {
+    /// [`Syncing::nearby_with`] over `doors`.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    fn nearby_over(&self, mdns: Arc<dyn Nearby>, doors: Arc<dyn Doors>) {
+        *self.nearby_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lan { mdns, doors });
+        self.with(|_, _, _| {});
+    }
+
+    /// A device nearby that took this device's code, through this device's pairing door, said `payloads`;
+    /// what to answer it.
+    fn pair_direct(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        self.with(|s, inner, now| {
+            let Inner { presence, running, pairing, .. } = inner;
+            let Some(running) = running.as_mut() else { return Vec::new() };
+            let at = Duration::from_micros(now.max(0) as u64);
+            let mut answer = Vec::new();
+            for payload in payloads {
+                let Some(Pair::Joining { joining, link, outbox }) = running.pair.as_mut() else { break };
+                answer.append(outbox);
+                let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, payload };
+                let step = joining.heard(&direct, heard, at);
+                answer.extend(direct.answer());
+                if let Some(step) = step {
+                    s.join_step(running, presence, pairing, step, now);
+                }
+            }
+            if let Some(Pair::Joining { outbox, .. }) = running.pair.as_mut() {
+                answer.append(outbox);
+            }
+            answer
+        })
+    }
+
     fn nearby_reached(&self, service: String, payloads: Option<Vec<Vec<u8>>>) {
         let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return };
             let servers = s.servers();
-            let Some(Pair::Admitting { via: Via::Nearby { service: theirs, asking, .. }, .. }) = running.pair.as_mut() else { return };
+            let Some(Pair::Admitting { via: Via::Nearby { service: theirs, doors, asking, .. }, .. }) = running.pair.as_mut() else { return };
             if *theirs != service {
                 return;
             }
             *asking = false;
+            let doors = doors.clone();
             let Some(payloads) = payloads else {
                 return s.admit_step(running, presence, pairing, AdmitStep::Refused(PairingRefused::Gone), now, &mut tells);
             };
@@ -357,7 +428,7 @@ impl Syncing {
                 let step = admitting.heard(&direct, Heard::Message { room: admitting.meeting().clone(), from: DIRECT, payload }, own, &servers);
                 let said = direct.answer();
                 if let (false, Some(hook)) = (said.is_empty(), s.nearby_hook()) {
-                    tells.push(Tell::NearbySend(hook, service.clone(), said));
+                    tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
                     if let Some(Pair::Admitting { via: Via::Nearby { asking, .. }, .. }) = running.pair.as_mut() {
                         *asking = true;
                     }
@@ -384,6 +455,7 @@ impl Syncing {
             client,
             executor,
             nearby_hook: Mutex::default(),
+            pair_door: Mutex::default(),
             inner: Mutex::new(Inner { presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
             sockets_made: Arc::default(),
             wake: Arc::default(),
@@ -549,10 +621,10 @@ impl Syncing {
                 }
             }
             let unix_ms = (now + running.unix_offset) / 1000;
-            if let (Some(Pair::Admitting { via: Via::Nearby { service, asking, poll_at }, .. }), Some(hook)) = (running.pair.as_mut(), s.nearby_hook()) {
+            if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, asking, poll_at }, .. }), Some(hook)) = (running.pair.as_mut(), s.nearby_hook()) {
                 if poll_at.is_some_and(|at| at <= now) && !*asking {
                     (*asking, *poll_at) = (true, None);
-                    tells.push(Tell::NearbySend(hook, service.clone(), Vec::new()));
+                    tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), Vec::new()));
                 }
             }
             if let Some(paired) = running.paired.as_mut() {
@@ -660,16 +732,32 @@ impl Syncing {
         }
     }
 
-    /// Announces this device's code while its pairing screen shows one; withdraws it otherwise.
+    /// Announces this device's code while its pairing screen shows one, and the jam it hosts while it is
+    /// shown to people nearby; withdraws each otherwise.
     fn tell_nearby(&self, inner: &mut Inner, tells: &mut Vec<Tell>) {
         let Some(hook) = self.nearby_hook() else { return };
         let wanted = match &inner.pairing {
-            PairingView::Code { link } => Some(nearby::announcement(link)),
+            PairingView::Code { link } => Some(link.clone()),
             _ => None,
         };
-        if wanted != inner.nearby.announced {
-            inner.nearby.announced = wanted.clone();
-            tells.push(Tell::Announce(hook, wanted));
+        let joining = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { .. }));
+        let n = &mut inner.nearby;
+        if joining && !n.door {
+            n.door = true;
+            tells.push(Tell::PairDoor(hook.clone(), true));
+        }
+        if wanted != n.announced {
+            n.announced = wanted.clone();
+            tells.push(Tell::ShowCode(hook.clone(), wanted));
+        }
+        if !joining && n.door {
+            n.door = false;
+            tells.push(Tell::PairDoor(hook.clone(), false));
+        }
+        let jam = n.jam.as_ref().map(|(host, link)| nearby::jam_announcement(host, link));
+        if jam != n.jam_announced {
+            n.jam_announced = jam.clone();
+            tells.push(Tell::Announce(hook, NearbyService::Jam, jam));
         }
     }
 
@@ -744,11 +832,31 @@ impl Syncing {
         }
     }
 
-    /// What a client shows of sync: the state, the pairing, which of the group's devices are online, and
-    /// the devices waiting nearby.
-    fn shown(&self, inner: &Inner, now: i64) -> (SyncState, PairingView, Vec<(String, bool)>, Vec<NearbyDevice>) {
+    /// What a client shows of sync.
+    fn shown(&self, inner: &Inner, now: i64) -> Shown {
         let devices = inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
-        (self.state_of(inner, now), inner.pairing.clone(), devices, inner.nearby.found.clone())
+        Shown { state: self.state_of(inner, now), pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: inner.nearby.jams.clone() }
+    }
+
+    fn nearby_of(&self, inner: &Inner) -> Vec<NearbyDevice> {
+        inner.nearby.found.iter().map(|(d, _)| d.clone()).collect()
+    }
+
+    /// Opens this device's pairing door (`open`), answering with [`Syncing::pair_direct`], or closes it.
+    fn pair_door(&self, lan: &Lan, open: bool) {
+        let mut door = self.pair_door.lock().unwrap_or_else(|e| e.into_inner());
+        *door = None;
+        if open {
+            let me = self.me.clone();
+            *door = lan.doors.open(Box::new(move |said| me.upgrade().map(|me| me.pair_direct(said)).unwrap_or_default()));
+        }
+    }
+
+    /// Announces `code` with this device's pairing door, or withdraws it. Without a door the code is
+    /// still listed: a device that takes it meets this one on the server.
+    fn show_code(&self, lan: &Lan, code: Option<String>) {
+        let port = self.pair_door.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(port, _)| *port);
+        lan.mdns.announce(NearbyService::Pairing, code.map(|code| nearby::announcement(&code, port)));
     }
 
     /// One thing the pairing's link heard.
@@ -843,10 +951,10 @@ impl Syncing {
                 Err(reason) => Some(AdmitStep::Refused(reason)),
             },
         };
-        if let (Some(Pair::Admitting { via: Via::Nearby { service, .. }, .. }), Some(hook)) = (running.pair.as_ref(), hook) {
+        if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, .. }, .. }), Some(hook)) = (running.pair.as_ref(), hook) {
             let said = direct.answer();
             if !said.is_empty() {
-                tells.push(Tell::NearbySend(hook, service.clone(), said));
+                tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
             }
         }
         match step {
@@ -860,29 +968,29 @@ impl Syncing {
         running.pair = None;
     }
 
-    /// Meets the new device found nearby as `service` through its LAN door.
-    fn meet_directly(&self, admitting: &mut Admitting, service: String, tells: &mut Vec<Tell>) -> Via {
+    /// Meets the new device found nearby as `service` through its pairing door at `doors`.
+    fn meet_directly(&self, admitting: &mut Admitting, (service, doors): (String, Vec<String>), tells: &mut Vec<Tell>) -> Via {
         let direct = Direct::new(None);
         admitting.meet_directly(&direct);
-        tells.extend(self.nearby_hook().map(|hook| Tell::NearbySend(hook, service.clone(), direct.answer())));
-        Via::Nearby { service, asking: true, poll_at: None }
+        tells.extend(self.nearby_hook().map(|hook| Tell::NearbySend(hook, service.clone(), doors.clone(), direct.answer())));
+        Via::Nearby { service, doors, asking: true, poll_at: None }
     }
 
     /// A new device picked from the nearby list is met through its LAN door once the server refused or
     /// could not be reached before the meeting began.
     fn nearby_instead(&self, running: &mut Running, tells: &mut Vec<Tell>) {
-        let Some(Pair::Admitting { admitting, via: via @ Via::Server(_), nearby: Some(service), .. }) = running.pair.as_mut() else { return };
+        let Some(Pair::Admitting { admitting, via: via @ Via::Server(_), nearby: Some(found), .. }) = running.pair.as_mut() else { return };
         let Via::Server(link) = &*via else { return };
         let unreached = matches!(link.room(admitting.meeting()), Some(RoomState::Waiting { .. } | RoomState::Stopped(_)));
         if !admitting.checking() || !unreached {
             return;
         }
         link.leave_all();
-        *via = self.meet_directly(admitting, service.clone(), tells);
+        *via = self.meet_directly(admitting, found.clone(), tells);
     }
 
-    /// The platform's mDNS and LAN door, if it has them.
-    fn nearby_hook(&self) -> Option<Arc<dyn Nearby>> {
+    /// The platform's mDNS and the pairing doors, if it has them.
+    fn nearby_hook(&self) -> Option<Lan> {
         self.nearby_hook.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -1166,7 +1274,7 @@ impl Syncing {
     /// [`Syncing::pairing`] comes to what to confirm.
     pub fn pair_take(&self, text: String, came: Came, name: String) -> Option<PairingRefused> {
         let mut refused = None;
-        let service = (came == Came::Nearby).then(|| self.inner().nearby.found.iter().find(|d| d.link == text).map(|d| d.service.clone())).flatten().filter(|_| self.nearby_hook().is_some());
+        let service = (came == Came::Nearby).then(|| self.inner().nearby.found.iter().find(|(d, _)| d.link == text).map(|(d, doors)| (d.service.clone(), doors.clone()))).flatten().filter(|_| self.nearby_hook().is_some());
         let direct = service.is_some() && !self.sync_on();
         let mut tells = Vec::new();
         self.pair_begin(direct, |s, running, now| {
@@ -1209,46 +1317,11 @@ impl Syncing {
         self.tell(tells);
     }
 
-    /// A device nearby that took this device's code, through this device's LAN door, said `payloads`;
-    /// what to answer it.
-    pub fn pair_direct(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-        self.with(|s, inner, now| {
-            let Inner { presence, running, pairing, .. } = inner;
-            let Some(running) = running.as_mut() else { return Vec::new() };
-            let at = Duration::from_micros(now.max(0) as u64);
-            let mut answer = Vec::new();
-            for payload in payloads {
-                let Some(Pair::Joining { joining, link, outbox }) = running.pair.as_mut() else { break };
-                answer.append(outbox);
-                let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
-                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, payload };
-                let step = joining.heard(&direct, heard, at);
-                answer.extend(direct.answer());
-                if let Some(step) = step {
-                    s.join_step(running, presence, pairing, step, now);
-                }
-            }
-            if let Some(Pair::Joining { outbox, .. }) = running.pair.as_mut() {
-                answer.append(outbox);
-            }
-            answer
-        })
-    }
-
-    /// The nearby device `service` answered pairing's messages with `payloads`.
-    pub fn nearby_answered(&self, service: String, payloads: Vec<Vec<u8>>) {
-        self.nearby_reached(service, Some(payloads));
-    }
-
-    /// The door of the nearby device `service` could not be reached: the pairing ends.
-    pub fn nearby_unreachable(&self, service: String) {
-        self.nearby_reached(service, None);
-    }
-
-    /// Where the nearby way of pairing reaches the local network: the platform's mDNS and LAN door.
-    pub fn nearby_with(&self, nearby: Arc<dyn Nearby>) {
-        *self.nearby_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(nearby);
-        self.with(|_, _, _| {});
+    /// Where the nearby way of pairing and nearby jams reach the local network: the platform's mDNS; the
+    /// pairing doors are nori-remote's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn nearby_with(&self, mdns: Arc<dyn Nearby>) {
+        self.nearby_over(mdns, Arc::new(nearby::LanDoors));
     }
 
     /// A pairing screen opened here (`on`) or closed: while open, it lists the devices nearby that wait to
@@ -1265,30 +1338,67 @@ impl Syncing {
             if !on {
                 n.found.clear();
             }
-            tells.extend(hook.map(|hook| Tell::Browse(hook, on)));
+            tells.extend(hook.map(|hook| Tell::Browse(hook, NearbyService::Pairing, on)));
         });
         self.tell(tells);
     }
 
-    /// The platform's mDNS found `service`, a device waiting to be paired, with TXT `txt`.
-    pub fn nearby_found(&self, service: String, txt: Vec<NearbyTxt>) {
+    /// Join a Jam opened here (`on`) or closed: while open, it lists the jams shown to people nearby
+    /// ([`Syncing::nearby_jams`]).
+    pub fn jam_look(&self, on: bool) {
+        let mut tells = Vec::new();
+        let hook = self.nearby_hook();
         self.with(|_, inner, _| {
             let n = &mut inner.nearby;
-            let Some((link, name)) = nearby::code(&txt).and_then(|link| Some((link.clone(), crate::pairing::code_name(&link)?))).filter(|_| n.looking) else { return };
-            n.found.retain(|d| d.service != service);
-            n.found.push(NearbyDevice { service, name, link });
+            if n.jams_looking == on {
+                return;
+            }
+            n.jams_looking = on;
+            if !on {
+                n.jams.clear();
+            }
+            tells.extend(hook.map(|hook| Tell::Browse(hook, NearbyService::Jam, on)));
+        });
+        self.tell(tells);
+    }
+
+    /// The platform's mDNS found `name`, a `service`, with TXT `txt`, resolved to addresses `hosts` and
+    /// `port`.
+    pub fn nearby_found(&self, service: NearbyService, name: String, txt: Vec<NearbyTxt>, hosts: Vec<String>, port: u16) {
+        self.with(|_, inner, _| {
+            let n = &mut inner.nearby;
+            match service {
+                NearbyService::Pairing => {
+                    let Some((link, device)) = nearby::code(&txt).and_then(|link| Some((link.clone(), crate::pairing::code_name(&link)?))).filter(|_| n.looking) else { return };
+                    n.found.retain(|(d, _)| d.service != name);
+                    n.found.push((NearbyDevice { service: name, name: device, link }, nearby::doors(&hosts, port)));
+                }
+                NearbyService::Jam => {
+                    let Some(jam) = nearby::jam(name.clone(), &txt).filter(|_| n.jams_looking) else { return };
+                    n.jams.retain(|j| j.service != name);
+                    n.jams.push(jam);
+                }
+            }
         });
     }
 
-    /// The platform's mDNS saw `service` go.
-    pub fn nearby_lost(&self, service: String) {
-        self.with(|_, inner, _| inner.nearby.found.retain(|d| d.service != service));
+    /// The platform's mDNS saw `name`, a `service`, go.
+    pub fn nearby_lost(&self, service: NearbyService, name: String) {
+        self.with(|_, inner, _| match service {
+            NearbyService::Pairing => inner.nearby.found.retain(|(d, _)| d.service != name),
+            NearbyService::Jam => inner.nearby.jams.retain(|j| j.service != name),
+        });
     }
 
     /// The devices waiting to be paired that a pairing screen lists, by name: take one with
     /// [`Syncing::pair_take`], came [`Came::Nearby`].
     pub fn nearby(&self) -> Vec<NearbyDevice> {
-        self.inner().nearby.found.clone()
+        self.nearby_of(&self.inner())
+    }
+
+    /// The jams shown to people nearby that Join a Jam lists.
+    pub fn nearby_jams(&self) -> Vec<NearbyJam> {
+        self.inner().nearby.jams.clone()
     }
 
     /// Stops the pairing under way, or forgets how the last one ended.
@@ -1304,6 +1414,12 @@ impl Syncing {
 
 /// Remote control's side of the group room, for the core.
 impl Syncing {
+    /// Shows the jam this device hosts to people nearby, as hosted by `host` with invite `link`, or stops
+    /// (None): announced while shown, wherever this device has a local network.
+    pub fn jam_nearby(&self, shown: Option<(String, String)>) {
+        self.with(|_, inner, _| inner.nearby.jam = shown);
+    }
+
     /// Attaches `room`, the remote of profile `local` (its id here), which says it is `card`: while the
     /// device is in its group room and the profile syncs, it hears what the group's devices with that
     /// profile open say, and what it says reaches them. The group's devices with another profile open
@@ -1496,9 +1612,18 @@ impl Syncing {
                 Tell::Profiles(p) => self.client.profiles(p),
                 Tell::Event(e) => self.client.event(e),
                 Tell::Changed => self.client.changed(),
-                Tell::Announce(hook, waiting) => hook.announce(waiting),
-                Tell::Browse(hook, on) => hook.browse(on),
-                Tell::NearbySend(hook, service, said) => hook.send(service, said),
+                Tell::PairDoor(lan, open) => self.pair_door(&lan, open),
+                Tell::ShowCode(lan, code) => self.show_code(&lan, code),
+                Tell::Announce(lan, service, what) => lan.mdns.announce(service, what),
+                Tell::Browse(lan, service, on) => lan.mdns.browse(service, on),
+                Tell::NearbySend(lan, service, doors, said) => {
+                    let me = self.me.clone();
+                    lan.doors.send(doors, said, Box::new(move |answer| {
+                        if let Some(me) = me.upgrade() {
+                            me.nearby_reached(service, answer);
+                        }
+                    }));
+                }
                 Tell::Remote(room, ToRemote::InRoom(now)) => room.in_room(now),
                 Tell::Remote(room, ToRemote::Keyed) => room.keyed(),
                 Tell::Remote(room, ToRemote::Changed) => room.changed(),

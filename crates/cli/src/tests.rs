@@ -1879,6 +1879,7 @@ fn jam() -> nori_core::remote::JamView {
         along: true,
         listening: nori_core::remote::Listening::Watching,
         ask_first: false,
+        nearby: false,
         knocking: Vec::new(),
         guests: nori_core::remote::JamGuests::Listen,
         waiting: false,
@@ -1901,6 +1902,11 @@ fn room_settings_replace_the_invite() {
     assert!(matches!(a.cmds.last(), Some(Cmd::JamRemoteSongs(true))));
     key(&mut a, KeyCode::Char('a'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamAskFirst(true))));
+    assert!(screen.contains("Show to people nearby: off"), "{screen}");
+    key(&mut a, KeyCode::Char('n'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::JamNearby(true))));
+    a.devices.jam.as_mut().unwrap().nearby = true;
+    assert!(draw(&mut a, 100, 30).contains("Show to people nearby: on"));
     key(&mut a, KeyCode::Esc);
     assert!(matches!(a.overlay, Some(Overlay::Invite { .. })));
 }
@@ -2160,6 +2166,7 @@ fn guest_jam() -> nori_core::remote::JamView {
         along: true,
         listening: nori_core::remote::Listening::Watching,
         ask_first: false,
+        nearby: false,
         knocking: Vec::new(),
         guests: nori_core::remote::JamGuests::Listen,
         waiting: false,
@@ -2269,6 +2276,28 @@ fn joining_a_jam_with_its_invite_link() {
     }
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.overlay, Some(Overlay::Join { .. })));
+}
+
+#[test]
+fn join_a_jam_lists_the_jams_nearby_at_the_top() {
+    let jam = |host: &str, k: &str| nori_core::sync::NearbyJam { service: format!("{host}-jam"), host: host.into(), link: format!("nori://jam?s=https%3A%2F%2Fsync.example&k={k}&h=h") };
+    let mut a = app();
+    key(&mut a, KeyCode::Char('o'));
+    assert!(!draw(&mut a, 120, 30).contains("NEARBY"), "none listed while none is found");
+    a.settings.own.sync.jams = vec![jam("Pixel", "k1"), jam("Desk", "k2")];
+    let s = draw(&mut a, 120, 30);
+    dump("join-nearby", &s);
+    let nearby = s.lines().position(|l| l.contains("NEARBY")).expect("the jams nearby");
+    let how = s.lines().position(|l| l.contains(crate::text::join_how())).unwrap();
+    assert!(nearby < how && s.contains("› Pixel's jam") && s.contains("  Desk's jam"), "above the link, the first picked:\n{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    assert!(draw(&mut a, 120, 30).contains("› Desk's jam"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::JoinJam(jam("Desk", "k2").link)], "enter joins the one picked");
+    a.handle(Msg::Joined(Err("gone".into())));
+    chars(&mut a, "x");
+    assert!(!draw(&mut a, 120, 30).contains("› "), "typing a link picks none");
 }
 
 #[test]

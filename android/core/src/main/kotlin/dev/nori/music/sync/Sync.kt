@@ -8,6 +8,7 @@ import dev.nori.music.NoriLog
 import dev.nori.music.ffi.sync.Ended
 import dev.nori.music.ffi.sync.Here
 import dev.nori.music.ffi.sync.NearbyDevice
+import dev.nori.music.ffi.sync.NearbyJam
 import dev.nori.music.ffi.sync.ProfilesSynced
 import dev.nori.music.ffi.sync.SyncClient
 import dev.nori.music.ffi.sync.SyncEvent
@@ -90,13 +91,13 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
  */
 class Sync(private val nori: Nori, context: Context) : SyncClient {
     private val sockets = OkSockets { nori.http.sockets }
-    private val pairing = NsdPairing(context) { syncing }
+    private val nearbyMdns = NsdNearby(context) { syncing }
 
     /** Made on [worker]: it reads whether this phone is paired. */
     val syncing: Syncing by lazy {
         Syncing.onPhone(nori.settings.core, sockets, this).also {
             sockets.sync = it
-            it.nearbyWith(pairing)
+            it.nearbyWith(nearbyMdns)
         }
     }
 
@@ -123,6 +124,11 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     /** The devices waiting to be paired that the pairing screen lists, while it looks ([look]). */
     val nearby: StateFlow<List<NearbyDevice>> = _nearby.asStateFlow()
 
+    private val _nearbyJams = MutableStateFlow<List<NearbyJam>>(emptyList())
+
+    /** The jams shown to people nearby that Join a Jam lists, while it looks ([lookForJams]). */
+    val nearbyJams: StateFlow<List<NearbyJam>> = _nearbyJams.asStateFlow()
+
     /** Bumped when where sync stands, the pairing, the group's devices or the nearby list changed; screens read them again. */
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
@@ -143,6 +149,9 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
 
     /** A pairing screen opened or closed: while open it lists the devices nearby waiting to be paired. */
     fun look(on: Boolean) = worker.execute { syncing.pairLook(on); heard() }
+
+    /** Join a Jam opened or closed: while open it lists the jams shown to people nearby. */
+    fun lookForJams(on: Boolean) = worker.execute { syncing.jamLook(on); heard() }
 
     /** The app came on screen or left it. */
     fun shown(on: Boolean) = worker.execute { syncing.foreground(on) }
@@ -191,5 +200,6 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     private fun heard() {
         _paired.value = syncing.state() != SyncState.Idle
         _nearby.value = syncing.nearby()
+        _nearbyJams.value = syncing.nearbyJams()
     }
 }

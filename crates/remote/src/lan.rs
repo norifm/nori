@@ -77,6 +77,11 @@ pub fn door_order(doors: impl IntoIterator<Item = SocketAddr>, nets: &[Net]) -> 
 mod door;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub use door::{Ask, Asker, Door, Handler, Told, Unanswered};
+/// A device waiting to be paired reached without the sync server.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod pairing;
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+pub use pairing::{pairing_exchange, Answerer, PairingDoor};
 
 /// The mDNS service type a door is announced as.
 pub const SERVICE: &str = "_nori._tcp";

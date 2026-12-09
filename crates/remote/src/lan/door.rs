@@ -289,7 +289,7 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
 
 /// Method, target and body of the next request on a connection; None at its end or when its head
 /// outgrows [`HEAD_MOST`].
-fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
+pub(super) fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
     let mut head = (&mut *r).take(HEAD_MOST);
     let mut line = String::new();
     let mut next_line = |line: &mut String| {

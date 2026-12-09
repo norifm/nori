@@ -2247,6 +2247,13 @@ pub fn join_title() -> &'static str {
 pub fn add_repo_title() -> &'static str {
     tr(" Add repo · enter adds, esc drops ")
 }
+pub fn jams_nearby() -> &'static str {
+    tr("Nearby")
+}
+/// A jam nearby, by its host's name: "Pixel's jam".
+pub fn nearby_jam(host: &str) -> String {
+    tr("{host}'s jam").replace("{host}", host)
+}
 pub fn join_how() -> &'static str {
     tr("Paste the invite link the host sent you:")
 }
@@ -2363,12 +2370,13 @@ pub fn jam_settings_back() -> &'static str {
     tr("Esc  Back to invite")
 }
 
-pub fn room_settings(along: bool, remote_songs: bool, ask_first: bool) -> [String; 3] {
+pub fn room_settings(along: bool, remote_songs: bool, ask_first: bool, nearby: bool) -> [String; 4] {
     let state = |on| if on { tr("on") } else { tr("off") };
     [
         tr("l  Let guests listen along: {value}").replace("{value}", state(along)),
         tr("r  Allow remote songs: {value}").replace("{value}", state(remote_songs)),
         tr("a  Ask me first: {value}").replace("{value}", state(ask_first)),
+        tr("n  Show to people nearby: {value}").replace("{value}", state(nearby)),
     ]
 }
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
 use nori_tasks::Native;
@@ -19,6 +20,21 @@ struct Told {
     events: Mutex<Vec<SyncEvent>>,
     /// `changed` calls since last read.
     changed: AtomicUsize,
+    /// Rung on every `changed`, for tests whose answers come from other threads.
+    bell: (Mutex<()>, std::sync::Condvar),
+}
+
+impl Told {
+    /// Waits until `what` holds, checked again whenever sync says something changed.
+    fn wait_for(&self, what: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut rung = self.bell.0.lock().unwrap();
+        while !what() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "it never came");
+            rung = self.bell.1.wait_timeout(rung, left).unwrap().0;
+        }
+    }
 }
 
 impl SyncClient for Told {
@@ -33,6 +49,8 @@ impl SyncClient for Told {
     }
     fn changed(&self) {
         self.changed.fetch_add(1, Ordering::Relaxed);
+        let _rung = self.bell.0.lock().unwrap();
+        self.bell.1.notify_all();
     }
 }
 
@@ -493,49 +511,84 @@ fn profiles_sync_directly_when_the_server_refuses_both() {
     assert_eq!(mac.told.events.lock().unwrap().iter().filter(|e| matches!(e, SyncEvent::NewDevice { .. })).count(), 0, "meeting directly is no new device");
 }
 
-/// A device's mDNS and LAN door: what it announces, whether it looks, and the device whose door its
-/// requests reach.
+/// A device's mDNS: what it announces and whether it looks, by service.
 #[derive(Default)]
 struct Mdns {
-    seen: Mutex<(Option<crate::nearby::NearbyAnnouncement>, bool)>,
-    door: Mutex<Option<(Weak<Syncing>, Arc<Syncing>)>>,
+    announced: Mutex<HashMap<&'static str, crate::nearby::NearbyAnnouncement>>,
+    looks: Mutex<Vec<&'static str>>,
 }
 
 impl crate::nearby::Nearby for Mdns {
-    fn announce(&self, waiting: Option<crate::nearby::NearbyAnnouncement>) {
-        self.seen.lock().unwrap().0 = waiting;
+    fn announce(&self, service: NearbyService, what: Option<crate::nearby::NearbyAnnouncement>) {
+        let mut announced = self.announced.lock().unwrap();
+        match what {
+            Some(what) => announced.insert(service.service_type(), what),
+            None => announced.remove(service.service_type()),
+        };
     }
-    fn browse(&self, on: bool) {
-        self.seen.lock().unwrap().1 = on;
-    }
-    fn send(&self, service: String, payloads: Vec<Vec<u8>>) {
-        let door = self.door.lock().unwrap().clone();
-        let Some((me, there)) = door else { return };
-        let answer = there.pair_direct(payloads);
-        if let Some(me) = me.upgrade() {
-            me.nearby_answered(service, answer);
+    fn browse(&self, service: NearbyService, on: bool) {
+        let mut looks = self.looks.lock().unwrap();
+        looks.retain(|s| *s != service.service_type());
+        if on {
+            looks.push(service.service_type());
         }
     }
 }
 
 impl Mdns {
     fn announced(&self) -> Option<crate::nearby::NearbyAnnouncement> {
-        self.seen.lock().unwrap().0.clone()
+        self.announced_as(NearbyService::Pairing)
+    }
+    fn announced_as(&self, service: NearbyService) -> Option<crate::nearby::NearbyAnnouncement> {
+        self.announced.lock().unwrap().get(service.service_type()).cloned()
     }
     fn looks(&self) -> bool {
-        self.seen.lock().unwrap().1
+        self.looks_for(NearbyService::Pairing)
+    }
+    fn looks_for(&self, service: NearbyService) -> bool {
+        self.looks.lock().unwrap().contains(&service.service_type())
+    }
+}
+
+/// The pairing doors of every test's devices, on one network in memory: a door is a port on 127.0.0.1.
+#[derive(Default)]
+struct Doors {
+    open: Mutex<HashMap<u16, Arc<crate::nearby::Answerer>>>,
+    ports: AtomicUsize,
+}
+
+static DOORS: std::sync::LazyLock<Arc<Doors>> = std::sync::LazyLock::new(Arc::default);
+
+/// An open door, closed when dropped.
+struct Opened(u16);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        DOORS.open.lock().unwrap().remove(&self.0);
+    }
+}
+
+impl crate::nearby::Doors for Doors {
+    fn open(&self, answer: crate::nearby::Answerer) -> Option<(u16, Box<dyn Send>)> {
+        let port = 1000 + self.ports.fetch_add(1, Ordering::Relaxed) as u16;
+        self.open.lock().unwrap().insert(port, Arc::new(answer));
+        Some((port, Box::new(Opened(port))))
+    }
+    fn send(&self, doors: Vec<String>, payloads: Vec<Vec<u8>>, answered: crate::nearby::Answered) {
+        let door = doors.iter().filter_map(|d| d.strip_prefix("127.0.0.1:")?.parse().ok()).find_map(|port: u16| self.open.lock().unwrap().get(&port).cloned());
+        answered(door.map(|answer| answer(payloads)));
     }
 }
 
 fn with_mdns(d: &Device) -> Arc<Mdns> {
     let mdns = Arc::new(Mdns::default());
-    d.syncing.nearby_with(mdns.clone());
+    d.syncing.nearby_over(mdns.clone(), DOORS.clone());
     mdns
 }
 
-/// `from`'s requests to a nearby device reach `to`'s door.
-fn reaches(from: &Device, mdns: &Mdns, to: &Device) {
-    *mdns.door.lock().unwrap() = Some((Arc::downgrade(&from.syncing), to.syncing.clone()));
+/// `d`'s mDNS found what another device announced as `service`, at its loopback address.
+fn found(d: &Device, service: NearbyService, what: &crate::nearby::NearbyAnnouncement) {
+    d.syncing.nearby_found(service, what.name.clone(), what.txt.clone(), vec!["127.0.0.1".into(), "fe80::1".into()], what.port);
 }
 
 #[test]
@@ -556,11 +609,11 @@ fn a_pairing_screen_lists_every_waiting_device_by_name_and_pairs_it() {
         d.told.changed.swap(0, Ordering::Relaxed);
     }
     for (d, mdns) in [(&pixel, &on_pixel), (&stranger, &on_stranger)] {
-        d.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+        found(d, NearbyService::Pairing, &waiting);
         assert!(d.syncing.nearby().is_empty(), "nothing listed outside a pairing screen");
         d.syncing.pair_look(true);
         assert!(mdns.looks());
-        d.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+        found(d, NearbyService::Pairing, &waiting);
         assert!(d.told.changed.swap(0, Ordering::Relaxed) > 0, "the screen hears its list changed");
     }
     assert_eq!(stranger.syncing.nearby().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["MacBook"], "listed with no account in common");
@@ -574,7 +627,7 @@ fn a_pairing_screen_lists_every_waiting_device_by_name_and_pairs_it() {
     pixel.syncing.pair_look(false);
     assert!(!on_pixel.looks() && pixel.syncing.nearby().is_empty());
     pixel.told.changed.swap(0, Ordering::Relaxed);
-    pixel.syncing.nearby_lost(waiting.name.clone());
+    pixel.syncing.nearby_lost(NearbyService::Pairing, waiting.name.clone());
     assert_eq!(pixel.told.changed.load(Ordering::Relaxed), 0, "losing what was not listed changes nothing");
 }
 
@@ -585,12 +638,12 @@ fn two_devices_with_sync_off_pair_on_one_network() {
     let mac = Device::new(&hub, Reach::Computer, vec![]);
     pixel.set_sync(false);
     mac.set_sync(false);
-    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    let on_mac = with_mdns(&mac);
+    with_mdns(&pixel);
     mac.syncing.pair_show("MacBook".into());
     let waiting = on_mac.announced().expect("a code for devices nearby, at once");
     pixel.syncing.pair_look(true);
-    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
-    reaches(&pixel, &on_pixel, &mac);
+    found(&pixel, NearbyService::Pairing, &waiting);
     assert_eq!(pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into()), None);
     settle(&[&pixel, &mac]);
     confirm_both(&pixel, &mac, false);
@@ -611,13 +664,13 @@ fn a_device_nearby_pairs_through_its_door_while_the_server_refuses() {
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
     let mac = Device::new(&hub, Reach::Computer, vec![]);
     hub.wall(true);
-    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    let on_mac = with_mdns(&mac);
+    with_mdns(&pixel);
     mac.syncing.pair_show("MacBook".into());
     settle(&[&pixel, &mac]);
     let waiting = on_mac.announced().expect("a code for devices nearby, though the server refuses");
     pixel.syncing.pair_look(true);
-    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
-    reaches(&pixel, &on_pixel, &mac);
+    found(&pixel, NearbyService::Pairing, &waiting);
     assert_eq!(pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into()), None);
     settle(&[&pixel, &mac]);
     confirm_both(&pixel, &mac, false);
@@ -634,18 +687,87 @@ fn a_nearby_device_whose_door_is_gone_ends_the_pairing() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
     let mac = Device::new(&hub, Reach::Computer, vec![]);
-    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    let on_mac = with_mdns(&mac);
+    with_mdns(&pixel);
     pixel.set_sync(false);
     mac.syncing.pair_show("MacBook".into());
     settle(&[&pixel, &mac]);
     let waiting = on_mac.announced().unwrap();
     pixel.syncing.pair_look(true);
-    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
-    reaches(&pixel, &on_pixel, &mac);
+    found(&pixel, NearbyService::Pairing, &waiting);
     pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into());
     settle(&[&pixel, &mac]);
-    pixel.syncing.nearby_unreachable(waiting.name.clone());
+    assert!(matches!(pixel.syncing.pairing(), PairingView::Confirm { .. }), "met through the door");
+    mac.syncing.pair_cancel();
+    assert!(on_mac.announced().is_none(), "the code and its door go together");
+    pixel.syncing.pair_confirm(false);
+    pixel.tasks.pass(S);
+    settle(&[&pixel, &mac]);
     assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Gone });
+}
+
+/// Two devices with sync off pair through the new device's pairing door on this machine's loopback: real
+/// sockets, each answer on a thread of the door's.
+#[test]
+fn two_devices_pair_through_a_real_pairing_door() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pixel.set_sync(false);
+    mac.set_sync(false);
+    let (on_pixel, on_mac) = (Arc::new(Mdns::default()), Arc::new(Mdns::default()));
+    pixel.syncing.nearby_over(on_pixel, Arc::new(crate::nearby::LanDoors));
+    mac.syncing.nearby_over(on_mac.clone(), Arc::new(crate::nearby::LanDoors));
+    mac.syncing.pair_show("MacBook".into());
+    let waiting = on_mac.announced().expect("announced with its door");
+    assert_ne!(waiting.port, 0, "a door listens");
+    pixel.syncing.pair_look(true);
+    found(&pixel, NearbyService::Pairing, &waiting);
+    pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into());
+    pixel.told.wait_for(|| matches!(pixel.syncing.pairing(), PairingView::Confirm { .. }));
+    settle(&[&pixel, &mac]);
+    mac.told.wait_for(|| matches!(mac.syncing.pairing(), PairingView::Join { .. }));
+    let PairingView::Confirm { confirmation } = pixel.syncing.pairing() else { unreachable!() };
+    assert_eq!(mac.syncing.pairing(), PairingView::Join { name: "Pixel".into(), words: confirmation.words }, "the same words on both");
+    pixel.syncing.pair_confirm(false);
+    mac.syncing.pair_join();
+    pixel.tasks.pass(S);
+    settle(&[&pixel, &mac]);
+    pixel.told.wait_for(|| pixel.syncing.pairing() == PairingView::Sent);
+    mac.told.wait_for(|| mac.syncing.pairing() == PairingView::Paired);
+    assert!(crate::paired(&pixel.settings) && crate::paired(&mac.settings));
+    assert!(on_mac.announced().is_none(), "withdrawn once paired");
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed) + mac.net.opened.load(Ordering::Relaxed), 0, "nothing reached the server");
+}
+
+#[test]
+fn a_jam_shown_nearby_is_listed_while_join_a_jam_is_open() {
+    let hub = Hub::new(NOW);
+    let host = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let guest = Device::new(&hub, Reach::Computer, vec![]);
+    let (on_host, on_guest) = (with_mdns(&host), with_mdns(&guest));
+    let link = nori_remote::app_invite("https://sync.example", "k3y", "h0st");
+    assert!(on_host.announced_as(NearbyService::Jam).is_none() && !on_guest.looks_for(NearbyService::Jam), "nothing until asked");
+    host.syncing.jam_nearby(Some(("Pixel".into(), link.clone())));
+    let shown = on_host.announced_as(NearbyService::Jam).expect("announced while the jam is shown");
+    assert!(on_host.announced().is_none(), "no pairing announced with it");
+
+    found(&guest, NearbyService::Jam, &shown);
+    assert!(guest.syncing.nearby_jams().is_empty(), "nothing listed outside Join a Jam");
+    guest.syncing.jam_look(true);
+    assert!(on_guest.looks_for(NearbyService::Jam) && !on_guest.looks());
+    guest.told.changed.swap(0, Ordering::Relaxed);
+    found(&guest, NearbyService::Jam, &shown);
+    assert!(guest.told.changed.swap(0, Ordering::Relaxed) > 0, "Join a Jam hears its list changed");
+    assert_eq!(guest.syncing.nearby_jams(), [NearbyJam { service: shown.name.clone(), host: "Pixel".into(), link }]);
+    guest.syncing.nearby_lost(NearbyService::Jam, shown.name.clone());
+    assert!(guest.syncing.nearby_jams().is_empty());
+    found(&guest, NearbyService::Jam, &shown);
+    guest.syncing.jam_look(false);
+    assert!(!on_guest.looks_for(NearbyService::Jam) && guest.syncing.nearby_jams().is_empty(), "closed, it forgets them");
+
+    host.syncing.jam_nearby(None);
+    assert!(on_host.announced_as(NearbyService::Jam).is_none(), "withdrawn when the jam ends or stops being shown");
 }
 
 #[test]

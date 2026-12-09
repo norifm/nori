@@ -448,6 +448,8 @@ pub struct JamView {
     pub listening: Listening,
     /// Who joins waits until the host or an admin lets them in.
     pub ask_first: bool,
+    /// The host shows the jam to people nearby: Join a Jam lists it on the host's network.
+    pub nearby: bool,
     /// Who waits to be let in: the host and its admins decide.
     pub knocking: Vec<JamMember>,
     /// Where guests stand with the host's music: told the host by the first guest that could not get it.
@@ -703,6 +705,8 @@ struct Hosted {
     link: String,
     /// Guests may listen along.
     along: bool,
+    /// Announced to people nearby while it runs.
+    nearby: bool,
     /// The jam's Navidrome share, the queue entries (by the playlist's seq) it was asked to hold, and
     /// where each stands, while the profile shares; how guests fetch from it.
     share: Option<Arc<crate::jam_share::JamShare>>,
@@ -717,7 +721,7 @@ struct Hosted {
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None }
     }
 }
 
@@ -2300,6 +2304,18 @@ impl Remote {
         self.publish();
     }
 
+    /// Shows the hosted jam to people nearby (`on`), or stops: while shown, it is announced on the local
+    /// network by this device's name and its invite, and Join a Jam lists it there.
+    pub fn jam_nearby(self: Arc<Self>, on: bool) {
+        {
+            let mut i = self.inner.lock();
+            let Some(h) = i.hosted_mut() else { return };
+            h.nearby = on;
+        }
+        self.show_nearby();
+        self.shown.changed();
+    }
+
     /// Makes who joins the hosted jam wait until the host or an admin lets them in ("Ask me first"), or
     /// not: turned off, everyone waiting is in.
     pub fn jam_ask_first(self: Arc<Self>, on: bool) {
@@ -2340,6 +2356,7 @@ impl Remote {
             }
             h.jam.room
         };
+        self.show_nearby();
         self.retime();
         self.hear_plans();
         #[cfg(not(target_arch = "wasm32"))]
@@ -2386,7 +2403,7 @@ impl Remote {
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
             let guests = self.guests(Some(h));
-            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new() });
+            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new() });
         }
         let in_room = i.room_jam.is_some();
         if i.joined().is_none() && !in_room {
@@ -2406,6 +2423,7 @@ impl Remote {
             age_ms: host.map_or(0, |h| i.age(&h.id, self.now())),
             refused: host.and_then(|h| i.refused.get(&h.id).copied()),
             ask_first: jam.ask_first,
+            nearby: false,
             guests: JamGuests::Listen,
             waiting,
             host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone()),
@@ -3491,6 +3509,14 @@ impl Remote {
             door.carry(Some(Box::new(move |said| group.direct_heard(said))));
         }
         Some(door)
+    }
+
+    /// Announces the hosted jam to people nearby while it is shown to them; withdraws it otherwise.
+    fn show_nearby(&self) {
+        let shown = self.inner.lock().hosted().filter(|h| h.nearby).map(|h| (self.me.name.clone(), h.link.clone()));
+        if let Some(group) = &self.group {
+            group.jam_nearby(shown);
+        }
     }
 
     /// Profile sync with the device of the group whose door is at `base`: this device says who it is,

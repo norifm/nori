@@ -5,7 +5,7 @@
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use nori_core::sync::{MergeOffer, NearbyDevice, PairSide as Role, PairingView, Seen, SyncState};
+use nori_core::sync::{MergeOffer, NearbyDevice, NearbyJam, PairSide as Role, PairingView, Seen, SyncState};
 
 use crate::backend::Msg;
 
@@ -57,6 +57,8 @@ pub struct SyncShown {
     pub not_restored: bool,
     /// The devices waiting nearby with their pairing screen open.
     pub nearby: Vec<NearbyDevice>,
+    /// The jams shown to people nearby, while Join a jam is open.
+    pub jams: Vec<NearbyJam>,
     /// This computer's name in the group.
     pub name: String,
     /// Unix ms, and the local time's offset from UTC in seconds, for when devices were seen.
@@ -78,6 +80,7 @@ impl Default for SyncShown {
             installing: false,
             not_restored: false,
             nearby: Vec::new(),
+            jams: Vec::new(),
             name: String::new(),
             now_ms: 0,
             offset_s: 0,

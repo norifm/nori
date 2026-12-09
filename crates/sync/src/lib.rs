@@ -31,7 +31,7 @@ pub use group::{paired, ResetNotice, Seen};
 pub use jam::{JamHeard, JamRoom, JamSeal};
 pub use keys::RoomName;
 pub use link::{Ended, SocketId, Sockets};
-pub use nearby::{Nearby, NearbyAnnouncement, NearbyDevice, NearbyTxt, SERVICE as NEARBY_SERVICE};
+pub use nearby::{nearby_service_type, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 pub use pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused, Welcomed, CODE_MS};
 pub use presence::Reach;
 pub use profile::{Here, NeededPlugin, Plays, SignInCheck, SignInCopy};

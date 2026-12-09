@@ -1167,6 +1167,38 @@ fn a_jam_takes_requests_through_its_host() {
     relay.close();
 }
 
+/// What a device's mDNS announces, by service.
+#[derive(Default)]
+struct NearbyHeard(Mutex<Vec<(nori_core::sync::NearbyService, Option<nori_core::sync::NearbyAnnouncement>)>>);
+
+impl nori_core::sync::Nearby for NearbyHeard {
+    fn announce(&self, service: nori_core::sync::NearbyService, what: Option<nori_core::sync::NearbyAnnouncement>) {
+        self.0.lock().push((service, what));
+    }
+    fn browse(&self, _: nori_core::sync::NearbyService, _: bool) {}
+}
+
+#[test]
+fn a_jam_shown_to_people_nearby_is_announced_only_while_it_runs() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let heard = Arc::new(NearbyHeard::default());
+    host.group.as_ref().unwrap().0.nearby_with(heard.clone());
+    let jams = || heard.0.lock().iter().filter(|(s, _)| *s == nori_core::sync::NearbyService::Jam).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    assert!(jams().is_empty() && !host.remote.jam_view().unwrap().nearby, "off unless the host turns it on");
+    host.remote.clone().jam_nearby(true);
+    assert!(host.remote.jam_view().unwrap().nearby);
+    let [Some(shown)] = &jams()[..] else { panic!("announced once: {:?}", jams()) };
+    let txt: String = shown.txt.iter().map(|t| t.value.as_str()).collect();
+    assert!(txt.contains(&link) && txt.contains("Host"), "its invite and its host's name: {txt}");
+    host.remote.clone().jam_close();
+    assert_eq!(jams().last(), Some(&None), "withdrawn when the jam ends");
+    host.remote.clone().jam_nearby(true);
+    assert_eq!(jams().len(), 2, "no jam, nothing to show");
+}
+
 #[test]
 fn a_host_that_stops_serving_still_shows_its_jams_queue() {
     let relay = Relay::new();

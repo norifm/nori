@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nori_core::settings_store::Settings;
-use nori_core::sync::{ActiveProfile, Came, Here, Nearby, NearbyAnnouncement, NearbyTxt, PairingView, ProfilesSynced, Reach, SyncClient, SyncEvent, SyncState, Syncing};
+use nori_core::sync::{ActiveProfile, Came, Here, Nearby, NearbyAnnouncement, NearbyService, NearbyTxt, PairingView, ProfilesSynced, Reach, SyncClient, SyncEvent, SyncState, Syncing};
 use serde_json::json;
 
 use crate::session::{c, c_text, report, REPORT_SYNC};
@@ -114,13 +114,14 @@ fn state(sync: &Syncing) -> String {
     };
     let devices: Vec<_> = sync.devices().iter().map(|d| json!({ "name": d.name, "online": d.online, "lastMs": d.last_ms })).collect();
     let nearby: Vec<_> = sync.nearby().iter().map(|d| json!({ "name": d.name, "link": d.link })).collect();
+    let jams: Vec<_> = sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect();
     let prefs = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default();
     let paired = paired();
     let opens = format!("{:?}", nori_core::sync::pair_side(sync.pairing(), paired, prefs.servers.len() as u32));
     let offers: Vec<_> = sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect();
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
-        "state": state, "refused": refused, "retryMs": retry_ms, "devices": devices, "nearby": nearby, "paired": paired, "on": prefs.sync,
+        "state": state, "refused": refused, "retryMs": retry_ms, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
         "server": prefs.sync_server.unwrap_or_default(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
@@ -211,28 +212,56 @@ pub extern "C" fn nori_ios_sync_look(on: i32) {
     })
 }
 
-/// Announces a device waiting to be paired: `name` and its TXT record as a JSON object of strings;
-/// `name` NULL withdraws it.
-pub type PairAnnounceFn = unsafe extern "C" fn(name: *const c_char, txt: *const c_char);
-/// Looks for devices waiting to be paired while `on` is 1, reporting them to
-/// [`nori_ios_sync_nearby_found`] and [`nori_ios_sync_nearby_lost`].
-pub type PairBrowseFn = unsafe extern "C" fn(on: i32);
-
-/// The app's Bonjour for pairing. C callbacks carry no handle, so they live in a process-wide slot.
-static PAIR_HOOKS: Mutex<Option<(PairAnnounceFn, PairBrowseFn)>> = Mutex::new(None);
-
-fn pair_hooks() -> Option<(PairAnnounceFn, PairBrowseFn)> {
-    *PAIR_HOOKS.lock().unwrap_or_else(|e| e.into_inner())
+/// Join a Jam opened (`on` 1) or closed: while open, `nearbyJams` in the state lists the jams shown to
+/// people nearby.
+#[no_mangle]
+pub extern "C" fn nori_ios_sync_jam_look(on: i32) {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.jam_look(on != 0);
+        }
+    })
 }
 
-/// Where the nearby way of pairing goes. NULL clears it.
+/// The Bonjour service a C call names: 0 a device waiting to be paired, 1 a jam shown nearby.
+fn service_of(code: i32) -> Option<NearbyService> {
+    match code {
+        0 => Some(NearbyService::Pairing),
+        1 => Some(NearbyService::Jam),
+        _ => None,
+    }
+}
+
+fn service_code(service: NearbyService) -> i32 {
+    match service {
+        NearbyService::Pairing => 0,
+        NearbyService::Jam => 1,
+    }
+}
+
+/// Announces `service` ([`service_of`]): `name`, `port` and its TXT record as a JSON object of strings;
+/// `name` NULL withdraws it.
+pub type NearbyAnnounceFn = unsafe extern "C" fn(service: i32, name: *const c_char, port: u16, txt: *const c_char);
+/// Looks for `service`s while `on` is 1, reporting them to [`nori_ios_sync_nearby_found`] and
+/// [`nori_ios_sync_nearby_lost`].
+pub type NearbyBrowseFn = unsafe extern "C" fn(service: i32, on: i32);
+
+/// The app's Bonjour for pairing and jams. C callbacks carry no handle, so they live in a process-wide
+/// slot.
+static NEARBY_HOOKS: Mutex<Option<(NearbyAnnounceFn, NearbyBrowseFn)>> = Mutex::new(None);
+
+fn nearby_hooks() -> Option<(NearbyAnnounceFn, NearbyBrowseFn)> {
+    *NEARBY_HOOKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the nearby way of pairing and nearby jams go. NULL clears it.
 ///
 /// # Safety
 /// Both, when set, are functions the process keeps while they stay set.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_sync_on_nearby(announce: Option<PairAnnounceFn>, browse: Option<PairBrowseFn>) {
+pub unsafe extern "C" fn nori_ios_sync_on_nearby(announce: Option<NearbyAnnounceFn>, browse: Option<NearbyBrowseFn>) {
     nori_core::door::door(|| {
-        *PAIR_HOOKS.lock().unwrap_or_else(|e| e.into_inner()) = announce.zip(browse);
+        *NEARBY_HOOKS.lock().unwrap_or_else(|e| e.into_inner()) = announce.zip(browse);
     })
 }
 
@@ -240,60 +269,55 @@ pub unsafe extern "C" fn nori_ios_sync_on_nearby(announce: Option<PairAnnounceFn
 struct Bonjour;
 
 impl Nearby for Bonjour {
-    fn announce(&self, waiting: Option<NearbyAnnouncement>) {
-        let Some((announce, _)) = pair_hooks() else { return };
-        match waiting {
+    fn announce(&self, service: NearbyService, what: Option<NearbyAnnouncement>) {
+        let Some((announce, _)) = nearby_hooks() else { return };
+        let code = service_code(service);
+        match what {
             Some(w) => {
                 let txt: serde_json::Map<String, serde_json::Value> = w.txt.into_iter().map(|t| (t.key, t.value.into())).collect();
                 let (name, txt) = (c(&w.name), c(&serde_json::Value::Object(txt).to_string()));
                 // SAFETY: the strings live through the call; the app copies what it keeps.
-                unsafe { announce(name.as_ptr(), txt.as_ptr()) };
+                unsafe { announce(code, name.as_ptr(), w.port, txt.as_ptr()) };
             }
             // SAFETY: NULL is the withdrawal the hook expects.
-            None => unsafe { announce(std::ptr::null(), std::ptr::null()) },
+            None => unsafe { announce(code, std::ptr::null(), 0, std::ptr::null()) },
         }
     }
 
-    fn browse(&self, on: bool) {
-        if let Some((_, browse)) = pair_hooks() {
+    fn browse(&self, service: NearbyService, on: bool) {
+        if let Some((_, browse)) = nearby_hooks() {
             // SAFETY: a plain call into the app.
-            unsafe { browse(i32::from(on)) };
-        }
-    }
-
-    // No LAN door for pairing on the iPod: the device waiting is out of reach, and the pairing goes through the server.
-    fn send(&self, service: String, _: Vec<Vec<u8>>) {
-        if let Some(s) = SYNC.get() {
-            s.nearby_unreachable(service);
+            unsafe { browse(service_code(service), i32::from(on)) };
         }
     }
 }
 
-/// Bonjour resolved `service`, a device waiting to be paired, with its TXT record as a JSON object of
-/// strings.
+/// Bonjour resolved `name`, a `service` ([`service_of`]), at `hosts` (a JSON array of IPv4 addresses)
+/// and `port`, with its TXT record as a JSON object of strings.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_sync_nearby_found(service: *const c_char, txt: *const c_char) {
+pub unsafe extern "C" fn nori_ios_sync_nearby_found(service: i32, name: *const c_char, hosts: *const c_char, port: u16, txt: *const c_char) {
     nori_core::door::door(|| {
         let txt: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&c_text(txt)).unwrap_or_default();
         let txt = txt.into_iter().filter_map(|(key, v)| v.as_str().map(|v| NearbyTxt { key, value: v.into() })).collect();
-        if let Some(s) = SYNC.get() {
-            s.nearby_found(c_text(service), txt);
+        let hosts: Vec<String> = serde_json::from_str(&c_text(hosts)).unwrap_or_default();
+        if let (Some(s), Some(service)) = (SYNC.get(), service_of(service)) {
+            s.nearby_found(service, c_text(name), txt, hosts, port);
         }
     })
 }
 
-/// Bonjour saw a device waiting to be paired go.
+/// Bonjour saw `name`, a `service` ([`service_of`]), go.
 ///
 /// # Safety
-/// `service` is NUL-terminated UTF-8, or NULL.
+/// `name` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_sync_nearby_lost(service: *const c_char) {
+pub unsafe extern "C" fn nori_ios_sync_nearby_lost(service: i32, name: *const c_char) {
     nori_core::door::door(|| {
-        if let Some(s) = SYNC.get() {
-            s.nearby_lost(c_text(service));
+        if let (Some(s), Some(service)) = (SYNC.get(), service_of(service)) {
+            s.nearby_lost(service, c_text(name));
         }
     })
 }

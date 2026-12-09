@@ -151,13 +151,17 @@ char *nori_ios_sync_state(void);
 void nori_ios_sync_look(int32_t on);
 /// Takes the code of a device listed nearby; its words are checked as for a link.
 void nori_ios_sync_take_nearby(const char *link);
-/// The nearby way of pairing over the app's Bonjour: announce(name, txt JSON) while the code shows, name NULL
-/// withdraws it; browse(on) while a pairing screen looks. Found and lost go to the two below.
-typedef void (*NoriPairAnnounceFn)(const char *name, const char *txt);
-typedef void (*NoriPairBrowseFn)(int32_t on);
-void nori_ios_sync_on_nearby(NoriPairAnnounceFn announce, NoriPairBrowseFn browse);
-void nori_ios_sync_nearby_found(const char *service, const char *txt);
-void nori_ios_sync_nearby_lost(const char *service);
+/// Join a Jam opened (1) or closed: while open, nearbyJams in the state lists the jams shown nearby.
+void nori_ios_sync_jam_look(int32_t on);
+/// The nearby way of pairing and nearby jams over the app's Bonjour, service 0 a device waiting to be
+/// paired, 1 a jam: announce(service, name, port, txt JSON) while the code or the jam shows, name NULL
+/// withdraws it; browse(service, on) while a pairing screen or Join a Jam looks. Found (hosts a JSON array
+/// of IPv4 addresses) and lost go to the two below.
+typedef void (*NoriNearbyAnnounceFn)(int32_t service, const char *name, uint16_t port, const char *txt);
+typedef void (*NoriNearbyBrowseFn)(int32_t service, int32_t on);
+void nori_ios_sync_on_nearby(NoriNearbyAnnounceFn announce, NoriNearbyBrowseFn browse);
+void nori_ios_sync_nearby_found(int32_t service, const char *name, const char *hosts, uint16_t port, const char *txt);
+void nori_ios_sync_nearby_lost(int32_t service, const char *name);
 /// Shows a code to pair this iPod into a group; NORI_REPORT_SYNC follows with it.
 void nori_ios_sync_code(void);
 /// Takes another device's pasted code: NULL when it reads, otherwise why not, to free.

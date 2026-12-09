@@ -370,6 +370,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Lets this jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
+
+    /** Shows the hosted jam to people nearby, or stops. */
+    fun jamNearby(on: Boolean) = work { current()?.jamNearby(on) }
+
     fun jamRemoteSongs(on: Boolean) = work { current()?.jamRemoteSongs(on) }
 
     /** Moves the playback to [device], or to this phone (null). */

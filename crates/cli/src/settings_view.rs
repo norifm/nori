@@ -1259,7 +1259,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::Support => Opened::View(View::Support),
             Act::Downloads => Opened::View(View::Downloads),
             Act::AddServer => Opened::Login,
-            Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), error: None, busy: false }),
+            Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), at: 0, error: None, busy: false }),
             Act::Chore(c) => Opened::Cmds(vec![Cmd::Action(c)]),
             Act::CheckUpdate => Opened::Cmds(vec![Cmd::CheckUpdate]),
             Act::InstallPlugin => Opened::Overlay(Overlay::Input { title: tr("A .noriplugin file or a plugin folder").into(), text: String::new(), secret: false, target: Target::Install }),

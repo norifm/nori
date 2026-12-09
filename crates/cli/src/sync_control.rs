@@ -19,7 +19,7 @@ use nori_host::desktop::Root;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
-foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, open, play <query>, now, \
+foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, now, \
 remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 local <name>, quit";
 
@@ -185,6 +185,11 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 Some(d) => format!("take {:?}", syncing.pair_take(d.link, Came::Nearby, name.clone())),
                 None => "take none".into(),
             },
+            ["jam-look", w] => {
+                syncing.jam_look(on(Some(w)));
+                "jam-look".into()
+            }
+            ["jams"] => format!("jams {}", syncing.nearby_jams().iter().map(|j| format!("{}={}", j.host, j.link)).collect::<Vec<_>>().join(",")),
             ["open"] => {
                 session = None;
                 match open_session(&root, &syncing) {

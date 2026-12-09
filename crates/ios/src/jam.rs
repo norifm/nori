@@ -211,6 +211,7 @@ mod tests {
             along: false,
             listening: Listening::HostOff,
             ask_first: false,
+            nearby: false,
             knocking: Vec::new(),
             guests: nori_core::remote::JamGuests::Listen,
             waiting: false,

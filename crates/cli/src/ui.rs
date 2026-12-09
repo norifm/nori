@@ -2985,9 +2985,9 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
         }
         Overlay::JamSettings => {
-            let r = centred(area, 64, 9);
+            let r = centred(area, 64, 10);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);
-            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs, j.ask_first).into_iter().map(Line::from).collect());
+            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs, j.ask_first, j.nearby).into_iter().map(Line::from).collect());
             lines.push(Line::from(""));
             lines.push(Line::from(crate::text::jam_settings_back()));
             put(f, Paragraph::new(lines), inner);
@@ -3099,9 +3099,21 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(crate::text::add_repo_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
         }
-        Overlay::Join { text: typed, error, busy } => {
+        Overlay::Join { text: typed, at, error, busy } => {
             let w = 72.min(area.width);
-            let r = centred(area, w, 7);
+            // The jams shown nearby, at the top for one key; ↑ ↓ pick while nothing is typed.
+            let jams = &app.settings.own.sync.jams;
+            let mut nearby: Vec<Line> = Vec::new();
+            if !jams.is_empty() {
+                nearby.push(Line::from(Span::styled(crate::text::jams_nearby().to_uppercase(), t.dim())));
+                for (i, j) in jams.iter().enumerate() {
+                    let picked = i == (*at).min(jams.len() - 1) && typed.trim().is_empty();
+                    let style = if picked { bold().fg(t.ink) } else { Style::default().fg(t.ink) };
+                    nearby.push(Line::from(Span::styled(format!("{} {}", if picked { "›" } else { " " }, crate::text::nearby_jam(&j.host)), style)));
+                }
+                nearby.push(Line::from(""));
+            }
+            let r = centred(area, w, 7 + nearby.len() as u16);
             let inner = popup(f, r, Span::styled(crate::text::join_title(), bold().fg(t.ink)), t);
             let iw = inner.width.saturating_sub(2) as usize;
             // The end of a long link, where typing goes.
@@ -3111,12 +3123,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 (None, true) => (crate::text::joining().to_string(), t.dim()),
                 (None, false) => (String::new(), t.dim()),
             };
-            let lines = vec![
+            let mut lines = nearby;
+            lines.extend([
                 Line::from(Span::styled(crate::text::join_how(), t.dim())),
                 Line::from(Span::styled(format!("{shown}▏"), Style::default().fg(t.ink))),
                 Line::from(""),
                 Line::from(Span::styled(said, style)),
-            ];
+            ]);
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });
         }
         Overlay::Account { kind, ways, user, pasting, text: typed, flow, no_window } => {
