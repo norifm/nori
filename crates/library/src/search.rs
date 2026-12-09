@@ -650,7 +650,7 @@ mod tests {
             artists: vec![Artist { id: "ar".into(), ..Default::default() }],
             albums: vec![a("al", false), a("ext-al", true), a("ext-al", true)],
             songs: vec![s("1", false), s("ext-2", true), s("1", false), s("3", false)],
-            playlists: vec![p("yt-VLa"), p("pl-b"), p("yt-VLa")],
+            playlists: vec![p("yt-VLa"), p("pl-deezer-b"), p("yt-VLa")],
         }
     }
 
@@ -664,14 +664,14 @@ mod tests {
         assert!(r.providers.is_some());
         assert_eq!(ids(&r.everything.songs, |s| &s.id), ["1", "ext-2", "3"]);
         assert_eq!(ids(&r.everything.albums, |a| &a.id), ["al", "ext-al"]);
-        assert_eq!(ids(&r.everything.playlists, |p| &p.id), ["yt-VLa", "pl-b"]);
+        assert_eq!(ids(&r.everything.playlists, |p| &p.id), ["yt-VLa", "pl-deezer-b"]);
         let (lib, prov) = (r.library.unwrap(), r.providers.unwrap());
         assert_eq!(ids(&lib.songs, |s| &s.id), ["1", "3"]);
         assert_eq!(lib.artists.len(), 1);
         assert_eq!(ids(&prov.songs, |s| &s.id), ["ext-2"]);
         assert_eq!(ids(&prov.albums, |a| &a.id), ["ext-al"]);
         assert!(prov.artists.is_empty());
-        assert_eq!((ids(&lib.playlists, |p| &p.id), ids(&prov.playlists, |p| &p.id)), (vec!["yt-VLa"], vec!["pl-b"]));
+        assert_eq!((ids(&lib.playlists, |p| &p.id), ids(&prov.playlists, |p| &p.id)), (vec!["yt-VLa"], vec!["pl-deezer-b"]));
 
         // A library only answer is not copied.
         let mut r = result();

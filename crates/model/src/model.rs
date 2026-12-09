@@ -280,8 +280,20 @@ pub fn is_lossless(suffix: &str) -> bool {
 }
 
 /// Whether `id` is an octo-fiesta provider item's: it changes once downloaded, so it is never indexed.
+/// That is `ext-...`, or a provider playlist's `pl-<provider>-<id>`; servers' own ids may start with `pl-`
+/// too (gonic's playlists, Navidrome's playlist covers `pl-<id>_<timestamp>`).
+///
+/// A guess from the id's shape: another server's own id shaped `pl-abc-42` would be taken for a
+/// provider's. Only a server that says it is octo-fiesta (its `type`) has provider ids.
 pub fn is_provider_id(id: &str) -> bool {
-    id.starts_with("ext-") || id.starts_with("pl-")
+    if id.starts_with("ext-") {
+        return true;
+    }
+    let Some(rest) = id.strip_prefix("pl-") else { return false };
+    match rest.split_once('-') {
+        Some((provider, external)) => !provider.is_empty() && provider.bytes().all(|b| b.is_ascii_lowercase()) && !external.is_empty() && !external.contains('_'),
+        None => false,
+    }
 }
 
 /// Id prefix of a radio stream.

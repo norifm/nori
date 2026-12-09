@@ -218,7 +218,7 @@ mod tests {
             (entry(true), Items::Songs(vec![Song { is_external: true, ..song("s2") }]), true, false),
             (entry(true), Items::Albums(vec![Album { id: "ext-a".into(), ..Default::default() }]), true, false),
             (entry(true), Items::Artists(vec![Artist { is_external: true, ..Default::default() }]), true, false),
-            (entry(true), Items::Playlists(vec![Playlist { id: "pl-1".into(), ..Default::default() }]), true, false),
+            (entry(true), Items::Playlists(vec![Playlist { id: "pl-deezer-1".into(), ..Default::default() }]), true, false),
             (entry(true), Items::Playlists(vec![Playlist { id: "7".into(), ..Default::default() }]), true, true),
             (entry(false), Items::Songs(vec![song("ext-1")]), false, true),
         ];
