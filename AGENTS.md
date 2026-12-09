@@ -43,7 +43,9 @@ host, engine, remote): natively nori-web is empty, and a workspace build gives t
 parts the iPod leaves out; if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
 `--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
 run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
-never straight to cargo: two at once make the machine swap.
+never straight to cargo: two at once make the machine swap. Worktrees building at the same time each
+use their own `target/`: a shared `CARGO_TARGET_DIR` hands one worktree's crates to another, since Cargo
+hashes path crates the same in each.
 Device scripts lease their emulator; `tools/device-check.sh` allocates from `NORI_E2E_DEVICES`.
 Multiple emulators are supported, with isolated fixture accounts and ports. See docs/developers/building.md.
 
@@ -164,6 +166,10 @@ the owner asked to save, research and plans (`docs/research/plugins.md` is the p
   (`NORI_BLESS=1` only for an intended change).
 - Every optional feature sits behind a `StoredPrefs` switch; off, it costs nothing (no init, listener,
   socket or audio processor).
+- No feature depends on a central nori service, domain or hosted page: what devices share goes through
+  the user's own server (their octo-fiesta). The one exception is the sync server for remote control and
+  jams: it carries information only, never songs, end-to-end encrypted, and settings turn it off or
+  point it at another.
 
 ## Design: Nori Seasons
 
@@ -203,6 +209,13 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
   reading past the core's quick-load time: its placeholders (`sketch`, in quiet ink, shaped as its items)
   shimmer while they show, with Motion Full only, and its answer fades in over them. nori's Motion setting
   (not the system's) turns flourishes into direct changes.
+- A value that arrives in steps (a mix being planned, a song measured, a page filling) shows once it is
+  final and stays for that item: the core publishes only the final value, and nothing half-measured or
+  stray flashes first (a page's `sketch` placeholders are the one stand-in).
+- Song and content lists (an album, a playlist, History, Genres) are rows on the page's paper, hairlines
+  at most. Rows grouped on a plate are only for settings-like pages, as Android groups them.
+- Remote control, jams and listening along take the shapes Spotify and Apple Music use: they live in the
+  player, the queue and the device picker (a strip, a header, chips), never on pages of their own.
 
 ## Code
 
@@ -226,6 +239,13 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - Entries and streams are identified by index or sequence, not by content ids.
 - No abstraction with one implementation or caller, no dead code, no unused `pub`, no copied blocks.
 - Touch only what the task needs; prefer the change that removes code while keeping the behaviour.
+- nori never crashes. Every path that can fail (an unwrap, an index, a uniffi call that throws in a
+  Kotlin coroutine, data an older nori stored, a damaged database) is handled where it fails, with a
+  test; a damaged database recovers the rows it still can by itself. A path that truly can't fail says
+  why in one line. Don't stop at "can't reproduce": suspect upgrades from older stored data.
+- A bug inside a feature is fixed inside it; never remove the feature, or a part users see, to make the
+  bug go away. Before working around a missing capability, find what removed it (`git log -S`) and
+  question that. A fix that must take away visible behavior needs the owner's yes first.
 
 ## Tests
 
@@ -279,7 +299,11 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - `tools/app.sh` drives a debug build over adb (`open`, `play`, `do`, `set`, `state`).
 - `tools/release.sh` is the whole release, step by step. The changelog comes from `feat`/`fix`/`perf`
   commit subjects, so write those for users. Signing key `nori-release.jks` +
-  `keystore.properties` (gitignored); losing it breaks updates.
+  `keystore.properties` (gitignored); losing it breaks updates. The key is never rotated.
+- A release goes out only when the owner asks for it, and through CI: the guided `tools/release.sh` up
+  to its commit, which it pushes for the Full release workflow (`release.yml`) to build and publish;
+  never build and publish from a local machine. A minor release (new features) first passes every e2e
+  suite in full, an upgrade from the last release on the emulator, and a run of every client.
 
 ## Commits
 
