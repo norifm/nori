@@ -53,6 +53,7 @@ internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
     DeviceKind.DESKTOP -> Iconoir.Computer
     DeviceKind.TERMINAL -> Iconoir.Terminal
     DeviceKind.GUEST -> Iconoir.User
+    DeviceKind.TV -> Iconoir.Tv
 }
 
 @Composable
@@ -179,7 +180,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 here?.let { d -> DeviceControls(plugins, d, Modifier.padding(bottom = 12.dp)) { page = RoomPage.Device(d.id) } }
                 val more = hosted == null && (devices.isNotEmpty() || reached.isNotEmpty())
                 GroupCard {
-                    DeviceRow(words(R.string.devices_this), if (LocalTv.current) Iconoir.Tv else kindIcon(DeviceKind.PHONE), null, destination is dev.nori.music.ffi.Destination.Here, divider = cast != null || targets.isNotEmpty() || more) { pick(null) }
+                    DeviceRow(words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE), null, destination is dev.nori.music.ffi.Destination.Here, divider = cast != null || targets.isNotEmpty() || more) { pick(null) }
                     // A plugin's device, playing: picking this phone above ends the cast.
                     cast?.let { c ->
                         val what = words(if (c.kind == dev.nori.music.ffi.plugins.CastKind.SINK) R.string.devices_casting else R.string.devices_cast_target)

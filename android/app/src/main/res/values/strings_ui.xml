@@ -950,6 +950,7 @@
     <string name="devices_kind_desktop">computer</string>
     <string name="devices_kind_terminal">terminal</string>
     <string name="devices_kind_guest">guest</string>
+    <string name="devices_kind_tv">TV</string>
     <string name="devices_output">Audio output</string>
     <string name="devices_nearby">Nearby</string>
     <string name="devices_idle">Idle</string>

@@ -862,7 +862,7 @@ impl Nori {
     /// The account's other devices: `{ on, me, here, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
     /// while the music can move (remote control on, not a jam guest), `me` this browser's id as the
     /// others know it, `here` whether the music plays in this browser (`nori_core::destination`), `active` the id of the device playing while it is another one, `refused` why a device
-    /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest }`) words the
+    /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest, tv }`) words the
     /// kinds that tell devices of one name apart.
     pub fn devices(&self, kinds: String) -> String {
         let words: Kinds = serde_json::from_str(&kinds).unwrap_or_default();
@@ -870,7 +870,7 @@ impl Nori {
             let remote = h.remote().filter(|_| !h.guest);
             let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [] }).to_string() };
             let devices = r.devices();
-            let words = nori_core::remote::KindWords { phone: words.phone, desktop: words.desktop, terminal: words.terminal, guest: words.guest };
+            let words = nori_core::remote::KindWords { phone: words.phone, desktop: words.desktop, terminal: words.terminal, guest: words.guest, tv: words.tv };
             let names = nori_core::remote::device_names(devices.clone(), r.me(), words);
             let list: Vec<Value> = devices
                 .iter()
@@ -899,6 +899,7 @@ struct Kinds {
     desktop: String,
     terminal: String,
     guest: String,
+    tv: String,
 }
 
 /// Whether line `active` of `pick` has word times to light up as they are sung.

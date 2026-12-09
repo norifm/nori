@@ -864,7 +864,7 @@ export const W = localized({
   } as Record<string, string>,
   devicesNone: "No other device of yours is on.",
   devicesOff: "Remote control is off in Settings.",
-  kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest" },
+  kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest", tv: "TV" },
   tapToPlay: "Click to play here",
   queued: (n: number, next: boolean) => (next ? tp("queued_next", n, "%d song plays next", "%d songs play next") : tp("queued_end", n, "%d song added to the queue", "%d songs added to the queue")),
   songsFailed: "The songs could not be fetched.",

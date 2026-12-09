@@ -291,15 +291,10 @@ private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chr
 val LocalWide = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
- * A TV, worked out once at the app's start ([isTv]): the chrome is a bar along the top, where a remote starts,
+ * A TV, worked out once at the app's start ([dev.nori.music.isTv]): the chrome is a bar along the top, where a remote starts,
  * and the player lies its controls in one row along the bottom. Every screen is the same one adapted, not another.
  */
 val LocalTv = androidx.compose.runtime.staticCompositionLocalOf { false }
-
-/** Whether this is a TV: one with the leanback feature, or whose UI mode says television. */
-fun isTv(context: android.content.Context): Boolean =
-    context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
-        context.getSystemService(android.app.UiModeManager::class.java)?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
 
 /** On a TV, how tall the chrome at the top is: the room a page keeps above itself ([pageRoom]). */
 val LocalTopChrome = androidx.compose.runtime.compositionLocalOf { 0.dp }

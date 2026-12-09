@@ -2692,6 +2692,7 @@ pub struct KindWords {
     pub desktop: String,
     pub terminal: String,
     pub guest: String,
+    pub tv: String,
 }
 
 impl KindWords {
@@ -2701,6 +2702,7 @@ impl KindWords {
             DeviceKind::Desktop => &self.desktop,
             DeviceKind::Terminal => &self.terminal,
             DeviceKind::Guest => &self.guest,
+            DeviceKind::Tv => &self.tv,
         }
     }
 }
@@ -5336,7 +5338,7 @@ mod tests {
     #[test]
     fn devices_of_one_name_are_told_apart() {
         use DeviceKind::*;
-        let words = KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into() };
+        let words = KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into() };
         let me = RemoteMe { name: "Mac".into(), kind: Desktop };
         /// (name, kind, id) of each device.
         type Listed = &'static [(&'static str, DeviceKind, &'static str)];
@@ -5346,6 +5348,7 @@ mod tests {
             (&[("Mac", Desktop, "3fa29c01")], &["Mac (3fa2)"]),
             (&[("Pixel", Phone, "aa11"), ("Pixel", Terminal, "bb22"), ("Desk", Desktop, "cc33")], &["Pixel (phone)", "Pixel (terminal)", "Desk"]),
             (&[("Mac", Terminal, "1111ab"), ("Mac", Terminal, "2222cd")], &["Mac (1111)", "Mac (2222)"]),
+            (&[("Living room", Tv, "dd44"), ("Living room", Phone, "ee55")], &["Living room (TV)", "Living room (phone)"]),
         ];
         for (devices, want) in cases {
             let devices = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None }).collect();

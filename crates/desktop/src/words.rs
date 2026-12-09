@@ -1389,7 +1389,7 @@ pub fn this_computer() -> &'static str {
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> nori_core::remote::KindWords {
-    nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into(), guest: tr("guest").into() }
+    nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into(), guest: tr("guest").into(), tv: tr("TV").into() }
 }
 
 /// The player's strip while another device plays.
@@ -1397,7 +1397,7 @@ pub fn playing_on(device: &str) -> String {
     tr("Playing on {device}").replace("{device}", device)
 }
 
-/// A nori device's glyph (app.slint's `Glyphs.device`): a computer, a phone, a terminal, a guest.
+/// A nori device's glyph (app.slint's `Glyphs.device`): a computer, a phone, a terminal, a guest, a TV.
 pub fn device_glyph(kind: nori_core::remote::wire::DeviceKind) -> i32 {
     use nori_core::remote::wire::DeviceKind;
     match kind {
@@ -1405,6 +1405,7 @@ pub fn device_glyph(kind: nori_core::remote::wire::DeviceKind) -> i32 {
         DeviceKind::Phone => 1,
         DeviceKind::Terminal => 2,
         DeviceKind::Guest => 3,
+        DeviceKind::Tv => 4,
     }
 }
 

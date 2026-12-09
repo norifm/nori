@@ -2230,13 +2230,14 @@ pub fn device_kind(kind: DeviceKind) -> &'static str {
         DeviceKind::Desktop => tr("computer"),
         DeviceKind::Terminal => tr("terminal"),
         DeviceKind::Guest => tr("guest"),
+        DeviceKind::Tv => tr("TV"),
     }
 }
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> KindWords {
     let word = |k| device_kind(k).to_string();
-    KindWords { phone: word(DeviceKind::Phone), desktop: word(DeviceKind::Desktop), terminal: word(DeviceKind::Terminal), guest: word(DeviceKind::Guest) }
+    KindWords { phone: word(DeviceKind::Phone), desktop: word(DeviceKind::Desktop), terminal: word(DeviceKind::Terminal), guest: word(DeviceKind::Guest), tv: word(DeviceKind::Tv) }
 }
 
 /// What a device of the account plays, or its answer to the last command when it said no.

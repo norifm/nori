@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) joinJam(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
-        val tv = dev.nori.music.app.ui.isTv(this)
+        val tv = dev.nori.music.isTv(this)
         setContent(recomposer) {
             val prefs by Nori.get(this).settings.prefs.collectAsState()
             // Compose's own, a new one on every change the activity takes itself (a turn): what the localized
