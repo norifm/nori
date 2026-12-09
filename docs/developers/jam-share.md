@@ -16,7 +16,7 @@ The jam drives one `JamShare` from the host's `Client`. Each moment is one call:
 | The jam starts | `Client::start_jam_share` | A ping, a playlist named `nori-jam-<8 hex>`, and one share of it |
 | A song joins the queue | `JamShare::add` | The song added to the end of the playlist |
 | A song leaves the queue | `JamShare::remove` | One copy of the song taken out of the playlist |
-| The jam runs | None: a timer | The share's expiry extended |
+| The host's audio wakes | `JamShare::woke` | The share's expiry extended, at most once per 10 minutes |
 | The jam ends | `JamShare::end` | The share and the playlist deleted |
 
 The jam numbers its queue entries, and `add` and `remove` take that number. What becomes of each entry
@@ -39,8 +39,10 @@ A Navidrome with sharing off answers the share calls with HTTP 501. The start th
 and returns `ShareError::Off`. Its `off_by_default` is true when the server is older than 0.63.0, where
 sharing is off unless the admin turned it on. The jam can then tell the host what to do.
 
-The share lasts 4 hours. While the jam runs, the share extends it to 4 hours from then, every hour. A
-profile that never hosts a jam pays nothing: no timer runs, and no request goes out.
+The share lasts 30 minutes. Only the host's audio extends it: on a wake of the audio at least 10 minutes
+after the last extension, `woke` extends it to 30 minutes from then. So a host that died or stopped
+playing leaves the share open for at most 30 minutes. No timer runs, and a profile that never hosts a
+jam sends no request.
 
 ## Addresses and covers
 
@@ -48,12 +50,13 @@ A share names the address that Navidrome believes it has. Behind octo-fiesta, th
 octo-fiesta uses to reach Navidrome, which guests cannot reach. So the share keeps only the path from
 `/share/` on, and puts it after the profile's first address (`Client::public_address`).
 
-After each change to the playlist, the share reads the playlist (`getPlaylist`) and the share's public
-`m3u` list. Both list the songs in one order, so the share pairs them by position. Songs that
-octo-fiesta adds meanwhile come only at the end. One lock keeps the share's own edits and reads in order.
+After each change to the playlist, the share reads the share's public `m3u` list. Each address ends in
+Navidrome's token, whose claims name the song it streams (`id`). The share tells a song's address only
+when the token names that song, so an address never goes to the wrong song, whatever order the list
+has. One lock keeps the share's own edits and reads in order.
 
 A song's address holds the share's expiry as it was when the address was made. So after each extension
-the share tells every entry's new address. An address that a guest holds stays good for three more hours.
+the share tells every entry's new address. An address that a guest holds stays good for 20 more minutes.
 
 A cover address comes from `getAlbumInfo2`, asked once per album and put after the profile's address in
 the same way. An album with no public cover gives `cover: None`, and the jam sends a small picture instead.
@@ -106,7 +109,7 @@ host asks its own server: from the first song it shares, it asks for one byte (`
 | 200 with the whole file: a server that ignores ranges | `FromAnyByte` |
 | 200 with one byte: a part labeled as the whole file | `WholeFromStart` |
 
-nori has no other sign of octo-fiesta. Only octo-fiesta's fork announces itself, through its relay.
+nori has no other sign of octo-fiesta.
 
 A guest that is told `WholeFromStart` answers true from `ByteSource::whole` for the host's addresses.
 The engine then asks for such a song from its start only. It reads forward to where the song is wanted,

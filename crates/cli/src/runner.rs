@@ -966,7 +966,7 @@ impl Runner {
         // A guest's music is the jam's: it moves to no other device.
         d.on = remote.is_some() && !guest;
         d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
-            JamStart::Offered | JamStart::Starting | JamStart::Hosting if !jams => JamStart::Unavailable,
+            JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
             start => start,
         });
         d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
@@ -1520,6 +1520,12 @@ impl Runner {
             Cmd::LeaveJam => s.jam_leave(),
             Cmd::JamAlong(on) => {
                 if let Some(r) = s.remote() { r.jam_along(on); }
+            }
+            Cmd::JamAskFirst(on) => {
+                if let Some(r) = s.remote() { r.jam_ask_first(on); }
+            }
+            Cmd::JamAdmit(member, accept) => {
+                if let Some(r) = s.remote() { r.jam_act(Op::Admit { member, accept }); }
             }
             Cmd::JamRemoteSongs(on) => {
                 if let Some(r) = s.remote() { r.jam_remote_songs(on); }

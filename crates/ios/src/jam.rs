@@ -28,18 +28,16 @@ const JAM_REQUEST: i32 = 0;
 const JAM_JOINED: i32 = 1;
 const JAM_ENDED: i32 = 2;
 const JAM_INVALID_INVITE: i32 = 3;
-const JAM_UNSUPPORTED_RELAY: i32 = 4;
+const JAM_NO_SYNC_SERVER: i32 = 4;
 const JAM_BROWSER_LAN: i32 = 5;
-const JAM_INVALID_REPLY: i32 = 6;
 const JAM_LOCAL: i32 = 7;
 const JAM_OWN: i32 = 8;
 
 fn join_failure(error: JamError) -> (i32, i32, Option<String>) {
     let kind = match error {
         JamError::InvalidInvite => JAM_INVALID_INVITE,
-        JamError::UnsupportedRelay => JAM_UNSUPPORTED_RELAY,
+        JamError::NoSyncServer => JAM_NO_SYNC_SERVER,
         JamError::BrowserLan => JAM_BROWSER_LAN,
-        JamError::InvalidReply => JAM_INVALID_REPLY,
         JamError::Local { .. } => JAM_LOCAL,
         JamError::Request { error } => {
             let (code, detail) = crate::account::fail(error);
@@ -77,7 +75,6 @@ fn listening_code(l: Listening) -> u8 {
         Listening::Watching => 0,
         Listening::Playing => 1,
         Listening::HostOff => 2,
-        Listening::ServerOff => 3,
         Listening::Refused => 4,
     }
 }
@@ -213,6 +210,12 @@ mod tests {
             refused: None,
             along: false,
             listening: Listening::HostOff,
+            ask_first: false,
+            knocking: Vec::new(),
+            guests: nori_core::remote::JamGuests::Listen,
+            waiting: false,
+            host_gone: false,
+            unplayable: Vec::new(),
         };
         // Paused here, a plain guest's play and pause are its own; it skips and seeks nothing.
         let controls = JamControls { controls: Controls::of(Role::Guest, true),
@@ -240,6 +243,6 @@ mod tests {
         } };
         assert_eq!(join_failure(error), (JAM_REQUEST, crate::account::LOGIN_UNREACHABLE, None));
         assert_eq!(join_failure(JamError::InvalidInvite).0, JAM_INVALID_INVITE);
-        assert_eq!(join_failure(JamError::UnsupportedRelay).0, JAM_UNSUPPORTED_RELAY);
+        assert_eq!(join_failure(JamError::NoSyncServer).0, JAM_NO_SYNC_SERVER);
     }
 }

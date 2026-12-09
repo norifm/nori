@@ -263,6 +263,10 @@ pub enum Cmd {
     Listen(bool),
     JamAlong(bool),
     JamRemoteSongs(bool),
+    /// Who joins waits until the host or an admin lets them in.
+    JamAskFirst(bool),
+    /// Lets the member waiting by this id into the jam (true), or refuses it.
+    JamAdmit(String, bool),
     Plugin(PluginCmd),
     /// Pairing and profile sync.
     Sync(SyncCmd),
@@ -407,6 +411,8 @@ impl Cmd {
             Cmd::LeaveJam => "leave the jam".into(),
             Cmd::JamAlong(on) => format!("room listening along {on}"),
             Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
+            Cmd::JamAskFirst(on) => format!("room ask first {on}"),
+            Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
@@ -1451,6 +1457,11 @@ impl Devices {
         self.asks().into_iter().filter(|_| guest).map(|p| p.song.id.as_str()).collect()
     }
 
+    /// Whether this device lets guests in: the host and its admins.
+    pub fn admits(&self) -> bool {
+        self.jam.as_ref().is_some_and(|j| j.hosting || j.members.iter().any(|m| m.id == j.you && m.role == nori_core::remote::wire::Role::Admin))
+    }
+
     /// How this guest listens along; Watching while hosting or in no jam.
     pub fn listening(&self) -> Listening {
         self.jam.as_ref().filter(|j| !j.hosting).map_or(Listening::Watching, |j| j.listening)
@@ -1467,6 +1478,10 @@ pub enum QueueRow {
     Listen,
     /// A line of why a guest who asked to listen along does not.
     AlongNote(usize),
+    /// A line of the jam's note ([`crate::text::jam_note`]).
+    JamNote(usize),
+    /// Who waits to be let in, by index into [`JamView::knocking`], for the host and its admins.
+    Knock(usize),
     /// A guest's heading over its requests.
     Asking,
     /// A request, by index into [`Devices::asks`].
@@ -3988,6 +4003,9 @@ impl App {
                 KeyCode::Char('r') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
                 }
+                KeyCode::Char('a') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAskFirst(!j.ask_first)); }
+                }
                 KeyCode::Esc | KeyCode::Char('h') => self.invite(),
                 KeyCode::Char('q') => self.overlay = None,
                 _ => {}
@@ -4419,6 +4437,10 @@ impl App {
                     self.dirty = false
                 }
                 Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
+                Some(QueueRow::Knock(k)) => match self.knocking(k) {
+                    Some(m) => self.cmds.push(Cmd::JamAdmit(m, false)),
+                    None => self.dirty = false,
+                },
                 Some(row) => match row.ask().and_then(|k| self.ask_request(k)) {
                     Some(request) => self.cmds.push(Cmd::JamDecide(request, false)),
                     None => self.dirty = false,
@@ -4875,6 +4897,12 @@ impl App {
                         Some(QueueRow::Song(i)) => Some(i),
                         Some(QueueRow::Jam | QueueRow::Listeners) => return self.invite(),
                         Some(QueueRow::Listen | QueueRow::AlongNote(_)) => return self.cmds.push(Cmd::Listen(self.devices.listening() == Listening::Watching)),
+                        Some(QueueRow::Knock(k)) => {
+                            if let Some(m) = self.knocking(k) {
+                                self.cmds.push(Cmd::JamAdmit(m, true));
+                            }
+                            return;
+                        }
                         Some(QueueRow::End) if self.guest() => return self.cmds.push(Cmd::LeaveJam),
                         Some(QueueRow::End) => return self.cmds.push(Cmd::JamEnd),
                         Some(row) => {
@@ -5541,6 +5569,10 @@ impl App {
             if !self.devices.listeners().is_empty() {
                 rows.push(QueueRow::Listeners);
             }
+            rows.extend((0..self.jam_note().len()).map(QueueRow::JamNote));
+            if self.devices.admits() {
+                rows.extend((0..j.knocking.len()).map(QueueRow::Knock));
+            }
             let asks = self.devices.asks();
             if !j.hosting {
                 rows.push(QueueRow::Listen);
@@ -5565,6 +5597,20 @@ impl App {
     /// The note under a provider's song asked for, in the lines the queue panel has room for.
     pub fn downloads_note(&self) -> Vec<String> {
         crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The jam's note, in the lines the queue panel has room for.
+    pub fn jam_note(&self) -> Vec<String> {
+        let note = self.devices.jam.as_ref().map_or("", crate::text::jam_note);
+        if note.is_empty() {
+            return Vec::new();
+        }
+        crate::ui::wrap(note, (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The member waiting to be let in on queue row `k`.
+    fn knocking(&self, k: usize) -> Option<String> {
+        self.devices.jam.as_ref().filter(|_| self.devices.admits())?.knocking.get(k).map(|m| m.id.clone())
     }
 
     /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.

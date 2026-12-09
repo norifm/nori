@@ -19,6 +19,8 @@ pub enum RoomKind {
     Group,
     /// One pairing: the new device and the one that lets it in.
     Meeting,
+    /// A jam's host and guests.
+    Jam,
 }
 
 /// Who a message goes to.

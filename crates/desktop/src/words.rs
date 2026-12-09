@@ -1492,22 +1492,20 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
     match l {
         Listening::Watching | Listening::Playing => "",
         Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
         Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
     }
 }
 
 pub fn jam_unsupported() -> &'static str {
-    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
+    tr("Songs from this library don't play on other devices, so it can't host a jam.")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
     let help = match e {
-        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
+        JamError::NoSyncServer => return tr("Jams meet on the sync server. Turn on sync in Settings.").into(),
         JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
         JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
-        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
             NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
@@ -2248,7 +2246,7 @@ mod tests {
         assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
         assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
         assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
-        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
+        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::NoSyncServer)).contains("sync"));
         assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
         assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));
         assert!(restored(&Restored {

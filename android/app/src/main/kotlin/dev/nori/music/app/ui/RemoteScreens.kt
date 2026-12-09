@@ -213,15 +213,10 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                     if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
                     if (jams && hosted != null) YourJam(hosted.members.count { it.role != Role.HOST }, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
-                if (jams && hosted == null) {
-                    if (start == dev.nori.music.ffi.JamStart.UNSUPPORTED) Text(
-                        words(R.string.jam_unsupported), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) else if (start == dev.nori.music.ffi.JamStart.STARTING) Text(
-                        words(R.string.jam_starting), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                if (jams && hosted == null && start == dev.nori.music.ffi.JamStart.UNSUPPORTED) Text(
+                    words(R.string.jam_unsupported), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
                     hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
                 }

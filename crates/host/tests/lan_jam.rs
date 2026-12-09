@@ -79,7 +79,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     host.clone().serve(true);
     host.clone().serve(false);
     host.clone().serve(true);
-    let (servers, invite) = nori_remote::parse_invite(&link).unwrap();
+    let Some(nori_remote::Invite::Lan { doors: servers, invite }) = nori_remote::parse_invite(&link) else { panic!("a LAN invite") };
     let port = servers[0].rsplit(':').next().unwrap();
     // The host on two networks: the guest joins at the address that answers, and keeps it.
     let here = format!("http://127.0.0.1:{port}");

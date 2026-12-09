@@ -1,7 +1,7 @@
-//! A jam as its host keeps it: who is in it with which role, the songs asked for and waiting, and who
-//! asked for the songs that went in. Only the host's device plays.
+//! A jam as its host keeps it: who is in it with which role, who asks to be let in, the songs asked for
+//! and waiting, and who asked for the songs that went in. Only the host's device plays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nori_model::{is_provider_id, Song};
 
@@ -28,7 +28,7 @@ struct Waiting {
 }
 
 pub struct Jam {
-    /// The relay's room.
+    /// Where its members meet: the sync server's room, or the host's door.
     pub room: String,
     /// What a guest joins with: the link and QR code carry it.
     pub invite: String,
@@ -37,6 +37,14 @@ pub struct Jam {
     members: Vec<JamMember>,
     /// Roles given, kept while a member is away.
     roles: HashMap<String, Role>,
+    /// Who joins waits until the host or an admin lets them in.
+    ask_first: bool,
+    /// Those let in, kept while away.
+    admitted: HashSet<String>,
+    /// Those turned away or sent out: they stay out.
+    refused: HashSet<String>,
+    /// Those present who wait to be let in.
+    knocking: Vec<JamMember>,
     waiting: Vec<Waiting>,
     next_request: u64,
     remote_songs: bool,
@@ -46,7 +54,7 @@ pub struct Jam {
 
 impl Jam {
     pub fn new(room: String, invite: String, host_id: String, host_name: String) -> Jam {
-        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, added: HashMap::new() }
+        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, added: HashMap::new() }
     }
 
     /// Allows members to request songs from external providers in this room.
@@ -54,16 +62,32 @@ impl Jam {
         self.remote_songs = on;
     }
 
-    /// Takes the members the relay lists in the jam's room now; true when that changed who is in.
-    /// Requests of a member who left stay.
+    /// Whether who joins waits to be let in ("Ask me first"). Turned off, everyone waiting is in.
+    pub fn ask_first(&mut self, on: bool) {
+        self.ask_first = on;
+        if !on {
+            for m in std::mem::take(&mut self.knocking) {
+                self.admitted.insert(m.id.clone());
+                self.members.push(m);
+            }
+        }
+    }
+
+    /// Takes who is in the jam's room now; true when that changed who is in or waits. Requests of a
+    /// member who left stay. Under "Ask me first", one not let in yet waits; one turned away stays out.
     pub fn present(&mut self, listed: &[Member]) -> bool {
-        let now: Vec<JamMember> = listed
-            .iter()
-            .filter(|m| m.id != self.host.id)
-            .map(|m| JamMember { id: m.id.clone(), name: m.name.clone(), role: self.roles.get(&m.id).copied().unwrap_or(Role::Guest) })
-            .collect();
-        let changed = now != self.members;
-        self.members = now;
+        let (mut members, mut knocking) = (Vec::new(), Vec::new());
+        for m in listed.iter().filter(|m| m.id != self.host.id && !self.refused.contains(&m.id)) {
+            let member = JamMember { id: m.id.clone(), name: m.name.clone(), role: self.roles.get(&m.id).copied().unwrap_or(Role::Guest) };
+            if !self.ask_first || self.admitted.contains(&m.id) {
+                self.admitted.insert(m.id.clone());
+                members.push(member);
+            } else {
+                knocking.push(member);
+            }
+        }
+        let changed = members != self.members || knocking != self.knocking;
+        (self.members, self.knocking) = (members, knocking);
         changed
     }
 
@@ -149,7 +173,20 @@ impl Jam {
                 let at = self.members.iter().position(|m| m.id == member).ok_or(Refusal::Unknown)?;
                 self.members.remove(at);
                 self.roles.remove(&member);
+                self.admitted.remove(&member);
+                self.refused.insert(member.clone());
                 self.waiting.retain(|w| w.from != member);
+                Ok(None)
+            }
+            Op::Admit { member, accept } if decides => {
+                let at = self.knocking.iter().position(|m| m.id == member).ok_or(Refusal::Unknown)?;
+                let m = self.knocking.remove(at);
+                if accept {
+                    self.admitted.insert(member);
+                    self.members.push(m);
+                } else {
+                    self.refused.insert(member);
+                }
                 Ok(None)
             }
             _ => Err(Refusal::NotAllowed),
@@ -178,6 +215,9 @@ impl Jam {
             along: None,
             lyrics: None,
             remote_songs: self.remote_songs,
+            ask_first: self.ask_first,
+            knocking: self.knocking.clone(),
+            ..Default::default()
         }
     }
 }
@@ -247,6 +287,29 @@ mod tests {
         let st = j.state();
         assert_eq!(st.pending.iter().map(|p| p.from.as_str()).collect::<Vec<_>>(), ["bob"], "a kicked member's requests go too");
         assert_eq!(st.members.iter().map(|m| (m.id.as_str(), m.role)).collect::<Vec<_>>(), [("host", Role::Host), ("bob", Role::Admin)]);
+    }
+
+    #[test]
+    fn asked_first_admins_and_the_host_let_people_in() {
+        let mut j = Jam::new("j".into(), "k".into(), "host".into(), "Host".into());
+        j.present(&[member("ann")]);
+        j.apply(By::Host, Op::Promote { member: "ann".into(), admin: true }).unwrap();
+        j.ask_first(true);
+        assert!(j.present(&[member("ann"), member("bob"), member("eve"), member("joe")]));
+        let ids = |v: &[JamMember]| v.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!((ids(&j.state().members), ids(&j.state().knocking)), (vec!["host".to_string(), "ann".into()], vec!["bob".to_string(), "eve".into(), "joe".into()]), "already in, and waiting");
+        assert_eq!(request(&mut j, By::Member("bob"), "s1"), Err(Refusal::NotAllowed), "one waiting asks for nothing");
+        assert_eq!(j.apply(By::Member("ann"), Op::Admit { member: "bob".into(), accept: true }), Ok(None), "an admin lets in");
+        assert_eq!(j.apply(By::Host, Op::Admit { member: "eve".into(), accept: false }), Ok(None), "the host turns away");
+        assert_eq!(j.apply(By::Member("bob"), Op::Admit { member: "joe".into(), accept: true }), Err(Refusal::NotAllowed), "a guest lets no one in");
+        assert_eq!(j.apply(By::Host, Op::Admit { member: "eve".into(), accept: true }), Err(Refusal::Unknown), "decided once");
+        assert_eq!(request(&mut j, By::Member("bob"), "s1"), Ok(None), "let in, a guest");
+        j.present(&[member("ann"), member("bob"), member("eve"), member("joe")]);
+        assert_eq!((ids(&j.state().members), ids(&j.state().knocking)), (vec!["host".to_string(), "ann".into(), "bob".into()], vec!["joe".to_string()]), "turned away stays out");
+        j.apply(By::Host, Op::Kick { member: "bob".into() }).unwrap();
+        j.ask_first(false);
+        j.present(&[member("ann"), member("bob"), member("joe")]);
+        assert_eq!((ids(&j.state().members), ids(&j.state().knocking)), (vec!["host".to_string(), "ann".into(), "joe".into()], vec![]), "anyone with the link, but not one sent out");
     }
 
     #[test]

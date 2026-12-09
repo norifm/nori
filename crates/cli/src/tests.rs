@@ -1878,6 +1878,12 @@ fn jam() -> nori_core::remote::JamView {
         refused: None,
         along: true,
         listening: nori_core::remote::Listening::Watching,
+        ask_first: false,
+        knocking: Vec::new(),
+        guests: nori_core::remote::JamGuests::Listen,
+        waiting: false,
+        host_gone: false,
+        unplayable: Vec::new(),
     }
 }
 
@@ -1893,6 +1899,8 @@ fn room_settings_replace_the_invite() {
     assert!(matches!(a.cmds.last(), Some(Cmd::JamAlong(false))));
     key(&mut a, KeyCode::Char('r'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamRemoteSongs(true))));
+    key(&mut a, KeyCode::Char('a'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::JamAskFirst(true))));
     key(&mut a, KeyCode::Esc);
     assert!(matches!(a.overlay, Some(Overlay::Invite { .. })));
 }
@@ -2087,8 +2095,8 @@ fn a_jam_starts_around_the_song_picked() {
     use nori_core::remote::JamError;
     a.handle(Msg::Jam(Err(JamError::Local { reason: "No local network address is available".into() })));
     assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("Check your local network") && !n.0.contains("octo-fiesta")));
-    a.handle(Msg::Jam(Err(JamError::UnsupportedRelay)));
-    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("octo-fiesta")));
+    a.handle(Msg::Jam(Err(JamError::NoSyncServer)));
+    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("sync server")));
 }
 
 /// The screen as a camera sees it on a dark terminal: a cell's upper and lower halves lit where the code
@@ -2151,7 +2159,66 @@ fn guest_jam() -> nori_core::remote::JamView {
         refused: None,
         along: true,
         listening: nori_core::remote::Listening::Watching,
+        ask_first: false,
+        knocking: Vec::new(),
+        guests: nori_core::remote::JamGuests::Listen,
+        waiting: false,
+        host_gone: false,
+        unplayable: Vec::new(),
     }
+}
+
+#[test]
+fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
+    use nori_core::remote::{wire::{JamMember, Role, Unreachable}, JamGuests};
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
+    let mut j = jam();
+    j.ask_first = true;
+    j.knocking = vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }];
+    j.guests = JamGuests::Unreachable { why: Unreachable::SharingOff };
+    a.devices.jam = Some(j);
+    a.queue = Some(queue_of(3, 0));
+    key(&mut a, KeyCode::Char('Q'));
+    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
+    draw(&mut a, 160, 30);
+    at(&mut a, crate::app::QueueRow::Knock(0));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().any(|l| l.contains("Ana wants to join") && l.contains("⏎ let in · d no")), "{s}");
+    assert!(s.contains("turn on sharing in Navidrome"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), true)));
+    key(&mut a, KeyCode::Char('d'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), false)));
+
+    // A plain guest sees nobody knocking; an admin lets them in too.
+    let mut g = guest();
+    g.devices.jam.as_mut().unwrap().knocking = vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }];
+    g.queue = Some(queue_of(3, 0));
+    assert!(!g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+    g.devices.jam.as_mut().unwrap().members[1].role = Role::Admin;
+    assert!(g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+}
+
+#[test]
+fn a_guest_sees_it_waits_its_host_gone_and_songs_skipped_here() {
+    let mut a = guest();
+    a.queue = Some(queue_of(3, 0));
+    a.devices.jam.as_mut().unwrap().waiting = true;
+    key(&mut a, KeyCode::Char('Q'));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Waiting for the host to let you in"), "{s}");
+    let j = a.devices.jam.as_mut().unwrap();
+    j.waiting = false;
+    j.host_gone = true;
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("The host is gone") && !s.contains("Waiting for the host"), "{s}");
+    let skipped = a.queue.as_ref().unwrap().songs[1].id.clone();
+    a.devices.jam.as_mut().unwrap().unplayable = vec![skipped];
+    let s = draw(&mut a, 160, 30);
+    assert_eq!(s.matches("· skipped here").count(), 1, "{s}");
+    assert!(s.lines().any(|l| l.contains("Song 1 · skipped here")), "{s}");
 }
 
 /// An app open on a jam guest's profile, in `guest_jam`.

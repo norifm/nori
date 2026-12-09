@@ -997,9 +997,8 @@ enum Say {
         switch kind {
         case NORI_JAM_OWN: return ownJam
         case NORI_JAM_INVALID_INVITE: return notAnInvite
-        case NORI_JAM_UNSUPPORTED_RELAY: return L("This server does not support the nori jam relay.")
+        case NORI_JAM_NO_SYNC_SERVER: return L("Jams meet on the sync server. Turn on sync in Settings.")
         case NORI_JAM_BROWSER_LAN: return L("Local network jams require the nori app.")
-        case NORI_JAM_INVALID_REPLY: return L("The jam host returned an invalid reply.")
         case NORI_JAM_LOCAL: return L("Could not set up the local jam connection.")
         default: return failure(code, detail, during: L("Could not join the jam"))
         }
@@ -1057,7 +1056,6 @@ enum Say {
     static func jamAlong(_ code: Int) -> String? {
         switch code {
         case 2: return L("The host doesn't let guests listen along right now. You can still ask for songs.")
-        case 3: return L("This server doesn't let guests listen along. You can still ask for songs.")
         case 4: return L("The host's songs don't play on this device: it's on another network. You can still ask for songs.")
         default: return nil
         }

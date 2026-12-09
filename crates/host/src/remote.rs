@@ -137,7 +137,7 @@ impl RemotePlayer for HostPlayer {
             // The devices see it once the core has marked it.
             Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
             // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } => {}
+            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } => {}
         }
         h.remotes.played(&h.engine);
     }

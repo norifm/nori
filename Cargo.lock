@@ -5073,6 +5073,7 @@ name = "nori-core"
 version = "1.3.2"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "futures-channel",
  "futures-util",
  "if-addrs",
@@ -5619,6 +5620,7 @@ version = "1.3.2"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "hkdf",

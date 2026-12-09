@@ -1,6 +1,6 @@
 //! Remote control and jams. One account's devices control each other, and a jam's members ask its host
-//! for songs, through one protocol (wire.rs): octo-fiesta's relay hub with rooms (the account's own
-//! room, or a jam's), or straight over the LAN through a device's door (lan.rs). What a controlled device
+//! for songs, through one protocol (wire.rs): a sync server's rooms (the group's, or a jam's, which
+//! crates/sync seals), or straight over the LAN through a device's door (lan.rs). What a controlled device
 //! admits is device.rs; a jam's members, roles and requests are jam.rs. No I/O but the door's sockets.
 //! Without `std`, the frames, what a device admits and the LAN's proof only.
 
@@ -18,11 +18,10 @@ pub mod jam;
 pub mod lan;
 pub mod wire;
 
-/// What a jam guest's API key starts with: the relay takes such a key for the host's account, scoped
-/// to the jam.
+/// What a jam guest's API key starts with: the app then shows only the jam.
 const GUEST_KEY: &str = "nori-jam-";
 
-/// The API key a jam guest's profile signs with, from the key the relay gave it.
+/// The API key a jam guest's profile signs with, from what the join gave it.
 pub fn guest_key(key: &str) -> String {
     format!("{GUEST_KEY}{key}")
 }
@@ -36,8 +35,9 @@ pub fn is_guest_key(api_key: &str) -> bool {
 /// The app's own invite link, which Android opens nori with; the invite page hands the invite over as one.
 const APP_INVITE: &str = "nori://jam";
 
-/// The path, under the server's address, of octo-fiesta's invite page, which hands the invite to the app.
-const INVITE_PAGE: &str = "/nori/jam";
+/// The path, under a sync server's address, of its invite page, which hands the invite to the app.
+const INVITE_PAGE: &str = "/jam";
+
 
 fn encode(v: &str) -> String {
     v.bytes()
@@ -64,10 +64,28 @@ fn decode(v: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The link (and QR code) a guest joins with: the relay's invite page, with the relay's address and the
-/// jam's invite key in the fragment, which a browser keeps out of requests and so out of access logs.
-pub fn invite_link(server: &str, invite: &str) -> String {
-    format!("{}{INVITE_PAGE}#s={}&k={}", server.trim_end_matches('/'), encode(server), encode(invite))
+/// What an invite link names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invite {
+    /// A jam on sync server `server`: its key (the room and the seal) and its host's public key, both as
+    /// the sync crate writes them. Guests trust only what that key signed.
+    Sync { server: String, key: String, host: String },
+    /// A jam a host opened on its own door, reached at each of `doors`; `invite` is its credential.
+    Lan { doors: Vec<String>, invite: String },
+    /// A jam an older nori opened on octo-fiesta's relay, which nori no longer joins.
+    Relay,
+}
+
+/// The link (and QR code) a guest joins a jam on a sync server with: the server's invite page, with the
+/// server, the jam's key and the host's public key in the fragment, which a browser keeps out of
+/// requests and so out of access logs.
+pub fn invite_link(server: &str, key: &str, host: &str) -> String {
+    format!("{}{INVITE_PAGE}#s={}&k={}&h={}", server.trim_end_matches('/'), encode(server), encode(key), encode(host))
+}
+
+/// The same invite as the app's own link, which opens nori where the page cannot.
+pub fn app_invite(server: &str, key: &str, host: &str) -> String {
+    format!("{APP_INVITE}?s={}&k={}&h={}", encode(server), encode(key), encode(host))
 }
 
 /// An app invitation for a LAN host without a web landing page: its door at each of `servers`, an older
@@ -77,28 +95,50 @@ pub fn app_invite_link(servers: &[String], invite: &str) -> String {
     format!("{APP_INVITE}?{servers}k={}", encode(invite))
 }
 
-/// The relay's address (a LAN host's door at each of its addresses) and the invite key of an invite link,
-/// the page's or the app's; None for anything else.
-pub fn parse_invite(link: &str) -> Option<(Vec<String>, String)> {
+/// What invite link `link` names, the page's (a sync server's or octo-fiesta's) or the app's; None for
+/// anything else.
+pub fn parse_invite(link: &str) -> Option<Invite> {
     let link = link.trim();
     let query = match link.strip_prefix(APP_INVITE) {
         Some(rest) => rest.strip_prefix('?')?,
         None => {
             let (page, fragment) = link.split_once('#')?;
             let web = ["https://", "http://"].iter().any(|s| page.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
-            (web && page.trim_end_matches('/').ends_with(INVITE_PAGE)).then_some(fragment)?
+            let page = page.trim_end_matches('/');
+            (web && page.ends_with(INVITE_PAGE)).then_some(fragment)?
         }
     };
     let all = |key: &'static str| query.split('&').filter_map(|kv| kv.split_once('=')).filter(move |(k, _)| *k == key).map(|(_, v)| decode(v));
     let servers = all("s").collect::<Option<Vec<String>>>()?;
-    let invite = all("k").next()??;
-    (!servers.is_empty() && servers.iter().all(|s| !s.is_empty()) && !invite.is_empty()).then_some((servers, invite))
+    let key = all("k").next()??;
+    let host = match all("h").next() {
+        Some(host) => Some(host?),
+        None => None,
+    };
+    if servers.is_empty() || servers.iter().any(String::is_empty) || key.is_empty() {
+        return None;
+    }
+    Some(match host {
+        Some(host) if !host.is_empty() && servers.len() == 1 => Invite::Sync { server: servers.into_iter().next()?, key, host },
+        Some(_) => return None,
+        None if key.starts_with("lan-") => Invite::Lan { doors: servers, invite: key },
+        None => Invite::Relay,
+    })
 }
 
 /// Whether `link` is a jam invite, for the app to offer joining it.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_invite(link: &str) -> bool {
     parse_invite(link).is_some()
+}
+
+/// Whether `link` invites to a LAN jam whose host only a home network reaches: the link is of no use
+/// elsewhere.
+pub fn invite_home_only(link: &str) -> bool {
+    match parse_invite(link) {
+        Some(Invite::Lan { doors, .. }) => doors.first().is_some_and(|d| is_home_only(d)),
+        _ => false,
+    }
 }
 
 /// Whether server address `url` can be reached only on a home network (a private, loopback or
@@ -201,10 +241,12 @@ mod tests {
 
     #[test]
     fn invites_read_back() {
-        for server in ["https://music.example.com:8443/octo", "https://music.example.com/octo/", "http://10.0.2.2:5274"] {
-            let link = invite_link(server, "k3y/+");
-            assert!(link.starts_with(&format!("{}/nori/jam#s=", server.trim_end_matches('/'))), "{link}");
-            assert_eq!(parse_invite(&link), Some((vec![server.into()], "k3y/+".into())), "{link}");
+        for server in ["https://sync.norifm.com", "https://example.com/nori/sync/", "http://10.0.2.2:8080"] {
+            let link = invite_link(server, "k3y_-", "h0st");
+            assert!(link.starts_with(&format!("{}/jam#s=", server.trim_end_matches('/'))), "{link}");
+            let sync = Some(Invite::Sync { server: server.into(), key: "k3y_-".into(), host: "h0st".into() });
+            assert_eq!(parse_invite(&link), sync, "{link}");
+            assert_eq!(parse_invite(&app_invite(server, "k3y_-", "h0st")), sync, "the app's form");
         }
         assert!(is_guest_key(&guest_key("abc")) && !is_guest_key("abc"));
         assert_ne!(new_id(), new_id());
@@ -212,19 +254,23 @@ mod tests {
 
     #[test]
     fn invite_links_parse() {
-        let octo = Some((vec!["https://music.example.com/octo".to_string()], "k3y".to_string()));
+        let sync = Some(Invite::Sync { server: "https://sync.norifm.com".into(), key: "K".into(), host: "H".into() });
         let lan = app_invite_link(&["http://192.168.196.241:5274".into(), "http://192.168.0.105:5274".into()], "lan-k");
         let cases = [
-            ("https://music.example.com/octo/nori/jam#s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", octo.clone()),
-            (" HTTPS://music.example.com/octo/nori/jam/#k=k3y&s=https%3A%2F%2Fmusic.example.com%2Focto\n", octo.clone()),
-            ("http://192.168.1.5:5274/nori/jam#s=http%3A%2F%2F192.168.1.5%3A5274&k=abc", Some((vec!["http://192.168.1.5:5274".into()], "abc".into()))),
-            (lan.as_str(), Some((vec!["http://192.168.196.241:5274".into(), "http://192.168.0.105:5274".into()], "lan-k".into()))),
-            ("nori://jam?s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", octo),
+            ("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", sync.clone()),
+            (" HTTPS://sync.norifm.com/jam/#h=H&k=K&s=https%3A%2F%2Fsync.norifm.com&more=1\n", sync.clone()),
+            ("nori://jam?s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", sync),
+            (lan.as_str(), Some(Invite::Lan { doors: vec!["http://192.168.196.241:5274".into(), "http://192.168.0.105:5274".into()], invite: "lan-k".into() })),
+            ("http://192.168.1.5:5274/nori/jam#s=http%3A%2F%2F192.168.1.5%3A5274&k=lan-abc", Some(Invite::Lan { doors: vec!["http://192.168.1.5:5274".into()], invite: "lan-abc".into() })),
+            ("https://music.example.com/octo/nori/jam#s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", Some(Invite::Relay)),
+            ("nori://jam?s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", Some(Invite::Relay)),
+            ("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=K&h=", None),
+            ("nori://jam?s=a&s=b&k=K&h=H", None),
             ("https://music.example.com/nori/jam#s=https%3A%2F%2Fmusic.example.com", None),
             ("https://music.example.com/nori/jam#s=https%3A%2F%2Fmusic.example.com&k=", None),
-            ("https://music.example.com/nori/jam?s=https%3A%2F%2Fmusic.example.com&k=k3y", None),
+            ("https://sync.norifm.com/jam?s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", None),
             ("https://music.example.com/other#s=x&k=k3y", None),
-            ("ftp://music.example.com/nori/jam#s=x&k=k3y", None),
+            ("ftp://music.example.com/jam#s=x&k=k3y&h=H", None),
             ("nori://jam?s=x", None),
             ("nori://jam?s=&k=k", None),
             ("nori://jam?s=%zz&k=k", None),
@@ -237,6 +283,7 @@ mod tests {
             assert_eq!(parse_invite(link), parsed, "{link}");
             assert_eq!(is_invite(link), parsed.is_some(), "{link}");
         }
+        assert!(invite_home_only(&lan) && !invite_home_only(&app_invite("https://sync.norifm.com", "K", "H")));
     }
 
     #[test]
@@ -270,7 +317,8 @@ mod tests {
 
     #[test]
     fn invite_fits_a_qr_code() {
-        let q = qr_code(invite_link("https://music.example.com/octo", "0123456789abcdef0123456789abcdef")).unwrap();
+        // A jam key and a host key of 32 bytes each, as base64url.
+        let q = qr_code(invite_link("https://sync.norifm.com", &"K".repeat(43), &"H".repeat(43))).unwrap();
         assert_eq!(q.dark.len(), (q.size * q.size) as usize);
         // The three finder patterns' corners are dark.
         let at = |x: u32, y: u32| q.dark[(y * q.size + x) as usize];

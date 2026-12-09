@@ -1085,11 +1085,13 @@ pub(crate) fn resolved_song(scheme: &str, address: &str) -> Option<(u32, String)
 pub(crate) struct Installed {
     pub(crate) kind: ServerKind,
     pub(crate) provider: Arc<dyn Provider>,
+    /// A jam guest's: its host's provider, not `kind`'s.
+    pub(crate) hosted: bool,
 }
 
 impl Default for Installed {
     fn default() -> Self {
-        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic) }
+        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic), hosted: false }
     }
 }
 
@@ -1114,13 +1116,13 @@ impl Core {
 
     /// Makes `provider` the profile's, for `kind`.
     pub(crate) fn install(&self, kind: ServerKind, provider: Arc<dyn Provider>) {
-        *self.provider.write() = Installed { kind, provider };
+        *self.provider.write() = Installed { kind, provider, hosted: false };
     }
 
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
-    /// resolved) lasts as long as the profile. A LAN jam host's answering for `kind` is not it.
+    /// resolved) lasts as long as the profile. A jam host's answering for `kind` is not it.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
-        let installed = self.provider.read().kind == kind && self.lan_jam.read().is_none();
+        let installed = self.provider.read().kind == kind && !self.provider.read().hosted;
         if !installed {
             let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
             self.install(kind, p);
@@ -1131,23 +1133,21 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Points the core at saved `profile` through its kind's provider; a LAN jam's guest profile, of
+    /// Points the core at saved `profile` through its kind's provider; a jam's guest profile, of
     /// whatever kind, through its host ([`hosted::HostedProvider`]). Clears the library when the profile
     /// now names another server, user or kind.
     pub fn configure_profile(&self, profile: SavedServer) -> nori_model::Result<()> {
-        let provider = match nori_remote::lan::guest_secret(&profile.api_key) {
-            Some(secret) => {
-                *self.lan_jam.write() = Some((profile.url.clone(), secret.to_string()));
-                let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
-                *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone() };
-                provider
-            }
-            None => {
-                // Installed while the jam's credential still says whether the host's provider is in.
-                let provider = self.install_kind(profile.kind.clone())?;
-                *self.lan_jam.write() = None;
-                provider
-            }
+        let lan = nori_remote::lan::guest_secret(&profile.api_key).map(str::to_string);
+        let room = nori_remote::is_guest_key(&profile.api_key) && matches!(nori_remote::parse_invite(&profile.url), Some(nori_remote::Invite::Sync { .. }));
+        let provider = if lan.is_some() || room {
+            *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
+            *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
+            provider
+        } else {
+            let provider = self.install_kind(profile.kind.clone())?;
+            *self.lan_jam.write() = None;
+            provider
         };
         provider.configure(self, &profile)?;
         self.load_favorites_here()

@@ -1518,7 +1518,7 @@ mod tests {
         assert_eq!((now["jam"].as_bool(), now["remote"].as_bool(), now.get("device")), (Some(true), Some(false), None), "{now}");
         assert_eq!(super::nori_ios_play_at(0, 0), 0, "the host's queue plays nothing here");
 
-        let link = CString::new("http://127.0.0.1:9/nori/jam#s=http%3A%2F%2F127.0.0.1%3A9&k=abc").unwrap();
+        let link = CString::new(nori_remote::app_invite_link(&["http://127.0.0.1:9".to_string()], "lan-abc")).unwrap();
         let name = CString::new("Jam").unwrap();
         let nope = CString::new("hello").unwrap();
         assert_eq!(unsafe { crate::jam::nori_ios_jam_join(nope.as_ptr(), name.as_ptr()) }, crate::jam::JOIN_NOT_AN_INVITE);

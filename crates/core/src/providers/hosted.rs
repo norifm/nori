@@ -1,6 +1,8 @@
-//! A LAN jam guest's provider: its host's, asked through the host's door. Its reads are the pages the
-//! host's provider gives, and its streams the URLs the host's provider resolves, fetched here; the guest
-//! needs neither the host's plugin nor its account. The host's side, answering those asks, is here too.
+//! A jam guest's provider: its host's, asked through the host's door in a LAN jam, through the jam's room
+//! on the sync server otherwise. Its reads are the pages the host's provider gives. A LAN jam's streams
+//! are the URLs the host's provider resolves, fetched here; a sync-server jam's are the guest's own
+//! account's on the host's server, or the jam's share's ([`crate::remote::Remote::jam_stream`]). The
+//! host's side, answering those asks, is here too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -58,6 +60,10 @@ impl Provider for HostedProvider {
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some(asked) = host_read(&read) else { return Ok(None) };
+        if client.core.lan_jam.read().is_none() {
+            let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
+            return Ok(Some(Answer::Page(Box::new(page_of(&read, remote.jam_read(asked).await?)))));
+        }
         let body = serde_json::to_string(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
         let url = door_url(client, "noriRemote.read", &[], "POST", body.as_bytes())?;
         let page = answered(client.transport.send(Exchange { url, json: Some(body), ..Default::default() }).await?)?;
@@ -165,6 +171,10 @@ struct HostedResolver {
 impl ResolveStream for HostedResolver {
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
         let (kbps, id) = resolved_song(ADDRESS, address)?;
+        if self.client.core.lan_jam.read().is_none() {
+            let remote = self.client.core.remote.lock().upgrade()?;
+            return Some(remote.jam_stream(&id, kbps).ok_or_else(|| nowhere("way to the jam's song")));
+        }
         let mut params = vec![("id".to_string(), id), ("kbps".to_string(), kbps.to_string())];
         if self.refusals.lock().ask(address) {
             params.push(("anew".into(), "1".into()));
@@ -183,6 +193,12 @@ impl ResolveStream for HostedResolver {
     }
 
     fn refused(&self, address: &str) {
+        if self.client.core.lan_jam.read().is_none() {
+            if let (Some((_, id)), Some(remote)) = (resolved_song(ADDRESS, address), self.client.core.remote.lock().upgrade()) {
+                remote.song_failed(&id, Some(nori_remote::wire::Unreachable::NoAnswer));
+            }
+            return;
+        }
         if self.refusals.lock().refused(address) {
             if let Some(remote) = self.client.core.remote.lock().upgrade() {
                 remote.cannot_listen();
@@ -208,7 +224,6 @@ pub(crate) fn guest_song(s: Song) -> Song {
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn host_song(s: Song) -> Song {
     let key = ItemKey::from_text(&s.id);
     let id = |id: String| ItemKey::from_text(&id).id;

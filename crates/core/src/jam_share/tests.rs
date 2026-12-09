@@ -23,6 +23,8 @@ struct Navi {
     provider: Mutex<VecDeque<Result<&'static str, i32>>>,
     /// Albums with no cover.
     bare: HashSet<&'static str>,
+    /// The share lists its songs in the reverse of the playlist's order.
+    listed_backwards: bool,
     state: Mutex<NaviState>,
     /// Each request: what it asked for and the time it was allowed.
     asked: Mutex<Vec<(String, u32)>>,
@@ -48,6 +50,7 @@ impl Default for Navi {
             parts_as_whole: false,
             provider: Default::default(),
             bare: HashSet::new(),
+            listed_backwards: false,
             state: Default::default(),
             asked: Default::default(),
         }
@@ -57,6 +60,13 @@ impl Default for Navi {
 fn ok(fields: &str, kind: &str, version: &str) -> String {
     let comma = if fields.is_empty() { "" } else { "," };
     format!(r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","type":"{kind}","serverVersion":"{version}"{comma}{fields}}}}}"#)
+}
+
+/// A song's address in share `share` extended `extended` times, as Navidrome's names it: a token whose
+/// claims hold the song's id.
+fn token(song: &str, share: &str, extended: u32) -> String {
+    use base64::Engine;
+    format!("h.{}.{share}-{extended}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"id":"{song}"}}"#)))
 }
 
 fn failed(code: i32) -> String {
@@ -75,7 +85,9 @@ impl Navi {
             let st = self.state.lock();
             let Some((_, playlist, _, extended)) = st.shares.iter().find(|s| s.0 == id) else { return (404, "Share not found".into()) };
             let songs = &st.playlists.iter().find(|p| &p.0 == playlist).expect("its playlist").2;
-            let lines: String = songs.iter().map(|s| format!("#EXTINF:60,A - {s}\n{INTERNAL}/share/s/{s}.{id}.{extended}\n")).collect();
+            let lines: Vec<String> = songs.iter().map(|s| format!("#EXTINF:60,A - {s}\n{INTERNAL}/share/s/{}\n", token(s, id, *extended))).collect();
+            // Navidrome may list a share's songs in another order than its playlist's.
+            let lines: String = if self.listed_backwards { lines.into_iter().rev().collect() } else { lines.concat() };
             return (200, format!("#EXTM3U\n{lines}"));
         }
         let (endpoint, query) = path.strip_prefix("/rest/").expect("a Subsonic call").split_once('?').expect("signed");
@@ -276,8 +288,8 @@ fn a_jam_starts_a_hidden_playlist_and_one_share_of_it() {
     assert!(is_jam_playlist(name) && name.len() == "nori-jam-".len() + 8, "{name}");
     assert!(asked[2].starts_with(&format!("createShare id=pl1 description={name} expires=")), "{asked:?}");
     assert_eq!(asked.len(), 3);
-    assert!(about_now_plus(LASTS, rig.expiry()), "lasts a few hours");
-    assert_eq!(rig.tasks.waits(), [EXTEND_EVERY], "extended while it runs");
+    assert!(about_now_plus(LASTS, rig.expiry()), "lasts half an hour");
+    assert!(rig.tasks.waits().is_empty(), "no timer extends it");
     assert!(rig.heard.take().is_empty());
 }
 
@@ -292,10 +304,10 @@ fn a_song_is_told_at_the_profiles_address_with_its_cover() {
         rig.heard.take(),
         [
             JamShareEvent::Fetch { how: GuestFetch::FromAnyByte },
-            JamShareEvent::Song { entry: 7, state: ready("/share/s/a.sh2.0", Some("/share/img/al-a?size=1200")) },
+            JamShareEvent::Song { entry: 7, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh2-0", Some("/share/img/al-a?size=1200")) },
         ]
     );
-    assert_eq!(rig.asked(), ["updatePlaylist playlistId=pl1 songIdToAdd=a", "getPlaylist id=pl1", "/share/sh2/m3u", "/share/s/a.sh2.0", "getAlbumInfo2 id=al-a"]);
+    assert_eq!(rig.asked(), ["updatePlaylist playlistId=pl1 songIdToAdd=a", "/share/sh2/m3u", "/share/s/h.eyJpZCI6ImEifQ.sh2-0", "getAlbumInfo2 id=al-a"]);
 
     // A song whose album has no public cover is told so; the same album is asked once.
     share.add(8, song("b"));
@@ -306,8 +318,8 @@ fn a_song_is_told_at_the_profiles_address_with_its_cover() {
     assert_eq!(
         heard,
         [
-            JamShareEvent::Song { entry: 8, state: ready("/share/s/b.sh2.0", None) },
-            JamShareEvent::Song { entry: 9, state: ready("/share/s/a.sh2.0", Some("/share/img/al-a?size=1200")) },
+            JamShareEvent::Song { entry: 8, state: ready("/share/s/h.eyJpZCI6ImIifQ.sh2-0", None) },
+            JamShareEvent::Song { entry: 9, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh2-0", Some("/share/img/al-a?size=1200")) },
         ]
     );
     assert_eq!(rig.asked().iter().filter(|a| a.starts_with("getAlbumInfo2")).count(), 1, "al-b only");
@@ -338,7 +350,7 @@ fn a_provider_song_is_prepared_then_shared_as_its_library_song() {
         heard,
         [
             JamShareEvent::Song { entry: 3, state: SharedSong::Preparing },
-            JamShareEvent::Song { entry: 3, state: ready("/share/s/lib-x.sh2.0", Some("/share/img/al-lib-x?size=1200")) },
+            JamShareEvent::Song { entry: 3, state: ready("/share/s/h.eyJpZCI6ImxpYi14In0.sh2-0", Some("/share/img/al-lib-x?size=1200")) },
         ]
     );
     assert_eq!(rig.timeouts()[0], PREPARE_MS, "the server fetches it first");
@@ -363,7 +375,7 @@ fn a_provider_song_whose_scan_was_missed_is_added_once_more() {
         assert_eq!(heard[0], JamShareEvent::Song { entry: 1, state: SharedSong::Preparing });
         if tries == 2 {
             assert_eq!(heard.len(), 1, "waits for the scan");
-            assert_eq!(rig.tasks.waits(), [SCAN_MISSED_WAIT, EXTEND_EVERY], "octo-fiesta's next scan");
+            assert_eq!(rig.tasks.waits(), [SCAN_MISSED_WAIT], "octo-fiesta's next scan");
             rig.tasks.pass(SCAN_MISSED_WAIT);
             heard.extend(rig.heard.take());
         }
@@ -374,12 +386,12 @@ fn a_provider_song_whose_scan_was_missed_is_added_once_more() {
             Some(why) => assert_eq!(last, Some(JamShareEvent::Song { entry: 1, state: SharedSong::Skipped { why } })),
             None => assert!(matches!(last, Some(JamShareEvent::Song { state: SharedSong::Ready { .. }, .. })), "{last:?}"),
         }
-        assert_eq!(rig.tasks.waits().len(), 1, "only the extension waits");
+        assert!(rig.tasks.waits().is_empty(), "nothing waits: {:?}", rig.tasks.waits());
     }
 }
 
 #[test]
-fn the_share_is_extended_while_the_jam_runs_and_addresses_follow() {
+fn audio_wakes_extend_the_share_and_addresses_follow() {
     let rig = Rig::new(Navi::default());
     let share = rig.start().unwrap();
     share.add(1, song("a"));
@@ -387,14 +399,40 @@ fn the_share_is_extended_while_the_jam_runs_and_addresses_follow() {
     let first = rig.expiry();
     rig.heard.take();
     rig.asked();
-    rig.tasks.pass(EXTEND_EVERY);
+    share.woke();
+    rig.tasks.settle();
+    assert!(rig.asked().is_empty(), "a wake soon after the last extension asks nothing");
+    rig.tasks.pass(EXTEND_AFTER);
+    assert!(rig.asked().is_empty(), "nothing extends it without a wake");
+    share.woke();
+    share.woke();
+    rig.tasks.settle();
     let asked = rig.asked();
     assert!(asked[0].starts_with("updateShare id=sh2 description=nori-jam-") && asked[0].contains(" expires="), "{asked:?}");
+    assert_eq!(asked.iter().filter(|a| a.starts_with("updateShare")).count(), 1, "once for wakes together");
     let now = rig.expiry();
     assert!(now >= first && about_now_plus(LASTS, now));
     // An address carries the share's expiry as it was: the new one is told.
-    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: ready("/share/s/a.sh2.1", Some("/share/img/al-a?size=1200")) }]);
-    assert_eq!(rig.tasks.waits(), [EXTEND_EVERY]);
+    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 1, state: ready("/share/s/h.eyJpZCI6ImEifQ.sh2-1", Some("/share/img/al-a?size=1200")) }]);
+    share.woke();
+    rig.tasks.settle();
+    assert!(rig.asked().is_empty(), "extended a moment ago");
+}
+
+#[test]
+fn each_address_is_told_for_the_song_it_names_whatever_the_lists_order() {
+    let rig = Rig::new(Navi { listed_backwards: true, ..Navi::default() });
+    let share = rig.start().unwrap();
+    share.add(1, song("a"));
+    share.add(2, song("b"));
+    rig.tasks.settle();
+    let told: Vec<(u64, String)> = rig.heard.take().into_iter().filter_map(|e| match e {
+        JamShareEvent::Song { entry, state: SharedSong::Ready { address, .. } } => Some((entry, address)),
+        _ => None,
+    }).collect();
+    let last = |entry: u64| told.iter().rev().find(|(e, _)| *e == entry).map(|(_, a)| a.clone());
+    assert_eq!(last(1), Some(format!("{PROFILE}/share/s/{}", token("a", "sh2", 0))));
+    assert_eq!(last(2), Some(format!("{PROFILE}/share/s/{}", token("b", "sh2", 0))));
 }
 
 #[test]

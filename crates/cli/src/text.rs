@@ -2200,16 +2200,15 @@ pub fn jams_off() -> &'static str {
     tr("Jams are off: switch them on in Settings, under Other devices")
 }
 pub fn jam_unsupported() -> &'static str {
-    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
+    tr("Songs from this library don't play on other devices, so it can't host a jam.")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
     let help = match e {
-        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
+        JamError::NoSyncServer => return tr("Jams meet on the sync server. Turn on sync in Settings.").into(),
         JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
         JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
-        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
             NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
@@ -2324,7 +2323,6 @@ pub fn jam_along(l: Listening) -> &'static str {
     match l {
         Listening::Watching | Listening::Playing => "",
         Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
         Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
     }
 }
@@ -2365,12 +2363,47 @@ pub fn jam_settings_back() -> &'static str {
     tr("Esc  Back to invite")
 }
 
-pub fn room_settings(along: bool, remote_songs: bool) -> [String; 2] {
+pub fn room_settings(along: bool, remote_songs: bool, ask_first: bool) -> [String; 3] {
     let state = |on| if on { tr("on") } else { tr("off") };
     [
         tr("l  Let guests listen along: {value}").replace("{value}", state(along)),
         tr("r  Allow remote songs: {value}").replace("{value}", state(remote_songs)),
+        tr("a  Ask me first: {value}").replace("{value}", state(ask_first)),
     ]
+}
+
+/// Who waits to be let into the jam: "Ana wants to join".
+pub fn jam_knocking(name: &str) -> String {
+    tr("{name} wants to join").replace("{name}", name)
+}
+pub fn jam_admit() -> &'static str {
+    tr("⏎ let in · d no")
+}
+/// Beside a song of the host's queue this guest can't get: it is skipped here.
+pub fn skipped_here() -> &'static str {
+    tr(" · skipped here")
+}
+
+/// What the queue says under the jam's header: a guest waiting to be let in or for its host, or the host
+/// told its guests can't get its music.
+pub fn jam_note(j: &nori_core::remote::JamView) -> &'static str {
+    use nori_core::remote::{wire::Unreachable, JamGuests};
+    if j.waiting {
+        return tr("Waiting for the host to let you in");
+    }
+    if j.host_gone {
+        return tr("The host is gone. The jam ends in 5 minutes unless they come back.");
+    }
+    if !j.hosting {
+        return "";
+    }
+    match j.guests {
+        JamGuests::Listen => "",
+        JamGuests::RequestsOnly => tr("Guests can only ask for songs: this library's songs don't play on their devices."),
+        JamGuests::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can't reach your server: it works only on your home network. They can still ask for songs."),
+        JamGuests::Unreachable { why: Unreachable::SharingOff } => tr("Guests can't play your songs: turn on sharing in Navidrome. They can still ask for songs."),
+        JamGuests::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn't answer a guest. Guests can still ask for songs."),
+    }
 }
 
 // Pairing and profile sync (Settings › Your devices, the Pair a device sheet), in Android's words
@@ -2659,7 +2692,7 @@ mod tests {
         assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
         assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
         assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
-        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
+        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::NoSyncServer)).contains("sync"));
         assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
         assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));
         assert!(restored(&Restored {

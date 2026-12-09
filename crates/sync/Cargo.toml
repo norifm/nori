@@ -42,6 +42,8 @@ sha2 = "0.10"
 hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
 # HPKE asks its randomness through rand_core's traits; getrandom fills them.
 rand_core = "0.6"
+# What a jam's host says is signed with its key, which its invite pins: Ed25519.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 base64 = "0.22"
 
 [dev-dependencies]

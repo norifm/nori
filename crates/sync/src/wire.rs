@@ -278,6 +278,7 @@ pub fn room_url(server: &str, room: &RoomName, kind: RoomKind) -> Option<String>
     let kind = match kind {
         RoomKind::Group => "group",
         RoomKind::Meeting => "meeting",
+        RoomKind::Jam => "jam",
     };
     Some(format!("{scheme}://{}/room/{}?v={VERSION}&kind={kind}", rest.trim_end_matches('/'), room.as_str()))
 }
@@ -448,6 +449,7 @@ mod tests {
         let a = "A".repeat(43);
         assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=1&kind=group"));
         assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=1&kind=meeting"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=1&kind=jam"));
         assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=1&kind=group"));
         assert_eq!(room_url("ftp://example.com", &room, RoomKind::Group), None);
     }

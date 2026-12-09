@@ -1882,6 +1882,7 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let listeners: Vec<String> = app.devices.listeners().iter().map(|m| crate::text::jam_member(&m.name, m.role)).collect();
     let note = app.downloads_note();
     let along = app.along_note();
+    let jam_note = app.jam_note();
     let chosen = app.queue_sel.at;
     let App { queue, queue_sel, hits, devices, .. } = app;
     let current = queue.as_ref().map_or(-1, |q| q.index);
@@ -1901,6 +1902,12 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             spread(vec![Span::raw("  "), Span::styled(words, style)], Span::styled(if row == chosen { keys } else { "" }, t.dim()), w)
         }
         QueueRow::AlongNote(n) => Line::from(Span::styled(format!("{:>w$}{}", "", along[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
+        QueueRow::JamNote(n) => Line::from(Span::styled(format!("{:>w$}{}", "", jam_note[n], w = crate::app::QUEUE_NOTE_INDENT), t.dim())),
+        QueueRow::Knock(k) => {
+            let name = devices.jam.as_ref().and_then(|j| j.knocking.get(k)).map_or("", |m| m.name.as_str());
+            let keys = if row == chosen { crate::text::jam_admit() } else { "" };
+            spread(vec![Span::raw("  "), Span::styled(crate::text::jam_knocking(name), Style::default().fg(t.ink))], Span::styled(keys, t.dim()), w)
+        }
         QueueRow::Asking => Line::from(Span::styled(format!("  {}", crate::text::you_asked()), t.dim().add_modifier(Modifier::BOLD))),
         // The keys show on the request chosen.
         QueueRow::Ask(k) => {
@@ -1919,7 +1926,8 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
             // Who asked for it before the artist, which is cut first.
             let by = devices.added.get(&s.id).map(|by| Span::styled(format!(" · {by}"), t.dim()));
-            let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
+            let skipped = devices.jam.as_ref().filter(|j| j.unplayable.contains(&s.id)).map(|_| Span::styled(crate::text::skipped_here(), t.dim()));
+            let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
             spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
         }
     });
@@ -2977,9 +2985,9 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
         }
         Overlay::JamSettings => {
-            let r = centred(area, 64, 8);
+            let r = centred(area, 64, 9);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);
-            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs).into_iter().map(Line::from).collect());
+            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs, j.ask_first).into_iter().map(Line::from).collect());
             lines.push(Line::from(""));
             lines.push(Line::from(crate::text::jam_settings_back()));
             put(f, Paragraph::new(lines), inner);

@@ -9,6 +9,7 @@
 
 mod book;
 mod group;
+mod jam;
 #[cfg(any(test, feature = "testing"))]
 pub mod hub;
 mod keys;
@@ -27,6 +28,7 @@ mod words;
 
 pub use book::MergeOffer;
 pub use group::{paired, ResetNotice, Seen};
+pub use jam::{JamHeard, JamRoom, JamSeal};
 pub use keys::RoomName;
 pub use link::{Ended, SocketId, Sockets};
 pub use nearby::{Nearby, NearbyAnnouncement, NearbyDevice, NearbyTxt, SERVICE as NEARBY_SERVICE};
