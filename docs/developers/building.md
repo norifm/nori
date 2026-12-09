@@ -173,12 +173,23 @@ updater: it checks for no updates and asks for no right to install them. The Str
 `src/stripe`, which every other build type gets; `src/fdroid` holds its stand-ins and the manifest change.
 
 ```sh
-./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a,armeabi-v7a,x86_64
+./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a
 ```
 
-F-Droid ships the release's own signed APK only if its build from the tag gives the same bytes, so
-updates from GitHub and from F-Droid keep one signature. Changing the application id would break updates
-for everyone who has the app.
+F-Droid builds each release tag once per ABI and signs the APKs with its own key. An install from
+F-Droid and one from GitHub can't update each other. Each APK has its own versionCode, the release's
+times ten plus the ABI's place (armeabi-v7a 1, arm64-v8a 2, x86_64 3). Gradle sets it for the `fdroid`
+build type when `rustTargets` names one ABI.
+
+`packaging/fdroid/dev.nori.music.yml` is the recipe kept in F-Droid's
+[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/dev.nori.music.yml`. F-Droid's bot adds
+each new release tag to it there. Change it here first, then send the change to fdroiddata. Check it with
+`fdroid lint` and `fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
+
+The store listing is `fastlane/metadata/android/en-US/`: the title, both descriptions, the icon and the
+screenshots, written by hand. `tools/fdroid.py` makes its `changelogs/<versionCode>.txt` from
+`CHANGELOG.md`: one per ABI for the last three releases, each under F-Droid's 500-byte limit.
+`tools/changelog.py --release` and `tools/check.sh changed` write them. A release checks they match.
 
 The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
 set, or the binary under `/nix/store`) and check for no updates there either.

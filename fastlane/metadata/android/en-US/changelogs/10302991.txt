@@ -1,0 +1,8 @@
+- 256 and 320 kbps Opus stream and download qualities
+- Seasons take traditional Japanese palettes
+- Search finds playlists across the library and sources
+- Downloads filter by albums, artists, songs and playlists
+- Artists, playlists and the library sort by last listened
+- The desktop draws its own title bar on Windows and Linux
+- The apps start again after a crash, skip what crashed them and fall back to slower drawing
+- Home has tighter spacing; song lists have new columns and row order

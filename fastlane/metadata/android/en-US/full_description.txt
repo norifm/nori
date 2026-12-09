@@ -1,0 +1,14 @@
+<p>nori is a music player for the music you keep on your own server. It plays from Navidrome, any Subsonic or OpenSubsonic server, octo-fiesta, and the music files on your phone. With plugins, it also plays YouTube Music and SoundCloud, with no server.</p>
+
+<ul>
+<li><b>It saves battery.</b> nori decodes music ahead and lets the processor sleep in between. Nothing ticks while the screen is off, and the audio chip can decode on its own.</li>
+<li><b>It sounds right:</b> gapless albums, AutoMix transitions on the beat, an equalizer with AutoEQ curves, and a sound profile for each output.</li>
+<li><b>It finds the lyrics:</b> your server's, and those of online services, timed against the singing, word by word where a service has that.</li>
+<li><b>It plays together.</b> Control one device from another, or host a jam that guests join with a link or a QR code.</li>
+<li><b>It grows with plugins.</b> YouTube Music and SoundCloud fill your library with their albums, playlists and likes. Other plugins add battery and noise control for Soundcore and Sony headphones, new sounds, and AutoMix tuning.</li>
+<li><b>It is yours.</b> nori has no account and no analytics. Downloads play offline, and each profile can scrobble to ListenBrainz, Libre.fm or Last.fm.</li>
+</ul>
+
+<p>It runs on phones, Android TV and Android Auto. The same player runs on Windows, macOS, Linux, the terminal and the iPod touch: see <a href="https://norifm.com">norifm.com</a>.</p>
+
+<p><a href="https://norifm.com/docs/privacy/">Privacy and network</a> lists every request nori makes, and the switch that stops it.</p>
