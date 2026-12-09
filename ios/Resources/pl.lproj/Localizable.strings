@@ -16,6 +16,7 @@
 "%@ will stop syncing with its %lld other devices." = "%@ przestanie synchronizować się z pozostałymi urządzeniami (%lld).";
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";
 "%@ · %lld of %lld" = "%@ · %lld z %lld";
+"%@'s jam" = "Wspólne słuchanie – %@";
 "%@’s Jam" = "Wspólne słuchanie · %@";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
@@ -386,6 +387,7 @@
 "Parametric" = "Parametryczny";
 "Password" = "Hasło";
 "Paste a link" = "Wklej link";
+"Paste an invite link" = "Wklej link z zaproszeniem";
 "Paste the invite link the host sent you." = "Wklej link z zaproszeniem od gospodarza.";
 "Path" = "Ścieżka";
 "Pause" = "Wstrzymaj";

@@ -949,6 +949,9 @@
     <string name="jam_along_refused">Las canciones del anfitrión no se pueden reproducir aquí porque está en otra red. Puedes seguir pidiendo canciones.</string>
     <string name="jam_let_listen">Deje que los invitados escuchen</string>
     <string name="jam_let_listen_line">Escuchan la música en sus propios teléfonos, en el paso con los suyos</string>
+    <string name="jam_nearby">Mostrar a quien esté cerca</string>
+    <string name="jam_nearby_line">Cualquiera en tu red puede unirse</string>
+    <string name="jam_nearby_host">Jam de %1$s</string>
     <string name="jam_yours_waiting">Tú pediste</string>
     <string name="jam_waiting_for_host">Esperando al anfitrión</string>
     <string name="jam_asked">Preguntó al anfitrión para “%1$s”</string>

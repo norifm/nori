@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -237,8 +238,9 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
 }
 
 /**
- * Joining a jam: the camera on its invite code, or its link pasted (one already copied is offered). What
- * is not an invite, joining, or why it did not join shows under it; joined, [onJoined] closes the sheet.
+ * Joining a jam: one shown to people nearby picked from the top, the camera on its invite code, or its link
+ * pasted (one already copied is offered). What is not an invite, joining, or why it did not join shows under
+ * it; joined, [onJoined] closes the sheet.
  */
 @Composable
 private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
@@ -265,6 +267,21 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
                     if (failure == null) onJoined()
                 }
             }
+        }
+    }
+    // Jams nearby are looked for only while this page is open; on Android 17 the local network is asked
+    // for first, as the pairing screen does. Refused, nothing is found and the camera or a link remain.
+    DisposableEffect(vm) {
+        vm.lookForJams(true)
+        onDispose { vm.lookForJams(false) }
+    }
+    val askLocalNetwork = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) { if (dev.nori.music.sync.LocalNetwork.wanted(context)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION) }
+    val nearby by vm.nearbyJams.collectAsStateWithLifecycle()
+    if (nearby.isNotEmpty()) {
+        GroupLabel(words(R.string.devices_nearby))
+        GroupCard(Modifier.padding(bottom = 8.dp).testTag("nearby-jams")) {
+            nearby.forEachIndexed { i, j -> SheetRow(words(R.string.jam_nearby_host, j.host), Iconoir.AntennaSignal, divider = i < nearby.lastIndex) { join(j.link) } }
         }
     }
     if (pasting) {
@@ -295,7 +312,11 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
 private fun JamStartPage(vm: RemoteViewModel) {
     var choice by remember { mutableStateOf(RemoteViewModel.JamChoice()) }
     val homeOnly = remember(vm) { vm.homeOnly() }
-    JamChoices(choice.askFirst, choice.along, choice.remoteSongs, { choice = choice.copy(askFirst = it) }, { choice = choice.copy(along = it) }, { choice = choice.copy(remoteSongs = it) })
+    val remoteSongsOffered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
+    JamChoices(
+        choice, remoteSongsOffered,
+        { choice = choice.copy(askFirst = it) }, { choice = choice.copy(along = it) }, { choice = choice.copy(remoteSongs = it) }, { choice = choice.copy(nearby = it) },
+    )
     Text(
         words(R.string.jam_streams), Modifier.padding(horizontal = Space.gutter, vertical = 8.dp),
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

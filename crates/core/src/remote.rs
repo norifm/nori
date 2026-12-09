@@ -36,6 +36,7 @@ use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState
 use nori_sync::{InRoom, RemoteRoom, Syncing};
 
 mod jam_note;
+mod providers;
 mod room;
 pub use jam_note::{jam_admits, jam_note, JamNote};
 use room::RoomJam;
@@ -1204,6 +1205,8 @@ impl Active {
 
 #[derive(Default)]
 struct Inner {
+    /// Whether the profile's server offers providers' songs, once asked ([`Remote::jam_remote_songs_offered`]).
+    providers: providers::Providers,
     /// The app asked to look for the account's playing device ([`Remote::discover_active`]).
     looks_for_active: bool,
     /// What plugins here can cast to.
@@ -2323,6 +2326,25 @@ impl Remote {
             h.jam.remote_songs(on);
         }
         self.publish();
+    }
+
+    /// Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta. Asked of the
+    /// server the first time; false until it answers, then the screens are told.
+    pub fn jam_remote_songs_offered(self: Arc<Self>) -> bool {
+        let mut i = self.inner.lock();
+        match i.providers {
+            providers::Providers::Known(yes) => return yes,
+            providers::Providers::Asking => return false,
+            providers::Providers::Unasked => i.providers = providers::Providers::Asking,
+        }
+        drop(i);
+        let r = self.clone();
+        self.spawn(async move {
+            let yes = r.client.runs_octo_fiesta().await;
+            r.inner.lock().providers = providers::Providers::Known(yes);
+            r.shown.changed();
+        });
+        false
     }
 
     /// Shows the hosted jam to people nearby (`on`), or stops: while shown, it is announced on the local

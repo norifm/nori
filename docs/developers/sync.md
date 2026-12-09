@@ -425,6 +425,11 @@ or the web page with the same after `#`), short enough for the QR code. The host
 with its private key, and a guest believes only what the pinned public key signed: a guest can't speak
 as the host. The server reads nothing.
 
+On Android an invite on the public sync server (`https://sync.norifm.com/jam`) opens nori directly: an
+App Link the server verifies with its `/.well-known/assetlinks.json`, which names the release key (it
+also signs the nightly and F-Droid's build). Another server's invite opens its page, whose Open in nori
+leads to `nori://jam`.
+
 A guest opens the invite as a profile of its own (`nori-jam-room`), with no sign-in, and enters the room.
 The core joins the room when that profile's remote starts.
 
@@ -473,8 +478,11 @@ Each client draws a jam from `JamView` the same way. `JamView::note` is the one 
 the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, or for the
 host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
 me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
-The start sheet sets Ask me first, listening along and remote songs before the jam starts; the client
-sets them on the jam it just opened, before anyone has the invite.
+The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the
+jam starts; the client sets them on the jam it just opened, before anyone has the invite. Remote songs
+are octo-fiesta's providers', so every client shows that choice only when
+`Remote::jam_remote_songs_offered` says the profile's server is octo-fiesta: asked once per session at
+the server's root, which octo-fiesta answers with its own `{"status":"ok"}`.
 
 The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
 
@@ -486,7 +494,9 @@ The share lasts 30 minutes, and the host's audio extends it. It is deleted when 
 from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
 Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
 (`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
-withdraws it. A browser can neither announce nor look.
+withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch,
+and the iPod, which can't host, has only the list. On Android 17, Join a Jam asks for the local network
+first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
 
 ## What a client does
 

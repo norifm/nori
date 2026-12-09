@@ -1003,6 +1003,10 @@
     <string name="jam_along_refused">The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.</string>
     <string name="jam_let_listen">Let guests listen along</string>
     <string name="jam_let_listen_line">They hear the music on their own phones, in step with yours</string>
+    <string name="jam_nearby">Show to people nearby</string>
+    <string name="jam_nearby_line">Anyone on your network can join</string>
+    <!-- A jam shown to people nearby, by its host's device: "Pixel's jam". -->
+    <string name="jam_nearby_host">%1$s’s jam</string>
     <string name="jam_yours_waiting">You asked for</string>
     <string name="jam_waiting_for_host">Waiting for the host</string>
     <string name="jam_asked">Asked the host for “%1$s”</string>

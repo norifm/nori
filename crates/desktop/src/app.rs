@@ -766,6 +766,8 @@ pub struct App {
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
+    /// The jams shown to people nearby that Join a jam lists, in its order.
+    nearby_jams: Vec<nori_core::sync::NearbyJam>,
     jam_hosting: bool,
     /// The songs the playlist picker is open for (one whose menu asked, or the queue's), and the playlists
     /// offered for them.
@@ -1278,6 +1280,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             work: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
+            nearby_jams: Vec::new(),
             jam_hosting: false,
             picking: Vec::new(),
             placing: None,
@@ -1695,17 +1698,22 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(go.on_album, h, |a, id, source| a.go_to(PageAsk::Album(id.into(), source_of(&source))));
     on!(ui.on_jam_play, h, |a, kind, id, source, mixed| {
         let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
-        a.on_session(|s| {
-            s.play_later(what, false);
-            s.jam_open(crate::jam::Choice::STARTED);
-        });
+        a.on_session(|s| s.play_later(what, false));
+        // The start sheet opens on the devices panel, to set the jam before it starts.
+        let ui = a.ui();
+        ui.global::<crate::Jam>().set_starting(true);
+        if ui.get_full_player() {
+            ui.set_full_panel(Panel::Devices);
+        } else {
+            ui.set_inspector(Panel::Devices);
+        }
     });
     use nori_core::remote::wire::Op;
     let jam = ui.global::<crate::Jam>();
     on!(jam.on_start, h, |a| {
         let ui = a.ui();
         let g = ui.global::<crate::Jam>();
-        let choice = crate::jam::Choice { ask_first: g.get_start_ask_first(), along: g.get_start_along(), remote_songs: g.get_start_remote_songs() };
+        let choice = crate::jam::Choice { ask_first: g.get_start_ask_first(), along: g.get_start_along(), remote_songs: g.get_start_remote_songs(), nearby: g.get_start_nearby() };
         g.set_starting(false);
         a.on_session(|s| s.jam_open(choice))
     });
@@ -1806,6 +1814,20 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(jam.on_set_remote_songs, h, |a, on| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
             r.jam_remote_songs(on);
+        }
+    });
+    on!(jam.on_set_nearby, h, |a, on| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_nearby(on);
+        }
+    });
+    on!(ui.on_join_look, h, |a, on| {
+        a.sync.jam_look(on);
+        a.join_nearby_shown();
+    });
+    on!(ui.on_join_nearby_picked, h, |a, i| {
+        if let Some(j) = a.nearby_jams.get(i as usize) {
+            a.join_jam(j.link.clone());
         }
     });
     on!(jam.on_set_along, h, |a, on| {
@@ -6236,6 +6258,7 @@ impl App {
             Msg::Synced(synced) => self.synced(synced),
             Msg::SyncChanged => {
                 self.pair_shown();
+                self.join_nearby_shown();
                 self.settings_shown();
             }
             Msg::SyncEvent(e) => {
@@ -6976,6 +6999,14 @@ impl App {
         }
     }
 
+    /// The jams shown to people nearby on Join a jam, while it is open.
+    fn join_nearby_shown(&mut self) {
+        let ui = self.ui();
+        self.nearby_jams = if ui.get_join_open() { self.sync.nearby_jams() } else { Vec::new() };
+        let names: Vec<slint::SharedString> = self.nearby_jams.iter().map(|j| words::nearby_jam(&j.host).into()).collect();
+        ui.set_join_nearby(std::rc::Rc::new(slint::VecModel::from(names)).into());
+    }
+
     /// Opens Pair a device: a computer in no group shows its code at once, one in a group takes a code.
     fn pair_open(&mut self) {
         let paired = nori_core::sync::paired(&self.root.app.settings);
@@ -7250,6 +7281,8 @@ impl App {
         g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
         g.set_along(view.as_ref().is_some_and(|v| v.along));
         g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
+        g.set_remote_songs_offered(remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered()));
+        g.set_nearby(view.as_ref().is_some_and(|v| v.nearby));
         g.set_ask_first(view.as_ref().is_some_and(|v| v.ask_first));
         let listening = view.as_ref().filter(|_| guest).map_or(nori_core::remote::Listening::Watching, |v| v.listening);
         g.set_here(listening != nori_core::remote::Listening::Watching);

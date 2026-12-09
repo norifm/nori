@@ -2987,7 +2987,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         Overlay::JamSettings => {
             let r = centred(area, 64, 10);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);
-            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, j.remote_songs, j.ask_first, j.nearby).into_iter().map(Line::from).collect());
+            let mut lines: Vec<Line> = devices.jam.as_ref().map_or_else(Vec::new, |j| crate::text::room_settings(j.along, devices.remote_songs_offered.then_some(j.remote_songs), j.ask_first, j.nearby).into_iter().map(Line::from).collect());
             lines.push(Line::from(""));
             lines.push(Line::from(crate::text::jam_settings_back()));
             put(f, Paragraph::new(lines), inner);

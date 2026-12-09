@@ -16,11 +16,12 @@ pub struct Choice {
     pub ask_first: bool,
     pub along: bool,
     pub remote_songs: bool,
+    pub nearby: bool,
 }
 
 impl Choice {
     /// What a jam starts with.
-    pub const STARTED: Choice = Choice { ask_first: false, along: true, remote_songs: false };
+    pub const STARTED: Choice = Choice { ask_first: false, along: true, remote_songs: false, nearby: false };
 
     /// Sets what differs from [`Choice::STARTED`] on the jam `r` just opened.
     pub fn apply(self, r: &std::sync::Arc<nori_core::remote::Remote>) {
@@ -32,6 +33,9 @@ impl Choice {
         }
         if self.remote_songs != Self::STARTED.remote_songs {
             r.clone().jam_remote_songs(self.remote_songs);
+        }
+        if self.nearby != Self::STARTED.nearby {
+            r.clone().jam_nearby(self.nearby);
         }
     }
 }

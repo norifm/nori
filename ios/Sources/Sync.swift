@@ -22,6 +22,8 @@ struct SyncView {
     var offers: [(a: String, b: String)] { (d["offers"] as? [[String: Any]] ?? []).map { ($0["a"] as? String ?? "", $0["b"] as? String ?? "") } }
     var devices: [[String: Any]] { d["devices"] as? [[String: Any]] ?? [] }
     var nearby: [[String: Any]] { d["nearby"] as? [[String: Any]] ?? [] }
+    /// The jams shown to people nearby, while Join a Jam looks for them.
+    var nearbyJams: [[String: Any]] { d["nearbyJams"] as? [[String: Any]] ?? [] }
     var pairing: Any? { d["pairing"] }
     var state: String {
         Say.syncState(d["state"] as? String ?? "", refused: d["refused"] as? String, retryMs: (d["retryMs"] as? NSNumber)?.int64Value)

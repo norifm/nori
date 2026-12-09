@@ -80,10 +80,12 @@
       <span>{W.jamAlong}</span>
       <input type="checkbox" class="switch" checked={j.along} onchange={(e) => void act(() => ask("jam_along", e.currentTarget.checked))()} />
     </label>
-    <label class="row">
-      <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
-      <input type="checkbox" class="switch" checked={j.remoteSongs} onchange={(e) => void act(() => ask("jam_remote_songs", e.currentTarget.checked))()} />
-    </label>
+    {#if j.remoteSongsOffered}
+      <label class="row">
+        <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
+        <input type="checkbox" class="switch" checked={j.remoteSongs} onchange={(e) => void act(() => ask("jam_remote_songs", e.currentTarget.checked))()} />
+      </label>
+    {/if}
     <h4>{W.jamPeople}</h4>
     <ul class="members">
       {#each guests as m (m.id)}
@@ -108,10 +110,12 @@
         <span>{W.jamAlong}</span>
         <input type="checkbox" class="switch" bind:checked={choice.along} />
       </label>
-      <label class="row">
-        <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
-        <input type="checkbox" class="switch" bind:checked={choice.remoteSongs} />
-      </label>
+      {#if j.remoteSongsOffered}
+        <label class="row">
+          <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
+          <input type="checkbox" class="switch" bind:checked={choice.remoteSongs} />
+        </label>
+      {/if}
       <p class="sub">{W.jamStreams}</p>
       {#if j.homeOnly}<p class="sub">{W.jamHomeOnly(j.homeOnly)}</p>{/if}
       <div class="actions">

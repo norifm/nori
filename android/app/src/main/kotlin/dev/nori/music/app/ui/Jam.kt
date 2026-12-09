@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.PlayerViewModel
@@ -394,21 +395,30 @@ internal fun JamControls(j: JamView, onInvite: () -> Unit = {}, onSettings: () -
 @Composable
 internal fun JamSettings(j: JamView) {
     val vm: RemoteViewModel = viewModel()
-    JamChoices(j.askFirst, j.along, j.remoteSongs, vm::jamAskFirst, vm::jamAlong, vm::jamRemoteSongs)
+    val offered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
+    JamChoices(
+        RemoteViewModel.JamChoice(j.askFirst, j.along, j.remoteSongs, j.nearby), offered,
+        vm::jamAskFirst, vm::jamAlong, vm::jamRemoteSongs, vm::jamNearby,
+    )
 }
 
-/** A jam's settings, before it starts and while it runs: who can join, listening along, remote songs. */
+/**
+ * A jam's settings, before it starts and while it runs: who can join, listening along, remote songs (only
+ * on octo-fiesta, [remoteSongsOffered]) and showing it to people nearby.
+ */
 @Composable
 internal fun JamChoices(
-    askFirst: Boolean, along: Boolean, remoteSongs: Boolean,
-    onAskFirst: (Boolean) -> Unit, onAlong: (Boolean) -> Unit, onRemoteSongs: (Boolean) -> Unit,
+    choice: RemoteViewModel.JamChoice, remoteSongsOffered: Boolean,
+    onAskFirst: (Boolean) -> Unit, onAlong: (Boolean) -> Unit, onRemoteSongs: (Boolean) -> Unit, onNearby: (Boolean) -> Unit,
 ) {
+    val (askFirst, along, remoteSongs, nearby) = choice
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 12.dp)) {
         Text(words(R.string.jam_who_joins), style = MaterialTheme.typography.bodyLarge)
         ChipRow(listOf(words(R.string.jam_anyone), words(R.string.jam_ask_first)), { i -> (i == 1) == askFirst }) { i -> onAskFirst(i == 1) }
     }
     JamSwitch(words(R.string.jam_let_listen), words(R.string.jam_let_listen_line), along, onAlong)
-    JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onRemoteSongs)
+    if (remoteSongsOffered) JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onRemoteSongs)
+    JamSwitch(words(R.string.jam_nearby), words(R.string.jam_nearby_line), nearby, onNearby)
 }
 
 @Composable

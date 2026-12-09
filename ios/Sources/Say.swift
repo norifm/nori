@@ -988,6 +988,9 @@ enum Say {
     static var joinJam: String { L("Join a Jam") }
     static var joinJamHow: String { L("Paste the invite link the host sent you.") }
     static var inviteLink: String { L("Invite link") }
+    static var pasteInviteLink: String { L("Paste an invite link") }
+    /// A jam shown to people nearby, by its host's device: "Pixel's jam".
+    static func nearbyJam(_ host: String) -> String { LF("%@'s jam", host) }
     static var join: String { L("Join") }
     static var joining: String { L("Joining…") }
     static var notAnInvite: String { L("That is not a jam invite. Paste the whole link the host sent you.") }

@@ -1000,6 +1000,7 @@ impl Runner {
         }
         let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
         (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
+        d.remote_songs_offered = d.jam.as_ref().is_some_and(|j| j.hosting) && remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered());
         let playback = s.playback();
         let e = playback.mirrored();
         d.controls = e.filter(|_| guest).and_then(|e| e.jam_controls());
