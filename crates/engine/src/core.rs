@@ -335,6 +335,8 @@ pub fn resolving(client: &Arc<Client>, bytes: Arc<dyn ByteSource>) -> Arc<dyn By
 /// A byte source over a provider's stream addresses: each opens at the URL it resolves to now, on the
 /// opening thread. A refused URL is forgotten, so the loader's next try resolves it anew. An address
 /// served as an HLS playlist reads as its segments' stream ([`crate::hls`]). Other URLs pass through.
+/// Pushed to a platform where nothing blocks (the web), each open resolves on its events instead.
+#[derive(Clone)]
 pub struct Resolving {
     bytes: Arc<dyn ByteSource>,
     resolver: Arc<dyn ResolveStream>,
@@ -383,6 +385,22 @@ impl ByteSource for Resolving {
 
     fn files(&self, url: &str) -> Option<Vec<std::path::PathBuf>> {
         self.bytes.files(url)
+    }
+
+    fn push(&self, fill: crate::source::Filling) -> Option<crate::source::Filling> {
+        // Given back, the loader's thread opens through this source, which resolves.
+        self.bytes.push(fill.resolved_by(Some(Arc::new(self.clone())))).map(|fill| fill.resolved_by(None))
+    }
+
+    fn resolve(&self, url: &str) -> Result<String, OpenError> {
+        match self.resolver.resolve(url) {
+            Some(served) => served.map_err(provider_error),
+            None => Ok(url.to_string()),
+        }
+    }
+
+    fn refused(&self, url: &str) {
+        self.resolver.refused(url);
     }
 }
 

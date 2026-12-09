@@ -699,6 +699,35 @@ fn addresses_open_at_the_resolved_url() {
     assert_eq!(resolver.refused.lock().len(), 1, "a served URL is not refused");
 }
 
+/// Hands every loader's fetching to the test, as the web's fetch takes it.
+#[derive(Default)]
+struct Pushes(Mutex<Vec<nori_engine::Filling>>);
+
+impl ByteSource for Pushes {
+    fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+        Err(nori_engine::OpenError::Refused("nothing blocks: the bytes are pushed".into()))
+    }
+
+    fn push(&self, fill: nori_engine::Filling) -> Option<nori_engine::Filling> {
+        self.0.lock().push(fill);
+        None
+    }
+}
+
+/// Where nothing blocks (the web), a provider's address is pushed still, and each open asks for the URL
+/// it resolves to then; a refused one is resolved anew.
+#[test]
+fn a_pushed_address_resolves_at_each_open() {
+    let (pushes, resolver) = (Arc::new(Pushes::default()), Arc::new(Resolver::default()));
+    let resolving = Arc::new(nori_engine::core::Resolving::new(pushes.clone(), resolver.clone()));
+    let _loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "addr:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
+    let mut fill = pushes.0.lock().pop().expect("pushed, not read on a thread");
+    assert_eq!(fill.at().unwrap(), "https://served/song?1");
+    fill.opened(0, Err(nori_engine::OpenError::Status(403)));
+    assert_eq!(*resolver.refused.lock(), ["addr:song"]);
+    assert_eq!(fill.at().unwrap(), "https://served/song?2");
+}
+
 /// Addresses `fails:<n>` resolve to the provider's failure `n`.
 struct Failing;
 
