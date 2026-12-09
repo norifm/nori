@@ -2407,6 +2407,28 @@ fn jam_guests_listen_along_by_the_sync_servers_clock() {
     relay.close();
 }
 
+/// Guests listen along from the start, the host never told again: let into its room only after the jam
+/// started here, it learns the room's clock then.
+#[test]
+fn a_jam_host_let_in_late_times_its_guests() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Desktop, "Host");
+    host.playing(&["s1"], 0);
+    relay.sync.wall(true);
+    let link = host.sim.run("a jam opened", host.remote.clone().jam_open()).unwrap().expect("a jam opened");
+    relay.sim.pass(Duration::from_secs(1));
+    relay.sync.wall(false);
+    let room = room_of(&link);
+    eventually(&relay, "the host in its room", || relay.sync.members(&room) == 1);
+    host.remote.clone().played(Playing { playing: true, position_ms: 30_000, rate: 1.0, index: Some(0), ..Default::default() });
+    let guest = Device::guest(&relay, link, "Phone");
+    let leads = Arc::new(Leads::default());
+    guest.remote.follow_with(Some(leads.clone()));
+    guest.remote.clone().listen(true);
+    guest.until("a playback lead", |_| leads.0.lock().iter().flatten().next().cloned());
+    relay.close();
+}
+
 #[test]
 fn a_guest_starts_with_the_settled_clock() {
     let relay = Relay::new();

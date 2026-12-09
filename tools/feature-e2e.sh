@@ -2040,7 +2040,7 @@ sync_checks() {
   # A new phone pairs from the welcome, before any profile: the Mac's profile comes, and the app opens on
   # it. It is the suite's own account, which signing in again keeps.
   adb shell pm clear "$pkg" >/dev/null
-  adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  grant_prompts
   "$app" launch >/dev/null
   check "a new phone's welcome offers Pair a device" wait_until 30 on_screen 'text="Pair a device"'
   "$app" sync server "$address" >/dev/null
@@ -2432,8 +2432,14 @@ jam_checks() {
   start_jam() {
     tapnode text "Start a jam" || return 1
     wait_until 10 on_screen 'text="Who can join"' || return 1
-    # The button that starts it, under the choices: the second "Start a jam", after the sheet's title.
-    for _ in 1 2 3 4; do tapnode_now text "Start a jam" 2 && break; swiped; done
+    # The button that starts it: the last "Start a jam", once it shows under the choices' explanation (the
+    # sheet's title, also "Start a jam", scrolls away first).
+    start_button() {
+      local tree; tree=$(ui)
+      [[ "${tree#*Guests stream from your server}" == *'text="Start a jam"'* ]] || return 1
+      tapnode_now text "Start a jam" "$(grep -o 'text="Start a jam"' <<< "$tree" | wc -l | tr -d ' ')"
+    }
+    for _ in 1 2 3 4; do start_button && break; swiped; done
     wait_until 10 on_screen 'text="Your jam"'
   }
   lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
@@ -2446,7 +2452,9 @@ jam_checks() {
   check "nobody listens yet" on_screen 'text="Jam · no one yet"'
   check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
   tapnode text Invite
-  check "Invite shows the code and the link" wait_until 10 on_screen 'text="Copy link"'
+  wait_until 10 on_screen 'text="Invite to your Jam"'
+  # A wide screen shows the code first; the link and Copy link below it.
+  check "Invite shows the code and the link" scrolled_to 'text="Copy link"'
   link=$(ui | grep -oE 'text="https?://[^"]*/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
@@ -2461,8 +2469,10 @@ jam_checks() {
   check "on its own profile" wait_for server "$APP_URL" 5
   "$app" open devices >/dev/null
   tapnode content-desc Settings
-  check "room settings replace the drawer" wait_until 10 on_screen 'text="Allow remote songs"'
-  tapnode text "Allow remote songs"
+  check "room settings replace the drawer" wait_until 10 on_screen 'text="Who can join"'
+  # Remote songs are octo-fiesta's; this profile is Navidrome's. The switch would sit between these two.
+  no_remote_songs() { local tree; tree=$(ui); [[ "$tree" == *"Let guests listen along"*"Show to people nearby"* && "$tree" != *"Allow remote songs"* ]]; }
+  check "they offer no remote songs on navidrome" no_remote_songs
   adb shell input keyevent KEYCODE_BACK
   check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your jam"'
   adb shell input keyevent KEYCODE_BACK
@@ -2472,12 +2482,14 @@ jam_checks() {
   check "and sees the host's queue" wait_until 20 jam_peer_says Gus "jam view" 'queue=[^ ]'
   jam_peer Gus "jam ask $lib_song Far Song Two" >/dev/null
   check "Gus's request comes in by itself" wait_until 20 on_screen 'text="Asked by Gus"' || return 1
-  # A provider's song for Dee to ask for: only its id and words travel, nothing streams it.
+  # A provider's song Dee asks for is refused without remote songs (only its id and words travel, nothing
+  # streams it); Dee's library song after it comes in alone.
   jam_peer Dee "jam join $link" >/dev/null
   wait_until 20 jam_peer_says Dee "jam view" 'queue=[^ ]'
   jam_peer Dee "jam ask ext-e2e-refused Refused provider request" >/dev/null
+  jam_peer Dee "jam ask $(song_id "Far Song One") Far Song One" >/dev/null
   check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
-  check "the provider's song says accepting downloads it" on_screen 'text="Downloaded to your server if accepted"'
+  check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
   "$app" open devices >/dev/null
   check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 listening"'
   adb shell input keyevent KEYCODE_BACK
@@ -2538,8 +2550,9 @@ jam_checks() {
   check "watching is clearly marked" wait_until 10 on_screen 'text="Watching the Jam · Tap Listen here to hear the music"'
   check "the host's clock advances while watching" wait_for advancing True 10
   "$app" open library >/dev/null
-  guest_library() { on_screen 'text="Albums"' && on_screen 'text="Artists"' && on_screen 'text="Genres"' && off_screen 'text="Playlists"'; }
-  check "its Library is the host's, without the account's playlists" wait_until 10 guest_library
+  # A guest has no library of its own: it searches the host's, and opens its pages.
+  guest_library() { on_screen 'text="Nothing is kept here: search for songs, albums and artists to play."' && off_screen 'text="Playlists"'; }
+  check "its Library sends it to the host's search, without the account's playlists" wait_until 10 guest_library
   far=$(api search3 "&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two" | python3 -c 'import sys,json; print(json.load(sys.stdin)["subsonic-response"]["searchResult3"]["song"][0]["albumId"])')
   "$app" open "album/$far" >/dev/null
   scrolled_to 'text="Far Song Two"'
@@ -2663,7 +2676,7 @@ if want first-sign-in; then section "the first sign-in: this phone is another de
     data_cleared() { [ "$(adb shell pm clear "$pkg" | tr -d '\r')" = Success ]; }
     check "the app's data is cleared" data_cleared
     fixture_logged_in=0
-    adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+    grant_prompts
     "$app" wake >/dev/null; "$app" launch >/dev/null
     check "the app opens signed out" wait_until 20 on_screen 'text="Welcome to nori"'
     service_stopped() { ! service_runs; }

@@ -181,7 +181,8 @@ if (!only || only.includes("jam")) {
   report.members = (await json(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
 
   // The guest picks a song of another album: a request the host accepts, which lands in the host's queue.
-  const other = await album(guest, "Far Side", "Nori E2E Two");
+  // A guest has no album list of its own; it opens the album the host's server has, through the host.
+  const other = await album(host, "Far Side", "Nori E2E Two");
   const pick = await guest.evaluate(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id }))).songs[0], other.id);
   await ask(guest, "enqueue", JSON.stringify([pick]), true);
   await until(host, async () => JSON.parse(await window.ask("jam")).pending.length > 0);
