@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use nori_db as db;
 use nori_model::model::Song;
 use nori_model::{ItemKey, Keyed};
-use rusqlite::Connection;
+use rusqlite::{types::Value, Connection};
 
-use super::{affinity, artist_key, instant, pool, spread, text, Order, Rng};
+use super::{affinity, artist_key, instant, pool, spread, text, Order, Rng, SONGS};
 use crate::browse::DAY_MS;
 
 /// A seed's own artist weighs as much as the artist most similar to it.
@@ -199,6 +199,68 @@ impl Neighborhood {
     }
 }
 
+/// `name` as names are matched across sources: lower case, Latin letters without accents, "&" read as
+/// "and", a leading "The" and all punctuation dropped.
+pub fn name_key(name: &str) -> String {
+    let spaced = crate::search::folded(name).replace('&', " and ");
+    let words: Vec<&str> = spaced.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    match words.split_first() {
+        Some((&"the", rest)) if !rest.is_empty() => rest.join(" "),
+        _ => words.join(" "),
+    }
+}
+
+/// The library's artists by name ([`name_key`]), to find those another source names.
+pub struct LibraryArtists(HashMap<String, String>);
+
+impl LibraryArtists {
+    pub fn read(c: &Connection) -> rusqlite::Result<LibraryArtists> {
+        let sql = format!("SELECT DISTINCT i.artist, i.artist_id FROM items i WHERE {SONGS} AND i.artist_id IS NOT NULL");
+        let mut st = c.prepare_cached(&sql)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut by_name: HashMap<String, String> = HashMap::new();
+        for (name, id) in db::decoded(rows, "artists")? {
+            by_name.entry(name_key(&name)).or_insert(id);
+        }
+        Ok(LibraryArtists(by_name))
+    }
+
+    /// The id of the artist named `name`, if the library has one.
+    pub fn named(&self, name: &str) -> Option<&str> {
+        self.0.get(&name_key(name)).map(String::as_str)
+    }
+}
+
+/// A recording a source named, to find in the library.
+pub struct Recording {
+    pub music_brainz_id: String,
+    pub artist: String,
+    pub title: String,
+}
+
+/// The library's songs of `recordings`, in their order, each found by its MusicBrainz id or else by
+/// its artist and title ([`name_key`]); those the library lacks left out.
+pub fn songs_of(c: &Connection, recordings: &[Recording]) -> rusqlite::Result<Vec<Song>> {
+    let by_id = |cond: &str, args: Vec<Value>| -> rusqlite::Result<Vec<Song>> {
+        if args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = (1..=args.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT {} FROM items i WHERE {SONGS} AND {cond} IN ({marks})", db::items::SONG);
+        let mut st = c.prepare_cached(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
+        db::decoded(rows, "recordings")
+    };
+    let mbids = recordings.iter().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
+    let found_by_id: HashMap<String, Song> = by_id("i.music_brainz_id", mbids)?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
+    let titles = recordings.iter().map(|r| Value::Blob(db::natural_key(&r.title))).collect();
+    let mut by_name: HashMap<(String, String), Song> = HashMap::new();
+    for s in by_id("i.title_key", titles)? {
+        by_name.entry((name_key(&s.artist), name_key(&s.title))).or_insert(s);
+    }
+    Ok(recordings.iter().filter_map(|r| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned()).collect())
+}
+
 /// The first of `list` that `fits`, taken out of it.
 fn take_first(list: &mut Vec<Song>, fits: impl Fn(&Song) -> bool) -> Option<Song> {
     let at = list.iter().position(fits)?;
@@ -343,6 +405,28 @@ mod tests {
         let got = draw(n, &c, 4, &["a0"], &[], 1);
         let ids: Vec<&str> = got.iter().map(|s| s.id.as_str()).collect();
         assert!(["b3", "h2", "x1"].iter().all(|id| ids.contains(id)), "{ids:?}");
+    }
+
+    #[test]
+    fn names_match_across_sources() {
+        assert_eq!(name_key("The Beatles"), name_key("beatles"));
+        assert_eq!(name_key("Simon & Garfunkel"), name_key("Simon and Garfunkel"));
+        assert_eq!(name_key("Björk"), name_key("Bjork"));
+        assert_eq!(name_key("AC/DC"), name_key("AC DC"));
+        assert_eq!(name_key("The The"), "the", "a name that is only \"The\" keeps it");
+        assert_ne!(name_key("Air"), name_key("Aire"));
+
+        let mut c = library();
+        let mut sigur = song("sr1", "Svefn-g-englar", "Sigur Rós", "s-album", "Post-rock", 1999);
+        sigur.music_brainz_id = Some("mb-svefn".into());
+        db::index(&mut c, &[], &[], &[sigur, song("tb1", "Dogs", "The Band", "tb-album", "Rock", 1970)]).unwrap();
+        let artists = LibraryArtists::read(&c).unwrap();
+        assert_eq!(["sigur ros", "Band", "Nobody"].map(|n| artists.named(n)), [Some("ar-sigur rós"), Some("ar-the band"), None]);
+
+        let recording = |mbid: &str, artist: &str, title: &str| Recording { music_brainz_id: mbid.into(), artist: artist.into(), title: title.into() };
+        let wanted = [recording("mb-other", "Band", "dogs"), recording("mb-svefn", "Elsewhere", "Renamed"), recording("mb-none", "Nobody", "Dogs")];
+        let found: Vec<String> = songs_of(&c, &wanted).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(found, ["tb1", "sr1"], "by artist and title, by MusicBrainz id, and not the same title by another artist");
     }
 
     #[test]

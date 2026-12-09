@@ -353,6 +353,7 @@ impl Page<'_> {
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
+            self.setting("similarListenBrainz"),
         ];
         // A browser has no downloads, and hears no Bluetooth devices connect.
         if !self.web() {
