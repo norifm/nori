@@ -69,6 +69,8 @@ pub enum Action {
     Stats,
     /// Forgets what History lists.
     ClearHistory,
+    /// In Playlists: imports a playlist file, or a Spotify playlist or album from its link.
+    Import,
     /// Joins someone's jam with its invite link.
     Join,
     // Card grids
@@ -202,7 +204,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "enter / l", Action::Open, "Open, or play from here", [(Enter, N), (Char('l'), N)]),
     b!(List, "a / A", Action::Enqueue, "Add to the queue, or play next", [(Char('a'), N)]),
     b!(List, "", Action::PlayNext, "", [(Char('A'), S), (Char('A'), N)]),
-    b!(List, "x / X", Action::PlayAll, "Play the whole page, or shuffle it", [(Char('x'), N)]),
+    b!(List, "x / X", Action::PlayAll, "Play the whole page, or shuffle it; on an import, create its playlist", [(Char('x'), N)]),
     b!(List, "", Action::ShuffleAll, "", [(Char('X'), S), (Char('X'), N)]),
     b!(List, "D", Action::Download, "Download", [(Char('D'), S), (Char('D'), N)]),
     b!(List, "f", Action::Star, "Favorite or not", [(Char('f'), N)]),
@@ -212,6 +214,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "T", Action::Filter, "Filter albums or songs: favorites, genre, year, grouping, mood or type; the All list: one kind, then the next", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
+    b!(List, "O", Action::Import, "In Playlists: import a playlist file, or a Spotify playlist or album from its link", [(Char('O'), S), (Char('O'), N)]),
     b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind or the stats' period, before or after", [(Char('['), N)]),
     b!(List, "", Action::GroupOn, "", [(Char(']'), N)]),
     b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); forget a paired device; refuse a jam request (enter accepts)", [(Char('d'), N), (Delete, N)]),

@@ -87,6 +87,7 @@ class PageController: TablePage {
         NotificationCenter.default.addObserver(self, selector: #selector(favoritesChanged), name: .noriFavorites, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(paintVisibleRows), name: .noriJam, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .noriDownloads, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(playlistsSynced), name: .noriPlaylists, object: nil)
         tableView.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held(_:))))
         reload()
     }
@@ -167,6 +168,11 @@ class PageController: TablePage {
     func read(_ kind: Int32, _ arg: String) {
         if token != 0 { Core.shared.forget(token) }
         token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
+    }
+
+    /// Imported playlists synced by themselves: the playlists and a playlist's page read again.
+    @objc private func playlistsSynced() {
+        if kind == NORI_PAGE_PLAYLISTS || kind == NORI_PAGE_PLAYLIST { reload() }
     }
 
     @objc func reload() {
@@ -400,11 +406,11 @@ class PageController: TablePage {
     }
 
     /// The list head's glyphs, the core's (`nori_ios_page_actions`): download, add to the queue, a mix's
-    /// new draw, an artist's instant mix.
+    /// new draw, an artist's instant mix, an imported playlist's sync.
     private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
-        let refreshable: Int32 = head["refreshable"] as? Bool == true ? 1 : 0
+        let flag: Int32 = head[kind == NORI_PAGE_PLAYLIST ? "imported" : "refreshable"] as? Bool == true ? 1 : 0
         let (kind, arg, list) = (self.kind, self.arg, self.list)
-        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, refreshable, $0) }) as? [[String: Int]] else { return [] }
+        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, flag, $0) }) as? [[String: Int]] else { return [] }
         return lines.compactMap { line -> UIView? in
             let b: GlyphButton
             switch line["a"] {
@@ -437,11 +443,33 @@ class PageController: TablePage {
             case 5:
                 b = GlyphButton(Glyph.draw(Iconoir.sparks, 24), Say.instantMix, quiet: true)
                 b.addAction { arg.withCString { nori_ios_play_artist_mix($0) } }
+            case 6:
+                b = GlyphButton(Glyph.draw(Iconoir.refreshDouble, 24), Say.sync, quiet: true)
+                b.addAction { [weak self] in self?.sync() }
             default:
                 return nil
             }
             b.look = look
             return b
+        }
+    }
+
+    /// Syncs the imported playlist shown from its link: says what changed, reads the page again, and offers
+    /// the songs it could not find to choose songs for.
+    private func sync() {
+        Toast.show(Say.syncing)
+        let list = self.list
+        off({ takeAction(nori_ios_playlist_sync(list)) as Result<[String: Any], BridgeFailure> }) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let d) where d["kind"] as? String == "done":
+                Toast.show(Say.synced(added: d["added"] as? Int ?? 0, removed: d["removed"] as? Int ?? 0))
+                self.reload()
+                if (d["ask"] as? Int ?? 0) > 0 { self.navigationController?.pushViewController(ImportPage(playlists: self), animated: true) }
+            case .success(let d) where d["kind"] as? String == "unreadable": Toast.show(Say.syncUnreadable)
+            case .success: break
+            case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotSync))
+            }
         }
     }
 

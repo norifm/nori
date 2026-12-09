@@ -49,6 +49,14 @@ class Library {
 
 export const library = new Library();
 
+/** Imported playlists not synced for a day are, while the page is in sight (`imports_update_due`): at a
+ * profile's opening and as the page comes back into sight; the pages read again if any changed. */
+export async function syncImports() {
+  const changed = await ask<number>("imports_update_due").catch(() => 0);
+  if (changed > 0) library.changed();
+}
+document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
+
 /** The marks moved elsewhere (another device; the favourites read anew), as the player worker says
  * (`starred`): a list shown asks for its seals again (`sealed`). A seal pressed here reads the pages again
  * instead. */

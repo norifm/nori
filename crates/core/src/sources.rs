@@ -692,6 +692,17 @@ impl Client {
     /// [`Client::read_each`] of playlist `id`'s page where it is kept: nori's own from this device, a
     /// source's from that source; a playlist of nori's own that is gone is an error.
     pub async fn read_each_playlist(self: Arc<Self>, id: String, at: PlaylistAt, mut each: impl FnMut(Page)) -> NetResult<()> {
+        let (mixed, source) = match &at {
+            PlaylistAt::Source { source } => (false, source.clone()),
+            PlaylistAt::Device => (true, None),
+        };
+        let imported = self.clone().playlist_imported(crate::Playlist { id: id.clone(), mixed, source, ..Default::default() });
+        let mut each = move |mut page: Page| {
+            if let Page::PlaylistPage { v } = &mut page {
+                v.imported = imported;
+            }
+            each(page)
+        };
         match at {
             PlaylistAt::Source { source } => self.read_each_in(source, Read::PlaylistById { id }, each).await,
             PlaylistAt::Device => {
@@ -766,6 +777,12 @@ impl Client {
         if let PlaylistChange::Add { songs } = &change {
             if let Some(why) = crate::menus::playlist_refusal(&playlist, songs) {
                 return Ok(PlaylistChanged::Refused { why });
+            }
+        }
+        if change == PlaylistChange::Delete {
+            let owner = if playlist.mixed { Some(self.clone()) } else { self.in_source(&playlist.source).ok() };
+            if let Some(owner) = owner {
+                owner.core.import_forget(playlist.mixed, &id)?;
             }
         }
         if playlist.mixed {

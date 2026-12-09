@@ -37,6 +37,7 @@
     artist: () => import("../pages/Artist.svelte"),
     playlists: () => import("../pages/Playlists.svelte"),
     playlist: () => import("../pages/Playlist.svelte"),
+    import: () => import("../pages/Import.svelte"),
     mix: () => import("../pages/Mix.svelte"),
     genres: () => import("../pages/Genres.svelte"),
     genre: () => import("../pages/Genre.svelte"),

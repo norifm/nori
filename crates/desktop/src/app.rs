@@ -202,6 +202,7 @@ fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
         View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
         View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
+        View::Import => BackTo::View(View::Playlists),
         View::Genres | View::Decades => BackTo::View(View::Search),
         View::Page => BackTo::Trail,
         _ => BackTo::View(View::Home),
@@ -537,8 +538,9 @@ struct Moving {
 enum PageShown {
     Album,
     Artist,
-    /// The playlist, once read, while the profile may change it (the core's `playlist_editable`).
-    Playlist(Option<nori_core::Playlist>),
+    /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); and
+    /// whether it follows the link it was imported from.
+    Playlist { editable: Option<nori_core::Playlist>, imported: bool },
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
@@ -804,6 +806,13 @@ pub struct App {
     asked: HashSet<String>,
     /// Those the signed-in account may act as, as last read, for the account sheet.
     identities: Vec<nori_core::providers::Identity>,
+    /// The import under review, and the lists of a picked file to choose one from.
+    review: Option<crate::import::Review>,
+    import_lists: Vec<nori_core::m3u::ImportList>,
+    /// The link the import opening reads its list from; none for a file's.
+    import_link: Option<String>,
+    /// Counts the imports opened: an answer for one left is dropped, and its matching stops.
+    import_serial: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// Wraps `f` to run on the main window while it is open.
@@ -1053,11 +1062,15 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
 /// What the view `req` fills stands in place of it while it reads (the core's `sketch`): the parts of its
 /// page, its head known (a page shows what the card that opened it knew).
 fn sketch(req: &Req) -> Vec<SketchPart> {
-    use nori_core::sketch::{Art, Reading, Sketch};
-    let reading = match req {
-        Req::Home(_) => Some(Reading::Home),
+    sketch_of(match req {
+        Req::Home(_) => Some(nori_core::sketch::Reading::Home),
         Req::Page(ask) => ask.reading(),
-    };
+    })
+}
+
+/// What stands in for what `reading` reads (the core's `sketch`), as app.slint draws it.
+fn sketch_of(reading: Option<nori_core::sketch::Reading>) -> Vec<SketchPart> {
+    use nori_core::sketch::{Art, Sketch};
     let art = |a| match a {
         Art::Square => SketchArt::Square,
         Art::Round => SketchArt::Round,
@@ -1302,6 +1315,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             jam_controls: None,
             asked: HashSet::new(),
             identities: Vec::new(),
+            review: None,
+            import_lists: Vec::new(),
+            import_link: None,
+            import_serial: Arc::default(),
         })
     });
     let h = app.borrow().me.clone();
@@ -1726,6 +1743,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.jam_shown();
     });
     on!(ui.on_pair, h, |a, link| a.pair(link.trim().to_string()));
+    on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
+    on!(ui.on_import_playlist_file, h, |a| a.import_playlist_file());
+    on!(ui.on_import_list_chosen, h, |a, i| a.import_list_chosen(i as usize));
+    on!(ui.on_import_create, h, |a, name| a.import_create(name.trim()));
+    on!(ui.on_import_done, h, |a| a.import_done());
+    on!(ui.on_import_row_clicked, h, |a, i| a.stand_ins_open(i as usize));
+    on!(ui.on_stand_in_search, h, |a, query| a.stand_ins_search(query.trim().to_string()));
+    on!(ui.on_stand_in_picked, h, |a, i| a.stand_in_chosen(Some(i as usize)));
+    on!(ui.on_stand_in_left_out, h, |a| a.stand_in_chosen(None));
     on!(ui.on_join_jam, h, |a, link| a.join_jam(link.trim().to_string()));
     on!(ui.on_sign_in, h, |a, answer| a.sign_in(answer.to_string()));
     on!(ui.on_sign_in_window, h, |a| a.sign_in_window());
@@ -2164,6 +2190,10 @@ impl App {
                 ui.set_meta_filter_open(false);
                 // The last profile's pages are not this one's: Back and Forward start again.
                 self.trail = PageTrail { tab: View::Home, ..Default::default() };
+                // An import's matches are the last profile's songs: it ends.
+                self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                (self.review, self.import_link) = (None, None);
+                ui.set_import_progress(-1.0);
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -2577,13 +2607,13 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist(None)),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false }),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist(None)),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
             _ => return,
         };
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
@@ -2972,10 +3002,11 @@ impl App {
                 self.set_page_art(d.playlist.cover_art.clone());
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
-                self.page = Some(PageShown::Playlist(editable));
+                let imported = d.imported && editable.is_some();
+                self.page = Some(PageShown::Playlist { editable, imported });
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(d.songs);
-                self.page_actions(PageKind::Playlist);
+                self.page_actions(PageKind::Playlist { imported });
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Mix(m)) if shown => {
@@ -3004,7 +3035,7 @@ impl App {
                 ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
                 self.set_page_art(songs.iter().find_map(|s| s.cover_art.clone()));
                 self.page_songs = songs;
-                self.page_actions(PageKind::Playlist);
+                self.page_actions(PageKind::Playlist { imported: false });
                 self.show_page_songs();
             }
             Data::Page(PageGot::History(page)) => {
@@ -3036,7 +3067,7 @@ impl App {
                 ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
                 self.set_page_art(cover);
                 self.page_songs = songs;
-                self.page_actions(PageKind::Playlist);
+                self.page_actions(PageKind::Playlist { imported: false });
                 self.show_page_songs();
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
@@ -3083,6 +3114,7 @@ impl App {
                 PageAction::AddToQueue => Some(4),
                 PageAction::Refresh => Some(5),
                 PageAction::InstantMix => Some(6),
+                PageAction::Update => Some(7),
                 PageAction::Edit => None,
             })
             .collect();
@@ -3107,6 +3139,7 @@ impl App {
             4 if matches!(fetch, Fetch::Artist(..)) => self.on_session(|s| s.enqueue_later(fetch, false)),
             4 => self.enqueue_page(),
             5 => self.redraw_mix(),
+            7 => return self.sync_playlist(),
             6 => {
                 if let Fetch::Artist(id, source) = fetch {
                     self.on_session(|s| s.play_later(Fetch::ArtistRadio(id, source), false));
@@ -3126,7 +3159,8 @@ impl App {
             Some(PageShown::Album) => PageKind::Album,
             Some(PageShown::Artist) => PageKind::Artist,
             Some(PageShown::Mix(Some(_))) => PageKind::Mix { refreshable: true },
-            Some(PageShown::Mix(None) | PageShown::Playlist(_) | PageShown::Songs) | None => PageKind::Playlist,
+            Some(PageShown::Playlist { imported, .. }) => PageKind::Playlist { imported: *imported },
+            Some(PageShown::Mix(None) | PageShown::Songs) | None => PageKind::Playlist { imported: false },
         });
     }
 
@@ -4627,10 +4661,271 @@ impl App {
         }
     }
 
+    /// Reviews the import of the public Spotify playlist or album `link` names, once read.
+    fn import_playlist_link(&mut self, link: String) {
+        let ui = self.ui();
+        ui.set_link_import_open(false);
+        ui.set_link_import_link("".into());
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let serial = self.import_opened();
+        self.import_link = Some(link.clone());
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-link-read", move || tx.send(Msg::ImportRead(serial, handle.playlist_link_read(link))));
+    }
+
+    /// Asks for a playlist file and reads its lists ([`Msg::ImportFile`]).
+    fn import_playlist_file(&self) {
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-import-file", move || {
+            let Some(file) = pollster::block_on(rfd::AsyncFileDialog::new().pick_file()) else { return };
+            let lists = std::fs::read(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
+            tx.send(Msg::ImportFile(lists));
+        });
+    }
+
+    /// A picked file's lists: none is said, one is reviewed, several are offered to choose from.
+    fn import_file_read(&mut self, mut lists: Vec<nori_core::m3u::ImportList>) {
+        match lists.len() {
+            0 => self.say(words::import_file_empty(), true),
+            1 => {
+                self.import_opened();
+                self.import_review(lists.remove(0), false);
+            }
+            _ => {
+                self.ui().set_import_lists(ModelRc::new(VecModel::from(lists.iter().map(crate::import::list_line).collect::<Vec<_>>())));
+                self.import_lists = lists;
+            }
+        }
+    }
+
+    fn import_list_chosen(&mut self, i: usize) {
+        self.ui().set_import_lists(ModelRc::default());
+        if i < self.import_lists.len() {
+            let list = std::mem::take(&mut self.import_lists).swap_remove(i);
+            self.import_opened();
+            self.import_review(list, false);
+        }
+    }
+
+    /// A new import opens on its own page, reading: the serial its answers carry.
+    fn import_opened(&mut self) -> u32 {
+        (self.review, self.import_link) = (None, None);
+        self.go(View::Import);
+        let ui = self.ui();
+        ui.set_import_title("".into());
+        ui.set_import_line("".into());
+        ui.set_import_rows(ModelRc::default());
+        ui.set_import_can_create(false);
+        ui.set_import_answering(false);
+        ui.set_import_progress(-1.0);
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch_of(Some(nori_core::sketch::Reading::Songs)))));
+        ui.set_loading(true);
+        self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// `list` under review: shown, and its songs matched a page at a time ([`Msg::ImportMatched`]) while
+    /// this import stays open.
+    fn import_review(&mut self, list: nori_core::m3u::ImportList, cut: bool) {
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        // The page's own waiting ends; another page shown meanwhile keeps its own.
+        if self.ui().get_view() == View::Import {
+            self.ui().set_loading(false);
+        }
+        let songs = list.songs.clone();
+        self.review = Some(crate::import::Review::new(list, cut, self.import_link.clone()));
+        self.review_shown();
+        let (tx, open) = (self.tx.clone(), self.import_serial.clone());
+        let serial = open.load(std::sync::atomic::Ordering::Relaxed);
+        nori_host::spawn("nori-import-match", move || {
+            let mut from = Some(0);
+            while let Some(at) = from.filter(|_| open.load(std::sync::atomic::Ordering::Relaxed) == serial) {
+                let page = handle.playlist_link_match(songs.clone(), at);
+                from = page.as_ref().ok().and_then(|p| p.next);
+                tx.send(Msg::ImportMatched(serial, at, page));
+            }
+        });
+    }
+
+    /// Whether an answer for import `serial` is for the one open, on its page or not: its songs go on being
+    /// looked for while another page shows.
+    fn import_current(&self, serial: u32) -> bool {
+        serial == self.import_serial.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn import_read(&mut self, serial: u32, read: Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>) {
+        if !self.import_current(serial) {
+            return;
+        }
+        match read {
+            Ok(nori_core::m3u::LinkRead::List { list, cut }) => self.import_review(list, cut),
+            Ok(other) => self.import_failed(words::link_unread(&other).to_string()),
+            Err(e) => self.import_failed(words::net_error(&e)),
+        }
+    }
+
+    fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>) {
+        if !self.import_current(serial) {
+            return;
+        }
+        match (page, self.review.as_mut()) {
+            (Ok(page), Some(review)) => {
+                review.review.matched(from, page.found);
+                self.review_shown();
+            }
+            (Err(e), _) => self.import_failed(words::net_error(&e)),
+            (Ok(_), None) => {}
+        }
+    }
+
+    fn import_failed(&mut self, why: String) {
+        self.review = None;
+        let ui = self.ui();
+        ui.set_import_rows(ModelRc::default());
+        ui.set_import_progress(-1.0);
+        if ui.get_view() == View::Import {
+            ui.set_loading(false);
+            ui.set_failed(why.into());
+        } else {
+            self.say(&why, true);
+        }
+    }
+
+    fn review_shown(&self) {
+        let (ui, Some(review)) = (self.ui(), self.review.as_ref()) else { return };
+        ui.set_import_title(review.title().into());
+        ui.set_import_line(review.line().into());
+        ui.set_import_rows(ModelRc::new(VecModel::from(review.rows())));
+        ui.set_import_can_create(review.review.ready());
+        ui.set_import_answering(review.answering.is_some());
+        ui.set_import_progress(review.progress().unwrap_or(-1.0));
+    }
+
+    /// Row `i`'s stand-ins: the profile's search for its words.
+    fn stand_ins_open(&mut self, i: usize) {
+        let Some(review) = self.review.as_mut() else { return };
+        let Some(entry) = review.review.list.songs.get(i).cloned() else { return };
+        review.standing = Some(i);
+        let ui = self.ui();
+        ui.set_stand_in_title(entry.title.as_str().into());
+        ui.set_stand_in_artist(entry.artist.as_str().into());
+        let query = nori_core::m3u::import_query(entry);
+        ui.set_stand_in_query(query.as_str().into());
+        ui.set_stand_in_open(true);
+        self.stand_ins_search(query);
+    }
+
+    fn stand_ins_search(&mut self, query: String) {
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let Some((i, entry)) = self.review.as_ref().and_then(|r| r.standing.map(|i| (i, r.review.list.songs[i].clone()))) else { return };
+        let ui = self.ui();
+        ui.set_stand_in_busy(true);
+        ui.set_stand_in_rows(ModelRc::default());
+        let (tx, serial) = (self.tx.clone(), self.import_serial.load(std::sync::atomic::Ordering::Relaxed));
+        nori_host::spawn("nori-stand-ins", move || tx.send(Msg::StandIns(serial, i, handle.playlist_import_candidates(entry, query))));
+    }
+
+    fn stand_ins_found(&mut self, serial: u32, i: usize, found: Result<Vec<Song>, nori_core::transport::NetError>) {
+        let current = self.import_current(serial);
+        let Some(review) = self.review.as_mut().filter(|r| current && r.standing == Some(i)) else { return };
+        review.stand_ins = found.unwrap_or_default();
+        let rows: Vec<_> = review.stand_ins.iter().map(crate::import::song_line).collect();
+        let ui = self.ui();
+        ui.set_stand_in_busy(false);
+        ui.set_stand_in_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// The song standing for the row whose stand-ins show: stand-in `chosen`, or none (left out).
+    fn stand_in_chosen(&mut self, chosen: Option<usize>) {
+        let Some(review) = self.review.as_mut() else { return };
+        let Some(i) = review.standing.take() else { return };
+        let song = chosen.and_then(|c| review.stand_ins.get(c)).cloned();
+        review.review.choose(i, song);
+        self.ui().set_stand_in_open(false);
+        self.review_shown();
+    }
+
+    /// The import made a playlist named `name` of the songs chosen; Back goes to the playlists.
+    fn import_create(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        let Some(review) = self.review.take().filter(|r| r.review.ready()) else { return };
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        self.ui().set_import_naming(false);
+        let name = name.to_string();
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-import-create", move || {
+            tx.send(match handle.playlist_import_make(name.clone(), review.link, review.review.list, review.review.picks) {
+                Ok(()) => Msg::Playlist { text: words::playlist_created(&name), change: PlaylistChange::Made },
+                Err(e) => Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true },
+            })
+        });
+        self.go(View::Playlists);
+    }
+
+    /// The imported playlist shown read again from its link ([`Msg::Synced`]).
+    fn sync_playlist(&mut self) {
+        let Some(p) = self.page_playlist().cloned() else { return };
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        self.say(words::syncing(), false);
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-import-sync", move || tx.send(Msg::Synced(p.clone(), handle.playlist_import_update(p))));
+    }
+
+    /// What syncing `playlist` did: said, its page read again, and the songs it could not find offered
+    /// to choose songs for.
+    fn synced(&mut self, playlist: nori_core::Playlist, done: Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>) {
+        use nori_core::imported::ImportUpdated;
+        match done {
+            Ok(ImportUpdated::Done { added, removed, ask }) => {
+                self.playlist_changed(&words::synced(added, removed), PlaylistChange::Changed(playlist.id.clone()));
+                if !ask.is_empty() {
+                    self.import_opened();
+                    self.ui().set_loading(false);
+                    self.review = Some(crate::import::Review::missed(playlist, ask));
+                    self.review_shown();
+                }
+            }
+            Ok(ImportUpdated::Unreadable) => self.say(words::sync_unreadable(), true),
+            // Syncing by itself already: its page is read again once it ends.
+            Ok(ImportUpdated::Busy) => {}
+            Err(e) => self.say(&words::sync_failed(&words::net_error(&e)), true),
+        }
+    }
+
+    /// Imported playlists synced by themselves: the playlists read again, and the one shown in place.
+    fn imports_synced(&mut self) {
+        self.on_session(|s| s.load(Req::Page(PageAsk::Playlists)));
+        if self.ui().get_view() != View::Page {
+            return;
+        }
+        let Some(ask) = self.page_playlist().map(playlist_ask) else { return };
+        self.load(Req::Page(ask));
+        self.ui().set_loading(false);
+    }
+
+    /// The songs a sync asked about, answered with what was chosen for them; Back goes to the playlist.
+    fn import_done(&mut self) {
+        let Some(review) = self.review.take() else { return };
+        let Some((playlist, asked)) = review.answering else { return };
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let (picks, chosen) = (review.review.picks.clone(), review.review.found());
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-import-answer", move || {
+            let (text, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist.id.clone()));
+            match handle.playlist_import_answer(playlist, asked, picks) {
+                Ok(()) if chosen > 0 => tx.send(Msg::Playlist { text, change }),
+                Ok(()) => {}
+                Err(e) => tx.send(Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true }),
+            }
+        });
+        self.back();
+    }
+
     /// The playlist shown, while the profile may change it.
     fn page_playlist(&self) -> Option<&nori_core::Playlist> {
         match &self.page {
-            Some(PageShown::Playlist(p)) => p.as_ref(),
+            Some(PageShown::Playlist { editable, .. }) => editable.as_ref(),
             _ => None,
         }
     }
@@ -6053,6 +6348,12 @@ impl App {
                 self.settings_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
+            Msg::ImportRead(serial, read) => self.import_read(serial, read),
+            Msg::Synced(playlist, done) => self.synced(playlist, done),
+            Msg::Imported => self.imports_synced(),
+            Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportFile(lists) => self.import_file_read(lists),
+            Msg::StandIns(serial, i, found) => self.stand_ins_found(serial, i, found),
             Msg::Indexed(text) => {
                 self.say(&text, false);
                 self.library_changed();

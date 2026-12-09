@@ -1323,6 +1323,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             Page::PlaylistPage { v } => {
                 let pl = &v.playlist;
                 let editable = playlist_editable(&client, pl).then(|| pl.clone());
+                let imported = v.imported && editable.is_some();
                 let at = nori_core::sources::playlist_at(pl);
                 let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. }).then(|| pl.id.clone());
                 let list = keep(List { id: 0, token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept });
@@ -1332,6 +1333,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                         // Filling, as many as its source says, its length still unknown.
                         "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
                         "note": pl.comment.as_deref().unwrap_or(""),
+                        "imported": imported,
                     },
                     "sections": [songs_section("songs", &v.songs, 0)],
                 }), list))
@@ -1719,15 +1721,15 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, refreshable: i32, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, id: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let artist = (kind == PAGE_ARTIST).then(|| ItemRef::taken(&c_text(id)).id);
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
             PAGE_ARTIST => PageKind::Artist,
-            PAGE_PLAYLIST => PageKind::Playlist,
-            PAGE_MIX => PageKind::Mix { refreshable: refreshable != 0 },
+            PAGE_PLAYLIST => PageKind::Playlist { imported: flag != 0 },
+            PAGE_MIX => PageKind::Mix { refreshable: flag != 0 },
             PAGE_SMART => PageKind::Smart,
             _ => return std::ptr::null_mut(),
         };
@@ -1742,6 +1744,11 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, refreshable
         })
         .unwrap_or(std::ptr::null_mut())
     })
+}
+
+/// The playlist list `list` shows, while the profile may change it.
+pub(crate) fn list_playlist(list: u64) -> Option<Playlist> {
+    lock(&LISTS).iter().find(|l| l.id == list)?.editable.clone()
 }
 
 /// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded and `done` downloaded.
@@ -1762,6 +1769,7 @@ fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downl
             PageAction::Refresh => json!({ "a": 3 }),
             PageAction::Edit => json!({ "a": 4 }),
             PageAction::InstantMix => json!({ "a": 5 }),
+            PageAction::Update => json!({ "a": 6 }),
         })
         .collect()
 }

@@ -10,6 +10,7 @@ mod eq;
 mod form;
 mod i18n_gen;
 mod icon;
+mod import;
 mod jam;
 mod look;
 mod lyrics;

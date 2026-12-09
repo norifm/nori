@@ -354,9 +354,9 @@ impl Runner {
                 self.lyrics_viewed = false;
                 self.heard = None;
                 // Fresh screens for the new server, keeping client-wide state.
-                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take());
+                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.import_serial);
                 *app = App::new(app.shared.clone());
-                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair) = keep;
+                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.import_serial) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
@@ -1345,6 +1345,51 @@ impl Runner {
                 self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
+            Cmd::ImportPlaylist { name, link, list, picks } => {
+                let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+                nori_host::spawn("nori-import-create", move || {
+                    let send = |m: Msg| {
+                        let _ = tx.send(Msg::From(id, Box::new(m)));
+                    };
+                    match handle.playlist_import_make(name.clone(), link, list, picks) {
+                        Ok(()) => {
+                            send(Msg::Note { text: crate::text::created(&name), error: false });
+                            send(Msg::Reload(crate::backend::Req::Playlists));
+                        }
+                        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
+                    }
+                });
+            }
+            Cmd::SyncPlaylist(playlist) => self.on_thread(s, "nori-import-sync", move |h| Msg::Synced(playlist.clone(), h.playlist_import_update(playlist).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::ImportAnswer { playlist, asked, picks } => {
+                let chosen = picks.iter().any(|p| matches!(p, nori_core::m3u::ImportPick::Found { .. }));
+                let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+                nori_host::spawn("nori-import-answer", move || {
+                    let send = |m: Msg| {
+                        let _ = tx.send(Msg::From(id, Box::new(m)));
+                    };
+                    let (text, reload) = (crate::text::added_to(&playlist.name), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
+                    match handle.playlist_import_answer(playlist, asked, picks) {
+                        Ok(()) if chosen => {
+                            send(Msg::Note { text, error: false });
+                            send(Msg::Reload(reload));
+                        }
+                        Ok(()) => {}
+                        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
+                    }
+                });
+            }
+            Cmd::ImportLink { serial, link } => self.on_thread(s, "nori-link-read", move |h| Msg::ImportRead(serial, h.playlist_link_read(link).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::ImportMatch { serial, songs, from } => self.on_thread(s, "nori-import-match", move |h| Msg::ImportMatched(serial, from, h.playlist_link_match(songs, from).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::StandIns { serial, row, entry, query } => self.on_thread(s, "nori-stand-ins", move |h| Msg::StandIns(serial, row, h.playlist_import_candidates(entry, query).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::ImportFile(path) => {
+                let tx = self.tx.clone();
+                nori_host::spawn("nori-import-file", move || {
+                    let path = std::path::PathBuf::from(path);
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                });
+            }
             Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
@@ -1560,6 +1605,14 @@ impl Runner {
                 }
                 Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
             }
+        });
+    }
+
+    /// `ask` on its own thread with the session's handle, its answer sent back as from that session.
+    fn on_thread(&self, s: &Session, name: &str, ask: impl FnOnce(&nori_host::session::Handle) -> Msg + Send + 'static) {
+        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+        nori_host::spawn(name, move || {
+            let _ = tx.send(Msg::From(id, Box::new(ask(&handle))));
         });
     }
 

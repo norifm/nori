@@ -223,6 +223,8 @@ class Nori private constructor(private val context: Context) {
     }
 
     val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
+    /** The playlist import under way, which goes on while the app is away. */
+    val imports = dev.nori.music.data.Imports(context, language, ::client)
     val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
     val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + caught)
@@ -375,6 +377,8 @@ class Nori private constructor(private val context: Context) {
     fun activate(profile: SavedServer) {
         // Each profile's downloads run only while it is in use, through its own connections.
         downloads.switching()
+        // An import's matches are this profile's songs: it ends.
+        imports.close()
         val leftJam = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isGuestKey(it.apiKey) && it.id != profile.id }
         if (leftJam != null) remotes.leave()
         // The playback service saves the queue it plays to the profile it was, and takes up this one's.

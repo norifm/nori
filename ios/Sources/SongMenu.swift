@@ -183,14 +183,6 @@ enum SongMenu {
         }
     }
 
-    /// Runs `work` off the main thread and hands its answer to `done` on it.
-    private static func off<T>(_ work: @escaping () -> T, _ done: @escaping (T) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let answer = work()
-            DispatchQueue.main.async { done(answer) }
-        }
-    }
-
     /// The playlists, a new one first; the song goes into the one picked.
     static func pickPlaylist(token: UInt64, index: Int, from host: UIViewController) {
         pickPlaylist(token: token, index: Int32(index), from: host, add: { nori_ios_playlist_add(token, Int32(index), $0) }, create: { nori_ios_playlist_create(token, Int32(index), $0) })

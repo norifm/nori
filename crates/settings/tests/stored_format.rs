@@ -83,6 +83,7 @@ fn sample() -> StoredPrefs {
         headphone: HeadphoneSound::Wide,
         motion: Motion::Eink,
         playlist_notes: false,
+        update_imports: false,
         offload: false,
         bit_perfect: true,
         hi_res: true,

@@ -129,7 +129,11 @@
     <string name="downloads">Descargas</string>
     <string name="filter_artists">Filtrar artistas</string>
     <string name="new_playlist">Nueva lista</string>
-    <string name="import_playlist_file">Importar M3U…</string>
+    <string name="import_playlist">Importar lista</string>
+    <string name="import_from_link">Desde un enlace de Spotify</string>
+    <string name="import_from_file">De un archivo</string>
+    <string name="import_from_spotify">Importar de Spotify</string>
+    <string name="spotify_link">Enlace de la lista o del álbum</string>
     <string name="favourite_songs">Canciones favoritas</string>
     <string name="starred_favourites">Favoritos</string>
     <string name="new_station">Nueva estación</string>
@@ -535,6 +539,12 @@
     <string name="said_excluded_from_mixes">Excluido de mezclas</string>
     <string name="said_back_in_mixes">De nuevo en los mixes</string>
     <string name="said_added_to_playlist">Añadido a %1$s</string>
+    <string name="sync">Sincronizar</string>
+    <string name="said_syncing">Sincronizando…</string>
+    <string name="said_synced_added">%1$d añadidas</string>
+    <string name="said_synced_removed">%1$d quitadas</string>
+    <string name="said_in_sync">Ya está sincronizada</string>
+    <string name="said_sync_unreadable">Su enlace ya no muestra esta lista</string>
     <string name="said_takes_only_its_songs">%1$s es en %2$s, por lo que sólo toma canciones de allí</string>
     <string name="only_songs_from">Sólo canciones de %1$s</string>
     <string name="said_playlist_created">Creado %1$s</string>
@@ -550,8 +560,18 @@
         <item quantity="other">Se quitaron %d descargas</item>
     </plurals>
     <string name="said_playing_through">Sonando por %1$s</string>
-    <string name="m3u_none_found">Ninguna de las entradas de %1$d están en este dispositivo todavía. Actualice la búsqueda offline primero.</string>
-    <string name="m3u_imported">Importado %1$d de %2$d pistas en %3$s</string>
+    <string name="link_not_a_list">No es un enlace a una lista o un álbum de Spotify</string>
+    <string name="link_unreadable">Spotify no lo muestra. Puede que la lista sea privada.</string>
+    <string name="import_file_empty">No hay listas en este archivo</string>
+    <string name="import_found">%1$d de %2$d encontradas</string>
+    <string name="import_cut">Spotify solo dio las primeras %1$d canciones.</string>
+    <string name="import_finding">Buscando canciones: %1$d de %2$d</string>
+    <string name="import_not_found">No se encontró</string>
+    <string name="import_left_out">Fuera</string>
+    <string name="leave_out">Dejar fuera</string>
+    <string name="create_playlist">Crear lista</string>
+    <string name="liked_songs">Canciones que te gustan</string>
+    <string name="playlists_in_file">Listas en este archivo</string>
     <string name="autoeq_applied">Aplicado %1$s. La pantalla de ecualizadora ahora sostiene esa curva.</string>
     <plurals name="songs">
         <item quantity="one">%d canción</item>

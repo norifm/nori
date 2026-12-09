@@ -9,7 +9,8 @@
   import { hostConfig } from "../state/hostConfig.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
-  import { drawn, library } from "../state/library.svelte";
+  import { drawn, library, syncImports } from "../state/library.svelte";
+  import { importClose } from "../state/imports.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
   import { remote } from "../state/remote.svelte";
@@ -105,6 +106,13 @@
   }
   $effect(() => {
     if (library.opened > 0) void repairAsked();
+  });
+  $effect(() => {
+    if (library.opened > 0 && !document.hidden) void syncImports();
+  });
+  // An import's matches are the last profile's songs: it ends.
+  $effect(() => {
+    if (library.opened > 0) importClose();
   });
 
   function enter() {

@@ -230,6 +230,8 @@
     <string name="settings_updating">Actualizando…</string>
     <string name="settings_taste_model">Sigue escuchando historia</string>
     <string name="settings_queue_offer">Continúe con otros dispositivos</string>
+    <string name="settings_update_imports">Sincronizar listas importadas</string>
+    <string name="settings_hint_update_imports">Una vez al día, mientras nori está abierto</string>
     <string name="settings_lookups">Mira las cosas en línea</string>
     <string name="settings_section_streaming">Streaming</string>
     <string name="settings_section_downloads">Descargas</string>

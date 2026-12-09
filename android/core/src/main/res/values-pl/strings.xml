@@ -9,6 +9,12 @@
     <string name="notice_chip_percent">%1$d %%</string>
     <string name="notice_complete">Pobieranie zakończone</string>
     <string name="notice_cancel">Anuluj</string>
+    <string name="import_channel">Importowanie playlist</string>
+    <string name="import_matching_title">Szukanie utworów</string>
+    <string name="import_matching">Szukanie utworów z „%1$s”</string>
+    <string name="import_ready">„%1$s” czeka na przejrzenie</string>
+    <string name="import_ready_found">Znaleziono %1$d z %2$d</string>
+    <string name="import_liked_songs">Polubione utwory</string>
     <plurals name="summary_failed">
         <item quantity="one">Nie udało się pobrać %d utworu</item>
         <item quantity="few">Nie udało się pobrać %d utworów</item>

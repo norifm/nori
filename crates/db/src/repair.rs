@@ -54,7 +54,7 @@ impl UserData {
             // A local profile's seals, in the index (`items`) in a file from before `local_sealed`; they
             // name its songs by their rows in `local_files`, and are only its seals with those rows.
             Self::Favorites => &["favorites_here", "local_sealed", "items", "local_files"],
-            Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs"],
+            Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs", "imported_playlists"],
             Self::Searches => &["searches"],
             Self::History => &["plays", "song_stats", "playlist_played", "autofill_picks"],
             Self::MixExclusions => &["mix_excluded"],

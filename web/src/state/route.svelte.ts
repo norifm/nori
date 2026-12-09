@@ -6,7 +6,7 @@ import type { Kept } from "./types";
 /** Pages under the Library tab on a phone. */
 const LIBRARY = ["library", "all", "albums", "artists", "playlists", "genres", "decades", "songs", "favorites", "history", "stats"];
 /** Pages opened from a tab's page, each with the one it sits under when its address is opened alone. */
-const OPENED: Record<string, string> = { album: "albums", artist: "artists", playlist: "playlists", genre: "genres", decade: "decades", mix: "home" };
+const OPENED: Record<string, string> = { album: "albums", artist: "artists", playlist: "playlists", import: "playlists", genre: "genres", decade: "decades", mix: "home" };
 
 /** `a` unescaped; as typed when it holds a malformed escape. */
 function decoded(a: string): string {

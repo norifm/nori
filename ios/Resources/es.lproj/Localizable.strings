@@ -16,6 +16,7 @@
 "%@’s Jam" = "Jam de %@";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
+"%lld added" = "%lld añadidas";
 "%lld for beat detection" = "%lld para detectar el ritmo";
 "%lld hr" = "%lld h";
 "%lld hr %lld min" = "%lld h %lld min";
@@ -25,6 +26,8 @@
 "%lld min" = "%lld min";
 "%lld minutes" = "%lld minutos";
 "%lld of %lld" = "%lld de %lld";
+"%lld of %lld found" = "%lld de %lld encontradas";
+"%lld removed" = "%lld quitadas";
 "%lld s left" = "%lld s izquierda";
 "%lld to analyze" = "%lld para analizar";
 "%lld%%" = "%lld%%";
@@ -59,6 +62,7 @@
 "All pass" = "Paso total";
 "All time" = "Todo el tiempo";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Autoriza nori en %@ desde Safari, vuelve y pulsa Listo.";
+"Already in sync" = "Ya está sincronizada";
 "Amount" = "Cantidad";
 "Analyze" = "Analizar";
 "Analyzing %@…" = "Analizando %@…";
@@ -138,8 +142,10 @@
 "Could not save the download." = "No se pudo guardar la descarga.";
 "Could not save the profiles." = "No se pudieron guardar los perfiles.";
 "Could not set up the local jam connection." = "No se pudo conectar con la Jam en la red local.";
+"Could not sync the playlist" = "No se pudo sincronizar la lista";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace para abrirlo tú mismo.";
 "Create" = "Crear";
+"Create playlist" = "Crear lista";
 "Created %@" = "Creado %@";
 "Crossfade (seconds)" = "Fundido entre canciones (segundos)";
 "Crossfade, AutoMix, queue" = "Fundido, AutoMix, cola";
@@ -189,6 +195,7 @@
 "February" = "Febrero";
 "Filling the offline index…" = "Llenando el índice sin conexión…";
 "Finding lyrics for %@…" = "Buscando la letra de %@…";
+"Finding songs: %lld of %lld" = "Buscando canciones: %lld de %lld";
 "Finish in Safari, or scan to pay on your phone" = "Terminar en Safari, o escanear para pagar en el teléfono";
 "Flat" = "Plano";
 "Follow the calendar" = "Siga el calendario";
@@ -201,6 +208,8 @@
 "Format" = "Formato";
 "Fridays" = "viernes";
 "From %@" = "De %@";
+"From a Spotify link" = "Desde un enlace de Spotify";
+"From a file" = "De un archivo";
 "Genre" = "Género";
 "Genres" = "Géneros";
 "Get an API key" = "Obtener una clave de API";
@@ -228,6 +237,9 @@
 "Icon" = "Icono";
 "Id" = "Id";
 "Idle" = "En espera";
+"Import" = "Importar";
+"Import from Spotify" = "Importar de Spotify";
+"Import playlist" = "Importar lista";
 "Imported" = "Importados";
 "Include in mixes" = "Incluye mezclas";
 "Include remote songs" = "Incluir canciones remotas";
@@ -235,6 +247,7 @@
 "Invite link" = "Invitar enlace";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "Deja de controlar este iPod, y este iPod it. Pare de nuevo para deshacer.";
 "Its downloads stay on this iPod until you add it again." = "Sus descargas permanecen en este iPod hasta que lo agregue de nuevo.";
+"Its link no longer shows this playlist" = "Su enlace ya no muestra esta lista";
 "Its password" = "Su contraseña";
 "Its songs are files on one device and play only there." = "Sus canciones son archivos de un solo dispositivo y solo se reproducen allí.";
 "Jam" = "Jam";
@@ -253,13 +266,16 @@
 "Last played" = "Última reproducción";
 "Leave" = "Salir";
 "Leave as is" = "Dejar como es";
+"Leave out" = "Dejar fuera";
 "Left only" = "Sólo izquierda";
+"Left out" = "Fuera";
 "Legacy authentication" = "autenticación de Legacy";
 "Less" = "Menos";
 "Letter" = "Letra";
 "Level" = "Nivel";
 "Library" = "Biblioteca";
 "Licenses" = "Licencias";
+"Liked Songs" = "Canciones que te gustan";
 "Limiter" = "Limitador";
 "Link copied" = "Enlace copiado";
 "Listen Here" = "Escuchar aquí";
@@ -320,12 +336,15 @@
 "No license text to reproduce." = "No hay texto de licencia para reproducirse.";
 "No lyrics for this song" = "No hay letras para esta canción";
 "No mixing" = "Sin mezclar";
+"No playlists in this file" = "No hay listas en este archivo";
 "No processing" = "Sin procesamiento";
 "No profile yet" = "Todavía no hay perfil";
 "No profiles yet" = "Aún sin perfiles";
 "None" = "Ninguno";
 "Norwegian Krone" = "Corona noruega";
 "Not Now" = "Ahora no";
+"Not a Spotify playlist or album link" = "No es un enlace a una lista o un álbum de Spotify";
+"Not found" = "No se encontró";
 "Not playing here" = "No se reproduce aquí";
 "Notch" = "Filtro de rechazo";
 "Nothing" = "Nada";
@@ -375,7 +394,9 @@
 "Playing next: %@" = "A continuación: %@";
 "Playing now" = "Sonando ahora";
 "Playing on %@" = "Sonando en %@";
+"Playlist or album link" = "Enlace de la lista o del álbum";
 "Playlists" = "Listas";
+"Playlists in this file" = "Listas en este archivo";
 "Plays (server)" = "Reproducciones (servidor)";
 "Plays from a plugin, which can’t run here" = "Reproduce de un complemento, que no puede ejecutar aquí";
 "Plays go to each one that’s on, whatever this profile plays from." = "Se envían las reproducciones a todos los servicios activos, sea cual sea la fuente de este perfil.";
@@ -471,6 +492,8 @@
 "Sound tuned for these headphones" = "Sonido ajustado para estos auriculares";
 "Soundtracks" = "Bandas sonoras";
 "Speaker" = "Altavoz";
+"Spotify doesn’t show this. A playlist may be private." = "Spotify no lo muestra. Puede que la lista sea privada.";
+"Spotify gave only the first %lld songs." = "Spotify solo dio las primeras %lld canciones.";
 "Spring" = "Primavera";
 "Start listening" = "Empieza a escuchar";
 "Stop" = "Detener";
@@ -484,6 +507,9 @@
 "Swipe left" = "Gira a la izquierda";
 "Swipe right" = "Deslizar a la derecha";
 "Swiss Franc" = "Franco suizo";
+"Sync" = "Sincronizar";
+"Sync imported playlists" = "Sincronizar listas importadas";
+"Syncing…" = "Sincronizando…";
 "System" = "Sistema";
 "Talking" = "Hablando";
 "Thank you" = "Gracias";

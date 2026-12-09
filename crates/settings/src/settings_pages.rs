@@ -473,7 +473,7 @@ impl Page<'_> {
             out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
         }
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
-        out.push((SectionId::Online, vec![self.setting("thirdPartyLookups")]));
+        out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("updateImports")]));
         let mut devices = vec![self.setting("remoteControl")];
         match self.client {
             SettingsClient::Phone => devices.push(self.setting("queueOffer")),

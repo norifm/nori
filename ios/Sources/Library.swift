@@ -52,7 +52,7 @@ final class LibraryPage: UIViewController {
         page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(page.view)
         page.didMove(toParent: self)
-        page.tableView.tableHeaderView = kind == NORI_PAGE_PLAYLISTS && Core.shared.rules.sections.contains(5) ? page.sized(smartPlaylists()) : PageController.noHeader
+        page.tableView.tableHeaderView = kind == NORI_PAGE_PLAYLISTS ? page.sized(playlistTools(page)) : PageController.noHeader
         let status = UIApplication.shared.statusBarFrame.height
         let plate = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: status + head.frame.height))
         plate.backgroundColor = Theme.background
@@ -106,11 +106,62 @@ final class LibraryPage: UIViewController {
         return column
     }
 
-    /// The smart playlists, the first thing in the list under Playlists.
-    private func smartPlaylists() -> UIView {
-        GroupCard([GroupRow(Say.smartPlaylists, icon: Glyph.draw(Iconoir.magicWand, 20), chevron: true) { [weak self] in
-            self?.navigationController?.pushViewController(PageController(kind: NORI_PAGE_SMARTS, title: Say.smartPlaylists), animated: true)
-        }])
+    /// The first things under Playlists: the smart playlists, where the profile has them, and the imports
+    /// of a Spotify playlist or album and of a playlist file, whose songs are found in any profile.
+    private func playlistTools(_ page: PageController) -> UIView {
+        var rows: [UIView] = []
+        if Core.shared.rules.sections.contains(5) {
+            rows.append(GroupRow(Say.smartPlaylists, icon: Glyph.draw(Iconoir.magicWand, 20), chevron: true) { [weak self] in
+                self?.navigationController?.pushViewController(PageController(kind: NORI_PAGE_SMARTS, title: Say.smartPlaylists), animated: true)
+            })
+        }
+        rows.append(GroupRow(Say.importPlaylist, icon: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
+            self?.importFrom(into: page)
+        })
+        return GroupCard(rows)
+    }
+
+    /// Where an import's songs come from: a Spotify link, or a file (an M3U, a Spotify data export).
+    private func importFrom(into page: PageController?) {
+        let sheet = Sheet(Say.importPlaylist)
+        sheet.add(Say.importFromLink, glyph: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
+            self?.importLink(into: page)
+        }
+        sheet.add(Say.importFromFile, glyph: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
+            guard let self else { return }
+            ImportFilePicker.pick(from: self) { [weak self, weak page] in
+                self?.navigationController?.pushViewController(ImportPage(playlists: page), animated: true)
+            }
+        }
+        sheet.show(from: self)
+    }
+
+    /// Asks for a Spotify playlist's or album's link and reviews what it holds; `page`, the playlists, reads
+    /// again once one is made.
+    private func importLink(into page: PageController?) {
+        let ask = UIAlertController(title: Say.importFromSpotify, message: nil, preferredStyle: .alert)
+        ask.view.tintColor = .black
+        ask.addTextField { field in
+            field.placeholder = Say.playlistLink
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.returnKeyType = .done
+        }
+        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+        ask.addAction(UIAlertAction(title: Say.importIt, style: .default) { [weak self, weak page] _ in
+            let link = ask.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !link.isEmpty else { return }
+            off({ link.withCString { takeAction(nori_ios_import_link($0)) } }) { [weak self, weak page] (result: Result<[String: Any], BridgeFailure>) in
+                switch result {
+                case .success(let d) where d["kind"] as? String == "list":
+                    self?.navigationController?.pushViewController(ImportPage(playlists: page), animated: true)
+                case .success(let d): Toast.show(Say.linkUnread(d["kind"] as? String))
+                case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotCreatePlaylist))
+                }
+            }
+        })
+        present(ask, animated: true)
     }
 
     /// The places the library keeps, not kinds of music: a glyph each beside its title, each opening its page.

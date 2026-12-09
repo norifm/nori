@@ -5,7 +5,7 @@ use crate::autofill::seed_now;
 use futures_util::StreamExt;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
-use crate::{m3u, Album, Core, ItemKey, Keyed, Result, Song};
+use crate::{Album, Core, ItemKey, Keyed, Song};
 
 pub use nori_queue::actions::*;
 
@@ -169,22 +169,12 @@ impl Client {
     }
 }
 
-#[cfg_attr(feature = "ffi", uniffi::export)]
-impl Core {
-    /// Matches an M3U against the index; unmatched entries are only counted.
-    pub fn m3u_import(&self, text: String) -> Result<M3uImport> {
-        let matched = self.m3u_match(m3u::m3u_parse(text))?;
-        let song_ids: Vec<String> = matched.iter().flatten().map(|s| s.id.clone()).collect();
-        Ok(M3uImport { entries: matched.len() as u32, song_ids })
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::client::tests::{block, client};
     use crate::client::NetProfile;
-    use crate::{db, history::tests::song};
+    use crate::db;
 
     fn songs_json(key: &str, ids: &[&str]) -> String {
         let s: Vec<String> = ids.iter().map(|i| format!(r#"{{"id":"{i}","title":"{i}","isDir":false}}"#)).collect();
@@ -339,17 +329,5 @@ pub(crate) mod tests {
         let asked = fake.asked();
         assert!(asked[0].contains("getAlbumList2") && asked[0].contains("type=random"), "{asked:?}");
         assert_eq!(asked.len(), 2, "{asked:?}");
-    }
-
-    #[test]
-    fn m3u_import_counts_matches() {
-        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
-        db::index(&mut core.db.lock(), &[], &[], &[song("1", "Dogs", "Pink Floyd", "Animals", "", 1977)]).unwrap();
-        let text = "#EXTM3U\n#EXTINF:200,Pink Floyd - Dogs\na.flac\n#EXTINF:100,Nobody - Nothing\nb.flac\n";
-        let r = core.m3u_import(text.into()).unwrap();
-        assert_eq!((r.song_ids.as_slice(), r.entries), (["1".to_string()].as_slice(), 2));
-        let none = core.m3u_import("#EXTM3U\n#EXTINF:1,X - Y\nc.mp3\n".into()).unwrap();
-        assert!(none.song_ids.is_empty());
-        assert_eq!(none.entries, 1);
     }
 }

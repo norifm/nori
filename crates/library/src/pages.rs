@@ -488,6 +488,8 @@ pub struct PlaylistDetail {
     /// How many songs it has: those shown, or as many as its source says where that is more (still on
     /// their way while it fills; YouTube counts songs it no longer plays), so the count holds as it fills.
     pub total: u32,
+    /// Made from a link it follows ([`crate::imported`]): the page offers to sync it.
+    pub imported: bool,
 }
 
 impl PlaylistDetail {
@@ -495,7 +497,7 @@ impl PlaylistDetail {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
         let total = playlist.song_count.max(songs.len() as u32);
-        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total }
+        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false }
     }
 }
 

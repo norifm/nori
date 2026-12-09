@@ -50,6 +50,8 @@ These are the modules of `crates/ios/src/`:
 - `paging.rs` decides when a list's next page goes out (`nori_ios_read_more`), with the core's
   `paged::Paged`.
 - `menu.rs` is the song menu (`menus::song_menu`), playlists and the sleep timer.
+- `import.rs` holds the import under review (`m3u::ImportReview`): a Spotify link's or a picked file's
+  list, matched a page at a time, its stand-ins, and the playlist made of it.
 - `sound.rs` is each output's sound and the AutoEQ browser, through the core's `device_*` calls.
 - `lyrics.rs` puts the core's `LyricClock` behind a handle that the lyrics page holds.
 - `theme.rs` turns the `theme` and `season` settings into colors for the device's date and time zone. It

@@ -472,6 +472,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "lyricsPreferWords" => (tr("Prefer word-by-word lyrics"), ""),
         "tasteModel" => (tr("Keep listening history"), ""),
         "thirdPartyLookups" => (tr("Look things up online"), ""),
+        "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
         "remoteControl" => (tr("Remote control and jams"), ""),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),

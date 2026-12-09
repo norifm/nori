@@ -88,6 +88,8 @@ pub const REPORT_ANALYSIS_OFFER: i32 = 26;
 pub const REPORT_SUPPORT: i32 = 27;
 /// The mix planned out of the song changed: read what plays again.
 pub const REPORT_MIX_OUT: i32 = 28;
+/// Imported playlists synced by themselves: the playlists, and one shown, are read again.
+pub const REPORT_IMPORTED: i32 = 29;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -263,6 +265,7 @@ fn pack(said: Said) -> Packed {
             p.ms = (v * 1000.0).round() as i64;
         }
         Said::Starred => p.kind = REPORT_STARRED,
+        Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
         Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules => {}
         Said::AnalysisOffer(o) => {
@@ -658,6 +661,7 @@ fn reopen(
     let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
     closing(|s| s.close_for(next.as_ref()));
     crate::pages::forget_lists();
+    crate::import::forget();
     open_saved(dir, "", start)
 }
 

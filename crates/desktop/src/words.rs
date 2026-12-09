@@ -1222,6 +1222,48 @@ pub fn playlist_holds(holds: u32, asked: u32, count: u32) -> String {
     }
 }
 
+/// Why a link gave no list to import (`Client::playlist_link_read`).
+pub fn link_unread(read: &nori_core::m3u::LinkRead) -> &'static str {
+    match read {
+        nori_core::m3u::LinkRead::Unreadable => tr("Spotify doesn’t show this. A playlist may be private."),
+        _ => tr("Not a Spotify playlist or album link"),
+    }
+}
+
+/// An import list's name: a Spotify export's liked songs have none.
+pub fn import_name(list: &nori_core::m3u::ImportList) -> String {
+    list.name.clone().unwrap_or_else(|| tr("Liked Songs").into())
+}
+
+pub fn import_found(found: usize, songs: usize) -> String {
+    tr("{found} of {songs} found").replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string())
+}
+
+/// "Finding songs: 48 of 201 · 3:40 left", the time once it can be said.
+pub fn import_finding(looked: usize, songs: usize, seconds_left: Option<u32>) -> String {
+    let finding = tr("Finding songs: {looked} of {songs}").replace("{looked}", &looked.to_string()).replace("{songs}", &songs.to_string());
+    match seconds_left {
+        Some(s) => format!("{finding} · {}", time_left(s.into())),
+        None => finding,
+    }
+}
+
+pub fn import_cut(songs: usize) -> String {
+    tr("Spotify gave only the first {songs} songs.").replace("{songs}", &songs.to_string())
+}
+
+pub fn import_file_empty() -> &'static str {
+    tr("No playlists in this file")
+}
+
+pub fn not_found() -> &'static str {
+    tr("Not found")
+}
+
+pub fn left_out() -> &'static str {
+    tr("Left out")
+}
+
 pub fn playlist_created(name: &str) -> String {
     tr("Made {name}").replace("{name}", name)
 }
@@ -1248,6 +1290,28 @@ pub fn moved() -> &'static str {
 /// A playlist of source `source`, which takes only that source's songs.
 pub fn takes_only_its_songs(source: &str) -> String {
     tr("On {source}, so it takes only songs from {source}").replace("{source}", source)
+}
+
+/// What syncing an imported playlist changed: "3 added · 1 removed", or that nothing did.
+pub fn synced(added: u32, removed: u32) -> String {
+    let added = (added > 0).then(|| tr("{n} added").replace("{n}", &added.to_string()));
+    let removed = (removed > 0).then(|| tr("{n} removed").replace("{n}", &removed.to_string()));
+    match (added, removed) {
+        (None, None) => tr("Already in sync").into(),
+        (a, r) => a.into_iter().chain(r).collect::<Vec<_>>().join(" · "),
+    }
+}
+
+pub fn syncing() -> &'static str {
+    tr("Syncing…")
+}
+
+pub fn sync_unreadable() -> &'static str {
+    tr("Its link no longer shows this playlist")
+}
+
+pub fn sync_failed(e: &str) -> String {
+    tr("The playlist could not be synced: {e}").replace("{e}", e)
 }
 
 pub fn playlist_failed(e: &str) -> String {

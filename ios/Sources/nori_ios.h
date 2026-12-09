@@ -79,6 +79,8 @@ typedef struct NoriReport {
 #define NORI_SUPPORT_MONTHLY 4
 /// The mix planned out of the song changed: read what plays again.
 #define NORI_REPORT_MIX_OUT 28
+/// Imported playlists synced by themselves: the playlists, and one shown, are read again.
+#define NORI_REPORT_IMPORTED 29
 
 typedef void (*NoriReportFn)(const NoriReport *report);
 
@@ -346,10 +348,10 @@ int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// [{p, a}]}, times in ms; p 0 head, 1 shelf, 2 grid, 3 rows; a 0 square, 1 round, 2 number, 3 words alone.
 /// Null for a page with no sketch.
 char *nori_ios_sketch(int32_t kind);
-/// A page's list head (page kind as NORI_PAGE_*; `refreshable` a mix drawn again; `id` the page's ref), JSON to
-/// free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by the artist, 2 add to queue,
-/// 3 new mix, 4 edit, 5 the artist's instant mix.
-char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t refreshable, const char *id);
+/// A page's list head (page kind as NORI_PAGE_*; `flag` a mix drawn again, or a playlist imported from a link;
+/// `id` the page's ref), JSON to free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by
+/// the artist, 2 add to queue, 3 new mix, 4 edit, 5 the artist's instant mix, 6 sync the imported playlist.
+char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t flag, const char *id);
 /// Forgets what this iPod played; 1 when it did.
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
@@ -560,6 +562,32 @@ char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *playlist);
 char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
 char *nori_ios_queue_playlist_add(const char *playlist);
 char *nori_ios_queue_playlist_create(const char *name);
+/// An import under review (import.rs). A Spotify playlist's or album's link read and kept: blocks, JSON action
+/// result to free, its value `{ kind }`: `list`, `notAList` or `unreadable`.
+char *nori_ios_import_link(const char *link);
+/// A picked file's lists, kept to choose from: JSON to free, `[{ name, songs }]` (`name` null: the liked songs).
+char *nori_ios_import_file(const char *name, const uint8_t *bytes, size_t len);
+/// List `index` of the file last picked, kept for review; false when there is none.
+bool nori_ios_import_list(int32_t index);
+/// The review: JSON to free, `{ name, found, cut, ready, answering, rows }`, a row `{ t, s, state, song }` (state
+/// 0 looking, 1 found, 2 not found, 3 left out); `answering` for the songs a sync could not find.
+char *nori_ios_import_review(void);
+/// Matches the next page of the review's songs. Blocks; JSON action result to free, true while more are left.
+char *nori_ios_import_match(void);
+/// The words row `row` is searched by at first, a string to free.
+char *nori_ios_import_query(int32_t row);
+/// What may stand in for row `row`, searched by `query`. Blocks; JSON action result to free, its value song rows.
+char *nori_ios_import_candidates(int32_t row, const char *query);
+/// Row `row` takes stand-in `candidate` of the last search, or is left out when it is negative.
+void nori_ios_import_choose(int32_t row, int32_t candidate);
+/// Playlist `name` made of the review's chosen songs, once it is ready. Blocks; JSON action result to free.
+char *nori_ios_import_create(const char *name);
+/// Syncs the imported playlist list `list` shows from its link. Blocks; JSON action result to free, its value
+/// `{ kind }`: `done` with `added`, `removed` and `ask` (songs not found, kept for review), `unreadable` or `busy`.
+char *nori_ios_playlist_sync(uint64_t list);
+/// Answers the songs a sync could not find with the review's choices. Blocks; JSON action result to free, its
+/// value how many were added.
+char *nori_ios_import_done(void);
 /// What a song of a playlist list offers to change, as bits (0 unless the account may change it), and one done.
 #define NORI_EDIT_MOVE_UP 1
 #define NORI_EDIT_MOVE_DOWN 2

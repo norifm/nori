@@ -299,6 +299,39 @@ export const W = localized({
   playlistChangeFailed: (e: unknown) => serverProblem(e) || t("Could not edit the playlist"),
   playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
+  importFromSpotify: "Import from Spotify",
+  importPlaylist: "Import playlist",
+  importFromLink: "From a Spotify link",
+  importFromFile: "From a file",
+  /** "Finding songs: 48 of 201 · 3:40 left", the time once it can be said. */
+  importFinding: (looked: number, songs: number, secondsLeft: number | null) => {
+    const finding = tf("Finding songs: %1$d of %2$d", looked, songs);
+    if (secondsLeft === null) return finding;
+    return `${finding} · ${secondsLeft < 60 ? tf("%1$d s left", secondsLeft) : tf("%1$s left", clock(secondsLeft * 1000))}`;
+  },
+  importFileEmpty: "No playlists in this file",
+  playlistsInFile: "Playlists in this file",
+  /** Why a link gave no list to import (the worker's `playlist_link_read`). */
+  linkUnread: (kind: "notAList" | "unreadable") => (kind === "unreadable" ? t("Spotify doesn’t show this. A playlist may be private.") : t("Not a Spotify playlist or album link")),
+  /** An import list's name: a Spotify export's liked songs have none. */
+  importName: (name: string | null) => name ?? t("Liked Songs"),
+  importFound: (found: number, songs: number) => tf("%1$d of %2$d found", found, songs),
+  importCut: (songs: number) => tf("Spotify gave only the first %1$d songs.", songs),
+  notFound: "Not found",
+  leftOut: "Left out",
+  leaveOut: "Leave out",
+  createPlaylist: "Create playlist",
+  sync: "Sync",
+  syncing: "Syncing…",
+  /** What syncing an imported playlist changed, the added and the removed, or that nothing did. */
+  synced: (added: number, removed: number) => {
+    const parts = [...(added ? [tf("%1$d added", added)] : []), ...(removed ? [tf("%1$d removed", removed)] : [])];
+    return parts.length ? parts.join(" · ") : t("Already in sync");
+  },
+  syncUnreadable: "Its link no longer shows this playlist",
+  syncFailed: (e: unknown) => serverProblem(e) || t("Could not sync the playlist"),
+  searching: "Searching…",
+  playlistCreated: (name: string) => tf("Created %1$s", name),
   newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
   findOrName: "Find a playlist or name a new one",
   addedTo: (name: string) => tf("Added to %1$s", name),
@@ -639,6 +672,7 @@ export const W = localized({
     lyricsPreferWords: "Prefer word-by-word lyrics",
     tasteModel: "Keep listening history",
     thirdPartyLookups: "Look things up online",
+    updateImports: "Sync imported playlists",
     remoteControl: "Remote control and jams",
     theme: "Appearance",
     language: "Language",

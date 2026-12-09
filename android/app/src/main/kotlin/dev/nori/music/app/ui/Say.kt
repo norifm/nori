@@ -257,7 +257,28 @@ class Say(private val r: Resources) {
     val downloads: String = r.getString(R.string.downloads)
     val filterArtists: String = r.getString(R.string.filter_artists)
     val newPlaylist: String = r.getString(R.string.new_playlist)
-    val importPlaylistFile: String = r.getString(R.string.import_playlist_file)
+    val importPlaylist: String = r.getString(R.string.import_playlist)
+    val importFromLink: String = r.getString(R.string.import_from_link)
+    val importFromFile: String = r.getString(R.string.import_from_file)
+    val importFromSpotify: String = r.getString(R.string.import_from_spotify)
+    val spotifyLink: String = r.getString(R.string.spotify_link)
+    val linkNotAList: String = r.getString(R.string.link_not_a_list)
+    val linkUnreadable: String = r.getString(R.string.link_unreadable)
+    val importFileEmpty: String = r.getString(R.string.import_file_empty)
+    val importNotFound: String = r.getString(R.string.import_not_found)
+    val importLeftOut: String = r.getString(R.string.import_left_out)
+    val leaveOut: String = r.getString(R.string.leave_out)
+    val createPlaylist: String = r.getString(R.string.create_playlist)
+    val likedSongs: String = r.getString(R.string.liked_songs)
+    val playlistsInFile: String = r.getString(R.string.playlists_in_file)
+    /** An import list's name: a Spotify export's liked songs have none. */
+    fun importName(list: dev.nori.music.ffi.library.ImportList): String = list.name ?: likedSongs
+    fun importFound(found: Int, songs: Int): String = r.getString(R.string.import_found, found, songs)
+    fun importCut(songs: Int): String = r.getString(R.string.import_cut, songs)
+    /** "Finding songs: 48 of 201 · 3:40 left", the time once it can be said. */
+    fun importFinding(looked: Int, songs: Int, secondsLeft: Int?): String = StringBuilder(r.getString(R.string.import_finding, looked, songs)).also {
+        if (secondsLeft != null) { it.append(" · "); dev.nori.music.downloads.appendEta(r, it, secondsLeft.toLong()) }
+    }.toString()
     val favouriteSongs: String = r.getString(R.string.favourite_songs)
     val starredFavourites: String = r.getString(R.string.starred_favourites)
     val newStation: String = r.getString(R.string.new_station)
@@ -1455,6 +1476,14 @@ class Say(private val r: Resources) {
     // ---- confirmations ----
 
     fun addedToPlaylist(name: String): String = r.getString(R.string.said_added_to_playlist, name)
+    val sync: String = r.getString(R.string.sync)
+    val syncing: String = r.getString(R.string.said_syncing)
+    val syncUnreadable: String = r.getString(R.string.said_sync_unreadable)
+    /** What syncing an imported playlist changed, the added and the removed, or that nothing did. */
+    fun synced(added: Int, removed: Int): String = listOfNotNull(
+        r.getString(R.string.said_synced_added, added).takeIf { added > 0 },
+        r.getString(R.string.said_synced_removed, removed).takeIf { removed > 0 },
+    ).joinToString(" · ").ifEmpty { r.getString(R.string.said_in_sync) }
     /** A playlist of source [source], which takes only that source's songs. */
     fun takesOnlyItsSongs(name: String, source: String): String = r.getString(R.string.said_takes_only_its_songs, name, source)
     /** A playlist offered for songs of another source: it takes only [source]'s. */
@@ -1551,9 +1580,6 @@ class Say(private val r: Resources) {
     val analysisOfferCharging: String = r.getString(R.string.analysis_offer_charging)
     val analysisOfferYes: String = r.getString(R.string.analysis_offer_yes)
     val analysisOfferNo: String = r.getString(R.string.analysis_offer_no)
-    /** After an M3U import: how many of its entries were found and went into [playlist]. */
-    fun m3uImported(found: Int, entries: Int, playlist: String): String =
-        if (found == 0) r.getString(R.string.m3u_none_found, entries) else r.getString(R.string.m3u_imported, found, entries, playlist)
     fun autoeqApplied(name: String): String = r.getString(R.string.autoeq_applied, name)
     fun deleteNamed(name: String): String = r.getString(R.string.delete_named, name)
     fun deleteQuestion(name: String): String = r.getString(R.string.delete_question, name)

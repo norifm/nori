@@ -19,8 +19,9 @@ const PROXY = new URL("plugin-http", document.baseURI).href;
 
 export const anyInstalled = () => localStorage.getItem(MARK) === "1";
 
-/** Whether this page's server carries a plugin's requests. */
-async function proxyAnswers() {
+/** Whether this page's server carries requests to other sites: a plugin's, and the core's to a site a
+ * browser won't read (a Spotify playlist's). */
+export async function proxyAnswers() {
   const r = await fetch(`${PROXY}?ping`).catch(() => null);
   return r?.headers.get("X-Plugin-Http") === "1";
 }

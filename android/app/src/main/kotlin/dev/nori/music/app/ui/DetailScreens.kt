@@ -129,6 +129,7 @@ internal fun PageActionGlyphs(
         PageAction.InstantMix -> GlyphButton(Iconoir.Sparks, say.instantMix, quiet = true) { artist?.let { actions.startArtistRadio(it) } }
         PageAction.Refresh -> own(a)?.let { GlyphButton(Iconoir.Refresh, say.newMix, quiet = true, onClick = it) }
         PageAction.Edit -> own(a)?.let { GlyphButton(Iconoir.EditPencil, say.edit, onClick = it) }
+        PageAction.Update -> own(a)?.let { GlyphButton(Iconoir.RefreshDouble, say.sync, quiet = true, onClick = it) }
     }
 }
 
@@ -568,7 +569,11 @@ private fun PlaylistPage(
         headLabel = head,
         headActions = {
             // Kept downloaded as it changes where a source of the profile keeps it, as the core keeps playlists (`download_playlist`).
-            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed })
+            val nav = LocalNav.current
+            PageActionGlyphs(
+                PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
+                own = { if (it == PageAction.Update) ({ actions.syncImported(detail?.playlist ?: playlist, nav::playlistImport) }) else null },
+            )
         },
     ) {
         when {

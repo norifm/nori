@@ -11,6 +11,7 @@
 //! in. `mod account` saves servers. `mod theme` is the season palette.
 
 mod account;
+mod import;
 mod jam;
 mod lyrics;
 mod menu;

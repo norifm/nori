@@ -34,6 +34,7 @@ pub mod providers;
 pub mod scrobblers;
 pub mod sources;
 pub mod mixed_playlists;
+pub mod imported;
 mod favorites;
 #[cfg(feature = "neural-beats")]
 pub mod model_download;
@@ -55,7 +56,7 @@ pub use nori_cert as cert;
 pub use nori_local as local;
 pub use nori_automix::beat_model;
 pub use nori_devices::{autoeq, outputs};
-pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, stars};
+pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
 
@@ -198,6 +199,8 @@ pub struct Core {
     sources: RwLock<Vec<sources::Source>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
+    imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
@@ -391,6 +394,7 @@ impl Core {
             provider: RwLock::default(),
             sources: RwLock::default(),
             album_lists: Mutex::default(),
+            imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
             server_said: Mutex::default(),

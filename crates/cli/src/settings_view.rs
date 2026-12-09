@@ -1430,6 +1430,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "tasteModel" => tr("Keep listening history"),
         "queueOffer" => tr("Continue from other devices"),
         "thirdPartyLookups" => tr("Look things up online"),
+        "updateImports" => tr("Sync imported playlists"),
         "remoteControl" => tr("Remote control and jams"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),

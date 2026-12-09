@@ -363,20 +363,40 @@ class Library(
     private val _playlistsVersion = MutableStateFlow(0)
     val playlistsVersion: StateFlow<Int> = _playlistsVersion.asStateFlow()
 
-    /** A playlist write; a kept playlist it changed follows at once (the core's `kept_playlist_written`). */
-    private suspend fun writePlaylist(w: Write) {
-        write(w)
-        _playlistsVersion.update { it + 1 }
-        runCatching { withContext(Dispatchers.IO) { lifted { client.keptPlaylistWritten(w) } } }.onSuccess(keptChanged)
-    }
-
-    /** A new playlist of the profile's own source of the songs [songIds] (an M3U file's, from its index). */
-    suspend fun createPlaylistOfIds(name: String, songIds: List<String>) = writePlaylist(Write.CreatePlaylist(name, songIds))
-
     /** A new playlist named [name] of [songs], kept where the core says (`Client::new_playlist_in`). */
     suspend fun createPlaylist(name: String, songs: List<Song>) {
         withContext(Dispatchers.IO) { lifted { client.playlistCreate(name, songs) } }
         _playlistsVersion.update { it + 1 }
+    }
+
+    /**
+     * A playlist named [name] of what [picks] chose for [list], following [link] if it came from one
+     * (`Client::playlist_import_create`).
+     */
+    suspend fun createImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) {
+        withContext(Dispatchers.IO) { lifted { client.playlistImportCreate(name, link, list, picks) } }
+        _playlistsVersion.update { it + 1 }
+    }
+
+    /** Imported [playlist] synced from its link (`Client::playlist_import_update`); a kept one's downloads follow. */
+    suspend fun syncImported(playlist: Playlist): dev.nori.music.ffi.ImportUpdated =
+        withContext(Dispatchers.IO) { lifted { client.playlistImportUpdate(playlist) } }.also { if (it is dev.nori.music.ffi.ImportUpdated.Done) importsChanged() }
+
+    /** The songs a sync of [playlist] asked about ([asked]) answered with [picks] (`Client::playlist_import_answer`). */
+    suspend fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>) {
+        withContext(Dispatchers.IO) { lifted { client.playlistImportAnswer(playlist, asked, picks) } }
+        importsChanged()
+    }
+
+    /** The app came on screen: imported playlists not synced for a day are (`Client::imports_update_due`). */
+    suspend fun syncImportsDue() {
+        if (withContext(Dispatchers.IO) { lifted { client.importsUpdateDue() } } > 0u) importsChanged()
+    }
+
+    /** Imported playlists changed: their pages read again, and kept ones' downloads follow. */
+    private suspend fun importsChanged() {
+        _playlistsVersion.update { it + 1 }
+        keptChanged(syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED))
     }
 
     /**

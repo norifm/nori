@@ -57,6 +57,18 @@ pub enum Msg {
     Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
     Note { text: String, error: bool },
+    /// What a link named, read for import `serial` (`Handle::playlist_link_read`).
+    ImportRead(u32, Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>),
+    /// The songs found for the page of import `serial` from the given place on.
+    ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>),
+    /// What syncing the imported playlist did (`Handle::playlist_import_update`).
+    Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
+    /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.
+    Imported,
+    /// The lists of a picked file (`m3u::playlist_file_read`).
+    ImportFile(Vec<nori_core::m3u::ImportList>),
+    /// What may stand in for row `.1` of import `serial`.
+    StandIns(u32, usize, Result<Vec<nori_core::Song>, nori_core::transport::NetError>),
     /// The offline index was filled (said in these words): the page on screen read from it is read again.
     Indexed(String),
     /// A playlist write the server took, and what to say: the playlists are read again.
@@ -405,6 +417,7 @@ fn worded(s: Said) -> Msg {
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
         Said::Overridden => Msg::Overridden,
+        Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },

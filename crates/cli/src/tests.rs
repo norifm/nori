@@ -5391,6 +5391,69 @@ fn an_artists_page_offers_its_instant_mix() {
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::ArtistRadio(id, None), false)) if id == "ar-1"), "{:?}", a.cmds);
 }
 
+/// An import is reviewed on its page: matched a page at a time, a missing song given a stand-in from its
+/// search, and Create playlist offered only once every song was looked for.
+#[test]
+fn an_import_is_reviewed_before_its_playlist_is_made() {
+    use nori_core::m3u::{ImportList, ImportPick, LinkMatches};
+    let mut a = app();
+    a.focus = Focus::Main;
+    let entry = |title: &str| nori_core::M3uEntry { duration_s: None, artist: "Band".into(), title: title.into(), path: String::new() };
+    let list = ImportList { name: Some("Road trip".into()), songs: vec![entry("One"), entry("Two")] };
+    a.open_import(crate::app::Load::Ready(list.clone()), None);
+    let Some(Cmd::ImportMatch { serial, songs, from: 0 }) = a.cmds.pop() else { panic!("matched first: {:?}", a.cmds) };
+    assert_eq!(songs, list.songs);
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Road trip") && s.contains("Finding songs: 0 of 2") && s.contains("───") && !s.contains("Create playlist"), "{s}");
+
+    // Matched while another page shows over it.
+    a.pages.push(crate::app::Page::Album { id: "al".into(), source: None, known: None, detail: Default::default(), sel: Default::default() });
+    let one = song("1", "One", 200);
+    a.handle(Msg::ImportMatched(serial, 0, Ok(LinkMatches { found: vec![Some(one.clone()), None], next: None })));
+    a.pages.pop();
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("1 of 2 found") && s.contains("Two · Band") && s.contains("Not found") && s.contains("Create playlist"), "{s}");
+
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let Some(Cmd::StandIns { row: 1, query, .. }) = a.cmds.pop() else { panic!("the stand-ins searched: {:?}", a.cmds) };
+    assert!(query.contains("Two"), "{query}");
+    let two = song("2", "Two (live)", 210);
+    a.handle(Msg::StandIns(serial, 1, Ok(vec![two.clone()])));
+    key(&mut a, KeyCode::Enter);
+    assert!(draw(&mut a, 120, 30).contains("2 of 2 found"));
+
+    let create = hit_rect(&a, Hit::Button(Button::CreateImport));
+    click(&mut a, create.x, create.y);
+    assert!(draw(&mut a, 120, 30).contains("Road trip▏"), "its name asked, the list's to start with");
+    for c in " 2".chars() {
+        key(&mut a, KeyCode::Char(c));
+    }
+    key(&mut a, KeyCode::Enter);
+    let picks = vec![ImportPick::Found { song: one }, ImportPick::Found { song: two }];
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { name: "Road trip 2".into(), link: None, list, picks }));
+    assert!(a.page().is_none(), "back where the import began");
+}
+
+/// A sync says what changed; the songs it could not find open to choose songs for, and Done answers them.
+#[test]
+fn a_sync_says_what_changed_and_asks_about_songs_not_found() {
+    use nori_core::imported::{ImportAsk, ImportUpdated};
+    use nori_core::m3u::ImportPick;
+    let mut a = app();
+    a.focus = Focus::Main;
+    let pl = nori_core::Playlist { id: "pl".into(), name: "Road trip".into(), ..Default::default() };
+    let entry = nori_core::M3uEntry { duration_s: None, artist: "Band".into(), title: "Gone".into(), path: String::new() };
+    let asked = vec![ImportAsk { at: 3, entry }];
+    a.handle(Msg::Synced(pl.clone(), Ok(ImportUpdated::Done { added: 2, removed: 1, ask: asked.clone() })));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("2 added · 1 removed") && s.contains("Gone · Band") && s.contains("Not found") && s.contains("Done"), "{s}");
+    let done = hit_rect(&a, Hit::Button(Button::CreateImport));
+    click(&mut a, done.x, done.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportAnswer { playlist: pl, asked, picks: vec![ImportPick::Missing] }));
+    assert!(a.page().is_none(), "back on the playlist");
+}
+
 /// After a crash the note offers its report: `B` opens it once, and does nothing more after.
 #[test]
 fn a_crash_is_offered_for_a_report_once() {

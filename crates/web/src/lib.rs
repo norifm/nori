@@ -767,6 +767,76 @@ impl Nori {
         pages::change(&client, change).await
     }
 
+    /// The public Spotify playlist or album `link` names, read whole (`Client::playlist_link_read`):
+    /// `{ kind: "notAList" | "unreadable" }`, or `{ kind: "list", list: { name, songs }, cut }`.
+    pub async fn playlist_link_read(&self, link: String) -> Result<String, JsValue> {
+        use nori_core::m3u::LinkRead;
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        Ok(match client.playlist_link_read(link).await.map_err(net_error)? {
+            LinkRead::NotAList => json!({ "kind": "notAList" }),
+            LinkRead::Unreadable => json!({ "kind": "unreadable" }),
+            LinkRead::List { list, cut } => json!({ "kind": "list", "list": list, "cut": cut }),
+        }
+        .to_string())
+    }
+
+    /// The songs of this profile a page of `songs` (JSON entries, as a read gave them) from `from` on
+    /// name (`Client::playlist_link_match`): `{ found: [song | null], next }`.
+    pub async fn playlist_link_match(&self, songs: String, from: u32) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let songs = serde_json::from_str(&songs).map_err(error)?;
+        let page = client.clone().playlist_link_match(songs, from).await.map_err(net_error)?;
+        let found: Vec<Value> = page.found.iter().map(|s| s.as_ref().map_or(Value::Null, |s| pages::song(client.core(), s))).collect();
+        Ok(json!({ "found": found, "next": page.next }).to_string())
+    }
+
+    /// What may stand in for `entry`'s song (JSON), searched by `query`
+    /// (`Client::playlist_import_candidates`): its songs.
+    pub async fn playlist_import_candidates(&self, entry: String, query: String) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let entry = serde_json::from_str(&entry).map_err(error)?;
+        let songs = client.clone().playlist_import_candidates(entry, query).await.map_err(net_error)?;
+        Ok(Value::Array(songs.iter().map(|s| pages::song(client.core(), s)).collect()).to_string())
+    }
+
+    /// Imported `playlist` (JSON, as a page read it) synced from its link (`Client::playlist_import_update`):
+    /// `{ kind: "done", added, removed, ask: [{ at, entry }] }`, or `{ kind: "unreadable" | "busy" }`.
+    pub async fn playlist_import_update(&self, playlist: String) -> Result<String, JsValue> {
+        use nori_core::imported::ImportUpdated;
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let playlist = serde_json::from_str(&playlist).map_err(error)?;
+        Ok(match client.playlist_import_update(playlist).await.map_err(net_error)? {
+            ImportUpdated::Done { added, removed, ask } => json!({ "kind": "done", "added": added, "removed": removed, "ask": ask }),
+            ImportUpdated::Unreadable => json!({ "kind": "unreadable" }),
+            ImportUpdated::Busy => json!({ "kind": "busy" }),
+        }
+        .to_string())
+    }
+
+    /// The page came into sight: imported playlists not synced for a day are (`Client::imports_update_due`).
+    /// How many changed.
+    pub async fn imports_update_due(&self) -> u32 {
+        match self.client() {
+            Some(client) => client.imports_update_due().await,
+            None => 0,
+        }
+    }
+
+    /// The lists in a picked file `name` (`m3u::playlist_file_read`): `[{ name, songs }]`.
+    pub fn playlist_file_read(&self, name: Option<String>, bytes: Vec<u8>) -> String {
+        serde_json::to_string(&nori_core::m3u::playlist_file_read(name, bytes)).unwrap_or_default()
+    }
+
+    /// About how many seconds looking for the rest of a list's songs takes (`m3u::import_seconds_left`).
+    pub fn import_seconds_left(&self, looked: u32, total: u32, spent_ms: f64) -> Option<u32> {
+        nori_core::m3u::import_seconds_left(looked, total, spent_ms as u64)
+    }
+
+    /// What to search for `entry`'s song (JSON; `m3u::import_query`).
+    pub fn import_query(&self, entry: String) -> Result<String, JsValue> {
+        Ok(nori_core::m3u::import_query(serde_json::from_str(&entry).map_err(error)?))
+    }
+
     /// Reads a page (`{ kind, ... }`, see `pages::Ask`): its JSON.
     pub async fn read(&self, ask: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
@@ -1315,13 +1385,14 @@ impl Nori {
     }
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
-    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id. A browser keeps no downloads.
-    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>) -> Result<String, JsValue> {
+    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id; `imported`: the
+    /// playlist follows the link it was imported from. A browser keeps no downloads.
+    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>, imported: Option<bool>) -> Result<String, JsValue> {
         use nori_core::menus::{artist_mix_offered, page_actions, PageKind};
         let kind = match kind.as_str() {
             "Album" => PageKind::Album,
             "Artist" => PageKind::Artist,
-            "Playlist" => PageKind::Playlist,
+            "Playlist" => PageKind::Playlist { imported: imported.unwrap_or(false) },
             _ => return Err(error(format!("no page {kind}"))),
         };
         let mix = artist.is_some_and(|id| artist_mix_offered(&self.rules(), &id));

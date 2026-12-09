@@ -240,6 +240,8 @@
     <string name="settings_updating">Aktualizowanie…</string>
     <string name="settings_taste_model">Zapisuj historię słuchania</string>
     <string name="settings_queue_offer">Wznawiaj z innych urządzeń</string>
+    <string name="settings_update_imports">Synchronizuj zaimportowane playlisty</string>
+    <string name="settings_hint_update_imports">Raz dziennie, gdy nori jest otwarte</string>
     <string name="settings_lookups">Wyszukuj informacje w sieci</string>
     <string name="settings_section_streaming">Strumieniowanie</string>
     <string name="settings_section_downloads">Pobrane</string>

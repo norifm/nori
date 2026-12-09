@@ -48,6 +48,14 @@ pub enum Msg {
     Search(SearchView),
     /// A status bar message.
     Note { text: String, error: bool },
+    /// What a link named, read for import `.0`.
+    ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
+    /// The songs found for the page of import `.0` from `.1` on.
+    ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, String>),
+    /// The lists of a picked file.
+    ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
+    /// What may stand in for row `.1` of import `.0`.
+    StandIns(u32, usize, Result<Vec<nori_core::Song>, String>),
     /// The offline index was filled (said in these words): every page read from it is read again.
     Indexed(String),
     /// A plugin's cast started, changed or ended (None).
@@ -64,6 +72,10 @@ pub enum Msg {
     Volume(f32),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
+    /// What syncing the imported playlist did.
+    Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
+    /// Imported playlists synced by themselves.
+    Imported,
     /// The core's star marks moved (a heart pressed here or on another device), or what its seals read did.
     Starred,
     /// The other devices, the one playing or the jam changed: read them again.
@@ -155,6 +167,10 @@ impl Msg {
             Msg::Lyrics(now) => format!("lyrics for {:?}", now.song()),
             Msg::Search(v) => format!("search results for {:?}", v.query),
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
+            Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
+            Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
+            Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
+            Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::Indexed(text) => format!("indexed: {text}"),
             Msg::Cast(c) => format!("cast {c:?}"),
             Msg::Offer(o) => format!("queue offered: {}", o.is_some()),
@@ -164,6 +180,8 @@ impl Msg {
             Msg::Volume(v) => format!("volume {v}"),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::Starred => "star marks".into(),
+            Msg::Synced(..) => "playlist synced".into(),
+            Msg::Imported => "imported playlists synced".into(),
             Msg::Remote => "remote".into(),
             Msg::SupportGiven(r) => format!("support given: {}", r.is_ok()),
             Msg::SupportCard(r) => format!("support card: {}", r.is_ok()),
@@ -550,6 +568,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
+        Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
         // The terminal draws no account pictures.
         Said::Pictured => return None,

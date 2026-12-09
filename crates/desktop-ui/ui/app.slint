@@ -26,7 +26,7 @@ import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
 // The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, licences, home-rows }
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
@@ -279,6 +279,20 @@ export struct PlaylistChoice {
     sub: string,
     art: string,
     full: bool,
+}
+
+// A song of an import under review, or one that may stand in for it.
+export struct ImportLine {
+    title: string,
+    line: string,
+    art: string,
+    source: string,
+    // A song of the profile's: the one found or chosen.
+    found: bool,
+    // What became of it when none stands there (not found, left out); empty otherwise.
+    state: string,
+    // Still looked for: not open to a change yet.
+    looking: bool,
 }
 
 export struct SongRow {
@@ -2663,6 +2677,9 @@ component ListBar inherits HorizontalLayout {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    // A pill after the others doing what it says (Playlists' Import playlist), when set.
+    in property <string> action;
+    callback acted();
     height: 34px;
     spacing: 8px;
     // The pills keep their own width; the room left goes before Shuffle.
@@ -2763,6 +2780,23 @@ component ListBar inherits HorizontalLayout {
             colour: Theme.dim;
             width: 13px;
             height: 13px;
+        }
+    }
+    if root.action != "": BarPill {
+        clicked => { root.acted(); }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.download;
+            colour: Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: root.action;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
         }
     }
     if root.shuffle: Rectangle {
@@ -2904,6 +2938,8 @@ component Grid inherits Remembered {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    in property <string> action;
+    callback acted();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
     // do not fill the grid.
     in property <bool> more;
@@ -2969,6 +3005,8 @@ component Grid inherits Remembered {
         meta-removed(f) => { root.meta-removed(f); }
         shuffle: root.shuffle;
         shuffled => { root.shuffled(); }
+        action: root.action;
+        acted => { root.acted(); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when the count changes.
@@ -3032,6 +3070,57 @@ component PlainLine inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
+    }
+}
+
+// A song of an import under review: the one found, or the list's own words, dim, with what became of it.
+component ImportRow inherits Rectangle {
+    in property <ImportLine> line;
+    in property <image> picture;
+    callback clicked;
+    height: 56px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        Art {
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 7px;
+            source: root.picture;
+            mark-source: root.line.source;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.line.title;
+                color: root.line.found ? Theme.text : Theme.dim;
+                font-size: 15px;
+                overflow: elide;
+            }
+            if root.line.line != "": Text {
+                text: root.line.line;
+                color: Theme.dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        if root.line.state != "": Text {
+            text: root.line.state;
+            color: Theme.dim;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: !root.line.looking;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -9627,7 +9716,7 @@ export component AppWindow inherits Window {
     property <length> page-gutter: Frame.gutter(self.width);
     // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
     // decades', or the gutter.
-    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades ? Frame.column-x(self.width) : root.page-gutter;
+    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import ? Frame.column-x(self.width) : root.page-gutter;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
@@ -9842,7 +9931,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9852,9 +9941,14 @@ export component AppWindow inherits Window {
         root.details-open = false;
         root.picker-open = false;
         root.rename-open = false;
+        root.import-naming = false;
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
+        root.import-open = false;
+        root.link-import-open = false;
+        root.import-lists = [];
+        root.stand-in-open = false;
         root.join-open = false;
         root.pairing-open = false;
         root.forget-open = false;
@@ -9946,6 +10040,44 @@ export component AppWindow inherits Window {
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
     callback delete-playlist(/* id */ string, /* name */ string);
+    // "Import playlist": where from, a Spotify link or a file.
+    in-out property <bool> import-open;
+    // "From a Spotify link": the sheet open and its link.
+    in-out property <bool> link-import-open;
+    in-out property <string> link-import-link;
+    callback import-playlist-link(string);
+    // "From a file": a file asked for; one holding several lists (a Spotify data export) shows
+    // them to choose from.
+    callback import-playlist-file();
+    in-out property <[ImportLine]> import-lists;
+    callback import-list-chosen(int);
+    // The import under review: its name, how many were found, its songs, and whether it may be made a
+    // playlist now (every song looked for, one found).
+    in property <string> import-title;
+    in property <string> import-line;
+    in property <[ImportLine]> import-rows;
+    in property <bool> import-can-create;
+    // The songs a sync of an imported playlist could not find: Done adds those chosen.
+    in property <bool> import-answering;
+    callback import-done();
+    // The share of its songs looked for while they are, else -1.
+    in property <float> import-progress: -1;
+    // Create playlist asks the new playlist's name, the list's to start with.
+    in-out property <bool> import-naming;
+    in-out property <string> import-name;
+    callback import-create(string);
+    callback import-row-clicked(int);
+    // What may stand in for one song of it: the list's words, the search's, its songs (`stand-in-busy`
+    // while they come).
+    in-out property <bool> stand-in-open;
+    in property <string> stand-in-title;
+    in property <string> stand-in-artist;
+    in-out property <string> stand-in-query;
+    in property <[ImportLine]> stand-in-rows;
+    in property <bool> stand-in-busy;
+    callback stand-in-search(string);
+    callback stand-in-picked(int);
+    callback stand-in-left-out();
     // "Join a Jam": the sheet open, its link, why it failed, and joining under way.
     in-out property <bool> join-open;
     // Signing the profile's account in with cookies pasted from a browser.
@@ -11301,6 +11433,8 @@ export component AppWindow inherits Window {
                         meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
+                        action: root.view == View.playlists ? L10n.t("Import playlist") : "";
+                        acted => { root.import-open = true; }
                         cards: root.view == View.all ? root.library-cards : root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -11362,6 +11496,8 @@ export component AppWindow inherits Window {
                                     ways: root.playlist-sort-ways;
                                     order: root.playlist-sort;
                                     ordered(i) => { root.playlist-sort-chosen(i); }
+                                    action: L10n.t("Import playlist");
+                                    acted => { root.import-open = true; }
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
@@ -11946,6 +12082,102 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // An import under review, as Android's page: its name and Create playlist, how many were found,
+                // then each song as found; a song in sight only is drawn.
+                if root.view == View.import: Fade {
+                    push: true;
+                    if waiting.sketch > 0: PageSketch {
+                        x: Frame.column-x(parent.width);
+                        y: Chrome.top-room + 8px + 58px;
+                        width: Frame.column-w(parent.width);
+                        parts: root.sketch;
+                        fill: parent.height - self.y;
+                        opacity: waiting.sketch;
+                    }
+                    import-flick := Remembered {
+                        content-height: import-body.preferred-height;
+                        import-body := VerticalLayout {
+                            width: parent.width;
+                            padding-left: Frame.column-x(self.width) - 8px;
+                            padding-right: self.width - Frame.column-x(self.width) - Frame.column-w(self.width) - 8px;
+                            padding-top: Chrome.top-room + 8px;
+                            padding-bottom: 100px;
+                            HorizontalLayout {
+                                padding-left: 8px + Frame.back-room;
+                                padding-right: 8px;
+                                spacing: 12px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.import-title;
+                                    color: Theme.text;
+                                    font-family: Type.title;
+                                    font-size: 34px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.5px;
+                                    overflow: elide;
+                                }
+                                if root.import-answering: Capsule {
+                                    y: (parent.height - self.height) / 2;
+                                    text: L10n.t("Done");
+                                    icon: Icons.check;
+                                    clicked => { root.import-done(); }
+                                }
+                                if root.import-can-create && !root.import-answering: Capsule {
+                                    y: (parent.height - self.height) / 2;
+                                    text: L10n.t("Create playlist");
+                                    icon: Icons.plus;
+                                    clicked => {
+                                        root.import-name = root.import-title;
+                                        root.import-naming = true;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px + Frame.back-room;
+                                padding-bottom: 12px;
+                                Text {
+                                    text: root.import-line;
+                                    color: Theme.dim;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            // How many songs were looked for, while they are.
+                            if root.import-progress >= 0: HorizontalLayout {
+                                padding-left: 8px + Frame.back-room;
+                                padding-right: 8px;
+                                padding-bottom: 12px;
+                                Rectangle {
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.text.with-alpha(0.22);
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.import-progress;
+                                        border-radius: parent.border-radius;
+                                        background: Theme.text;
+                                    }
+                                }
+                            }
+                            import-list := Rectangle {
+                                property <length> seen-from: -import-flick.content-y - self.y;
+                                property <length> seen-to: self.seen-from + import-flick.height;
+                                height: root.import-rows.length * 56px;
+                                for line[i] in root.import-rows: Rectangle {
+                                    y: i * 56px;
+                                    height: 56px;
+                                    if self.y + self.height > import-list.seen-from && self.y < import-list.seen-to: ImportRow {
+                                        line: line;
+                                        picture: root.art(line.art, 0, root.covers-rev);
+                                        clicked => { root.import-row-clicked(i); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // What is kept on this computer, as Android's page: what is on its way, the albums, then the songs.
                 if root.view == View.downloads: Fade {
                     push: true;
@@ -12293,7 +12525,7 @@ export component AppWindow inherits Window {
                                                 }
                                                 for a in root.page-acts: IconButton {
                                                     y: (parent.height - self.height) / 2;
-                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
+                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
                                                     quiet: true;
                                                     size: 44px;
                                                     icon: 24px;
@@ -12348,7 +12580,7 @@ export component AppWindow inherits Window {
                                         }
                                         for a in root.page-acts: IconButton {
                                             y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : Icons.download;
+                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
                                             quiet: true;
                                             size: 44px;
                                             icon: 24px;
@@ -12814,7 +13046,7 @@ export component AppWindow inherits Window {
 
                 // Back, on a page that was opened from another: a disc under the top pill's left, where Android
                 // has its arrow.
-                if root.view == View.page || root.view == View.shelf || root.view == View.for-you || root.view == View.history || root.view == View.downloads || root.view == View.stats || root.view == View.genres || root.view == View.decades || root.view == View.home-rows: Rectangle {
+                if root.view == View.page || root.view == View.shelf || root.view == View.for-you || root.view == View.history || root.view == View.downloads || root.view == View.stats || root.view == View.genres || root.view == View.decades || root.view == View.home-rows || root.view == View.import: Rectangle {
                     x: root.page-x;
                     y: Frame.back-y;
                     width: 40px;
@@ -14730,6 +14962,34 @@ export component AppWindow inherits Window {
             }
         }
 
+        if root.import-naming: Dialog {
+            title: L10n.t("New playlist");
+            dismissed => { root.import-naming = false; }
+            Field {
+                height: 34px;
+                border-radius: 8px;
+                clip: true;
+                icon: Icons.edit-pencil;
+                placeholder: L10n.t("Name");
+                text <=> root.import-name;
+                init => { self.take-focus(); }
+                accepted => { root.import-create(root.import-name); }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Cancel");
+                    clicked => { root.import-naming = false; }
+                }
+                Capsule {
+                    text: L10n.t("Create");
+                    clicked => { root.import-create(root.import-name); }
+                }
+            }
+        }
+
         // The form's proxy in a sheet of its own, opened on what the form has: Save hands what is typed to
         // app.rs, which closes it or says here what is wrong; Cancel keeps the form's; Remove, while one is
         // set, saves none.
@@ -15319,6 +15579,139 @@ export component AppWindow inherits Window {
                     ink: Theme.danger;
                     label: Theme.ground;
                     clicked => { root.delete-playlist(root.asked-playlist-id, root.asked-playlist-name); }
+                }
+            }
+        }
+
+        if root.import-open: Dialog {
+            title: L10n.t("Import playlist");
+            dismissed => { root.import-open = false; }
+            DialogGroup {
+                MenuLine {
+                    icon: Icons.globe;
+                    text: L10n.t("From a Spotify link");
+                    clicked => {
+                        root.import-open = false;
+                        root.link-import-open = true;
+                    }
+                }
+                MenuLine {
+                    icon: Icons.download;
+                    text: L10n.t("From a file");
+                    divider: false;
+                    clicked => {
+                        root.import-open = false;
+                        root.import-playlist-file();
+                    }
+                }
+            }
+        }
+
+        if root.link-import-open: Dialog {
+            title: L10n.t("Import from Spotify");
+            dismissed => { root.link-import-open = false; }
+            Field {
+                height: 34px;
+                border-radius: 8px;
+                clip: true;
+                icon: Icons.globe;
+                placeholder: L10n.t("Playlist or album link");
+                text <=> root.link-import-link;
+                accepted => {
+                    if root.link-import-link != "" {
+                        root.import-playlist-link(root.link-import-link);
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Cancel");
+                    clicked => { root.link-import-open = false; }
+                }
+                Capsule {
+                    text: L10n.t("Import");
+                    icon: Icons.globe;
+                    clicked => {
+                        if root.link-import-link != "" {
+                            root.import-playlist-link(root.link-import-link);
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.import-lists.length > 0: Dialog {
+            title: L10n.t("Playlists in this file");
+            dismissed => { root.import-lists = []; }
+            Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(lists.preferred-height, 120px);
+                preferred-height: lists.preferred-height;
+                content-height: lists.preferred-height;
+                lists := DialogGroup {
+                    width: parent.width;
+                    for l[i] in root.import-lists: ChoiceLine {
+                        title: l.title;
+                        line: l.line;
+                        divider: i < root.import-lists.length - 1;
+                        clicked => { root.import-list-chosen(i); }
+                    }
+                }
+            }
+        }
+
+        if root.stand-in-open: Dialog {
+            title: root.stand-in-title;
+            sheet-width: 420px;
+            dismissed => { root.stand-in-open = false; }
+            if root.stand-in-artist != "": Text {
+                text: root.stand-in-artist;
+                color: Theme.dim;
+                font-size: 13px;
+            }
+            Field {
+                height: 34px;
+                border-radius: 8px;
+                clip: true;
+                icon: Icons.search;
+                placeholder: L10n.t("Search");
+                text <=> root.stand-in-query;
+                accepted => { root.stand-in-search(root.stand-in-query); }
+            }
+            if root.stand-in-busy: Text {
+                text: L10n.t("Searching…");
+                color: Theme.dim;
+            }
+            if !root.stand-in-busy && root.stand-in-rows.length == 0: Text {
+                text: L10n.t("Not found");
+                color: Theme.dim;
+            }
+            if !root.stand-in-busy && root.stand-in-rows.length > 0: Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(stand-ins.preferred-height, 120px);
+                preferred-height: stand-ins.preferred-height;
+                content-height: stand-ins.preferred-height;
+                stand-ins := DialogGroup {
+                    width: parent.width;
+                    for c[i] in root.stand-in-rows: ChoiceLine {
+                        picture: root.art(c.art, 0, root.covers-rev);
+                        title: c.title;
+                        line: c.line;
+                        divider: i < root.stand-in-rows.length - 1;
+                        clicked => { root.stand-in-picked(i); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Leave out");
+                    clicked => { root.stand-in-left-out(); }
                 }
             }
         }
