@@ -69,7 +69,16 @@ The description names every issue the pull request settles, one per line: `Close
 and `Refs #56` for an issue it only helps. GitHub then links and closes them.
 
 A new pull request starts from the template in `.github/pull_request_template.md`: what changes, the
-issues, the clients it reaches, screenshots and the checks you ran.
+issues, the clients it reaches, screenshots and the checks you ran. Write the description for a person:
+plain sentences on what changes for the people who use nori and why. Leave out tool lines such as
+"Generated with" or "Co-Authored-By".
+
+A change people can see needs screenshots: before and after, on each client it reaches, with Android's
+screen as the reference. Put them on an orphan branch named `<branch>-screenshots` and link each by its
+commit SHA (`https://raw.githubusercontent.com/norifm/nori/<sha>/<file>.png`), not by the branch name:
+GitHub caches images by URL, so a picture pushed again to the same URL shows the old one. Delete the
+branch once the pull request is merged. Leave out a client you couldn't run, rather than showing
+another client's screen in its place.
 
 ## Docs
 

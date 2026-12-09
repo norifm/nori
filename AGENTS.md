@@ -291,6 +291,16 @@ amend it into the commit it fixes; never stack "fix the fix" commits. Small fini
 straight to master as one commit; a big feature, or work that takes many commits, goes through a PR,
 squash-merged only after the owner approves the merge. Work that is one commit never gets a PR.
 
+A PR's description is for a person reading it: plain sentences on what changes for the user and why,
+the issues it settles, the clients it reaches and the checks run, filled into the template
+(`.github/pull_request_template.md`). No internal jargon, file dumps or walls of bullets, and no
+"Generated with" or "Co-Authored-By" lines, even if your tool asks for one. A change people can see
+carries screenshots: before and after on each client it reaches, and Android's screen as the reference.
+They go on an orphan branch `<branch>-screenshots`, linked by commit SHA
+(`raw.githubusercontent.com/norifm/nori/<sha>/<file>.png`), never by branch name, since GitHub caches
+images by URL; delete that branch once the PR is merged. A client nobody could run (the iPod with no
+device) gets no screenshots, not another client's in its place.
+
 A branch of many small commits (fixes, tests, follow-ups to one piece of work) lands on master as one
 squashed commit, through its PR when it has one: never fast-forward or rebase the pile onto master.
 
