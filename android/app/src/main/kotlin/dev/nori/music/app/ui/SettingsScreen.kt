@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -299,14 +300,23 @@ private fun CompressionMeter(enabled: Boolean, divider: Boolean) {
     if (divider) Hairline(startIndent = GROUP_INSET)
 }
 
+/**
+ * A setting that does one thing: its words and its button. The whole row is what a remote's D-pad stops on, as
+ * for every other row; only the small button at the end was, and a move up or down from a row the page's width
+ * went past it to the next row, so "Check for updates" could not be reached. A finger has both.
+ */
 @Composable
 private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().spotlight(row.key).padding(start = GROUP_INSET, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().spotlight(row.key).clickable(enabled = row.enabled, onClick = onClick)
+            .padding(start = GROUP_INSET, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f).alpha(if (row.enabled) 1f else DIMMED)) {
             Text(row.title, style = MaterialTheme.typography.bodyLarge)
             Text(row.detail, style = MaterialTheme.typography.bodySmall, color = if (row.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TextAction(row.button, onClick, enabled = row.enabled)
+        TextAction(row.button, onClick, Modifier.focusProperties { canFocus = false }, enabled = row.enabled)
     }
     if (divider) Hairline(startIndent = GROUP_INSET)
 }
