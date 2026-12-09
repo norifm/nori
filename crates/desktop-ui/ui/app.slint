@@ -5113,12 +5113,14 @@ component JamHeader inherits VerticalLayout {
             }
         }
     }
-    if Jam.along-note != "": Text {
-        text: Jam.along-note;
-        color: Theme.dim;
-        font-size: 11px;
-        wrap: word-wrap;
-        x: 4px;
+    if Jam.along-note != "": HorizontalLayout {
+        padding-left: 4px;
+        Text {
+            text: Jam.along-note;
+            color: Theme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
     }
     // Who listens: their avatars overlapping and how many; the people popover on a click.
     HorizontalLayout {
@@ -5152,14 +5154,16 @@ component JamHeader inherits VerticalLayout {
             }
         }
     }
-    if Jam.asks.length > 0: Text {
-        text: Jam.guest ? L10n.t("You asked for") : L10n.t("Asked for");
-        color: Theme.dim;
-        font-size: 12px;
-        font-weight: 600;
-        height: 26px;
-        vertical-alignment: bottom;
-        x: 4px;
+    if Jam.asks.length > 0: HorizontalLayout {
+        padding-left: 4px;
+        Text {
+            text: Jam.guest ? L10n.t("You asked for") : L10n.t("Asked for");
+            color: Theme.dim;
+            font-size: 12px;
+            font-weight: 600;
+            height: 26px;
+            vertical-alignment: bottom;
+        }
     }
     for a in Jam.asks: Rectangle {
         height: a.note != "" ? 62px : 50px;
@@ -5352,21 +5356,25 @@ component JamHeader inherits VerticalLayout {
                     }
                     Toggle { on: Jam.remote-songs; toggled(v) => { Jam.set-remote-songs(v); } }
                 }
-                Text {
-                    text: L10n.t("People");
-                    color: Theme.dim;
-                    font-size: 12px;
-                    font-weight: 600;
-                    height: 26px;
-                    vertical-alignment: center;
-                    x: 8px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text {
+                        text: L10n.t("People");
+                        color: Theme.dim;
+                        font-size: 12px;
+                        font-weight: 600;
+                        height: 26px;
+                        vertical-alignment: center;
+                    }
                 }
-                if Jam.people.length == 0: Text {
-                    text: L10n.t("No one has joined yet. Invite people with the link or the code.");
-                    color: Theme.dim;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    x: 8px;
+                if Jam.people.length == 0: HorizontalLayout {
+                    padding-left: 8px;
+                    Text {
+                        text: L10n.t("No one has joined yet. Invite people with the link or the code.");
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
                 }
                 for p[i] in Jam.people: Rectangle {
                     height: 44px;
@@ -10412,15 +10420,17 @@ export component AppWindow inherits Window {
                     alignment: center;
                     VerticalLayout {
                         width: 440px;
-                        Text {
-                            x: 16px;
-                            text: root.first-run-words.title;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 38px;
-                            font-weight: 700;
-                            letter-spacing: -0.3px;
-                            wrap: word-wrap;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            Text {
+                                text: root.first-run-words.title;
+                                color: Theme.text;
+                                font-family: Type.title;
+                                font-size: 38px;
+                                font-weight: 700;
+                                letter-spacing: -0.3px;
+                                wrap: word-wrap;
+                            }
                         }
                         Rectangle {
                             height: 10px;
@@ -10437,12 +10447,14 @@ export component AppWindow inherits Window {
                                 picked(i) => { root.welcome-picked(i); }
                             }
                         }
-                        if root.welcome-refused != "": Text {
-                            x: 16px;
-                            text: root.welcome-refused;
-                            color: Theme.danger;
-                            font-size: 12px;
-                            wrap: word-wrap;
+                        if root.welcome-refused != "": HorizontalLayout {
+                            padding-left: 16px;
+                            Text {
+                                text: root.welcome-refused;
+                                color: Theme.danger;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
                         }
                         // Restoring a backup brings back its profiles, which open the app.
                         VerticalLayout {
@@ -10462,12 +10474,14 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.welcome-restore-line != "": Text {
-                                x: 10px;
-                                text: root.welcome-restore-line;
-                                color: root.welcome-restore-failed ? Theme.danger : Theme.dim;
-                                font-size: 12px;
-                                wrap: word-wrap;
+                            if root.welcome-restore-line != "": HorizontalLayout {
+                                padding-left: 10px;
+                                Text {
+                                    text: root.welcome-restore-line;
+                                    color: root.welcome-restore-failed ? Theme.danger : Theme.dim;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                         if root.login-error != "": Text {
@@ -13582,14 +13596,16 @@ export component AppWindow inherits Window {
             Popover {
                 VerticalLayout {
                     padding: MenuShape.inset;
-                    Text {
-                        height: MenuShape.row;
-                        x: 8px;
-                        text: L10n.t("Sleep timer");
-                        color: Theme.text;
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        Text {
+                            height: MenuShape.row;
+                            text: L10n.t("Sleep timer");
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                     Rectangle {
                         height: 1px;
@@ -14214,14 +14230,16 @@ export component AppWindow inherits Window {
                     alignment: center;
                     VerticalLayout {
                         width: 440px;
-                        Text {
-                            x: 16px;
-                            text: root.first-run-words.sign-in;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 38px;
-                            font-weight: 700;
-                            letter-spacing: -0.3px;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            Text {
+                                text: root.first-run-words.sign-in;
+                                color: Theme.text;
+                                font-family: Type.title;
+                                font-size: 38px;
+                                font-weight: 700;
+                                letter-spacing: -0.3px;
+                            }
                         }
                         Rectangle {
                             height: 22px;
@@ -14231,12 +14249,14 @@ export component AppWindow inherits Window {
                             connect: root.first-run-words.connect;
                             picked(i) => { root.welcome-picked(i); }
                         }
-                        if root.welcome-refused != "": Text {
-                            x: 16px;
-                            text: root.welcome-refused;
-                            color: Theme.danger;
-                            font-size: 12px;
-                            wrap: word-wrap;
+                        if root.welcome-refused != "": HorizontalLayout {
+                            padding-left: 16px;
+                            Text {
+                                text: root.welcome-refused;
+                                color: Theme.danger;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
                         }
                         WidePill {
                             across: 440px;
@@ -15807,13 +15827,15 @@ export component AppWindow inherits Window {
             if root.signin-user != "" && root.signin-identities.length > 1: VerticalLayout {
                 spacing: 8px;
                 padding-top: 6px;
-                Text {
-                    x: 16px;
-                    text: root.signin-identities-title;
-                    color: Theme.dim;
-                    font-size: 11.5px;
-                    font-weight: 600;
-                    letter-spacing: 0.7px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    Text {
+                        text: root.signin-identities-title;
+                        color: Theme.dim;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
+                    }
                 }
                 Rectangle {
                     border-radius: 18px;
@@ -16072,12 +16094,14 @@ export component AppWindow inherits Window {
                 content-height: hits.preferred-height;
                 hits := VerticalLayout {
                     padding: MenuShape.inset;
-                    if root.search-preview.length == 0: Text {
-                        height: 40px;
-                        x: 10px;
-                        text: L10n.t("Nothing found");
-                        color: Theme.dim;
-                        vertical-alignment: center;
+                    if root.search-preview.length == 0: HorizontalLayout {
+                        padding-left: 10px;
+                        Text {
+                            height: 40px;
+                            text: L10n.t("Nothing found");
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                        }
                     }
                     for c[i] in root.search-preview: hit := Rectangle {
                         property <bool> lit: c.kind >= 0 && i == root.search-preview-at;

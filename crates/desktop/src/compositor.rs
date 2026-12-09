@@ -117,11 +117,11 @@ impl WindowAdapter for Layer {
 /// Only the layer under the pointer gets pointer events, and one leaving it goes back to the default first,
 /// so the last cursor asked for is the one under the pointer.
 impl i_slint_core::window::WindowAdapterInternal for Layer {
-    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) {
-        use i_slint_core::cursor::MouseCursorInner;
+    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
+        use i_slint_core::cursor::{MouseCursorHandling, MouseCursorInner};
         use i_slint_core::items::BuiltInMouseCursor as Slint;
         use winit::window::CursorIcon;
-        let Some(window) = self.shared.upgrade().and_then(|s| s.window.borrow().clone()) else { return };
+        let Some(window) = self.shared.upgrade().and_then(|s| s.window.borrow().clone()) else { return MouseCursorHandling::Platform };
         let icon = match cursor {
             MouseCursorInner::BuiltIn(Slint::Pointer) => CursorIcon::Pointer,
             MouseCursorInner::BuiltIn(Slint::Text) => CursorIcon::Text,
@@ -132,6 +132,7 @@ impl i_slint_core::window::WindowAdapterInternal for Layer {
             _ => CursorIcon::Default,
         };
         window.set_cursor(icon);
+        MouseCursorHandling::Platform
     }
 }
 
@@ -888,6 +889,22 @@ fn notch_step(height: f32) -> f32 {
     if cfg!(target_os = "linux") { height.max(1.0).powf(2.0 / 3.0) } else { 60.0 }
 }
 
+/// How far a touchpad's pixel of scroll moves a page on Linux: GTK's factor, so nori scrolls as fast as
+/// the desktop's other apps (Wayland's axis values are the touchpad's own motion). Elsewhere the system
+/// scales them already.
+const PIXEL_SCROLL: f32 = if cfg!(target_os = "linux") { 2.5 } else { 1.0 };
+
+/// A wheel's or touchpad's motion in logical pixels, in a window `height` logical pixels high at `scale`.
+fn scroll_distance(delta: MouseScrollDelta, height: f32, scale: f32) -> (f32, f32) {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => {
+            let step = notch_step(height);
+            (x * step, y * step)
+        }
+        MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale * PIXEL_SCROLL, p.y as f32 / scale * PIXEL_SCROLL),
+    }
+}
+
 /// The least time between frames on Linux. Wayland's frame callbacks pace drawing (winit waits for one
 /// before each redraw), so none is added there: an interval of its own drops every frame that comes a
 /// little early, and at startup the monitor is unknown and its refresh rate with it. On X11, the
@@ -1216,13 +1233,7 @@ impl ApplicationHandler<Wake> for Runner {
             }
             E::MouseWheel { delta, phase, .. } => {
                 let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor()) as f32;
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        let step = notch_step(self.shared.size.get().height as f32 / scale);
-                        (x * step, y * step)
-                    }
-                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
-                };
+                let (dx, dy) = scroll_distance(delta, self.shared.size.get().height as f32 / scale, scale);
                 for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
                     self.pointer(|position| wheel_event(position, dx, dy, phase));
                 }
@@ -1473,10 +1484,19 @@ mod tests {
     }
 
     slint::slint! {
+        #[edition = "1.19"]
         export component GlideWindow inherits Window {
             width: 100px; height: 100px;
+            in property <bool> shelves;
             out property <length> scroll-y: flick.content-y;
-            flick := Flickable { content-height: 100000px; Rectangle { height: 100000px; } }
+            flick := Flickable {
+                content-height: 100000px;
+                Rectangle { height: 100000px; }
+                // Rows that scroll sideways, as the home page's shelves do, under the pointer wherever the page is.
+                if root.shelves: VerticalLayout {
+                    for i in 1000: Flickable { height: 100px; content-width: 1000px; Rectangle { width: 1000px; } }
+                }
+            }
         }
     }
 
@@ -1505,18 +1525,26 @@ mod tests {
         let ui = GlideWindow::new().unwrap();
         ui.show().unwrap();
         touchpad(&ui, 0.0, -30.0, Started);
-        assert_eq!(ui.get_scroll_y(), -30.0);
+        let first = ui.get_scroll_y();
+        assert!(first < 0.0, "the first motion moves the list, less Slint's drag threshold: {first}");
         tick(8);
         touchpad(&ui, 0.0, -30.0, Moved);
-        assert_eq!(ui.get_scroll_y(), -60.0, "fingers move the list at once, no animation behind them");
+        assert_eq!(ui.get_scroll_y(), first - 30.0, "fingers move the list at once, no animation behind them");
     }
 
     #[test]
     fn fingers_on_the_pad_stop_a_glide() {
+        for shelves in [false, true] {
+            fingers_stop_a_glide(shelves);
+        }
+    }
+
+    fn fingers_stop_a_glide(shelves: bool) {
         use winit::event::TouchPhase::*;
         testing_platform();
         use slint::ComponentHandle;
         let ui = GlideWindow::new().unwrap();
+        ui.set_shelves(shelves);
         ui.show().unwrap();
         touchpad(&ui, 0.0, -40.0, Started);
         for _ in 0..5 {
@@ -1528,12 +1556,12 @@ mod tests {
         tick(50);
         let gliding = ui.get_scroll_y();
         tick(50);
-        assert!(ui.get_scroll_y() < gliding, "a fling glides on");
+        assert!(ui.get_scroll_y() < gliding, "a fling glides on (shelves: {shelves})");
         // A hold (hold.rs) is a gesture's start with no motion.
         touchpad(&ui, 0.0, 0.0, Started);
         let held = ui.get_scroll_y();
         tick(500);
-        assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed");
+        assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed (shelves: {shelves})");
     }
 
     #[cfg(target_os = "linux")]
@@ -1547,14 +1575,18 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_notch_scrolls_as_gtk_does() {
-        assert!((notch_step(1000.0) - 100.0).abs() < 0.01);
+    fn scrolls_go_as_far_as_gtks() {
+        let notch = scroll_distance(MouseScrollDelta::LineDelta(0.0, -1.0), 1000.0, 2.0);
+        assert!((notch.1 + 100.0).abs() < 0.01, "a notch is the page to the power 2/3: {notch:?}");
         assert!(notch_step(400.0) < notch_step(1000.0));
+        let pixels = winit::dpi::PhysicalPosition::new(4.0, -8.0);
+        assert_eq!(scroll_distance(MouseScrollDelta::PixelDelta(pixels), 1000.0, 2.0), (5.0, -10.0), "a touchpad's logical pixel scrolls 2.5");
     }
 
     #[test]
     fn wheel_scroll_moves_over_time() {
         slint::slint! {
+            #[edition = "1.19"]
             export component ScrollWindow inherits Window {
                 width: 100px; height: 100px;
                 out property <length> scroll-y: flick.content-y;

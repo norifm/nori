@@ -13,9 +13,9 @@ bench = false
 doctest = false
 
 [dependencies]
-slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
 
 [build-dependencies]
 # Not its default software renderer feature: the desktop draws with Skia, and the feature only builds the
 # image, SVG and font crates into the build script to pre-render for it.
-slint-build = { version = "=1.18.1", default-features = false, features = ["compat-1-18"] }
+slint-build = { version = "=1.19.1", default-features = false, features = ["compat-1-18"] }
