@@ -11,15 +11,14 @@ use nori_tasks::Tasks;
 
 use crate::keys::{sha256, RoomName};
 use crate::link::{Ended, SocketId, Sockets};
-use crate::room::{Asked, Heard, Member, Refusal, Relay, Replaces, RoomKind, To};
+use crate::room::{Asked, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, PAYLOAD_MOST};
+use crate::session::COPY_BYTES;
 use crate::wire::{read_up, Code, Down, Up, Welcome};
 use crate::Syncing;
 
 /// How long a meeting room stays open, and how long it then refuses connections.
 pub const MEETING_MS: i64 = 5 * 60 * 1000;
 const MEETING_CLOSED_MS: i64 = 60 * 60 * 1000;
-/// The largest message the server passes.
-const MESSAGE_BYTES: usize = 64 * 1024;
 
 struct Room {
     kind: RoomKind,
@@ -249,7 +248,7 @@ impl Relay for HubLink {
 
     fn send(&self, room: &RoomName, to: To, payload: Vec<u8>) {
         let Some(mut s) = self.open(room, Asked::Send) else { return };
-        if payload.len() > MESSAGE_BYTES {
+        if payload.len() > PAYLOAD_MOST {
             return s.refuse(self.link, room, Asked::Send, Refusal::Limit);
         }
         if s.losing.as_mut().is_some_and(|lost| lost(&payload)) {
@@ -280,7 +279,7 @@ impl Relay for HubLink {
 
     fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>) {
         let Some(mut s) = self.open(room, Asked::PutCopy) else { return };
-        if s.rooms.get(room).is_some_and(|r| r.kind != RoomKind::Group) || blob.len() > MESSAGE_BYTES {
+        if s.rooms.get(room).is_some_and(|r| r.kind != RoomKind::Group) || blob.len() > COPY_BYTES {
             return s.refuse(self.link, room, Asked::PutCopy, Refusal::Limit);
         }
         let stored = s.copies.get(room).cloned();

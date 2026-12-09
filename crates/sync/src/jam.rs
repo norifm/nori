@@ -30,9 +30,8 @@ const GUEST: &[u8] = b"nori jam guest";
 /// What a host's word to one guest is sealed to that guest's lock with, besides the room.
 const PRIVATE: &[u8] = b"nori jam private";
 
-/// The largest sealed word the sync server passes: its frame less the frame's kind and the member it
-/// names.
-pub const JAM_MOST: usize = 65_536 - 3;
+/// The largest sealed word the sync server passes.
+pub const JAM_MOST: usize = crate::room::PAYLOAD_MOST;
 
 /// The kinds of word in a room, after the jam's key opens it.
 const HOST: u8 = 1;

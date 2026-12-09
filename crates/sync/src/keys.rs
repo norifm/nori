@@ -92,6 +92,8 @@ pub(crate) enum Sealed {
     Message,
     /// The kept copy on the server.
     Copy,
+    /// One part of a message too large for the server to pass whole.
+    Part,
 }
 
 impl GroupKey {
@@ -157,6 +159,7 @@ impl Sealed {
         match self {
             Sealed::Message => b"nori sync message",
             Sealed::Copy => b"nori sync copy",
+            Sealed::Part => b"nori sync part",
         }
     }
 }

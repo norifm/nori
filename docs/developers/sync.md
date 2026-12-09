@@ -100,7 +100,7 @@ wakes, which the audio already causes. It sends a ping only when one is due. A p
 |---|---|---|
 | The group key | 256 random bits | `getrandom` |
 | The group room's name | HKDF-SHA256 of the key | `hkdf`, `sha2` |
-| What the group's devices say, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
+| What the group's devices say, its parts, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
 | The kept copy's write secret | HKDF-SHA256 of the key | `hkdf` |
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
 | The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
@@ -219,6 +219,12 @@ that is not paired answers `pairing_not_restored`, and the client offers **Pair 
 The group holds the key, the server, this device's id and name, and the kept copy's choice. It also
 lists the devices it saw, with when each was last seen. A device names itself, so the list informs and does not prove.
 
+A message larger than the server passes (`PAYLOAD_MOST`, its 64 KiB frame less a message's head) goes
+in parts, each sealed apart (`Sealed::Part`) with the message's random id, its index and how many there
+are. The server passes a sender's frames in order, so a device takes a member's parts in order and
+drops the message when one is missing; a later message comes whole again. A message taken in parts is
+at most 4 MiB, what the server passes from one device in a minute.
+
 `Session::reset` is Reset pairing: the device says goodbye, makes a new key and starts a group of its
 own. Its profiles and their sync stay. `reset_notice` gives the confirmation its data: how many devices
 stop syncing with this one, and which profiles' sign-ins they hold.
@@ -331,8 +337,8 @@ Turning the choice off deletes the copy and leaves the server's off marker, so a
 heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
 still there, whose own choice is not newer, was turned off where the server never heard, and the device
 deletes it. Turning it on again saves over the marker. The choice syncs like a
-profile, and the newer choice wins. A copy larger than the server takes (64 KiB less a save's head,
-`COPY_BYTES`) is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
+profile, and the newer choice wins. A copy larger than the server takes (1 MiB by default, `COPY_BYTES`)
+is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control
 
