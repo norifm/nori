@@ -1,6 +1,13 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -252,6 +259,9 @@ private val LYRICS_FADE = FadeTimes(inMs = 380f, outMs = 200f, delayMs = 80f, ri
 /** Finer words for the same song over the ones shown: a plain cross-fade in place, the two together throughout. */
 private val LYRICS_SWAP = FadeTimes(inMs = 320f, outMs = 320f)
 
+/** How far one press of the D-pad's Up or Down reads back or on: about a line. */
+private val LINE_STEP = 64.dp
+
 /** The header's title and thumbnail, from one song to the next, as the player page's title changes. */
 private val HEADER_FADE = FadeTimes(inMs = 220f, outMs = 160f)
 
@@ -373,7 +383,28 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     val duet = remember(lyrics) { lyrics.lines.any { it.voice.toInt() == 1 } }
     // In an island of its own: a glide from line to line moves every line, and drawn in the window each of
     // its frames was a frame of the whole screen; apart, it is a frame of the lyrics alone.
-    IslandContent(Modifier.fillMaxSize()) { BoxWithConstraints(Modifier.fillMaxSize()) {
+    // A remote's D-pad stops on the words as one thing, here in the window: the island is a view of its own, and a
+    // line focused inside it found nothing else to move to (the controls are in the window), so only Back got
+    // out. Up reads back, Down reads on while read back; anything else, and Down at the line being sung, leaves.
+    var keyRead by remember(lyrics) { mutableIntStateOf(0) }
+    val following = remember(lyrics) { booleanArrayOf(true) }
+    val keyScope = androidx.compose.runtime.rememberCoroutineScope()
+    val keyFocus = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val step = with(LocalDensity.current) { LINE_STEP.toPx() }
+    val keys = Modifier
+        .onKeyEvent { e ->
+            val up = e.key == Key.DirectionUp
+            if (!up && e.key != Key.DirectionDown) return@onKeyEvent false
+            if (!(if (up) list.canScrollBackward else !following[0] && list.canScrollForward)) return@onKeyEvent false
+            if (e.type == KeyEventType.KeyDown) {
+                keyRead++
+                keyScope.launch { list.animateScrollBy(if (up) -step else step) }
+            }
+            true
+        }
+        .focusShown(keyFocus, MaterialTheme.colorScheme.onSurface)
+        .focusable(interactionSource = keyFocus)
+    IslandContent(Modifier.fillMaxSize().then(keys)) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val third = with(LocalDensity.current) { (maxHeight / 3).roundToPx() }
         // The line being sung rests a third of the way down, and the list glides there with a measured
         // ease, slow enough to follow with the eye, the way Apple's lyrics move: animateScrollToItem's
@@ -395,6 +426,15 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 follow = true
             }
         }
+        // Read with the D-pad (above): as a drag, then back to the line being sung after the same while.
+        LaunchedEffect(keyRead) {
+            if (keyRead == 0) return@LaunchedEffect
+            follow = false; returning = false
+            delay(stage.lyricsReadingMs)
+            returning = true
+            follow = true
+        }
+        androidx.compose.runtime.SideEffect { following[0] = follow }
         // Only the scroll lives here; each line's brightness is its own (below). A scroll cut short by the
         // next line is simply continued from wherever the list is, so it cannot jump either.
         LaunchedEffect(active, plain, lyrics, follow) {
@@ -463,7 +503,9 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 val right = line.voice.toInt() == 1
                 val align = if (right) TextAlign.End else TextAlign.Start
                 Column(
-                    Modifier.fillMaxWidth().clickable(enabled = lyrics.synced && !LocalRules.current.asks) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
+                    // A tap only: no line is a stop for the D-pad (see the keys above).
+                    Modifier.fillMaxWidth().focusProperties { canFocus = false }
+                        .clickable(enabled = lyrics.synced && !LocalRules.current.asks) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
                         .padding(vertical = 8.dp)
                         .padding(start = if (duet && right) DUET_LANE else 0.dp, end = if (duet && !right) DUET_LANE else 0.dp),
                     horizontalAlignment = if (right) Alignment.End else Alignment.Start,
