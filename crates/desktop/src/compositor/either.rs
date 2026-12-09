@@ -32,12 +32,22 @@ impl Gpu {
             let _running = recovery::step(Step::OpenGl);
             match opengl_on_a_gpu() {
                 Ok(()) => return gl::Gpu::new().map(|g| Gpu::Gl(Rc::new(g))),
-                Err(e) => nori_core::alog::info(&format!("no OpenGL on a GPU either: {e}")),
+                Err(e) => {
+                    nori_core::alog::info(&format!("no OpenGL on a GPU either: {e}"));
+                    nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "no OpenGL on a GPU either", error: &e });
+                }
             }
         }
         match wgpu {
             Some(g) => Ok(Gpu::Wgpu(Rc::new(g))),
             None => wgpu_draw::Gpu::on_cpu().map(|g| Gpu::Wgpu(Rc::new(g))),
+        }
+    }
+
+    /// [`wgpu_draw::Gpu::prepare`]; OpenGL makes its programs with its context, in the window.
+    pub(super) fn prepare(&self) {
+        if let Gpu::Wgpu(g) = self {
+            g.prepare();
         }
     }
 
@@ -109,7 +119,8 @@ impl Draw {
         }
     }
 
-    pub(super) fn frame(&mut self, shared: &Shared, win: LogicalSize) -> Result<(), String> {
+    /// Whether the frame is done with (drawn, or the window hidden); false when it is drawn again soon.
+    pub(super) fn frame(&mut self, shared: &Shared, win: LogicalSize) -> Result<bool, String> {
         match self {
             Draw::Wgpu(d) => d.frame(shared, win),
             Draw::Gl(d) => d.frame(shared, win),

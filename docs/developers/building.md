@@ -238,7 +238,8 @@ decoder. The run after a crash inside one skips it: the saved queue once (it is 
 once and, after a second crash in the same version, until the version changes. wgpu draws on the
 lowest-power GPU, then on the other one (a laptop's discrete GPU). Past both, Windows draws with
 OpenGL, then on the CPU (WARP), and macOS on the first GPU again, as it has nothing else; Linux without
-OpenGL on a GPU draws with Mesa's software OpenGL.
+OpenGL on a GPU draws with Mesa's software OpenGL. A GPU wgpu loses (a driver reset, the GPU removed)
+ends the app as a crash in its step, since nothing drawn on it shows again.
 
 The run started again after a crash offers its report: the note's Report, the terminal's `B`. It opens
 a new issue from the repository's bug report form in the browser, filled in by

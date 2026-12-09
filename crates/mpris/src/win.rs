@@ -122,7 +122,7 @@ mod native {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
 
     use nori_model::alog;
     use nori_model::recovery::{self, Step};
@@ -134,7 +134,7 @@ mod native {
     use windows::Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
     use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, ISystemMediaTransportControlsInterop, BSOS_DEFAULT};
     use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, THBF_ENABLED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBN_CLICKED, THUMBBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -173,7 +173,7 @@ mod native {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let taskbar_msg = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
-                let smtc = setup_smtc(raw, current.clone());
+                let smtc = setup_smtc(raw, current.clone()).and_then(on_a_thread);
                 let icons = Icons::new();
                 let taskbar: Option<ITaskbarList3> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok().and_then(|t: ITaskbarList3| t.HrInit().ok().map(|()| t));
                 let mut state = State {
@@ -182,7 +182,6 @@ mod native {
                     icons,
                     buttons_added: false,
                     last_playing: None,
-                    last_art: None,
                 };
                 state.refresh(raw, &current);
                 let window = Window { current, taskbar_msg, state: RefCell::new(state), again: Cell::new(false), rebuild: Cell::new(false) };
@@ -262,13 +261,12 @@ mod native {
     }
 
     struct State {
-        smtc: Option<SystemMediaTransportControls>,
+        /// The media controls' own thread ([`on_a_thread`]), told each new state.
+        smtc: Option<mpsc::Sender<Now>>,
         taskbar: Option<ITaskbarList3>,
         icons: Icons,
         buttons_added: bool,
         last_playing: Option<bool>,
-        /// The cover last handed to the thumbnail, whether or not it took.
-        last_art: Option<Arc<[u8]>>,
     }
 
     impl State {
@@ -306,8 +304,8 @@ mod native {
 
         fn refresh(&mut self, hwnd: HWND, current: &Current) {
             let now = current.now();
-            if let Some(smtc) = self.smtc.clone() {
-                self.update_smtc(&smtc, &now);
+            if let Some(smtc) = &self.smtc {
+                let _ = smtc.send(now.clone());
             }
             if !self.buttons_added {
                 self.ensure_thumbbar(hwnd, now.playing);
@@ -320,57 +318,79 @@ mod native {
                 self.last_playing = Some(now.playing);
             }
         }
+    }
 
-        fn update_smtc(&mut self, smtc: &SystemMediaTransportControls, n: &Now) {
-            let status = match n.status() {
-                Status::Playing => MediaPlaybackStatus::Playing,
-                Status::Paused => MediaPlaybackStatus::Paused,
-                Status::Stopped => MediaPlaybackStatus::Stopped,
-            };
-            let _ = smtc.SetPlaybackStatus(status);
-            if let Ok(updater) = smtc.DisplayUpdater() {
-                if n.index.is_some() {
-                    let _ = updater.SetType(MediaPlaybackType::Music);
-                    if let Ok(music) = updater.MusicProperties() {
-                        let _ = music.SetTitle(&HSTRING::from(&n.title));
-                        let _ = music.SetArtist(&HSTRING::from(&n.artist));
-                        let _ = music.SetAlbumTitle(&HSTRING::from(&n.album));
-                    }
-                    let same_art = match (&self.last_art, &n.art) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    // The updater keeps its thumbnail until cleared: it is set once per cover.
-                    let running = (!same_art).then(|| recovery::step(Step::MediaCover)).flatten();
-                    if running.is_some() {
-                        let thumb = n.art.as_deref().map(thumbnail_from_bytes).transpose().unwrap_or_else(|e| {
-                            alog::info(&format!("media controls: cover thumbnail: {e}"));
-                            None
-                        });
-                        if let Err(e) = updater.SetThumbnail(thumb.as_ref()) {
-                            alog::info(&format!("media controls: setting the thumbnail: {e}"));
-                        }
-                        self.last_art = n.art.clone();
-                    }
-                    // The system reads the cover as the update lands.
-                    let _ = updater.Update();
-                    drop(running);
-                } else {
-                    self.last_art = None;
-                    let _ = updater.ClearAll();
-                    let _ = updater.Update();
+    /// Runs the media controls on a thread of their own, in the multithreaded apartment, and gives what
+    /// tells it each new state; the latest state of those waiting is shown. The shell reads a cover through
+    /// the stream it is handed, from another process: one made on the window's thread is read through that
+    /// thread, so Explorer's taskbar and flyouts wait on it while the app is busy (drawing its first
+    /// frame, say). One made here is read on COM's own threads.
+    fn on_a_thread(smtc: SystemMediaTransportControls) -> Option<mpsc::Sender<Now>> {
+        let (tx, rx) = mpsc::channel::<Now>();
+        let spawned = std::thread::Builder::new().name("nori-media-controls".into()).spawn(move || {
+            // SAFETY: this thread's own apartment, which it never leaves.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mut last_art = None;
+            while let Ok(mut now) = rx.recv() {
+                while let Ok(later) = rx.try_recv() {
+                    now = later;
                 }
+                crate::from_system("the media controls", || update_smtc(&smtc, &now, &mut last_art));
             }
-            if n.index.is_some() && n.length_ms > 0 {
-                if let Ok(tl) = SystemMediaTransportControlsTimelineProperties::new() {
-                    let _ = tl.SetStartTime(TimeSpan { Duration: 0 });
-                    let _ = tl.SetMinSeekTime(TimeSpan { Duration: 0 });
-                    let _ = tl.SetEndTime(TimeSpan { Duration: n.length_ms.saturating_mul(10_000) });
-                    let _ = tl.SetMaxSeekTime(TimeSpan { Duration: n.length_ms.saturating_mul(10_000) });
-                    let _ = tl.SetPosition(TimeSpan { Duration: n.position_ms.max(0).saturating_mul(10_000) });
-                    let _ = smtc.UpdateTimelineProperties(&tl);
+        });
+        spawned.inspect_err(|e| alog::info(&format!("media controls: no thread: {e}"))).ok().map(|_| tx)
+    }
+
+    /// Shows `n` in `smtc`; `last_art` is the cover last handed to its thumbnail, whether or not it took.
+    fn update_smtc(smtc: &SystemMediaTransportControls, n: &Now, last_art: &mut Option<Arc<[u8]>>) {
+        let status = match n.status() {
+            Status::Playing => MediaPlaybackStatus::Playing,
+            Status::Paused => MediaPlaybackStatus::Paused,
+            Status::Stopped => MediaPlaybackStatus::Stopped,
+        };
+        let _ = smtc.SetPlaybackStatus(status);
+        if let Ok(updater) = smtc.DisplayUpdater() {
+            if n.index.is_some() {
+                let _ = updater.SetType(MediaPlaybackType::Music);
+                if let Ok(music) = updater.MusicProperties() {
+                    let _ = music.SetTitle(&HSTRING::from(&n.title));
+                    let _ = music.SetArtist(&HSTRING::from(&n.artist));
+                    let _ = music.SetAlbumTitle(&HSTRING::from(&n.album));
                 }
+                let same_art = match (&*last_art, &n.art) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                // The updater keeps its thumbnail until cleared: it is set once per cover.
+                let running = (!same_art).then(|| recovery::step(Step::MediaCover)).flatten();
+                if running.is_some() {
+                    let thumb = n.art.as_deref().map(thumbnail_from_bytes).transpose().unwrap_or_else(|e| {
+                        alog::info(&format!("media controls: cover thumbnail: {e}"));
+                        None
+                    });
+                    if let Err(e) = updater.SetThumbnail(thumb.as_ref()) {
+                        alog::info(&format!("media controls: setting the thumbnail: {e}"));
+                    }
+                    *last_art = n.art.clone();
+                }
+                // The system reads the cover as the update lands.
+                let _ = updater.Update();
+                drop(running);
+            } else {
+                *last_art = None;
+                let _ = updater.ClearAll();
+                let _ = updater.Update();
+            }
+        }
+        if n.index.is_some() && n.length_ms > 0 {
+            if let Ok(tl) = SystemMediaTransportControlsTimelineProperties::new() {
+                let _ = tl.SetStartTime(TimeSpan { Duration: 0 });
+                let _ = tl.SetMinSeekTime(TimeSpan { Duration: 0 });
+                let _ = tl.SetEndTime(TimeSpan { Duration: n.length_ms.saturating_mul(10_000) });
+                let _ = tl.SetMaxSeekTime(TimeSpan { Duration: n.length_ms.saturating_mul(10_000) });
+                let _ = tl.SetPosition(TimeSpan { Duration: n.position_ms.max(0).saturating_mul(10_000) });
+                let _ = smtc.UpdateTimelineProperties(&tl);
             }
         }
     }

@@ -603,6 +603,49 @@ pub struct DesktopOpen<'a> {
     pub out: Out,
 }
 
+/// A session a client opens on a thread of its own, so a slow open (its database repaired as its core
+/// opens) never holds the client's thread. What the session says before the client takes it is kept for
+/// it, in order; `then` is what the client does once it is open.
+pub struct Opening<M, T> {
+    id: u64,
+    pub then: T,
+    early: Vec<M>,
+}
+
+/// An open that finished ([`Opening::finished`]).
+pub enum Opened<S, M, T> {
+    /// The one being opened, with what it said meanwhile.
+    Taken { session: S, then: T, early: Vec<M> },
+    /// One another open took the place of: to be closed, off the client's thread.
+    Stale(S),
+}
+
+impl<M, T> Opening<M, T> {
+    /// Session `id` is opening.
+    pub fn new(id: u64, then: T) -> Opening<M, T> {
+        Opening { id, then, early: Vec::new() }
+    }
+
+    /// `said` by session `id`: kept while `opening` is that session's, else given back.
+    pub fn keep(opening: &mut Option<Opening<M, T>>, id: u64, said: M) -> Option<M> {
+        match opening {
+            Some(o) if o.id == id => {
+                o.early.push(said);
+                None
+            }
+            _ => Some(said),
+        }
+    }
+
+    /// Session `id` opened as `session`: taken when `opening` waits for it, which then ends.
+    pub fn finished<S>(opening: &mut Option<Opening<M, T>>, id: u64, session: S) -> Opened<S, M, T> {
+        match opening.take_if(|o| o.id == id) {
+            Some(o) => Opened::Taken { session, then: o.then, early: o.early },
+            None => Opened::Stale(session),
+        }
+    }
+}
+
 /// Opens the profile on the sound card, over its own connections, without touching the network
 /// ([`Session::open`]).
 pub fn open(o: DesktopOpen) -> Result<Session, String> {
@@ -668,6 +711,33 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a session says while it opens comes with it, in order; another session's is given back,
+    /// and an open another took the place of is stale.
+    #[test]
+    fn an_opening_keeps_what_its_session_says_until_taken() {
+        let mut opening = Some(Opening::new(1, "first"));
+        assert_eq!(Opening::keep(&mut opening, 1, "a"), None);
+        assert_eq!(Opening::keep(&mut opening, 0, "earlier"), Some("earlier"));
+        match Opening::finished(&mut opening, 1, "one") {
+            Opened::Taken { session, then, early } => assert_eq!((session, then, early), ("one", "first", vec!["a"])),
+            Opened::Stale(_) => panic!("the open waited for is taken"),
+        }
+        // Another profile opens before the next one finishes.
+        opening = Some(Opening::new(2, "second"));
+        assert_eq!(Opening::keep(&mut opening, 2, "x"), None);
+        opening = Some(Opening::new(3, "third"));
+        assert_eq!(Opening::keep(&mut opening, 2, "from the replaced one"), Some("from the replaced one"));
+        assert_eq!(Opening::keep(&mut opening, 3, "b"), None);
+        assert_eq!(Opening::keep(&mut opening, 3, "c"), None);
+        assert!(matches!(Opening::finished(&mut opening, 2, "two"), Opened::Stale("two")), "an open replaced");
+        match Opening::finished(&mut opening, 3, "three") {
+            Opened::Taken { session, then, early } => assert_eq!((session, then, early), ("three", "third", vec!["b", "c"])),
+            Opened::Stale(_) => panic!("the open waited for is taken"),
+        }
+        assert!(opening.is_none());
+        assert_eq!(Opening::keep(&mut opening, 2, "after"), Some("after"), "said once taken goes to the session");
+    }
 
     /// The client certificates no saved profile uses go as the settings open, and none goes while the
     /// settings may not be the saved ones: a database nothing of which reads is repaired with its

@@ -5,7 +5,7 @@ use crate::i18n_gen::tr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 
-use nori_host::desktop::{Output, ProfileRemoved, Root};
+use nori_host::desktop::{Opened, Opening, Output, ProfileRemoved, Root};
 use std::time::Instant;
 
 use nori_core::remote::wire::Op;
@@ -121,6 +121,16 @@ fn query_picker() -> (Picker, bool) {
     (picker, kept_by_tmux)
 }
 
+/// What follows once a profile opening on its own thread is open.
+struct OpenThen {
+    added: Option<AfterAdding>,
+    view: View,
+    /// The settings cursor and facts as they were, when the group in use opens again where it was.
+    here: Option<(crate::app::Sel, crate::settings_view::Facts)>,
+    /// Signed in from the welcome, as a profile of this kind.
+    welcomed: Option<nori_core::settings::ServerKind>,
+}
+
 struct Runner {
     o: Options,
     root: Arc<Root>,
@@ -128,6 +138,8 @@ struct Runner {
     session: Option<Session>,
     /// The profile in use while its plugin doesn't run here, opened once it does.
     waiting: Option<SavedServer>,
+    /// The profile opening on a thread of its own, and what follows once it is open.
+    opening: Option<Opening<Msg, OpenThen>>,
     /// The lyrics panel was shown when last told to the session ([`Session::lyrics_view`]).
     lyrics_viewed: bool,
     /// Media controls for the process; each session drives them while open.
@@ -235,7 +247,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
-    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     let notices = r.tx.clone();
@@ -281,8 +293,10 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
 }
 
 impl Runner {
-    /// Opens `profile` on fresh screens showing `view`; `added` says what follows when it was just added.
+    /// Opens `profile` on a thread of its own ([`Msg::Opened`]), then on fresh screens showing `view`; `added`
+    /// says what follows when it was just added.
     fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>, view: View) {
+        self.opening = None;
         if let Some(s) = self.session.take() {
             s.close_for(Some(&profile));
         }
@@ -298,7 +312,7 @@ impl Runner {
             a.of_profile(&profile.id);
         }
         let o = Open {
-            root: &self.root,
+            root: self.root.clone(),
             profile,
             output: self.o.output.clone().unwrap_or_else(|| Output::Card(own::text(&self.root.app.settings, own::DEVICE))),
             images: app.images,
@@ -306,7 +320,26 @@ impl Runner {
             mpris: self.mpris.clone(),
             tx: self.tx.clone(),
         };
-        match Session::open(o) {
+        let id = Session::next_id();
+        self.opening = Some(Opening::new(id, OpenThen { added, view, here: None, welcomed: None }));
+        nori_host::spawn("nori-open", move || {
+            let tx = o.tx.clone();
+            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(o, id)));
+            let _ = tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
+        });
+    }
+
+    /// Session `id` opened, or why it did not: the one waited for is shown with what it said meanwhile, and
+    /// one another open took the place of closes.
+    fn opened(&mut self, app: &mut App, id: u64, opened: Result<Session, String>) {
+        let (opened, then, early) = match Opening::finished(&mut self.opening, id, opened) {
+            Opened::Taken { session, then, early } => (session, then, early),
+            Opened::Stale(Ok(s)) => return s.close_for(self.root.app.settings.current().and_then(|p| p.active_server().cloned()).as_ref()),
+            Opened::Stale(Err(_)) => return,
+        };
+        let (added, view) = (then.added, then.view);
+        match opened {
             Ok(s) => {
                 // Its core may have had the app's data repaired as it opened.
                 app.repair = self.root.app.settings.repair();
@@ -351,6 +384,16 @@ impl Runner {
                 self.update_plugins();
                 self.plugin(app, crate::app::PluginCmd::Read);
                 app.go(view);
+                if let Some((row, facts)) = then.here {
+                    app.settings.row = row;
+                    app.settings.set_facts(facts);
+                }
+                if let Some(kind) = then.welcomed {
+                    app.welcome_added(kind);
+                }
+                for m in early {
+                    self.take(app, m);
+                }
             }
             Err(said) => {
                 app.session_ended();
@@ -647,8 +690,13 @@ impl Runner {
         let Some(active) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
         let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
         self.open(app, active, None, here);
-        app.settings.row = row;
-        app.settings.set_facts(facts);
+        match &mut self.opening {
+            Some(o) => o.then.here = Some((row, facts)),
+            None => {
+                app.settings.row = row;
+                app.settings.set_facts(facts);
+            }
+        }
     }
 
     /// The profile in use opened again, as signing in or out left it.
@@ -659,7 +707,11 @@ impl Runner {
 
     fn take(&mut self, app: &mut App, m: Msg) {
         crate::term::debug!("took {}", m.brief());
-        let Some(m) = current(self.session.as_ref().map(|s| s.id), m) else { return };
+        let Some(m) = current(self.session.as_ref().map(|s| s.id), &mut self.opening, m) else { return };
+        let m = match m {
+            Msg::Opened(id, opened) => return self.opened(app, id, *opened),
+            m => m,
+        };
         match &m {
             Msg::CodeStep { code, .. } if self.code.as_ref().map(|c| c.0) != Some(*code) => return,
             Msg::Cover { art, image, .. } => {
@@ -686,6 +738,7 @@ impl Runner {
             }
             Msg::Remote | Msg::Jam(_) => self.remote_read(app),
             Msg::Overridden => prefs_changed(app),
+            Msg::Rules => self.account_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
@@ -771,6 +824,7 @@ impl Runner {
                         self.open(app, p, None, View::Home);
                     }
                     None => {
+                        self.opening = None;
                         if let Some(s) = self.session.take() {
                             s.close_for(None);
                         }
@@ -797,8 +851,8 @@ impl Runner {
                 }
                 prefs_changed(app);
                 self.open(app, p.clone(), added, View::Home);
-                if self.session.is_some() {
-                    app.welcome_added(p.kind.clone());
+                if let Some(o) = &mut self.opening {
+                    o.then.welcomed = Some(p.kind.clone());
                 }
                 return;
             }
@@ -1174,6 +1228,7 @@ impl Runner {
                 };
                 // The session open on a group that goes closes before its rows do.
                 if after == InUseAfter::Went {
+                    self.opening = None;
                     if let Some(s) = self.session.take() {
                         s.close_for(None);
                     }
@@ -1201,6 +1256,7 @@ impl Runner {
                 // The session open on it closes before its rows go.
                 let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
                 if active.is_some() {
+                    self.opening = None;
                     if let Some(s) = self.session.take() {
                         s.close_for(None);
                     }
@@ -1560,11 +1616,15 @@ fn prefs_changed(app: &mut App) {
     }
 }
 
-/// `m` as the open session (`open`) sent it; None for what an earlier session left in flight.
-fn current(open: Option<u64>, m: Msg) -> Option<Msg> {
+/// `m` as the open session (`open`) sent it; None for what an earlier session left in flight, and for
+/// what the one opening said, kept until it is open.
+fn current(open: Option<u64>, opening: &mut Option<Opening<Msg, OpenThen>>, m: Msg) -> Option<Msg> {
     match m {
         Msg::From(id, m) if Some(id) == open => Some(*m),
-        Msg::From(..) => None,
+        Msg::From(id, m) => {
+            let _ = Opening::keep(opening, id, *m);
+            None
+        }
         m => Some(m),
     }
 }
@@ -1616,11 +1676,21 @@ mod tests {
         root.app.settings.put(prefs.clone());
         let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false), crashed: None };
         let (tx, rx) = channel();
-        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);
+        opened(&mut r, &mut app, &rx);
         (r, app, rx)
+    }
+
+    /// Hands the runner what the sessions send until the profile opening is open, or did not open.
+    fn opened(r: &mut Runner, app: &mut App, rx: &Receiver<Msg>) {
+        while r.opening.is_some() {
+            let m = rx.recv_timeout(nori_testdir::STUCK).expect("the profile opened");
+            r.take(app, m);
+        }
+        r.carry_out(app);
     }
 
     /// Runs what the app asked for, handing the runner what the sessions send meanwhile, until the open
@@ -1737,6 +1807,7 @@ mod tests {
         let prefs = r.root.app.settings.current().unwrap();
         assert_eq!(prefs.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "the group goes, its members on their own where it stood");
         assert_eq!(prefs.active_server_id, "b");
+        opened(&mut r, &mut app, &rx);
         assert!(r.session.as_ref().is_some_and(|s| Some(s.id) != open), "the next profile opens");
         r.session.take().unwrap().close();
     }
@@ -1845,9 +1916,25 @@ mod tests {
     #[test]
     fn old_session_messages_dropped() {
         let note = |id| Msg::From(id, Box::new(Msg::Note { text: "x".into(), error: false }));
-        assert!(matches!(current(Some(2), note(2)), Some(Msg::Note { .. })));
-        assert!(current(Some(2), note(1)).is_none());
-        assert!(current(None, note(1)).is_none());
-        assert!(matches!(current(Some(2), Msg::Resize), Some(Msg::Resize)));
+        let mut opening = None;
+        assert!(matches!(current(Some(2), &mut opening, note(2)), Some(Msg::Note { .. })));
+        assert!(current(Some(2), &mut opening, note(1)).is_none());
+        assert!(current(None, &mut opening, note(1)).is_none());
+        assert!(matches!(current(Some(2), &mut opening, Msg::Resize), Some(Msg::Resize)));
+    }
+
+    /// A profile opens on a thread of its own, its data repaired as it opens however long that takes: the
+    /// terminal goes on meanwhile, and the session shows once open.
+    #[test]
+    fn a_profile_opens_off_the_terminals_thread() {
+        let dir = nori_testdir::TempDir::new("cli-runner-opening");
+        let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann"), saved("b", "Bob")]);
+        let first = r.session.as_ref().map(|s| s.id);
+        r.carry(&mut app, Cmd::SwitchServer("b".into()));
+        assert!(r.session.is_none() && r.opening.is_some(), "still opening as the switch returns");
+        opened(&mut r, &mut app, &rx);
+        assert!(r.session.as_ref().is_some_and(|s| Some(s.id) != first) && r.opening.is_none(), "open once it said so");
+        assert_eq!(r.root.app.settings.current().unwrap().active_server_id, "b");
+        r.session.take().unwrap().close();
     }
 }

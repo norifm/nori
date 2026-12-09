@@ -143,6 +143,14 @@ jobs:
           overwrite: true
           path: build/host-release/${{ matrix.platform }}/*
           if-no-files-found: error
+      # The Windows executables' PDBs, for reading a user's hang or crash dump; not in the packages.
+      - if: matrix.platform == 'windows-x86_64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols-windows-x86_64
+          overwrite: true
+          path: build/symbols/*.pdb
+          if-no-files-found: warn
   publish:
     needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.release != ''

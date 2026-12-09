@@ -4,7 +4,7 @@
 //! is not signed with the account's secret. Each connection gets a thread of its own while it lasts.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +15,8 @@ const MAX_CONNECTIONS: usize = 16;
 const HEAD_MOST: u64 = 16 << 10;
 /// Bytes of a request's body (a UPnP event's XML).
 const BODY_MOST: usize = 1 << 20;
+/// How long a closing door waits to reach its own port, which wakes its accepting thread.
+const WAKE_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Request {
     pub method: String,
@@ -48,6 +50,8 @@ pub(crate) type Answer = Box<dyn Fn(Request, TcpStream) + Send + Sync>;
 
 pub(crate) struct Door {
     port: u16,
+    /// Where a connection wakes the accepting thread: the door's own port.
+    wake: SocketAddr,
     closed: Arc<AtomicBool>,
     accepting: Option<std::thread::JoinHandle<()>>,
 }
@@ -72,7 +76,7 @@ impl Door {
                 answered_apart(std::thread::Builder::new().name("nori-plugin-door-in".into()), conn, request_wait, answer.clone(), Place(live.clone()));
             }
         })?;
-        Ok(Door { port, closed, accepting: Some(accepting) })
+        Ok(Door { port, wake: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), closed, accepting: Some(accepting) })
     }
 
     pub fn port(&self) -> u16 {
@@ -103,10 +107,13 @@ impl Drop for Place {
 impl Drop for Door {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
-        // Wakes the accepting thread so it sees the door closed; the port is closed once it has gone.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
-        if let Some(t) = self.accepting.take() {
-            let _ = t.join();
+        // Wakes the accepting thread so it sees the door closed; the port is closed once it has gone. A
+        // wake that doesn't connect (a firewall holding it) leaves the thread to end at the next
+        // connection: whoever closes the door (a plugin turned off, from the window) never waits on it.
+        if TcpStream::connect_timeout(&self.wake, WAKE_WAIT).is_ok() {
+            if let Some(t) = self.accepting.take() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -222,6 +229,20 @@ mod tests {
         assert_eq!(Arc::strong_count(&held), 2);
         drop(door);
         assert_eq!(Arc::strong_count(&held), 1);
+    }
+
+    /// A door that can't reach its own port to wake its thread still closes at once.
+    #[test]
+    fn a_door_closes_though_its_wake_never_connects() {
+        let mut door = Door::open(nori_testdir::STUCK, Box::new(|_, _| ())).unwrap();
+        // TEST-NET-1: nothing answers there.
+        door.wake = SocketAddr::from(([192, 0, 2, 1], door.port));
+        let (closed, gone) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(door);
+            let _ = closed.send(());
+        });
+        assert_eq!(gone.recv_timeout(nori_testdir::STUCK), Ok(()));
     }
 
     /// The door's answer to `path`: its status line, or empty when the connection was closed unread.

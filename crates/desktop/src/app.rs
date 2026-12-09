@@ -1,7 +1,7 @@
 //! Window state and UI callbacks, on Slint's event loop thread. Worker results arrive as [`Msg`]s through
 //! the inbox ([`session::Tx`]). The only repeating timer is the seek bar's, and only while playing.
 
-use nori_host::desktop::Root;
+use nori_host::desktop::{Opened, Opening, Root};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -557,6 +557,14 @@ enum Taken {
 /// and the order they show in (`HomeShelves::places`).
 type HomeParts = (Vec<(Shelf, Vec<Song>)>, Vec<nori_core::FeedShelf>, Vec<HomePlace>);
 
+/// What follows once a profile opening on its own thread is open.
+struct OpenThen {
+    profile: String,
+    added: Option<AfterAdding>,
+    /// The page to show instead of Home, when the profile in use opens again.
+    view: Option<View>,
+}
+
 pub struct App {
     me: AppHandle,
     ui: slint::Weak<AppWindow>,
@@ -731,6 +739,8 @@ pub struct App {
     sign_in: SignInFlow,
     /// The profile in use while its plugin doesn't run here, opened once it does.
     waiting: Option<SavedServer>,
+    /// The profile opening on a thread of its own, and what follows once it is open.
+    opening: Option<Opening<Msg, OpenThen>>,
     /// The first run's welcome (the core's), and the sources its first page lists, by row.
     welcome: WelcomeFlow,
     welcome_sources: Vec<WelcomeSource>,
@@ -1254,6 +1264,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             add: AddFlow::default(),
             sign_in: SignInFlow::default(),
             waiting: None,
+            opening: None,
             welcome: WelcomeFlow::default(),
             welcome_sources: Vec::new(),
             setup: None,
@@ -1998,7 +2009,9 @@ impl App {
             match m {
                 Msg::From(id, m) if self.session.as_ref().is_some_and(|s| s.id == id) => self.take(*m),
                 // Left in flight by an earlier session.
-                Msg::From(..) => {}
+                Msg::From(id, m) => {
+                    let _ = Opening::keep(&mut self.opening, id, *m);
+                }
                 m => self.take(m),
             }
         }
@@ -2090,12 +2103,13 @@ impl App {
         self.root.app.settings.repair_said();
     }
 
-    /// Opens `profile`; `added` says what follows when it was just added.
+    /// Opens `profile` on a thread of its own ([`Msg::Opened`]); `added` says what follows when it was just
+    /// added.
     fn open(&mut self, profile: SavedServer, added: Option<AfterAdding>) {
+        self.opening = None;
         if let Some(s) = self.session.take() {
             s.close_for(Some(&profile));
         }
-        let ui = self.ui();
         self.profiles_shown();
         self.waiting = self.kinds().waits(profile.clone()).map(|_| profile.clone());
         if self.waiting.is_some() {
@@ -2104,8 +2118,27 @@ impl App {
             self.update_plugins();
             return self.choose_provider();
         }
-        let id = profile.id.clone();
-        match Session::open(&self.root, profile, self.tx.clone(), self.mpris.clone()) {
+        let id = Session::next_id();
+        self.opening = Some(Opening::new(id, OpenThen { profile: profile.id.clone(), added, view: None }));
+        let (root, tx, mpris) = (self.root.clone(), self.tx.clone(), self.mpris.clone());
+        nori_host::spawn("nori-open", move || {
+            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(&root, profile, tx.clone(), mpris, id)));
+            tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
+        });
+    }
+
+    /// Session `id` opened, or why it did not: the one waited for is shown with what it said meanwhile, and
+    /// one another open took the place of closes.
+    fn opened(&mut self, id: u64, opened: Result<Session, String>) {
+        let (opened, then, early) = match Opening::finished(&mut self.opening, id, opened) {
+            Opened::Taken { session, then, early } => (session, then, early),
+            Opened::Stale(Ok(s)) => return s.close_for(self.root.app.settings.current().and_then(|p| p.active_server().cloned()).as_ref()),
+            Opened::Stale(Err(_)) => return,
+        };
+        let (id, added) = (then.profile, then.added);
+        let ui = self.ui();
+        match opened {
             Ok(s) => {
                 self.art.borrow_mut().of_profile(&id);
                 self.show_repair();
@@ -2163,6 +2196,12 @@ impl App {
                 if !self.account() {
                     // A jam guest's: the host's library, and the jam in the queue panel.
                     ui.set_inspector(Panel::Queue);
+                }
+                for m in early {
+                    self.take(m);
+                }
+                if let Some(view) = then.view {
+                    self.go(view);
                 }
             }
             Err(said) => {
@@ -4895,6 +4934,7 @@ impl App {
     fn remove_profile(&mut self, id: &str) {
         let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
         if active.is_some() {
+            self.opening = None;
             if let Some(s) = self.session.take() {
                 s.close_for(None);
             }
@@ -5889,8 +5929,8 @@ impl App {
         if let Some(p) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
             let view = self.ui().get_view();
             self.open(p, None);
-            if self.session.is_some() {
-                self.go(view);
+            if let Some(o) = &mut self.opening {
+                o.then.view = Some(view);
             }
         }
     }
@@ -5959,6 +5999,7 @@ impl App {
         match back {
             Some(p) => self.open(p, None),
             None => {
+                self.opening = None;
                 if let Some(s) = self.session.take() {
                     s.close_for(None);
                 }
@@ -6050,6 +6091,7 @@ impl App {
                 ui.set_analysis_open(true);
             }
             Msg::Reachable(Err(e)) => self.say(&e, true),
+            Msg::Opened(id, opened) => self.opened(id, *opened),
             Msg::Reachable(Ok(())) | Msg::From(..) => {}
             Msg::Cast => {
                 self.devices_shown();
@@ -6101,6 +6143,7 @@ impl App {
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
             Msg::Overridden => self.repaint(),
+            Msg::Rules => self.account_changed(),
             Msg::Pictured => {
                 self.profiles_shown();
                 self.settings_shown();
@@ -6300,7 +6343,7 @@ impl App {
                 self.plugins_read();
                 self.welcome_restore(&words::restored(&r), r.warning.is_some(), false);
                 // On the welcome, the profiles it brought back open the app.
-                if self.session.is_none() {
+                if self.session.is_none() && self.opening.is_none() {
                     if let Some(p) = r.settings.prefs.active_server().cloned() {
                         self.open(p, None);
                     }
@@ -7545,6 +7588,7 @@ impl App {
             Ok(Some(after)) => {
                 // The session open on a group that goes closes before its rows do.
                 if after == InUseAfter::Went {
+                    self.opening = None;
                     if let Some(s) = self.session.take() {
                         s.close_for(None);
                     }

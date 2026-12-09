@@ -613,7 +613,8 @@ impl Draw {
         self.blurred = None;
     }
 
-    pub(super) fn frame(&mut self, shared: &Shared, mut win: LogicalSize) -> Result<(), String> {
+    /// Whether the frame is done with: always, once it is Ok (it is drawn).
+    pub(super) fn frame(&mut self, shared: &Shared, mut win: LogicalSize) -> Result<bool, String> {
         self.gpu.prepare_mosaics()?;
         let native = self.native.clone();
         let actual = native._window.inner_size();
@@ -642,7 +643,7 @@ impl Draw {
             .mosaics
             .borrow_mut()
             .retain(|_, mosaic| matches!(mosaic, Mosaic::Pending(_)));
-        Ok(())
+        Ok(true)
     }
 
     fn paint(

@@ -92,7 +92,7 @@ pub fn claimed(data: &Path, client: Client) -> Result<Opened, FolderError> {
         Claim::Unlocked(e) => (None, Some(e)),
         Claim::Running(running) => return Err(FolderError::Running(running)),
         // Said to a desktop launch only.
-        Claim::Shown | Claim::Unanswered => return Err(FolderError::Running(Client::Desktop)),
+        Claim::Shown | Claim::Unanswered | Claim::Stuck => return Err(FolderError::Running(Client::Desktop)),
     };
     Ok(Opened { data: data.to_path_buf(), held, unlocked })
 }
