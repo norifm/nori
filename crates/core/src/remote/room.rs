@@ -1,8 +1,9 @@
 //! A jam on the sync server: its room, which anyone with the invite enters, unpaired. Every message is
 //! sealed with the invite's key; the host's are signed too, naming its number in the room and its
-//! sequence, and a guest takes only what the invite's host key signed, from that number, newer than
-//! the last. A guest is its key: its hello proves it on its own connection, and its role and admission
-//! go with it. Guests send their commands and reads to the host's device, which decides and says the
+//! session and sequence, and a guest takes only what the invite's host key signed, from that number,
+//! newer than the last. A guest is its key: its hello, answering the host's word that it is here,
+//! proves it on its own connection in the host's session now, and its role and admission go with it;
+//! a host that enters the room again forgets who each number was. Guests send their commands and reads to the host's device, which decides and says the
 //! jam's state, sealed with a key it tells each guest it let in and makes anew when it sends one out.
 //! A guest plays the host's songs through the host's device, with its own account on the host's
 //! server, from the jam's Navidrome share or its own copy of the host's plugin, the first that works;
@@ -15,7 +16,7 @@ use futures_util::future::select;
 use nori_remote::jam::GuestSource;
 use nori_remote::wire::{self, Body, DeviceState, HostPage, HostRead, HostSource, JamMusic, JamSaid, Member, Op, Outgoing, Room, Shared, SharedSong};
 use nori_remote::Invite;
-use nori_sync::{JamEpoch, JamHeard, JamRoom, JamSeal};
+use nori_sync::{JamEpoch, JamHeard, JamRoom, JamSeal, JamSession};
 use nori_time::Duration;
 
 use super::{note, songs_of_guest_state, GuestJam, Hosted, HostJam, JamError, Remote, Via};
@@ -30,6 +31,9 @@ pub(crate) const GUEST: &str = "room";
 
 /// How long a jam's host may be gone (closed, offline, paused too long) before the jam ends.
 const GONE_ENDS: Duration = Duration::from_secs(5 * 60);
+
+/// How often a guest asks the host again for the key of state it cannot open.
+const KEY_ASK_EVERY: Duration = Duration::from_secs(30);
 
 /// How long a guest waits for the host to answer a read.
 const READ_WAIT: Duration = Duration::from_secs(15);
@@ -73,6 +77,10 @@ pub(super) struct RoomJam {
     heard_seq: u64,
     /// The key the jam's state is sealed with, and its epoch: the host's now, or the one told this guest.
     epoch: Option<(u64, JamEpoch)>,
+    /// The epoch this guest last asked the host for the key of, and when; and the newest state it could
+    /// not open, by its epoch.
+    key_asked: Option<(u64, i64)>,
+    unopened: Option<(u64, String)>,
     /// The guests told the epoch's key, by number and id (the host's).
     keyed: HashSet<(u32, String)>,
     /// The guests that said who they are, by their number in the room (the host's).
@@ -110,7 +118,7 @@ enum Way {
 impl RoomJam {
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, epoch, keyed: HashSet::new(), guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, given: HashMap::new(), refused: HashSet::new() }
+        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), guests: HashMap::new(), gone: None, pages: HashMap::new(), told_unreachable: false, door_key: None, door: None, given: HashMap::new(), refused: HashSet::new() }
     }
 
     /// `said` as this device says it in the room; None before it is in.
@@ -491,13 +499,17 @@ impl Remote {
                         if r.gone.take().is_some() {
                             self.cancel.notify();
                         }
+                        // The server may have numbered the room anew while this device was out.
+                        r.seal.new_session();
+                        r.guests.clear();
+                        r.keyed.clear();
                     }
                     i.unsaid = true;
                 }
                 if hosting {
+                    self.jam_tell(None, &JamSaid::Here);
                     self.publish();
                 } else {
-                    self.say_hello(None);
                     // A host not heard yet may have ended the jam already.
                     if self.inner.lock().room_jam.as_ref().is_some_and(|r| r.host.is_none()) {
                         self.host_gone();
@@ -506,9 +518,9 @@ impl Remote {
                 self.timing.notify();
             }
             JamHeard::Arrived { member } => {
-                // A host that comes in hears who is here.
-                if !hosting {
-                    self.say_hello(Some(member));
+                // A guest that comes in says who it is in this session.
+                if hosting {
+                    self.jam_tell(Some(member), &JamSaid::Here);
                 }
             }
             JamHeard::Left { member } => {
@@ -545,11 +557,15 @@ impl Remote {
         }
     }
 
-    /// Says this guest is here, to the member numbered `to` or everyone, proven on its connection.
-    fn say_hello(&self, to: Option<u32>) {
-        let proof = self.inner.lock().room_jam.as_ref().and_then(|r| Some(self.guest.as_ref()?.proof(&r.seal.room(), r.me?)));
+    /// Says this guest is here, to the host, member `to`, proven on its connection in the host's `session`.
+    fn say_hello(&self, to: u32, session: JamSession) {
+        let proof = self.inner.lock().room_jam.as_mut().and_then(|r| {
+            // Let in now, it may ask for the key at once.
+            r.key_asked = None;
+            Some(self.guest.as_ref()?.proof(&r.seal.room(), r.me?, session))
+        });
         if let Some(proof) = proof {
-            self.jam_tell(to, &JamSaid::Hello { member: Box::new(self.member()), proof });
+            self.jam_tell(Some(to), &JamSaid::Hello { member: Box::new(self.member()), proof });
         }
     }
 
@@ -632,7 +648,10 @@ impl Remote {
         });
         if fresh {
             self.host_here(from);
-            self.host_said(said);
+            match said {
+                JamSaid::Here => self.say_hello(from, signed.session),
+                said => self.host_said(from, said),
+            }
         }
     }
 
@@ -642,7 +661,7 @@ impl Remote {
             let member = Member { kind: crate::remote::DeviceKind::Guest, state: None, ..*member };
             let id = member.id.clone();
             let proven = self.inner.lock().room_jam.as_mut().is_some_and(|r| {
-                if !nori_sync::guest_proves(&id, &r.seal.room(), from, &proof) {
+                if !nori_sync::guest_proves(&id, &r.seal.room(), from, r.seal.session(), &proof) {
                     return false;
                 }
                 // The same guest on a new connection: its old one is no longer it.
@@ -681,6 +700,18 @@ impl Remote {
                 self.inner.lock().room_jam.as_mut().map(|r| r.guests.remove(&from));
                 self.guests_changed();
             }
+            JamSaid::NoKey => {
+                let key = {
+                    let mut guard = self.inner.lock();
+                    let i = &mut *guard;
+                    let (HostJam::Hosting(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
+                    let Some((epoch, key)) = r.epoch.as_ref().filter(|_| h.jam.role(nori_remote::jam::By::Member(&member)).is_some()) else { return };
+                    let said = JamSaid::Key { to: member.clone(), epoch: *epoch, key: key.text() };
+                    r.keyed.insert((from, member));
+                    said
+                };
+                self.jam_tell(Some(from), &key);
+            }
             _ => {}
         }
     }
@@ -703,20 +734,49 @@ impl Remote {
         crate::providers::hosted::answer_read(&self.client, read).await.inspect_err(|e| crate::alog::info(&format!("remote: a guest's read failed: {e}"))).ok()
     }
 
-    /// The host's word, to this guest.
-    fn host_said(self: Arc<Self>, said: JamSaid) {
+    /// The host's word, to this guest, from the host's number `from`.
+    fn host_said(self: Arc<Self>, from: u32, said: JamSaid) {
         let me = self.id.clone();
         match said {
             JamSaid::State { mut state } => self.took_state(&mut state),
             JamSaid::Members { epoch, state } => {
-                let opened = self.inner.lock().room_jam.as_ref().and_then(|r| r.epoch.as_ref().filter(|(n, _)| *n == epoch)?.1.open(&state));
+                let now = self.now();
+                let (opened, ask) = {
+                    let mut i = self.inner.lock();
+                    let Some(r) = i.room_jam.as_mut() else { return };
+                    match r.epoch.as_ref().filter(|(n, _)| *n == epoch) {
+                        Some((_, key)) => {
+                            r.unopened = None;
+                            (key.open(&state), false)
+                        }
+                        // Its key was lost on the way, or this guest is not let in: it asks, now and then.
+                        None => {
+                            let ask = r.key_asked.is_none_or(|(asked, at)| asked != epoch || now - at >= KEY_ASK_EVERY.as_micros() as i64);
+                            if ask {
+                                r.key_asked = Some((epoch, now));
+                            }
+                            r.unopened = Some((epoch, state));
+                            (None, ask)
+                        }
+                    }
+                };
+                if ask {
+                    self.jam_tell(Some(from), &JamSaid::NoKey);
+                }
                 if let Some(mut state) = opened.and_then(|s| serde_json::from_slice::<DeviceState>(&s).ok()) {
                     self.took_state(&mut state);
                 }
             }
             JamSaid::Key { to, epoch, key } if to == me => {
-                if let (Some(r), Some(key)) = (self.inner.lock().room_jam.as_mut(), JamEpoch::from_text(&key)) {
+                let opened = {
+                    let mut i = self.inner.lock();
+                    let (Some(r), Some(key)) = (i.room_jam.as_mut(), JamEpoch::from_text(&key)) else { return };
+                    let opened = r.unopened.take_if(|(n, _)| *n == epoch).and_then(|(_, state)| key.open(&state));
                     r.epoch = Some((epoch, key));
+                    opened
+                };
+                if let Some(mut state) = opened.and_then(|s| serde_json::from_slice::<DeviceState>(&s).ok()) {
+                    self.took_state(&mut state);
                 }
             }
             JamSaid::Ack { to, id, refusal } if to == me => {

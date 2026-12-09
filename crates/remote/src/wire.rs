@@ -608,8 +608,9 @@ pub enum Unreachable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum JamSaid {
-    /// A guest is here, as `member`, whose id is its key; it says so when it enters, and when the host
-    /// does. `proof` signs its number in the room with that key (nori-sync's `JamGuest::proof`).
+    /// A guest is here, as `member`, whose id is its key; it says so each time the host says it is
+    /// here. `proof` signs its number in the room and the host's session with that key (nori-sync's
+    /// `JamGuest::proof`).
     Hello { member: Box<Member>, proof: String },
     /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
     Command { id: u64, op: Box<Op> },
@@ -618,6 +619,11 @@ pub enum JamSaid {
     Unreachable { why: Unreachable },
     /// A guest leaves the jam.
     Bye,
+    /// A guest let in heard the state sealed with a key it was not told: the host tells it again.
+    NoKey,
+    /// The host is here, in the session its signature names: to everyone when it enters the room, to
+    /// each one that enters after it.
+    Here,
     /// The host's playback and the jam, sealed with the key of `epoch` (nori-sync's `JamEpoch`), to everyone.
     Members { epoch: u64, state: String },
     /// What a guest waiting to be let in sees of the jam, to it alone.
@@ -638,7 +644,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 

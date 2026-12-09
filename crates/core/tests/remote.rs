@@ -3384,11 +3384,34 @@ impl Intruder {
         self.say(None, self.seal.seal(said.to_string().as_bytes(), self.me()));
     }
 
+    /// The host's session, from the newest of its words heard.
+    fn session(&self) -> nori_sync::JamSession {
+        self.sim.until("the host's word", || self.heard().iter().rev().find_map(|(_, p)| Some(self.seal.open(p)?.1?.session)))
+    }
+
     /// Says it is guest `guest`, as a guest proves it, named `name`.
     fn hello(&self, guest: &nori_sync::JamGuest, name: &str) {
         let member = serde_json::json!({ "id": guest.id(), "name": name, "kind": "guest", "state": null });
-        self.tell(serde_json::json!({ "t": "hello", "member": member, "proof": guest.proof(&self.room, self.me()) }));
+        self.tell(serde_json::json!({ "t": "hello", "member": member, "proof": guest.proof(&self.room, self.me(), self.session()) }));
     }
+}
+
+/// Every message the sync server passes from now on, as the server sees it.
+fn tapped(relay: &Relay) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let tap = seen.clone();
+    relay.sync.lose(move |p| {
+        tap.lock().push(p.to_vec());
+        false
+    });
+    seen
+}
+
+/// The guests' hellos among `payloads`, opened with the invite `link`.
+fn hellos(link: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
+    let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
+    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| signed.is_none() && String::from_utf8_lossy(&plain).contains(r#""t":"hello""#))).cloned().collect()
 }
 
 /// The songs the device's player was told to add, since last asked.
@@ -3405,13 +3428,14 @@ fn no_one_in_a_jams_room_takes_another_guests_place() {
     host.playing(&["s1"], 0);
     let link = opened(&host);
     let mallory = Intruder::new(&relay, &link);
+    let seen = tapped(&relay);
     let dee = Device::guest(&relay, link.clone(), "Dee");
     let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
     host.remote.clone().jam_act(Op::Promote { member: dee_id.clone(), admin: true });
     dee.until("Dee an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.role == Role::Admin)));
     let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }) }).unwrap();
 
-    let dee_hello = mallory.heard().into_iter().filter(|(from, p)| *from != 0 && mallory.seal.open(p).is_some_and(|(plain, signed)| signed.is_none() && String::from_utf8_lossy(&plain).contains("\"hello\""))).map(|(_, p)| p).next().expect("Dee's hello");
+    let dee_hello = hellos(&link, &seen.lock()).pop().expect("Dee's hello");
     mallory.say(None, dee_hello);
     mallory.tell(request("s8"));
     mallory.tell(serde_json::json!({ "t": "hello", "member": { "id": dee_id, "name": "Dee", "kind": "guest", "state": null } }));
@@ -3421,6 +3445,58 @@ fn no_one_in_a_jams_room_takes_another_guests_place() {
     assert_eq!(host.remote.jam_view().unwrap().members.len(), 2, "Mallory is no member");
     dee.remote.clone().jam_act(Op::Request { song: Song { id: "s7".into(), ..Default::default() } });
     assert_eq!(host.until("Dee's song", |_| Some(added(&host)).filter(|a| !a.is_empty())), ["s7"], "Dee still asks as an admin");
+    relay.close();
+}
+
+/// The server numbers a room anew once it empties: a guest's hello it saw before, said again by one
+/// that got the guest's number, takes nothing of the guest's.
+#[test]
+fn a_guests_hello_said_again_on_its_number_reused_is_no_one() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let room = room_of(&link);
+    let seen = tapped(&relay);
+    let dee = Device::guest(&relay, link.clone(), "Dee");
+    host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2));
+    let dee_hello = hellos(&link, &seen.lock()).pop().expect("Dee's hello");
+
+    dee.remote.clone().jam_leave();
+    eventually(&relay, "Dee gone", || relay.sync.members(&room) == 1);
+    relay.sync.wall(true);
+    host.group.as_ref().unwrap().1.drop_all();
+    eventually(&relay, "the room empty", || relay.sync.members(&room) == 0);
+    relay.sync.wall(false);
+    eventually(&relay, "the host back", || relay.sync.members(&room) == 1);
+    let mallory = Intruder::new(&relay, &link);
+    assert_eq!(mallory.me(), 1, "Dee's number, as the host's is 0 again");
+    mallory.session();
+    mallory.say(None, dee_hello);
+    relay.sim.pass(Duration::from_secs(2));
+    assert_eq!(host.remote.jam_view().unwrap().members.len(), 1, "Mallory is not Dee");
+    assert!(!mallory.read().contains(r#""S1""#), "and reads nothing");
+    relay.close();
+}
+
+/// A guest let in whose key the server lost asks the host for it again, and reads the jam's state.
+#[test]
+fn a_guest_whose_key_was_lost_asks_for_it_again() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let Some(nori_core::remote::Invite::Sync { key, host: signer, .. }) = nori_core::remote::parse_invite(&link) else { panic!("not a sync jam") };
+    let seal = nori_sync::JamSeal::joining(&key, &signer).unwrap();
+    let keys = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = keys.clone();
+    relay.sync.lose(move |p| {
+        let key = seal.open(p).is_some_and(|(plain, _)| String::from_utf8_lossy(&plain).contains(r#""t":"key""#));
+        key && told.fetch_add(1, Ordering::Relaxed) == 0
+    });
+    let gus = Device::guest(&relay, link, "Gus");
+    gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
+    assert_eq!(keys.load(Ordering::Relaxed), 2, "the key, lost, then told again");
     relay.close();
 }
 

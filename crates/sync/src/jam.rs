@@ -1,7 +1,9 @@
 //! A jam's room on the sync server: its key, which names the room and seals every message there, and its
 //! host's key, which signs what the host says. The invite carries both after `#`; a guest trusts only
-//! what the pinned host key signed, so no guest can act as the host. A guest is its own key
-//! ([`JamGuest`]); the jam's state is sealed again with a key only the members let in hold
+//! what the host's key signed, so no guest can act as the host. Each time the host enters the room it
+//! starts a session ([`JamSeal::new_session`]) whose random nonce its words carry; a guest proves its
+//! key on its connection in that session only, since the server numbers connections anew. A guest is
+//! its own key ([`JamGuest`]); the jam's state is sealed again with a key only the members let in hold
 //! ([`JamEpoch`]). What the members say is the remote's (nori-remote's `JamSaid`); this crate seals it
 //! and carries it ([`crate::Syncing::jam_open`]).
 
@@ -24,19 +26,25 @@ const SIGNED: &[u8] = b"nori jam host";
 const GUEST: &[u8] = b"nori jam guest";
 
 /// A jam's keys as its members hold them: the jam's key, the host's public key, and on the host's device
-/// its private key and the sequence of what it signed.
+/// its private key, its session's nonce and the sequence of what it signed.
 pub struct JamSeal {
     key: [u8; 32],
     host: VerifyingKey,
     signer: Option<SigningKey>,
+    session: JamSession,
     signed: AtomicU64,
 }
 
-/// Who signed a host's word: its member number in the room then, and the word's place in the host's
-/// sequence, which only grows.
+/// The nonce of one of the host's sessions in the room, from when it entered until it leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JamSession(pub [u8; 16]);
+
+/// Who signed a host's word: its member number in the room then, its session, and the word's place in
+/// the host's sequence, which only grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostSigned {
     pub by: u32,
+    pub session: JamSession,
     pub seq: u64,
 }
 
@@ -50,13 +58,13 @@ impl JamSeal {
     /// A new jam, hosted on this device.
     pub fn hosting() -> JamSeal {
         let signer = SigningKey::from_bytes(&random());
-        JamSeal { key: random(), host: signer.verifying_key(), signer: Some(signer), signed: AtomicU64::new(0) }
+        JamSeal { key: random(), host: signer.verifying_key(), signer: Some(signer), session: JamSession(random()), signed: AtomicU64::new(0) }
     }
 
     /// The jam an invite names by its key and its host's key, as [`JamSeal::key_text`] and
     /// [`JamSeal::host_text`] wrote them; None for anything else.
     pub fn joining(key: &str, host: &str) -> Option<JamSeal> {
-        Some(JamSeal { key: bytes32(key)?, host: VerifyingKey::from_bytes(&bytes32(host)?).ok()?, signer: None, signed: AtomicU64::new(0) })
+        Some(JamSeal { key: bytes32(key)?, host: VerifyingKey::from_bytes(&bytes32(host)?).ok()?, signer: None, session: JamSession([0; 16]), signed: AtomicU64::new(0) })
     }
 
     pub fn key_text(&self) -> String {
@@ -65,6 +73,16 @@ impl JamSeal {
 
     pub fn host_text(&self) -> String {
         b64(self.host.as_bytes())
+    }
+
+    /// The host's session now.
+    pub fn session(&self) -> JamSession {
+        self.session
+    }
+
+    /// The host entered the room again: a new session, which no guest proved itself in yet.
+    pub fn new_session(&mut self) {
+        self.session = JamSession(random());
     }
 
     /// Whether this device holds the host's private key.
@@ -84,12 +102,12 @@ impl JamSeal {
     }
 
     /// `plain` as member `me` of the room says it: on the host's device signed with the host's key,
-    /// naming `me` and the next of its sequence; then sealed with the jam's key.
+    /// naming `me`, its session and the next of its sequence; then sealed with the jam's key.
     pub fn seal(&self, plain: &[u8], me: u32) -> Vec<u8> {
         let body = match &self.signer {
             Some(signer) => {
                 let seq = self.signed.fetch_add(1, Ordering::Relaxed) + 1;
-                let head = [&me.to_le_bytes()[..], &seq.to_le_bytes()].concat();
+                let head = [&me.to_le_bytes()[..], &seq.to_le_bytes(), &self.session.0].concat();
                 let signature = signer.sign(&[SIGNED, &head, plain].concat()).to_bytes();
                 [&[1u8][..], &signature, &head, plain].concat()
             }
@@ -105,12 +123,13 @@ impl JamSeal {
         match body.split_first()? {
             (0, plain) => Some((plain.to_vec(), None)),
             (1, rest) => {
-                let (signature, head, plain) = (rest.get(..64)?, rest.get(64..76)?, rest.get(76..)?);
+                let (signature, head, plain) = (rest.get(..64)?, rest.get(64..92)?, rest.get(92..)?);
                 let signature = Signature::from_slice(signature).ok()?;
                 self.host.verify(&[SIGNED, head, plain].concat(), &signature).ok()?;
                 let by = u32::from_le_bytes(head[..4].try_into().ok()?);
-                let seq = u64::from_le_bytes(head[4..].try_into().ok()?);
-                Some((plain.to_vec(), Some(HostSigned { by, seq })))
+                let seq = u64::from_le_bytes(head[4..12].try_into().ok()?);
+                let session = JamSession(head[12..].try_into().ok()?);
+                Some((plain.to_vec(), Some(HostSigned { by, session, seq })))
             }
             _ => None,
         }
@@ -154,21 +173,23 @@ impl JamGuest {
         b64(self.0.verifying_key().as_bytes())
     }
 
-    /// Its proof that member `me` of room `room` is it: no other connection can show it.
-    pub fn proof(&self, room: &RoomName, me: u32) -> String {
-        b64(&self.0.sign(&guest_proven(room, me)).to_bytes())
+    /// Its proof that member `me` of room `room` is it in the host's `session`: no other connection,
+    /// nor one the server numbers alike later, can show it.
+    pub fn proof(&self, room: &RoomName, me: u32, session: JamSession) -> String {
+        b64(&self.0.sign(&guest_proven(room, me, session)).to_bytes())
     }
 }
 
-fn guest_proven(room: &RoomName, me: u32) -> Vec<u8> {
-    [GUEST, room.as_str().as_bytes(), &me.to_le_bytes()].concat()
+fn guest_proven(room: &RoomName, me: u32, session: JamSession) -> Vec<u8> {
+    [GUEST, room.as_str().as_bytes(), &me.to_le_bytes(), &session.0].concat()
 }
 
-/// Whether `proof` shows that member `me` of room `room` holds the key of guest `id` ([`JamGuest::proof`]).
-pub fn guest_proves(id: &str, room: &RoomName, me: u32, proof: &str) -> bool {
+/// Whether `proof` shows that member `me` of room `room` holds the key of guest `id` in the host's
+/// `session` ([`JamGuest::proof`]).
+pub fn guest_proves(id: &str, room: &RoomName, me: u32, session: JamSession, proof: &str) -> bool {
     let key = bytes32(id).and_then(|k| VerifyingKey::from_bytes(&k).ok());
     let signature = unb64(proof).and_then(|s| Signature::from_slice(&s).ok());
-    matches!((key, signature), (Some(key), Some(signature)) if key.verify(&guest_proven(room, me), &signature).is_ok())
+    matches!((key, signature), (Some(key), Some(signature)) if key.verify(&guest_proven(room, me, session), &signature).is_ok())
 }
 
 /// The key the jam's state is sealed with for the guests let in. The host tells each one let in, alone,
@@ -287,7 +308,7 @@ mod tests {
         assert_eq!(seal.open(&heard), Some((b"hello".to_vec(), None)));
         assert!(host.jam_say(None, seal.seal(b"state", 1)));
         let heard = sim.until("the host heard", || said(&guest_told).first().cloned());
-        assert_eq!(theirs.open(&heard), Some((b"state".to_vec(), Some(HostSigned { by: 1, seq: 1 }))));
+        assert_eq!(theirs.open(&heard), Some((b"state".to_vec(), Some(HostSigned { by: 1, session: seal.session(), seq: 1 }))));
         guest.jam_time();
         let clock = sim.until("the server's clock", || guest_told.0.lock().unwrap().iter().find_map(|h| if let JamHeard::Clock { offset_us, .. } = h { Some(*offset_us) } else { None }));
         assert!((clock - (sim.unix_ms() * 1000 - sim.now_us())).abs() <= 1_000, "{clock}");
@@ -317,18 +338,26 @@ mod tests {
         let guest = JamSeal::joining(&host.key_text(), &host.host_text()).unwrap();
         assert!(host.hosts() && !guest.hosts());
         assert_eq!(guest.room(), host.room(), "one room");
-        assert_eq!(guest.open(&host.seal(b"state", 4)), Some((b"state".to_vec(), Some(HostSigned { by: 4, seq: 1 }))), "the host's words, signed");
-        assert_eq!(guest.open(&host.seal(b"state", 7)).and_then(|(_, s)| s), Some(HostSigned { by: 7, seq: 2 }), "by its number then, its sequence grown");
+        let mut host = host;
+        let first = host.session();
+        assert_eq!(guest.open(&host.seal(b"state", 4)), Some((b"state".to_vec(), Some(HostSigned { by: 4, session: first, seq: 1 }))), "the host's words, signed");
+        host.new_session();
+        assert_ne!(host.session(), first);
+        assert_eq!(guest.open(&host.seal(b"state", 7)).and_then(|(_, s)| s), Some(HostSigned { by: 7, session: host.session(), seq: 2 }), "by its number and session then, its sequence grown");
         assert_eq!(host.open(&guest.seal(b"request", 2)), Some((b"request".to_vec(), None)), "a guest's, not signed");
 
         // Another host with the same jam key (a guest who made itself a key) signs nothing the guest trusts.
         let other = JamSeal::hosting();
-        let forger = JamSeal { key: host.key, host: other.host, signer: other.signer, signed: AtomicU64::new(0) };
+        let forger = JamSeal { key: host.key, host: other.host, signer: other.signer, session: host.session, signed: AtomicU64::new(0) };
         assert_eq!(guest.open(&forger.seal(b"end", 1)), None, "signed by another key");
         let mut tampered = host.seal(b"state", 1);
         let at = tampered.len() - 3;
         tampered[at] ^= 1;
         assert_eq!(guest.open(&tampered), None, "tampered");
+        let body = opened_with(&host.derive(b"nori jam seal"), b"nori jam message", &host.seal(b"state", 1)).unwrap();
+        let mut other_session = body.clone();
+        other_session[80] ^= 1;
+        assert_eq!(guest.open(&sealed_with(&host.derive(b"nori jam seal"), b"nori jam message", &other_session)), None, "another session than the host signed");
         let mut renumbered = host.seal(b"state", 1);
         let body = opened_with(&host.derive(b"nori jam seal"), b"nori jam message", &renumbered).unwrap();
         let mut moved = body.clone();
@@ -346,12 +375,14 @@ mod tests {
         let ann = JamGuest::default();
         let kept = JamGuest::from_text(&ann.text()).unwrap();
         assert_eq!(kept.id(), ann.id(), "kept, the same member");
-        let proof = ann.proof(&room, 3);
-        assert!(guest_proves(&ann.id(), &room, 3, &proof));
-        assert!(!guest_proves(&ann.id(), &room, 4, &proof), "another connection");
-        assert!(!guest_proves(&ann.id(), &JamSeal::hosting().room(), 3, &proof), "another jam");
-        assert!(!guest_proves(&JamGuest::default().id(), &room, 3, &proof), "another guest's id");
-        assert!(!guest_proves("bo", &room, 3, &proof) && !guest_proves(&ann.id(), &room, 3, "x"));
+        let (now, before) = (JamSession([1; 16]), JamSession([2; 16]));
+        let proof = ann.proof(&room, 3, now);
+        assert!(guest_proves(&ann.id(), &room, 3, now, &proof));
+        assert!(!guest_proves(&ann.id(), &room, 4, now, &proof), "another connection");
+        assert!(!guest_proves(&ann.id(), &room, 3, before, &proof), "the host's other session: the server numbers connections anew");
+        assert!(!guest_proves(&ann.id(), &JamSeal::hosting().room(), 3, now, &proof), "another jam");
+        assert!(!guest_proves(&JamGuest::default().id(), &room, 3, now, &proof), "another guest's id");
+        assert!(!guest_proves("bo", &room, 3, now, &proof) && !guest_proves(&ann.id(), &room, 3, now, "x"));
     }
 
     #[test]
