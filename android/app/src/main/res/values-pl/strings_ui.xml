@@ -919,7 +919,6 @@
     <string name="update_changelog_title">Nowości w nori %1$s</string>
     <string name="update_changelog_done">OK</string>
     <string name="devices_title">Odtwarzanie na</string>
-    <string name="devices_this">\@string/remote_this_phone</string>
     <string name="devices_kind_phone">telefon</string>
     <string name="devices_kind_desktop">komputer</string>
     <string name="devices_kind_terminal">terminal</string>

@@ -895,7 +895,6 @@
     <string name="update_changelog_title">Nuevo en nori %1$s</string>
     <string name="update_changelog_done">OK</string>
     <string name="devices_title">Sonando en</string>
-    <string name="devices_this">\@string/remote_this_phone</string>
     <string name="devices_kind_phone">teléfono</string>
     <string name="devices_kind_desktop">ordenador</string>
     <string name="devices_kind_terminal">terminal</string>

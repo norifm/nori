@@ -944,7 +944,7 @@
     <string name="update_changelog_done">OK</string>
     <!-- The devices sheet: where the music plays, and the account's other devices. -->
     <string name="devices_title">Playing on</string>
-    <string name="devices_this">@string/remote_this_phone</string>
+    <string name="devices_this" translatable="false">@string/remote_this_phone</string>
     <!-- Told after a device's name when another has the same one: "Mac (terminal)". -->
     <string name="devices_kind_phone">phone</string>
     <string name="devices_kind_desktop">computer</string>
