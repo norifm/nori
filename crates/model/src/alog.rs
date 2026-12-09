@@ -100,8 +100,34 @@ fn rotate(file: File, active: &Path, previous: &Path, rename: impl FnOnce(&Path,
     rename(active, previous).ok().and_then(|()| open_journal(active))
 }
 
+std::thread_local! {
+    /// Whether this thread is writing the journal now.
+    static JOURNALING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `write` as this thread's journal write, unless this thread is already in one: then a crash
+/// recorded from inside it (a fault in a system hook on the file write, caught by the exception filter
+/// on this thread) is dropped, as it would wait for good on the lock this thread holds.
+fn journaling(write: impl FnOnce()) {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            JOURNALING.set(false);
+        }
+    }
+    if JOURNALING.replace(true) {
+        return;
+    }
+    let _done = Done;
+    write();
+}
+
 /// Appends to the journal if any, rotating when full; a journal that cannot rotate stops.
 fn journal(kind: JournalKind, ms: i64, message: &str) {
+    journaling(|| journal_now(kind, ms, message));
+}
+
+fn journal_now(kind: JournalKind, ms: i64, message: &str) {
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(journal) = j.as_mut() else { return };
     if journal.kind != kind {
@@ -435,6 +461,17 @@ mod tests {
         }
         assert!(std::fs::metadata(stuck.join("nori.log")).unwrap().len() <= JOURNAL_BYTES);
         *JOURNAL.lock().unwrap() = None;
+
+        // A crash on a thread inside the journal's write returns, unjournaled.
+        let (wrote, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            journaling(|| {
+                let _held = JOURNAL.lock().unwrap();
+                crash(CrashEvent::NativeException { code: 0xC000_0005, module: None, offset: 0 });
+            });
+            let _ = wrote.send(());
+        });
+        assert_eq!(returned.recv_timeout(nori_testdir::STUCK), Ok(()));
 
         // Recent keeps the last lines in order: the last ten minutes' or the last 500, whichever are more,
         // and no more than 5000.
