@@ -147,7 +147,14 @@ impl Client {
         if indexed.is_some() {
             return Ok(indexed);
         }
-        Ok(pick(self.searched(import_query(e.clone()), 10).await?, &e))
+        if let Some(found) = pick(self.searched(import_query(e.clone()), 10).await?, &e) {
+            return Ok(Some(found));
+        }
+        // An artist the profile spells another way: its title alone, the length telling them apart.
+        if e.artist.trim().is_empty() || e.duration_s.is_none() {
+            return Ok(None);
+        }
+        Ok(pick(self.searched(bare_title(&e.title), CANDIDATES).await?, &e))
     }
 
     /// The first `songs` the profile's search finds for `query`.
@@ -197,13 +204,15 @@ pub(crate) mod tests {
                 entry(None, "Bjork", "Joga"),            // diacritics via the full-text index
                 entry(None, "Miles Davis", "So What"),   // not exact, every word matches
                 entry(Some(2000), "", "Dogs"),               // title only
-                entry(None, "Pink Floid", "Dogs"),       // misspelt artist: exact title
-                entry(None, "Miles Davis", "So"),        // a shortened title whose words all match
+                entry(Some(1023), "Pink Floid", "Dogs"),     // misspelt artist: the title and the length
+                entry(None, "Pink Floid", "Dogs"),       // misspelt artist without a length: not trusted
+                entry(None, "Miles Davis", "So"),        // a shortened title whose words all match: not trusted
+                entry(None, "Pink Floyd", "Animals"),    // an album's name is no song's
                 entry(None, "Nobody", "Nothing"),
                 entry(None, "", ""),
                 entry(None, "", "\"' OR * NEAR("),
             ]),
-            [some("studio"), some("live"), some("joga"), some("joga"), some("remaster"), some("studio"), some("live"), some("remaster"), None, None, None]
+            [some("studio"), some("live"), some("joga"), some("joga"), some("remaster"), some("studio"), some("studio"), None, None, None, None, None, None]
         );
     }
 
@@ -328,6 +337,7 @@ pub(crate) mod tests {
         let mut songs = vec![entry(Some(335), "Duran Duran", "Rio - 2009 Remaster"), entry(Some(240), "Duran Duran", "Planet Earth"), entry(Some(100), "Nobody", "Nowhere")];
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"cover","title":"Planet Earth","artist":"A Tribute","isDir":false},{"id":"srv","title":"Planet Earth","artist":"Duran Duran","isDir":false}]}}}"#);
         fake.answer(NO_SONGS);
+        fake.answer(NO_SONGS);
 
         let got = block(c.clone().playlist_link_match(songs.clone(), 0)).unwrap();
 
@@ -336,7 +346,8 @@ pub(crate) mod tests {
         let asked = fake.asked();
         assert!(asked[0].contains("search3") && asked[0].contains("query=Planet%20Earth%20Duran%20Duran"), "{}", asked[0]);
         assert!(asked[1].contains("query=Nowhere%20Nobody"), "{}", asked[1]);
-        assert_eq!(asked.len(), 2);
+        assert!(asked[2].contains("query=Nowhere&"), "its title alone: {}", asked[2]);
+        assert_eq!(asked.len(), 3);
 
         songs = vec![entry(None, "Duran Duran", "Rio"); MATCH_PAGE + 1];
         let first = block(c.clone().playlist_link_match(songs.clone(), 0)).unwrap();

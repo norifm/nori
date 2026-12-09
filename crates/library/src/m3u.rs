@@ -159,85 +159,113 @@ fn candidates(c: &Connection, query: Option<String>) -> rusqlite::Result<Vec<Son
     db::decoded(rows, "playlist matches")
 }
 
-/// Among equally good names the one whose length fits is the right master; without a duration, the first.
-fn closest(mut l: Vec<Song>, duration_s: Option<u32>) -> Option<Song> {
-    if let Some(d) = duration_s {
-        l.sort_by_key(|s| (s.duration as i64 - d as i64).abs());
-    }
-    l.into_iter().next()
-}
-
-/// The indexed song an M3U entry names, if the index has one: by its title, then by its plain title.
+/// The indexed song an M3U entry names, if the index has one ([`pick`]): among the songs holding every
+/// word of its bare title and artist, else of its bare title alone.
 pub fn resolve(c: &Connection, e: &M3uEntry) -> rusqlite::Result<Option<Song>> {
-    if e.title.trim().is_empty() {
+    let title = bare_title(&e.title);
+    if words_of(&title).is_empty() {
         return Ok(None);
     }
-    let plain = plain_title(&e.title);
-    match resolve_titled(c, e, &e.title)? {
-        None if plain != e.title.trim() => resolve_titled(c, e, plain),
-        found => Ok(found),
+    // The index has no (artist, title) key, but FTS narrows to a handful of rows to pick from.
+    if let Some(found) = pick(candidates(c, words(&format!("{title} {}", e.artist)))?, e) {
+        return Ok(Some(found));
     }
+    Ok(pick(candidates(c, words(&title))?, e))
 }
 
-fn resolve_titled(c: &Connection, e: &M3uEntry, title: &str) -> rusqlite::Result<Option<Song>> {
-    // The index has no (artist, title) key, but FTS narrows to a handful of rows that an exact comparison can then pick from.
-    let found = candidates(c, words(&format!("{title} {}", e.artist)))?;
-    let (exact, loose): (Vec<Song>, Vec<Song>) = found.into_iter().partition(|s| same(&s.title, title) && (e.artist.is_empty() || same(&s.artist, &e.artist)));
-    if !exact.is_empty() {
-        return Ok(closest(exact, e.duration_s));
-    }
-    // All words of title and artist matched somewhere ("Title (Remastered)", "Artist feat. X"): best rank wins.
-    if !e.artist.is_empty() && !loose.is_empty() {
-        return Ok(loose.into_iter().next());
-    }
-    // The artist is spelled differently or missing: only an exact title is trusted.
-    let by_title: Vec<Song> = candidates(c, words(title))?.into_iter().filter(|s| same(&s.title, title)).collect();
-    Ok(closest(by_title, e.duration_s))
-}
-
-/// A title without the version a store adds after " - " or in closing brackets ("Rio - 2009
-/// Remaster", "Wonderwall (Remastered)", "Song (feat. X) [From Y]"), as a library more often names it.
-pub fn plain_title(title: &str) -> &str {
-    let title = title.trim();
-    let title = match title.split_once(" - ") {
-        Some((name, _)) if !name.trim().is_empty() => name.trim_end(),
+/// A title as both a library and a store name the song: without what either adds after " - " or in
+/// brackets (a version, a guest, a session). "Kids With Guns (featuring Neneh Cherry)" and "Rio - 2009
+/// Remaster" are "Kids With Guns" and "Rio"; a title that is all brackets stays whole.
+pub fn bare_title(title: &str) -> String {
+    let title = match title.trim().split_once(" - ") {
+        Some((name, _)) if !name.trim().is_empty() => name,
         _ => title,
     };
-    let version = ["remaster", "version", "edit", "feat.", "with ", "from "];
-    let mut title = title;
-    while let Some((name, inside)) = title.strip_suffix(')').and_then(|t| t.rsplit_once(" (")).or_else(|| title.strip_suffix(']').and_then(|t| t.rsplit_once(" ["))) {
-        if name.trim().is_empty() || !version.iter().any(|v| inside.to_lowercase().contains(v)) {
-            break;
-        }
-        title = name.trim_end();
-    }
-    title
+    let mut depth = 0u32;
+    let bare: String = title
+        .chars()
+        .filter(|&c| match c {
+            '(' | '[' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    let bare = bare.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words_of(&bare).is_empty() { title.trim().to_string() } else { bare }
 }
 
-/// What to search for an entry's song: its plain title and artist.
+/// What to search for an entry's song: its bare title and artist.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn import_query(entry: M3uEntry) -> String {
-    format!("{} {}", plain_title(&entry.title), entry.artist).trim().to_string()
+    format!("{} {}", bare_title(&entry.title), entry.artist).trim().to_string()
 }
 
-/// Whether a song is the one an entry names: its title or plain title, with its artist among the song's.
-fn names(s: &Song, e: &M3uEntry) -> bool {
-    let artist = e.artist.trim().to_lowercase();
-    let titled = same(&s.title, &e.title) || plain_title(&s.title).to_lowercase() == plain_title(&e.title).to_lowercase();
-    titled && (artist.is_empty() || s.artist.to_lowercase().contains(&artist) || s.artists.iter().any(|a| same(&a.name, &artist)))
+/// How a song's length may differ from an entry's for its title alone to name it, the artist spelled
+/// another way ("Thirty Seconds To Mars", "30 Seconds To Mars").
+const LENGTH_SLACK_S: i64 = 3;
+
+/// Lowercase words without their accents, every other character a break.
+fn words_of(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(crate::search::folded).collect::<Vec<_>>().join(" ")
 }
 
-/// A search's songs for an entry, best first: those it names, the library's own before a provider's,
-/// then the closest length; the others after them in the search's order.
+/// [`bare_title`] in lowercase words: what two names of one song share.
+fn core_title(title: &str) -> String {
+    words_of(&bare_title(title))
+}
+
+/// Whether `artist` is the song's, or one of its artists.
+fn by(s: &Song, artist: &str) -> bool {
+    let artist = words_of(artist);
+    format!(" {} ", words_of(&s.artist)).contains(&format!(" {artist} ")) || s.artists.iter().any(|a| words_of(&a.name) == artist)
+}
+
+/// How surely a song is the one an entry names, surest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// Its title and artist.
+    Exact,
+    /// Its title but for what either adds to it ([`core_title`]), and its artist.
+    Title,
+    /// That title and the entry's length, by an artist spelled another way.
+    Length,
+}
+
+fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
+    if core_title(&s.title) != core_title(&e.title) {
+        return None;
+    }
+    match (e.artist.trim().is_empty() || by(s, &e.artist), e.duration_s) {
+        (true, _) if same(&s.title, &e.title) => Some(Fit::Exact),
+        (true, _) => Some(Fit::Title),
+        (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S => Some(Fit::Length),
+        _ => None,
+    }
+}
+
+/// Whether a title names a live recording.
+fn live(title: &str) -> bool {
+    words_of(title).split(' ').any(|w| w == "live")
+}
+
+/// A search's songs for an entry, best first: those it names, the surest ([`Fit`]), live as the entry
+/// is, the library's own before a provider's, then the closest length; the others after them in the
+/// search's order.
 pub fn ranked(found: Vec<Song>, e: &M3uEntry) -> Vec<Song> {
-    let mut l: Vec<(bool, Song)> = found.into_iter().map(|s| (names(&s, e), s)).collect();
-    l.sort_by_key(|(named, s)| (!named, named.then(|| (s.is_external, e.duration_s.map_or(0, |d| (s.duration as i64 - d as i64).abs())))));
+    let mut l: Vec<(Option<Fit>, Song)> = found.into_iter().map(|s| (fit(&s, e), s)).collect();
+    l.sort_by_key(|(fit, s)| (fit.is_none(), fit.map(|f| (f, live(&s.title) != live(&e.title), s.is_external, e.duration_s.map_or(0, |d| (s.duration as i64 - d as i64).abs())))));
     l.into_iter().map(|(_, s)| s).collect()
 }
 
 /// Of a search's songs, the one an entry names ([`ranked`] first); None when none is.
 pub fn pick(found: Vec<Song>, e: &M3uEntry) -> Option<Song> {
-    ranked(found, e).into_iter().next().filter(|s| names(s, e))
+    ranked(found, e).into_iter().next().filter(|s| fit(s, e).is_some())
 }
 
 #[cfg(test)]
@@ -273,8 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn plain_titles_drop_a_stores_version() {
-        for (title, plain) in [
+    fn bare_titles_drop_what_a_store_or_library_adds() {
+        for (title, bare) in [
             ("Rio - 2009 Remaster", "Rio"),
             ("Holding Out for a Hero - From \"Footloose\" Soundtrack", "Holding Out for a Hero"),
             ("Paranoid - 2012 - Remaster", "Paranoid"),
@@ -282,12 +310,16 @@ mod tests {
             ("Smooth Operator (Single Version)", "Smooth Operator"),
             ("Lose Control (feat. Someone)", "Lose Control"),
             ("Flower (feat. A, B) [From GTAVI: Original Score]", "Flower"),
-            ("Song [Live]", "Song [Live]"),
-            ("Sweet Dreams (Are Made of This) - 2005 Remaster", "Sweet Dreams (Are Made of This)"),
-            ("(I Just) Died In Your Arms", "(I Just) Died In Your Arms"),
+            ("Song [Live]", "Song"),
+            ("Six Shooter (Album Version (Explicit))", "Six Shooter"),
+            ("Be Quiet and Drive  (Far Away   LP Version)", "Be Quiet and Drive"),
+            ("My Iron Lung (2 Meter Session)", "My Iron Lung"),
+            ("Sweet Dreams (Are Made of This) - 2005 Remaster", "Sweet Dreams"),
+            ("(I Just) Died In Your Arms", "Died In Your Arms"),
+            ("(Untitled)", "(Untitled)"),
             ("- Intro", "- Intro"),
         ] {
-            assert_eq!(plain_title(title), plain, "{title}");
+            assert_eq!(bare_title(title), bare, "{title}");
         }
     }
 
@@ -314,6 +346,24 @@ mod tests {
         let order: Vec<String> = ranked(found.clone(), &entry("Rio - 2009 Remaster", "Duran Duran", Some(333))).into_iter().map(|s| s.id).collect();
         assert_eq!(order, ["lib", "long", "ext", "live", "other"], "named ones best first, then the rest as searched");
         assert_eq!(import_query(entry("Rio - 2009 Remaster", "Duran Duran", None)), "Rio Duran Duran");
+
+        // A library names a song with what the store leaves out, and the other way round.
+        for (title, artist, duration, library_title, library_artist) in [
+            ("Kids with Guns", "Gorillaz", 225, "Kids With Guns (featuring Neneh Cherry)", "Gorillaz"),
+            ("Ace of Spades", "Motörhead", 167, "Ace of Spades (40th Anniversary Master)", "Motörhead"),
+            ("Feel Good Inc.", "Gorillaz", 222, "Feel Good Inc (featuring De La Soul)", "Gorillaz"),
+            ("Six Shooter", "Queens of the Stone Age", 79, "Six Shooter (Album Version (Explicit))", "Queens Of The Stone Age"),
+            ("Plug In Baby - XX Anniversary RemiXX", "Muse", 219, "Plug In Baby (XX Anniversary RemiXX)", "Muse"),
+            ("A Beautiful Lie", "Thirty Seconds To Mars", 246, "A Beautiful Lie", "30 Seconds To Mars"),
+        ] {
+            let found = vec![song("other", "Kids", artist, duration, false), song("it", library_title, library_artist, duration, false)];
+            assert_eq!(pick(found, &entry(title, artist, Some(duration))).map(|s| s.id).as_deref(), Some("it"), "{title}");
+        }
+        let elsewhere = vec![song("it", "A Beautiful Lie", "30 Seconds To Mars", 300, false)];
+        assert_eq!(pick(elsewhere, &entry("A Beautiful Lie", "Thirty Seconds To Mars", Some(246))), None, "another artist's, another length");
+        let versions = vec![song("live", "Dogs (Live)", "Pink Floyd", 1000, false), song("studio", "Dogs", "Pink Floyd", 1000, false)];
+        assert_eq!(pick(versions.clone(), &entry("Dogs - Live at Wembley", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("live"), "live as the entry is");
+        assert_eq!(pick(versions, &entry("Dogs - Remastered", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("studio"));
     }
 
     #[test]
