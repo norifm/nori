@@ -13,7 +13,7 @@
 use nori_player::key::ItemKey;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use nori_time::{Duration, Instant};
@@ -496,7 +496,8 @@ struct Dip {
 /// The handle: every call sends a command, wakes the engine's thread and returns at once.
 pub struct Engine {
     tx: Sender<Command>,
-    join: Mutex<Option<JoinHandle<()>>>,
+    /// The thread, and what tells its end: its sender goes with the thread, unwound too.
+    join: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
     status: Arc<Mutex<Status>>,
     /// Presses the status shows and the engine has not taken yet ([`Engine::press`]).
     pressed: Arc<AtomicU32>,
@@ -540,9 +541,11 @@ impl Engine {
         let pressed = Arc::new(AtomicU32::new(0));
         let fetching = Arc::new(fetching_on(&clock));
         let (shared, taken, devices, loading, hook, own, timer) = (status.clone(), pressed.clone(), tx.clone(), fetching.clone(), clock.clone(), clock.clone(), clock.clone());
+        let (ending, ended) = channel::<()>();
         let join = std::thread::Builder::new()
             .name("nori-engine".into())
             .spawn(move || {
+                let _ending = ending;
                 let me = std::thread::current();
                 let woken = Box::new(move || own.wake(&me));
                 worker(library, app, queue, output, offload, config, clock, rx, devices, woken, events, (shared, taken), loading).run();
@@ -550,7 +553,7 @@ impl Engine {
             .expect("a thread for the engine");
         let thread = join.thread().clone();
         let wake = Box::new(move || hook.wake(&thread));
-        Engine { tx, join: Mutex::new(Some(join)), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
+        Engine { tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
     }
 
     /// The engine on the caller's thread, for a platform without threads (the web): the caller runs
@@ -807,11 +810,19 @@ impl Engine {
 
     /// Stops the thread and lets the output go.
     pub fn stop(&self) {
+        self.stop_within(Duration::MAX);
+    }
+
+    /// [`Engine::stop`], waiting `within` at most for the thread to end: one held up in the system's audio
+    /// (a device that hangs as it opens or closes) ends on its own once that lets it go. Whether it ended.
+    pub fn stop_within(&self, within: Duration) -> bool {
         self.send(Command::Stop);
-        let join = self.join.lock().take();
-        if let Some(j) = join {
-            let _ = j.join();
+        let Some((join, ended)) = self.join.lock().take() else { return true };
+        let gone = ended.recv_timeout(within) == Err(RecvTimeoutError::Disconnected);
+        if gone {
+            let _ = join.join();
         }
+        gone
     }
 
     /// Follows another device's playback (None: plays on its own again). Its transitions, speed and pitch

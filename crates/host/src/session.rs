@@ -306,6 +306,10 @@ pub type MediaControls = Arc<nori_mpris::Mpris>;
 #[cfg(not(feature = "desktop"))]
 pub enum MediaControls {}
 
+/// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
+/// that hangs as it closes): a window waits on it as a profile is switched.
+const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
 /// engine.
 pub struct Session {
@@ -631,7 +635,9 @@ impl Session {
         self.keep(QueueMoment::Closing);
         self.remotes.set(None);
         self.keeper.stop();
-        self.engine.stop();
+        if !self.engine.stop_within(ENGINE_STOP_WAIT) {
+            nori_core::alog::info("the engine did not stop in time: its thread ends once the system's audio lets it go");
+        }
     }
 
     /// Closes the session as `next` takes over (None: the sign-in), without waiting on the network. A
@@ -2264,6 +2270,7 @@ fn shown_level(cast: Option<&nori_plugins::Cast>, level: f32) -> f32 {
 mod tests {
     use std::io::Read as _;
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     use nori_engine::Loader;
 
@@ -2300,6 +2307,50 @@ mod tests {
         core.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
         let said = queue_downloads(&core, vec![song("done"), song("new"), song("ext-1")]);
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
+    }
+
+    /// An output held up in the system's audio, as a device that hangs, until `go` is sent or dropped.
+    struct Hangs(mpsc::Receiver<()>);
+
+    impl AudioOutput for Hangs {
+        fn watch(&mut self, _: nori_engine::DeviceWatch) {
+            let _ = self.0.recv();
+        }
+        fn open(&mut self, want: nori_engine::OutputFormat) -> Result<nori_engine::OutputFormat, String> {
+            Ok(want)
+        }
+        fn start(&mut self, _: nori_engine::Feed) -> Result<(), String> {
+            Ok(())
+        }
+        fn pause(&mut self) {}
+        fn resume(&mut self) {}
+        fn close(&mut self) {}
+        fn latency_us(&self) -> u64 {
+            0
+        }
+    }
+
+    /// Switching profiles waits only so long for an engine the system's audio holds up; its thread ends
+    /// once the audio lets go.
+    #[test]
+    fn a_switch_waits_only_so_long_for_a_held_engine() {
+        let dir = nori_testdir::TempDir::new("host-held-engine");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
+        let (go, held) = mpsc::channel();
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(Hangs(held))) }).unwrap();
+        let (closed, closing) = mpsc::channel();
+        std::thread::spawn(move || {
+            s.close_for(None);
+            let _ = closed.send(s);
+        });
+        let s = closing.recv_timeout(nori_testdir::STUCK).expect("the switch goes on");
+        drop(go);
+        assert!(s.engine.stop_within(nori_testdir::STUCK), "the engine's thread ends once the audio lets go");
     }
 
     /// A plugin profile opens while its plugin is busy (compiling after an update), with the rules of a
