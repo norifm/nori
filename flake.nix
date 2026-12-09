@@ -85,6 +85,12 @@
                 rustc
                 rustfmt
                 sccache
+                # web/build.sh: lld links Rust's wasm32, wasm-bindgen-cli at the version in Cargo.lock.
+                binaryen
+                brotli
+                lld
+                nodejs
+                wasm-bindgen-cli_0_2_128
               ]
               ++ lib.optionals stdenv.hostPlatform.isx86_64 [
                 nasm
@@ -104,6 +110,10 @@
                 webkitgtk_4_1
               ])
             );
+
+            # SQLite's C for the web client: the wrapped clang adds the host's flags, so the plain one.
+            CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+            AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
 
             LD_LIBRARY_PATH = lib.optionalString stdenv.hostPlatform.isLinux (
               lib.makeLibraryPath linuxRuntimeLibs

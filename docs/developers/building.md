@@ -277,6 +277,8 @@ and clippy skip it.
 
 ### Install the web tools
 
+`nix develop` has them all. Otherwise:
+
 - The target: `rustup target add wasm32-unknown-unknown`.
 - wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.128`.
 - `wasm-opt` (from binaryen) and `brotli`.

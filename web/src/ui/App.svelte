@@ -24,6 +24,7 @@
   import Shell from "./Shell.svelte";
   import Icon from "./Icon.svelte";
   import Welcome, { sourceWords } from "./Welcome.svelte";
+  import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
   let phase = $state<"starting" | "login" | "elsewhere" | "in">("starting");
   let failed = $state("");
@@ -392,7 +393,12 @@
     <button class="pill" id="use-here" onclick={() => void takeOver()}>{W.useHere}</button>
   </div>
 {:else}
-  <p class="loading" role="status">{failed || W.appName}</p>
+  <div class="starting" role="status">
+    <div class="wordmark">
+      {@html wordmark}
+      {#if failed}<p class="error">{failed}</p>{/if}
+    </div>
+  </div>
 {/if}
 {#if repaired}
   <div class="standing" class:under-bar={phase === "in"} role="status">
@@ -402,6 +408,34 @@
 {/if}
 
 <style>
+  /* The wordmark in the page's ink, its record's face the page's paper, centered in the window; a failure
+     to start said under it without moving it. */
+  .starting {
+    --logo-ink: var(--ink);
+    --logo-rice: var(--page);
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 0 var(--gutter);
+    text-align: center;
+  }
+  .wordmark {
+    position: relative;
+  }
+  .wordmark :global(svg) {
+    display: block;
+    width: min(220px, 60vw);
+    height: auto;
+  }
+  .starting .error {
+    position: absolute;
+    top: calc(100% + 24px);
+    left: 50%;
+    width: max-content;
+    max-width: calc(100vw - 2 * var(--gutter));
+    transform: translateX(-50%);
+  }
   .gate {
     max-width: 360px;
     margin: 18vh auto 0;
