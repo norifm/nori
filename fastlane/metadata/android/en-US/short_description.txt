@@ -1,0 +1,1 @@
+A music player for your Navidrome or Subsonic server, light on the battery

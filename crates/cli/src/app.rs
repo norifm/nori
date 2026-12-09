@@ -45,6 +45,8 @@ pub enum View {
     #[default]
     Home,
     Search,
+    /// The Library's All list: the playlists and favorites as one list.
+    All,
     Albums,
     Artists,
     Songs,
@@ -71,6 +73,7 @@ impl View {
         match self {
             View::Search => tr("Search"),
             View::Home | View::Login => tr("Home"),
+            View::All => tr("All"),
             View::Albums => tr("Albums"),
             View::Artists => tr("Artists"),
             View::Songs => tr("Songs"),
@@ -185,6 +188,8 @@ pub enum Cmd {
     Star(Starrable, nori_core::ItemKey, bool),
     /// Pins a playlist on this device, or lets it go.
     Pin(String, nori_core::sources::PlaylistAt, bool),
+    /// Pins an item to the top of the Library's All list, or lets it go.
+    LibraryPin(nori_core::browse::LibraryItem, bool),
     Setting(String, String),
     Level(EqLevel, f32),
     Band(u32, SoundBand),
@@ -194,6 +199,8 @@ pub enum Cmd {
     Action(Chore),
     /// The answer to the last AutoEQ note (`Session::curve_answer`).
     Curve,
+    /// Opens a new bug report about this crash of the run before, in the browser.
+    ReportCrash(String),
     /// Checks for a newer nori now (`Session::update_check`).
     CheckUpdate,
     /// Starts paying what is chosen on Stripe's checkout page, in the browser.
@@ -366,6 +373,7 @@ impl Cmd {
             Cmd::Setting(k, v) => format!("setting {k}={v}"),
             Cmd::Action(a) => format!("action {a:?}"),
             Cmd::Curve => "curve".into(),
+            Cmd::ReportCrash(_) => "report crash".into(),
             Cmd::CheckUpdate => "check update".into(),
             Cmd::SupportGive(c) => format!("support give {:?} {}", c.amount, c.currency.code),
             Cmd::SupportRefresh => "support refresh".into(),
@@ -695,6 +703,18 @@ pub enum Item {
     Genre(nori_core::browse::GenreTile),
 }
 
+/// An All list item as what it opens and plays: the favorite songs their mix.
+pub(crate) fn library_item(item: &nori_core::browse::LibraryItem) -> Item {
+    use nori_core::browse::LibraryItem;
+    use nori_core::mixes::board::{MixName, FAVOURITES_MIX};
+    match item {
+        LibraryItem::FavoriteSongs { .. } => Item::Mix(MixTile { id: FAVOURITES_MIX.into(), name: MixName::Favourites, covers: Vec::new(), favourites: true }),
+        LibraryItem::Playlist { playlist } => Item::Playlist(playlist.clone()),
+        LibraryItem::Album { album } => Item::Album(album.clone()),
+        LibraryItem::Artist { artist } => Item::Artist(artist.clone()),
+    }
+}
+
 /// One of Home's shelves: its title, its entries, and the library's row it is (none for a source's own).
 #[derive(Debug, Clone)]
 pub struct Shelf {
@@ -827,6 +847,11 @@ pub struct Library {
     pub songs_filter: LibraryFilter,
     pub songs_facets: Option<LibraryFacets>,
     pub playlists_sel: Sel,
+    /// The All list, its order and the kind it is narrowed to.
+    pub all: Load<nori_core::browse::LibraryList>,
+    pub all_sel: Sel,
+    pub library_sort: nori_core::browse::LibrarySort,
+    pub library_kind: Option<nori_core::browse::LibraryKind>,
     /// The starred songs.
     pub favorites: Load<Vec<Song>>,
     pub favorites_sel: Sel,
@@ -866,6 +891,10 @@ impl Default for Library {
             songs_filter: LibraryFilter::default(),
             songs_facets: None,
             playlists_sel: Sel::default(),
+            all: Load::Idle,
+            all_sel: Sel::default(),
+            library_sort: nori_core::browse::library_sort_saved(Default::default()),
+            library_kind: None,
             favorites: Load::Idle,
             favorites_sel: Sel::default(),
             history: Load::Idle,
@@ -1793,6 +1822,7 @@ pub enum Hit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListRef {
     Home,
+    All,
     Albums,
     Artists,
     Songs,
@@ -1828,7 +1858,7 @@ impl ListRef {
 
     /// Whether a single click opens: lists of things with pages, not of songs.
     fn opens_on_click(self) -> bool {
-        matches!(self, ListRef::Albums | ListRef::Artists | ListRef::Playlists | ListRef::Genres)
+        matches!(self, ListRef::All | ListRef::Albums | ListRef::Artists | ListRef::Playlists | ListRef::Genres)
     }
 }
 
@@ -2034,6 +2064,8 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// The crash of the run before offered for a report, until `B` opens it.
+    crash: Option<String>,
     /// `c` was pressed once on History: the next key clears it if it is `c` again.
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
@@ -2079,6 +2111,12 @@ impl App {
     /// What the terminal calls profile kind `kind`.
     pub fn provider_words(&self, kind: &nori_core::settings::ServerKind) -> crate::text::ProviderWords {
         crate::text::provider_of(&self.settings.own.kinds, kind)
+    }
+
+    /// Offers a report of `crash`, the run before's: `B` opens it in the browser.
+    pub fn offer_crash(&mut self, crash: String) {
+        self.say(crate::text::crash_offer(), false);
+        self.crash = Some(crash);
     }
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
@@ -2129,6 +2167,7 @@ impl App {
         shown
             .into_iter()
             .filter_map(|s| match s {
+                LibrarySection::All => Some(View::All),
                 LibrarySection::Albums => Some(View::Albums),
                 LibrarySection::Artists => Some(View::Artists),
                 LibrarySection::Songs => Some(View::Songs),
@@ -2164,6 +2203,7 @@ impl App {
         let l = &self.library;
         let kept = (self.view == View::Artists).then(|| l.artists.ready().map(|v| l.artists_filter.artists(v)).unwrap_or_default());
         let entries = match self.view {
+            View::All => l.all.ready().map_or(0, |a| a.rows.len()),
             View::Albums => l.albums.ready().map_or(0, Vec::len),
             View::Artists => kept.as_ref().map_or(0, Vec::len),
             View::Songs => l.songs.ready().map_or(0, Vec::len),
@@ -2206,6 +2246,7 @@ impl App {
         let first = if places > 0 { places + 1 + heading } else { heading };
         let l = &mut self.library;
         let (sel, has) = match view {
+            View::All => (&mut l.all_sel, l.all.ready().is_some_and(|v| !v.rows.is_empty())),
             View::Albums => (&mut l.albums_sel, l.albums.ready().is_some_and(|v| !v.is_empty())),
             View::Artists => (&mut l.artists_sel, l.artists.ready().is_some_and(|v| !v.is_empty())),
             View::Songs => (&mut l.songs_sel, l.songs.ready().is_some_and(|v| !v.is_empty())),
@@ -2218,10 +2259,20 @@ impl App {
         }
     }
 
+    /// The All list's row selected, on the All list.
+    pub(crate) fn library_row(&self) -> Option<&nori_core::browse::LibraryRow> {
+        if self.view != View::All || self.page().is_some() || self.full {
+            return None;
+        }
+        let LibLine::Entry(i) = self.library_line()? else { return None };
+        self.library.all.ready()?.rows.get(i)
+    }
+
     /// The library section's selection and its line.
     fn library_line(&self) -> Option<LibLine> {
         let l = &self.library;
         let sel = match self.view {
+            View::All => l.all_sel,
             View::Albums => l.albums_sel,
             View::Artists => l.artists_sel,
             View::Songs => l.songs_sel,
@@ -2294,6 +2345,11 @@ impl App {
                 }
                 // Each time Home comes into sight, the queue another device left.
                 self.cmds.push(Cmd::LookForOffer);
+            }
+            View::All if matches!(l.all, Load::Idle) => {
+                l.all = Load::Loading;
+                l.library_sort = nori_core::browse::library_sort_saved(self.prefs.list_prefs.clone());
+                self.read_list(view);
             }
             View::Albums if matches!(l.albums, Load::Idle) => {
                 l.albums = Load::Loading;
@@ -2383,6 +2439,7 @@ impl App {
                 }
             }
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
+            View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, kind: l.library_kind })),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
@@ -3020,6 +3077,12 @@ impl App {
                 self.onto_entries(View::Playlists);
             }
             (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
+            (Req::Library { sort, kind }, _) if (sort, kind) != (self.library.library_sort, self.library.library_kind) => self.dirty = false,
+            (Req::Library { .. }, Ok(Data::Library(v))) => {
+                self.library.all = Load::Ready(v);
+                self.onto_entries(View::All);
+            }
+            (Req::Library { .. }, Err(e)) => self.library.all = Load::Failed(e),
             (Req::Genres, Ok(Data::Genres(v))) => {
                 self.library.genres = Load::Ready(v);
                 self.onto_entries(View::Genres);
@@ -4478,6 +4541,7 @@ impl App {
             Action::Import if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(import_from()),
             Action::Import => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::ReportCrash => self.cmds.extend(self.crash.take().map(Cmd::ReportCrash)),
             Action::Mouse => {
                 self.mouse = !self.mouse;
                 self.cmds.push(Cmd::Mouse(self.mouse));
@@ -4809,6 +4873,9 @@ impl App {
         if !shown(View::Playlists) {
             l.playlists = Load::Idle;
         }
+        if !shown(View::All) {
+            l.all = Load::Idle;
+        }
         if !shown(View::Genres) {
             l.genres = Load::Idle;
         }
@@ -4843,6 +4910,7 @@ impl App {
             View::Artists => l.artists = Load::Idle,
             View::Songs => l.songs = Load::Idle,
             View::Playlists => l.playlists = Load::Idle,
+            View::All => l.all = Load::Idle,
             View::Genres => l.genres = Load::Idle,
             View::Favorites => l.favorites = Load::Idle,
             View::History => l.history = Load::Idle,
@@ -4883,6 +4951,7 @@ impl App {
             View::Artists => (&mut self.library.artists_sel, lines),
             View::Songs => (&mut self.library.songs_sel, lines),
             View::Playlists => (&mut self.library.playlists_sel, lines),
+            View::All => (&mut self.library.all_sel, lines),
             View::Genres => (&mut self.library.genres_sel, lines),
             View::Favorites => (&mut self.library.favorites_sel, favorites),
             View::History => (&mut self.library.history_sel, history),
@@ -4949,7 +5018,7 @@ impl App {
                 View::Settings => self.settings.skip_titles(down),
                 View::Search => self.search.settle(down),
                 View::Home => self.home.settle(down),
-                View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
+                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
                     let len = self.library_lines().len();
                     let step = if down { 1 } else { -1 };
                     while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) {
@@ -5047,9 +5116,10 @@ impl App {
         };
         match self.view {
             View::Home => self.home.item(),
-            View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => match self.library_line()? {
+            View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => match self.library_line()? {
                 LibLine::Shelf(start) => shelf(start),
                 LibLine::Entry(i) => match self.view {
+                    View::All => Some(library_item(&l.all.ready()?.rows.get(i)?.item)),
                     View::Albums => l.albums.ready()?.get(i).cloned().map(Item::Album),
                     View::Artists => l.artists.ready()?.get(i).cloned().map(Item::Artist),
                     View::Songs => l.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
@@ -5246,6 +5316,13 @@ impl App {
                 self.cmds.push(Cmd::Keep(nori_core::browse::playlist_sort_kept(l.playlist_sort)));
                 self.reload_list();
             }
+            View::All => {
+                let all = nori_core::browse::library_sorts();
+                let at = all.iter().position(|&s| s == l.library_sort).map_or(0, |i| (i + 1) % all.len());
+                l.library_sort = all[at];
+                self.cmds.push(Cmd::Keep(nori_core::browse::library_sort_kept(l.library_sort)));
+                self.reload_list();
+            }
             _ => self.dirty = false,
         }
     }
@@ -5264,9 +5341,29 @@ impl App {
         self.reload_list();
     }
 
-    /// Opens the metadata filter picker for the open Albums or Songs list.
+    /// The All list narrowed to the next kind it has, past the last to every kind again.
+    fn narrow_library(&mut self) {
+        let l = &mut self.library;
+        let kinds = l.all.ready().map(|a| a.kinds.clone()).unwrap_or_default();
+        let next = match l.library_kind.and_then(|k| kinds.iter().position(|&c| c == k)) {
+            Some(i) => kinds.get(i + 1).copied(),
+            None => kinds.first().copied(),
+        };
+        if next == l.library_kind {
+            return self.dirty = false;
+        }
+        l.library_kind = next;
+        self.reload_list();
+    }
+
+    /// Opens the filter picker for the open Albums or Songs list: its favorites, then its metadata; on the
+    /// All list narrows it to the next kind.
     fn open_filter(&mut self) {
-        if self.page().is_some() || self.full || !self.rules.indexed {
+        if self.page().is_none() && !self.full && self.view == View::All {
+            return self.narrow_library();
+        }
+        let r = &self.rules;
+        if self.page().is_some() || self.full || !(r.indexed || r.stars) {
             return self.dirty = false;
         }
         let albums = match self.view {
@@ -5274,21 +5371,24 @@ impl App {
             View::Songs => false,
             _ => return self.dirty = false,
         };
-        let (facets, filter) = if albums {
-            (&self.library.albums_facets, &self.library.albums_filter)
-        } else {
-            (&self.library.songs_facets, &self.library.songs_filter)
-        };
-        let Some(facets) = facets else {
+        let l = &self.library;
+        let (facets, filter, favorites) = if albums { (&l.albums_facets, &l.albums_filter, l.albums_favorites) } else { (&l.songs_facets, &l.songs_filter, l.songs_favorites) };
+        if self.rules.indexed && facets.is_none() {
             self.cmds.push(Cmd::Load(Req::LibraryFacets { albums }));
             return;
-        };
-        if facets.is_empty() && filter.is_empty() {
+        }
+        let empty = LibraryFacets::default();
+        let facets = facets.as_ref().unwrap_or(&empty);
+        if !self.rules.stars && facets.is_empty() && filter.is_empty() {
             self.say(crate::text::no_metadata_filters(), false);
             return;
         }
         let mut options = Vec::new();
         let row = |name: &str, current: Option<String>| format!("{name} · {}", current.unwrap_or_else(|| crate::text::any().into()));
+        if self.rules.stars {
+            let on = if favorites { crate::text::on() } else { crate::text::off() };
+            options.push((format!("{} · {on}", crate::text::favorites_only()), "favorites".into()));
+        }
         if !facets.genres.is_empty() || filter.genre.is_some() {
             options.push((row(tr("Genre"), filter.genre.clone()), "genre".into()));
         }
@@ -5309,7 +5409,7 @@ impl App {
             let cur = filter.compilation.map(|c| if c { crate::text::compilations() } else { crate::text::not_compilations() }.into());
             options.push((row(tr("Compilation"), cur), "compilation".into()));
         }
-        if !filter.is_empty() {
+        if !filter.is_empty() || favorites {
             options.push((crate::text::clear_filters().into(), "clear".into()));
         }
         let title = if albums { crate::text::filter_albums() } else { crate::text::filter_songs() }.into();
@@ -5319,11 +5419,15 @@ impl App {
     fn filter_menu_picked(&mut self, albums: bool, value: &str) -> Option<Overlay> {
         if value == "clear" {
             if albums {
-                self.library.albums_filter = LibraryFilter::default();
+                (self.library.albums_filter, self.library.albums_favorites) = (LibraryFilter::default(), false);
             } else {
-                self.library.songs_filter = LibraryFilter::default();
+                (self.library.songs_filter, self.library.songs_favorites) = (LibraryFilter::default(), false);
             }
             self.reload_list();
+            return None;
+        }
+        if value == "favorites" {
+            self.favorites_toggle();
             return None;
         }
         let (field, title) = match value {
@@ -5403,7 +5507,7 @@ impl App {
     }
 
     /// The open albums or songs read again from the top, in their order and filter.
-    fn reload_list(&mut self) {
+    pub(crate) fn reload_list(&mut self) {
         let l = &mut self.library;
         match self.view {
             View::Albums => {
@@ -5426,6 +5530,8 @@ impl App {
                 (l.playlists, l.playlists_sel) = (Load::Loading, Sel::default());
                 self.cmds.push(Cmd::Load(Req::Playlists));
             }
+            // What it shows stays until the answer: its kinds are what narrows it next.
+            View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, kind: l.library_kind })),
             _ => {}
         }
     }

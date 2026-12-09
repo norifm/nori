@@ -683,18 +683,20 @@ impl Settings {
     pub fn restore(&self, backed: &serde_json::Map<String, Value>, keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
-        let pinned_playlists = restored
-            .pinned_playlists
-            .iter()
-            .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
-            .collect();
+        let pins = |pins: &[nori_model::ItemKey]| -> Vec<nori_model::ItemKey> {
+            pins.iter()
+                .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
+                .collect()
+        };
+        let pinned_playlists = pins(&restored.pinned_playlists);
+        let (library_pinned_playlists, library_pinned_albums, library_pinned_artists) = (pins(&restored.library_pinned_playlists), pins(&restored.library_pinned_albums), pins(&restored.library_pinned_artists));
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
         let unkept = keep_pictures(&list.servers);
         let servers = list.servers.into_iter().map(|s| match &s.own_picture {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, ..restored };
+        let prefs = StoredPrefs { servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, library_pinned_playlists, library_pinned_albums, library_pinned_artists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }

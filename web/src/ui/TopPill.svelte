@@ -3,6 +3,7 @@
 
   /** A library section's page and glyph, by the core's `LibrarySection`. */
   export const sectionPage: Record<string, [string, string]> = {
+    All: [href("all"), "album-list"],
     Albums: [href("albums"), "compact-disc"],
     Artists: [href("artists"), "user"],
     Songs: [href("songs"), "music-note"],
@@ -38,7 +39,7 @@
   import SearchBox from "./SearchBox.svelte";
 
   /** The page each section's tab is lit on, and stays lit on for the pages opened from it. */
-  const tops: Record<string, string[]> = { Albums: ["albums"], Artists: ["artists"], Songs: ["songs"], Playlists: ["playlists"], Favourites: ["favorites"] };
+  const tops: Record<string, string[]> = { All: ["all"], Albums: ["albums"], Artists: ["artists"], Songs: ["songs"], Playlists: ["playlists"], Favourites: ["favorites"] };
   let sections = $state<string[]>([]);
   $effect(() => {
     void remote.jam?.guest;

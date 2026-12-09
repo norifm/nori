@@ -164,6 +164,8 @@ class Say(private val r: Resources) {
     val add: String = r.getString(R.string.add)
     val copyIt: String = r.getString(R.string.copy_it)
     val reportProblem: String = r.getString(R.string.report_problem)
+    val crashClosed: String = r.getString(R.string.crash_closed)
+    val crashReport: String = r.getString(R.string.crash_report)
     val supportTitle: String = r.getString(R.string.support_title)
     val supportLine: String = r.getString(R.string.support_line)
     val supportAmount: String = r.getString(R.string.support_amount)
@@ -1239,8 +1241,38 @@ class Say(private val r: Resources) {
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
     }
 
+    /** One of the All list's orders (`browse::library_sorts`). */
+    fun librarySort(s: dev.nori.music.ffi.library.LibrarySort): String = when (s) {
+        dev.nori.music.ffi.library.LibrarySort.RECENT -> r.getString(R.string.sort_played)
+        dev.nori.music.ffi.library.LibrarySort.BY_NAME -> name
+    }
+
+    /** A kind's pill on the All list. */
+    fun libraryKind(k: dev.nori.music.ffi.library.LibraryKind): String = when (k) {
+        dev.nori.music.ffi.library.LibraryKind.PLAYLISTS -> playlists
+        dev.nori.music.ffi.library.LibraryKind.ALBUMS -> albums
+        dev.nori.music.ffi.library.LibraryKind.ARTISTS -> artists
+    }
+
+    /** An All list row's line: what it is, then [detail] (its songs, its artist). */
+    fun kindLine(k: dev.nori.music.ffi.library.LibraryKind, detail: String?): String {
+        val kind = r.getString(
+            when (k) {
+                dev.nori.music.ffi.library.LibraryKind.PLAYLISTS -> R.string.top_kind_playlist
+                dev.nori.music.ffi.library.LibraryKind.ALBUMS -> R.string.top_kind_album
+                dev.nori.music.ffi.library.LibraryKind.ARTISTS -> R.string.top_kind_artist
+            },
+        )
+        return listOfNotNull(kind, detail?.ifEmpty { null }).joinToString(" · ")
+    }
+
+    val pin: String = r.getString(R.string.pin)
+    val unpin: String = r.getString(R.string.unpin)
+    val pinned: String = r.getString(R.string.pinned)
+
     /** A pill of the library. */
     fun librarySection(s: LibrarySection): String = when (s) {
+        LibrarySection.ALL -> r.getString(R.string.library_all)
         LibrarySection.ALBUMS -> albums
         LibrarySection.FAVOURITES -> favourites
         LibrarySection.ARTISTS -> artists
@@ -1714,6 +1746,7 @@ enum class Note(val id: Int) {
     /** No index yet: the songs and decades lists. */
     NO_INDEX(R.string.note_no_index),
     NO_PLAYLISTS(R.string.note_no_playlists),
+    NOTHING_KEPT(R.string.note_nothing_kept),
     NO_ALBUMS(R.string.note_no_albums),
     NO_ARTISTS(R.string.note_no_artists),
     NO_SONGS(R.string.note_no_songs),

@@ -538,6 +538,9 @@ fn served_audio_reaches_each_device_that_fetches_it() {
     assert_eq!((sink.rate, sink.latency_us()), (None, 250_000));
     let cast = rig.plugins.cast().unwrap();
     assert_eq!((cast.playing, cast.position_ms, cast.volume), (true, 1500, Some(40)));
+    assert!(rig.plugins.cast_volume(73));
+    rig.settle();
+    assert_eq!(rig.said("button"), Some(vec!["volume:73".into()]), "the plugin hears where the slider was let go");
     sink.open(44_100, 2);
 
     let mut device = TcpStream::connect(("127.0.0.1", port_of(&url))).unwrap();

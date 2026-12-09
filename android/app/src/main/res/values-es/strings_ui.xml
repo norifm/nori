@@ -39,6 +39,8 @@
     <string name="add">Añadir</string>
     <string name="copy_it">Copiar</string>
     <string name="report_problem">Informar de un problema</string>
+    <string name="crash_closed">nori se cerró inesperadamente</string>
+    <string name="crash_report">Informar</string>
     <string name="support_title">Apoyar a nori</string>
     <string name="support_line">nori es gratis y siempre lo será.</string>
     <string name="support_amount">Cantidad</string>
@@ -646,6 +648,7 @@
     </plurals>
     <string name="note_no_index">Aún no hay canciones en este dispositivo. Configuración, luego Biblioteca y listas, luego Actualizar.</string>
     <string name="note_no_playlists">Aún no hay listas</string>
+    <string name="note_nothing_kept">Aún no hay listas ni favoritos</string>
     <string name="note_no_albums">Aún no hay álbumes</string>
     <string name="note_no_artists">Todavía no hay artistas</string>
     <string name="note_no_songs">Aún no hay canciones</string>
@@ -799,6 +802,10 @@
     <string name="scope_in_library">En la biblioteca</string>
     <string name="search_fallback">La búsqueda del servidor falló: %1$s — mostrando resultados fuera de línea</string>
     <string name="search_all">Todos</string>
+    <string name="library_all">Todos</string>
+    <string name="pin">Fijar</string>
+    <string name="unpin">Dejar de fijar</string>
+    <string name="pinned">Fijado</string>
     <string name="top_result">Resultado superior</string>
     <string name="top_kind_song">Canción</string>
     <string name="top_kind_album">Álbum</string>

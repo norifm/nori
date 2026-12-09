@@ -149,6 +149,13 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+
+    // The block AGP signs into an APK listing its dependencies, encrypted with Google's key: only Play reads it,
+    // and F-Droid's scanner rejects it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
 }
 
 // A debug install runs its dex uncompiled, from the APK: stored, the dex is mapped as it is; compressed,
@@ -156,6 +163,14 @@ android {
 // are compiled as they install, and keep the smaller download.
 androidComponents {
     onVariants(selector().withBuildType("debug")) { it.packaging.dex.useLegacyPackaging.set(false) }
+    // F-Droid builds one APK per ABI, each with a versionCode of its own: the release's times ten plus the ABI's
+    // place, 64-bit above 32-bit so a phone that runs both takes the 64-bit one. An APK of several ABIs adds 0.
+    val abiPlace = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        .indexOf((project.findProperty("rustTargets") as String?)?.takeUnless { "," in it }) + 1
+    onVariants(selector().withBuildType("fdroid")) { variant ->
+        val code = android.defaultConfig.versionCode!! * 10 + abiPlace
+        variant.outputs.forEach { it.versionCode.set(code) }
+    }
 }
 
 composeCompiler {

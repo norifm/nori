@@ -387,7 +387,8 @@ These events need no hook:
 - `woke`, for a wake event that started nori.
 
 The media buttons are `play-pause`, `play`, `pause`, `next`, `previous` and `stop`. During a cast,
-`volume-up`, `volume-down` and `cast-stop` come too.
+`volume-up`, `volume-down` and `cast-stop` come too, and once the cast reports a volume,
+`volume:<percent>` for a slider set to it. The plugin picks the step of `volume-up` and `volume-down`.
 
 ## Overrides
 

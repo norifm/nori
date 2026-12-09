@@ -944,9 +944,14 @@ fn about(updates: Vec<(String, Vec<Row>)>) -> Vec<(String, Vec<Row>)> {
     groups
 }
 
-/// The desktop's About report, as its version row copies it.
-pub fn about_report() -> String {
-    words::about_facts(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions), std::env::consts::OS, std::env::consts::ARCH).report
+/// The desktop's About report, as its version row copies it, with what the profile plays from
+/// (`Core::source_report`) when one is open.
+pub fn about_report(source: Option<String>) -> String {
+    let facts = words::about_facts(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions), std::env::consts::OS, std::env::consts::ARCH).report;
+    match source {
+        Some(source) => format!("{facts}\nSource: {}", source.trim_end()),
+        None => facts,
+    }
 }
 
 /// A group of the licenses page.

@@ -30,6 +30,7 @@
   const pages: Record<string, () => Loaded> = {
     row: () => import("../pages/Row.svelte"),
     library: () => import("../pages/Library.svelte"),
+    all: () => import("../pages/All.svelte"),
     albums: () => import("../pages/Albums.svelte"),
     album: () => import("../pages/Album.svelte"),
     artists: () => import("../pages/Artists.svelte"),
@@ -121,7 +122,9 @@
 {#if ui.confirming}<Confirm />{/if}
 {#if ui.joining}<JoinJam close={() => (ui.joining = false)} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
-{#if ui.toast}<div class="toast" role="status">{ui.toast}</div>{/if}
+{#if ui.toast}<div class="toast" role="status">
+    {ui.toast}{#if ui.toastAction}<button onclick={ui.toastAction.run}>{ui.toastAction.label}</button>{/if}
+  </div>{/if}
 
 <style>
   /* The season's colors, or those a page about one cover lends it (`ui.tint`): the page and the chrome
@@ -178,5 +181,12 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .toast button {
+    font-weight: 600;
+    font-size: 15px;
   }
 </style>

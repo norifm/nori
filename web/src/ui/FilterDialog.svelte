@@ -8,12 +8,6 @@
     return !f.genre && !f.yearFrom && !f.yearTo && !f.grouping && !f.mood && f.compilation == null && !f.releaseType;
   }
 
-  export function facetsOffered(facets: LibraryFacets | null, active: LibraryFilter): boolean {
-    if (!filterEmpty(active)) return true;
-    if (!facets) return false;
-    return !!(facets.genres.length || facets.years.length || facets.groupings.length || facets.moods.length || facets.releaseTypes.length || facets.hasCompilations);
-  }
-
   export function filterChips(f: LibraryFilter): { field: FilterField; label: string }[] {
     const out: { field: FilterField; label: string }[] = [];
     if (f.genre) out.push({ field: "genre", label: f.genre });
@@ -24,6 +18,9 @@
     if (f.compilation != null) out.push({ field: "compilation", label: f.compilation ? W.compilations : W.notCompilations });
     return out;
   }
+
+  /** No facets: a list whose songs have no tags read, which the Filter still narrows to its favorites. */
+  export const NO_FACETS: LibraryFacets = { genres: [], years: [], groupings: [], moods: [], releaseTypes: [], hasCompilations: false };
 
   export function removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter {
     const next = { ...f };
@@ -38,8 +35,9 @@
 </script>
 
 <script lang="ts">
-  // Two-step metadata filter sheet matching Desktop and Android: pick a facet (Genre, Year, Grouping, Mood,
-  // Release type, Compilation), then pick a value (or Any). Only facets present in the library are shown.
+  // Two-step filter sheet matching Desktop and Android: the favorites switched on or off, then pick a facet
+  // (Genre, Year, Grouping, Mood, Release type, Compilation), then a value (or Any). Only facets present in
+  // the library are shown.
   import { ask } from "../rpc";
   import Icon from "./Icon.svelte";
 
@@ -48,12 +46,16 @@
     facets,
     filter,
     onchange,
+    favorites,
+    onfavorites,
     close,
   }: {
     albums: boolean;
     facets: LibraryFacets;
     filter: LibraryFilter;
     onchange: (next: LibraryFilter) => void;
+    favorites: boolean;
+    onfavorites: (on: boolean) => void;
     close: () => void;
   } = $props();
 
@@ -179,6 +181,13 @@
     </div>
     {#if !picking}
       <div class="group">
+        <label class="group-row">
+          <Icon name="sealed" /><span class="words">{W.favorites}</span>
+          <input type="checkbox" class="switch" checked={favorites} onchange={(e) => onfavorites(e.currentTarget.checked)} />
+        </label>
+      </div>
+      {#if rows.length}
+      <div class="group">
         {#each rows as r (r.field)}
           <button type="button" class="group-row" onclick={() => (picking = r.field)}>
             <span class="words">{r.label}</span>
@@ -187,9 +196,10 @@
           </button>
         {/each}
       </div>
+      {/if}
       <div class="end">
-        {#if !filterEmpty(filter)}
-          <button type="button" class="text-action" onclick={() => onchange({})}>{W.clear}</button>
+        {#if !filterEmpty(filter) || favorites}
+          <button type="button" class="text-action" onclick={() => (onchange({}), onfavorites(false))}>{W.clear}</button>
         {/if}
         <button type="button" class="text-action" onclick={close}>{W.done}</button>
       </div>

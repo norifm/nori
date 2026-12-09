@@ -280,8 +280,19 @@ pub fn is_lossless(suffix: &str) -> bool {
 }
 
 /// Whether `id` is an octo-fiesta provider item's: it changes once downloaded, so it is never indexed.
+/// That is `ext-...`, or a provider playlist's `pl-<provider>-<id>`, octo-fiesta's own rule; servers' own
+/// ids may start with `pl-` too (gonic's playlists, Navidrome's playlist covers `pl-<id>_<timestamp>`).
+/// The id is all there is to go by: octo-fiesta answers with its server's `type` and marks its provider
+/// playlists by nothing else.
 pub fn is_provider_id(id: &str) -> bool {
-    id.starts_with("ext-") || id.starts_with("pl-")
+    if id.starts_with("ext-") {
+        return true;
+    }
+    let Some(rest) = id.strip_prefix("pl-") else { return false };
+    match rest.split_once('-') {
+        Some((provider, external)) => !provider.is_empty() && provider.bytes().all(|b| b.is_ascii_lowercase()) && !external.is_empty() && !external.contains('_'),
+        None => false,
+    }
 }
 
 /// Id prefix of a radio stream.
@@ -535,6 +546,13 @@ pub struct Artist {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source: Option<String>,
+}
+
+impl Artist {
+    /// A provider's artist, not yet in the library.
+    pub fn is_provider(&self) -> bool {
+        self.is_external || is_provider_id(&self.id)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1248,6 +1266,47 @@ pub enum PlaybackError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ids servers give, octo-fiesta's providers' and every other server's own.
+    #[test]
+    fn provider_ids_are_octo_fiestas_and_no_other_servers() {
+        let provider = [
+            "ext-deezer-song-7",
+            "pl-deezer-123456",
+            "pl-qobuz-1578664",
+            "pl-squidwtf-tidal-playlist-123",
+            "pl-tidal-0dfc3b10-fbdb-4419-bf54-11b90051fa6c",
+            "pl-yandex-f3063016-5636-454e-916e-00a756e9b25d",
+            "pl-applemusic-pl.f4d106fed2bd41149aaacabb233eb5eb",
+        ];
+        let own = [
+            // gonic: `pl-` and the base64url of `<user id>/<file>`, which starts with a capital.
+            "pl-Mi8xNzk2NjUxNjMzNjc2LTE3OTY2NTE2MzM2NzYubTN1",
+            "pl-MTAvbXkgbGlzdC5tM3U=",
+            "pl-MS8-Pj5-fn4_Lm0zdQ==",
+            "al-12",
+            "ar-3",
+            "tr-40",
+            // Navidrome: a playlist, its cover, and an older version's cover of a UUID playlist.
+            "vpF9RQkDvQJicUQFTYlOJS",
+            "pl-vpF9RQkDvQJicUQFTYlOJS_697738a2",
+            "pl-abcdefab-1234-4321-9876-0123456789ab_65f0",
+            // Numeric and UUID ids (Airsonic, Supysonic, LMS).
+            "42",
+            "0dfc3b10-fbdb-4419-bf54-11b90051fa6c",
+            // Not octo-fiesta's shape.
+            "pl-123456",
+            "pl-deezer-",
+            "pl-",
+            "",
+        ];
+        for id in provider {
+            assert!(is_provider_id(id), "{id}");
+        }
+        for id in own {
+            assert!(!is_provider_id(id), "{id}");
+        }
+    }
 
     #[test]
     fn explicit_status_reads_and_keeps_the_servers_words() {

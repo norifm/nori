@@ -702,7 +702,9 @@ mod tests {
             (list("1", None), "ana", true, true),
             (list("1", Some("ben")), "ana", true, false),
             (list("ext-deezer-playlist-9", None), "ana", true, false),
-            (list("pl-9", Some("ana")), "ana", true, false),
+            (list("pl-deezer-9", Some("ana")), "ana", true, false),
+            // gonic's own playlists: `pl-` then base64.
+            (list("pl-Mi8xNzk2NjUxNjMzNjc2LTE3OTY2NTE2MzM2NzYubTN1", Some("ana")), "ana", true, true),
             (list("1", Some("ana")), "ana", false, false),
             // Signed in with a key: no user name, the server's word only.
             (said(false, "ana"), "", true, true),

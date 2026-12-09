@@ -291,6 +291,11 @@ fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playin
 /// An album, artist, playlist or song as one row: its name, then what it is by, and its year or count at
 /// the end.
 fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags) -> Line<'static> {
+    item_line_led(item, w, t, starred, playing, tags, "")
+}
+
+/// [`item_line`] with `lead` before its maker ("Album · Artist").
+fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags, lead: &str) -> Line<'static> {
     let (name, by, end) = match item {
         Item::Album(a) | Item::DownloadedAlbum(a) => (tags.named(&a.name, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
         Item::Song(songs, at) => (tags.named(&songs[*at].title, &songs[*at].source), songs[*at].artist.clone(), clock(songs[*at].duration as i64 * 1000)),
@@ -298,6 +303,11 @@ fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tag
         Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
         Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
         Item::Artist(a) | Item::DownloadedArtist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
+    };
+    let by = match (lead.is_empty(), by.is_empty()) {
+        (true, _) => by,
+        (false, true) => lead.to_string(),
+        (false, false) => format!("{lead} · {by}"),
     };
     let name = name.as_str();
     let name_w = (w * 11 / 20).max(12);
@@ -488,6 +498,7 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         View::Downloads => h::DOWNLOADS,
         View::Search => h::RESULTS,
         View::Albums | View::Songs => h::SORTED,
+        View::All => h::ALL,
         View::History => h::HISTORY,
         View::Stats => h::STATS,
         View::Artists => h::ARTISTS,
@@ -514,7 +525,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     match app.view {
         View::Home => home(f, inner, app, t, focused),
         View::Search => search(f, inner, app, t, focused),
-        View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
+        View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
             let body = sections(f, inner, app, t);
             library_section(f, body, app, t, focused);
         }
@@ -702,7 +713,13 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Genres => Reading::Genres,
         _ => Reading::Playlists,
     };
+    let all = match &l.all {
+        Load::Ready(a) => Load::Ready(a.rows.clone()),
+        Load::Failed(e) => Load::Failed(e.clone()),
+        _ => Load::Loading,
+    };
     let (loaded, more, one, many) = match view {
+        View::All => (state(&all), false, "item", "items"),
         View::Albums => (state(&l.albums), l.album_pages.more(), "album", "albums"),
         View::Artists => (state(&l.artists), false, "artist", "artists"),
         View::Songs => (state(&l.songs), l.song_pages.more(), "song", "songs"),
@@ -713,6 +730,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),
+        View::All => (Some(crate::text::library_sort(l.library_sort)), false, l.library_kind.map(|k| crate::text::library_kind(k).to_string()).into_iter().collect()),
         View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites, crate::text::filter_chips(&l.songs_filter)),
         _ => (None, false, Vec::new()),
     };
@@ -755,6 +773,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
             spread(vec![Span::styled(a.artist.clone(), bold().fg(t.ink))], Span::styled(format!("{} ", crate::text::albums(n as u32)), t.dim()), w)
         }
         LibLine::Entry(k) => match view {
+            View::All => {
+                let rows = all.ready().map_or(&[][..], Vec::as_slice);
+                all_line(&rows[k], w, t, starred(&crate::app::library_item(&rows[k].item), seals, stars), tags)
+            }
             View::Songs => {
                 let v = l.songs.ready().map_or(&[][..], Vec::as_slice);
                 song_line(&v[k], &marks, k + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[k], p)), true)
@@ -781,6 +803,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Artists => (l.artists_sel, ListRef::Artists),
         View::Songs => (l.songs_sel, ListRef::Songs),
         View::Genres => (l.genres_sel, ListRef::Genres),
+        View::All => (l.all_sel, ListRef::All),
         _ => (l.playlists_sel, ListRef::Playlists),
     };
     list(f, body, &mut sel, lines.len(), lref, hits, t, focused, &row);
@@ -789,8 +812,27 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Artists => &mut l.artists_sel,
         View::Songs => &mut l.songs_sel,
         View::Genres => &mut l.genres_sel,
+        View::All => &mut l.all_sel,
         _ => &mut l.playlists_sel,
     } = sel;
+}
+
+/// A line of the All list: the item as anywhere else, what it is (pinned) beside its name; the favorite
+/// songs with their count.
+fn all_line(r: &nori_core::browse::LibraryRow, w: usize, t: &Theme, starred: bool, tags: Tags) -> Line<'static> {
+    use nori_core::browse::{LibraryItem, LibraryKind};
+    let kind = match &r.item {
+        LibraryItem::FavoriteSongs { count } => {
+            let name = format!("{} {SEAL}", crate::text::favorite_songs());
+            return spread(vec![Span::styled(name, Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(*count as u64, "song", "songs")), t.dim()), w);
+        }
+        LibraryItem::Playlist { .. } => LibraryKind::Playlists,
+        LibraryItem::Album { .. } => LibraryKind::Albums,
+        LibraryItem::Artist { .. } => LibraryKind::Artists,
+    };
+    let what = crate::text::library_item_kind(kind);
+    let what = if r.pinned { format!("{} · {what}", crate::text::pinned()) } else { what.to_string() };
+    item_line_led(&crate::app::library_item(&r.item), w, t, starred, false, tags, &what)
 }
 
 /// What this device played, newest first.

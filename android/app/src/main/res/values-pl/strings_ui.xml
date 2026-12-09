@@ -41,6 +41,8 @@
     <string name="add">Dodaj</string>
     <string name="copy_it">Skopiuj</string>
     <string name="report_problem">Zgłoś problem</string>
+    <string name="crash_closed">nori nieoczekiwanie się zamknęło</string>
+    <string name="crash_report">Zgłoś</string>
     <string name="support_title">Wesprzyj nori</string>
     <string name="support_line">nori jest i zawsze będzie darmowe.</string>
     <string name="support_amount">Kwota</string>
@@ -670,6 +672,7 @@
     </plurals>
     <string name="note_no_index">Brak utworów na urządzeniu. Wybierz Ustawienia → Biblioteka i listy → Aktualizuj.</string>
     <string name="note_no_playlists">Brak playlist</string>
+    <string name="note_nothing_kept">Brak playlist i ulubionych</string>
     <string name="note_no_albums">Brak albumów</string>
     <string name="note_no_artists">Brak wykonawców</string>
     <string name="note_no_songs">Brak utworów</string>
@@ -823,6 +826,10 @@
     <string name="scope_in_library">W bibliotece</string>
     <string name="search_fallback">Błąd wyszukiwania na serwerze: %1$s. Wyświetlono wyniki offline</string>
     <string name="search_all">Wszystkie</string>
+    <string name="library_all">Wszystkie</string>
+    <string name="pin">Przypnij</string>
+    <string name="unpin">Odepnij</string>
+    <string name="pinned">Przypięte</string>
     <string name="top_result">Najtrafniejszy wynik</string>
     <string name="top_kind_song">Utwór</string>
     <string name="top_kind_album">Album</string>

@@ -290,7 +290,7 @@ trait Told: Send + Sync {
     fn loading(&self, working: bool);
     fn let_loaders_run(&self);
     fn wake(&self, engine: &Thread);
-    fn rest(&self, ms: u64) -> bool;
+    fn rest_until(&self, at_us: i64) -> bool;
 }
 
 impl<C: Clock + Sync> Told for C {
@@ -310,8 +310,8 @@ impl<C: Clock + Sync> Told for C {
         Clock::wake(self, engine)
     }
 
-    fn rest(&self, ms: u64) -> bool {
-        Clock::rest(self, ms)
+    fn rest_until(&self, at_us: i64) -> bool {
+        Clock::rest_until(self, at_us)
     }
 }
 
@@ -375,9 +375,14 @@ impl Fetching {
         }
     }
 
-    /// Rests `d` on the engine's clock when it keeps its own time ([`Clock::rest`]); false otherwise.
+    /// Rests `d` on the engine's clock when it keeps its own time ([`Clock::rest_until`]); false otherwise.
     fn rest(&self, d: Duration) -> bool {
-        self.clock.as_ref().is_some_and(|(_, c)| c.rest(d.as_millis() as u64))
+        self.rest_until(self.now() + d)
+    }
+
+    /// Rests until `at` on the engine's clock when it keeps its own time; false otherwise.
+    fn rest_until(&self, at: Instant) -> bool {
+        self.clock.as_ref().is_some_and(|(epoch, c)| c.rest_until(at.saturating_duration_since(*epoch).as_micros() as i64))
     }
 
     fn watch(self: &Arc<Self>, call: Weak<Mutex<CallState>>) {
@@ -437,14 +442,14 @@ impl Fetching {
             }
             match next {
                 Some(at) => {
-                    // A test's clock keeps its own time: the watch rests on it. A call watched meanwhile
-                    // is due no sooner (every stall is as long), so waking at `at` still finds it.
-                    let left = at.saturating_duration_since(self.now());
+                    // A test's clock keeps its own time: the watch rests on it until `at`, however far
+                    // it moved meanwhile. A call watched meanwhile is due no sooner (every stall is as
+                    // long), so waking at `at` still finds it.
                     drop(w);
-                    let rested = self.rest(left);
+                    let rested = self.rest_until(at);
                     w = self.watch.lock();
                     if !rested {
-                        self.watch_cv.wait_for(&mut w, left);
+                        self.watch_cv.wait_for(&mut w, at.saturating_duration_since(self.now()));
                     }
                 }
                 None => {

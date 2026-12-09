@@ -4,7 +4,7 @@
   // elsewhere asks for the server's address. An install with no profile yet welcomes first (the core's
   // `WelcomeFlow`): one source picked signs in on its own page, several are listed, each with its own (a
   // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
-  import { ask, boot, facts, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
+  import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
@@ -95,6 +95,15 @@
   // may have been repaired as they did.
   onPlayerUp(() => void repairAsked());
   onRestart(() => void repairAsked());
+  // The worker crashed and another took over: its report, a new issue on GitHub, offered once.
+  onRestart(() => ui.offer(W.crashClosed, W.crashReport, () => void reportCrash(lastCrash)));
+  /** Opens the report of `crash` in a new tab, opened at the click so the browser lets it through. */
+  async function reportCrash(crash: string) {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) return;
+    tab.opener = null;
+    tab.location.href = await ask<string>("crash_issue_link", navigator.userAgent, crash);
+  }
   $effect(() => {
     if (library.opened > 0) void repairAsked();
   });

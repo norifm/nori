@@ -241,19 +241,17 @@ impl Plugins {
     }
 
     /// The cast's volume, of 100, as a slider sets it: a deep sink takes it as it is, a plugin's own
-    /// device a step toward it. Whether a cast runs to take it.
+    /// device hears it as `volume:<percent>` (a step toward it would put the slider back a step from
+    /// where it was let go). Whether a cast runs to take it.
     pub fn cast_volume(&self, percent: u8) -> bool {
         let Some(c) = self.lan.cast() else { return false };
         let percent = percent.min(100);
         if self.lan.deep_volume(percent) {
             return true;
         }
-        let toward = match c.volume {
-            Some(v) if percent > v => CastButton::VolumeUp,
-            Some(v) if percent < v => CastButton::VolumeDown,
-            _ => return true,
-        };
-        self.tell_one(&c.plugin, Event::MediaButton(toward.name().to_string()));
+        if c.volume.is_some_and(|v| v != percent) {
+            self.tell_one(&c.plugin, Event::MediaButton(format!("volume:{percent}")));
+        }
         true
     }
 

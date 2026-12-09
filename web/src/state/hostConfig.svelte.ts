@@ -22,6 +22,9 @@ class HostConfig {
   navidromeUi = $state(false);
   /** Whether the active profile points at this origin's Subsonic server. */
   sameServer = $state(true);
+  /** The album, artist or playlist the open page shows, and whether it is the server's own (not a
+   *  provider's), set by that page once it knows. */
+  shown = $state<{ id: string; own: boolean } | null>(null);
   /** Optional credentials supplied by NORI_DANGEROUS_AUTO_LOGIN. */
   autoLogin: AutoLogin | null = null;
   private loaded: Promise<void> | null = null;
@@ -64,7 +67,7 @@ class HostConfig {
 
   /** Navidrome URL and label matching the current page when viewing this server's library. */
   target = $derived.by((): { href: string; label: string } => {
-    const serverItem = this.sameServer && !!route.arg && !route.sub && !route.arg.startsWith("ext-");
+    const serverItem = this.sameServer && !!route.arg && !route.sub && this.shown?.id === route.arg && this.shown.own;
     switch (route.top) {
       case "album":
         if (serverItem) return { href: `/app/#/album/${encodeURIComponent(route.arg)}/show`, label: W.openAlbumInNavidrome };

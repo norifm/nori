@@ -663,6 +663,11 @@ pub struct App {
     artist_reversed: bool,
     playlist_sort: nori_core::browse::PlaylistSort,
     playlist_reversed: bool,
+    /// The Library's All list as read, its order and the kind it is narrowed to.
+    library: nori_core::browse::LibraryList,
+    library_sort: nori_core::browse::LibrarySort,
+    library_reversed: bool,
+    library_kind: Option<nori_core::browse::LibraryKind>,
     /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
     /// currently being chosen (None: the facet list).
     filter_for_albums: bool,
@@ -832,6 +837,9 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
     ui.global::<crate::Go>().on_card_menu(move |card, picture, x, y| {
         let Some(m) = main.upgrade() else { return };
         if card.kind != 3 {
+            let mut pin = 0;
+            app.with(|a| pin = a.menu_pin(&card));
+            m.set_menu_pin(pin);
             return m.invoke_card_menu_at(card, picture, x, y);
         }
         let mut found = false;
@@ -893,8 +901,9 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) ->
 /// The top pill's library tabs: the sections `rules` has.
 fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
     use nori_core::settings::LibrarySection::*;
-    let has = |s| rules.sections.contains(&s);
-    LibraryTabs { albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
+    let shown = nori_core::browse::library_sections_shown(rules.sections.clone());
+    let has = |s| shown.contains(&s);
+    LibraryTabs { all: has(All), albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
 }
 
 /// The caption buttons' window on Windows and Linux; macOS keeps its traffic lights.
@@ -968,8 +977,11 @@ fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: 
     pages.ask()
 }
 
-fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
+fn filter_chips(f: &LibraryFilter, favorites: bool) -> ModelRc<FilterChip> {
     let mut out = Vec::new();
+    if favorites {
+        out.push(FilterChip { field: "favorites".into(), label: words::favorites_only().into() });
+    }
     if let Some(g) = &f.genre {
         out.push(FilterChip { field: "genre".into(), label: g.as_str().into() });
     }
@@ -1116,7 +1128,9 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
 }
 
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
-pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
+/// Starts the app in `ui`; `crashed` is what the run before left of its crash, when this run was started
+/// again after it, offered for a report.
+pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: Option<String>) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
     words::bind(ui.global::<crate::L10n>());
@@ -1213,6 +1227,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             artist_reversed: false,
             playlist_sort: nori_core::browse::PlaylistSort::ByName,
             playlist_reversed: false,
+            library: Default::default(),
+            library_sort: nori_core::browse::LibrarySort::Recent,
+            library_reversed: false,
+            library_kind: None,
             filter_for_albums: true,
             filter_picking: None,
             filter_query: String::new(),
@@ -1360,6 +1378,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         if let Some((safe, names)) = a.root.safe_start() {
             a.say(&words::plugins_safe(&safe, &names), true);
         }
+        if let Some(crash) = crashed {
+            a.ask(crate::i18n_gen::tr("nori closed unexpectedly"), crate::i18n_gen::tr("Report"), Asked::Crash(crash));
+        }
         a.plugins_read();
         let wake = a.me.clone();
         a.compositor.on_wake(move || {
@@ -1440,6 +1461,8 @@ enum Asked {
     Curve,
     /// Opens this page: a newer release's.
     Page(String),
+    /// Opens a new bug report about this crash of the run before ([`nori_core::report::crash_issue_link`]).
+    Crash(String),
 }
 
 /// The words of a kind of profile's page: `about`, the plugin's own, in place of the note. Which boxes it
@@ -1826,16 +1849,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_choose_artist, h, |a, id, source| a.choose_artist(id.to_string(), source_of(&source)));
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
-    on!(ui.on_albums_favorites_toggled, h, |a| a.toggle_album_favorites());
     on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
     on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
-    on!(ui.on_songs_favorites_toggled, h, |a| {
-        a.songs_favorites = !a.songs_favorites;
-        a.reload_songs();
-    });
+    on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
+    on!(ui.on_library_kind_chosen, h, |a, at| a.narrow_library(at as usize));
+    on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
     on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
     on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
     on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
@@ -1851,6 +1872,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_meta_filter_query_accepted, h, |a| a.accept_meta_filter_query());
     on!(ui.on_meta_filter_cleared, h, |a| a.clear_meta_filter());
+    on!(ui.on_meta_filter_favorites_toggled, h, |a| a.toggle_favorites_filter());
     on!(ui.on_shuffle_library, h, |a, albums| a.shuffle_library(albums));
     on!(ui.on_open_place, h, |a, view| a.open_place(view));
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
@@ -2061,11 +2083,16 @@ impl App {
         });
     }
 
-    /// The note's button: the session's last AutoEQ notice answered, or a release's page opened.
+    /// The note's button: the session's last AutoEQ notice answered, a release's page opened, or a crash's
+    /// report.
     fn note_act(&self) {
         match self.note_asks.take() {
             Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
+            Some(Asked::Crash(crash)) => {
+                let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
+                nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Desktop.crash_issue_link(source, crash));
+            }
             None => {}
         }
         let ui = self.ui();
@@ -2371,6 +2398,13 @@ impl App {
                 self.artist_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Artists);
                 self.show_artist_sorts();
                 Some(Req::Page(PageAsk::Artists))
+            }
+            View::All => {
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                self.library_sort = nori_core::browse::library_sort_saved(lists.clone());
+                self.library_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Library);
+                self.show_library_sorts();
+                Some(self.library_req())
             }
             View::Playlists => {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
@@ -2829,6 +2863,14 @@ impl App {
             }
             Data::Page(PageGot::Playlists(v)) => {
                 self.lists.playlists = v;
+                self.narrowed();
+            }
+            Data::Page(PageGot::Library(v)) => {
+                if req != self.library_req() {
+                    return;
+                }
+                self.library = v;
+                self.show_library_sorts();
                 self.narrowed();
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
@@ -3321,19 +3363,30 @@ impl App {
         ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
         ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
         ui.set_genres(pick(&self.lists.genres));
+        let library = self.library.rows.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
+        ui.set_library_cards(cards(library));
         self.show_favorites();
         self.show_songs();
         self.show_page_songs();
     }
 
-    /// The Albums page's sort menu, the order in use marked, and its Favorites chip.
+    /// Whether the Albums (`albums`) or the Songs list offers its metadata filter: the profile is indexed and
+    /// the list's songs are tagged, or a filter is on.
+    fn described(&self, albums: bool) -> bool {
+        let (facets, filter) = if albums { (&self.albums_facets, &self.albums_filter) } else { (&self.songs_facets, &self.songs_filter) };
+        self.session.as_ref().is_some_and(|s| s.rules().indexed) && (facets.as_ref().is_some_and(|f| !f.is_empty()) || !filter.is_empty())
+    }
+
+    /// Whether the profile keeps favorites, which the Filter narrows a list to.
+    fn stars(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.rules().stars)
+    }
+
+    /// The Albums page's sort menu, the order in use marked, and its Filter with a chip for each filter on.
     fn show_album_sorts(&self) {
         let ui = self.ui();
-        ui.set_albums_favorites(self.albums_favorites);
-        let offered = self.session.as_ref().is_some_and(|s| s.rules().indexed)
-            && (self.albums_facets.as_ref().is_some_and(|f| !f.is_empty()) || !self.albums_filter.is_empty());
-        ui.set_albums_filter_offered(offered);
-        ui.set_albums_filter_chips(filter_chips(&self.albums_filter));
+        ui.set_albums_filter_offered(self.stars() || self.described(true));
+        ui.set_albums_filter_chips(filter_chips(&self.albums_filter, self.albums_favorites));
         let sorts = nori_core::browse::album_sorts();
         ui.set_album_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::album_sort(s))).collect::<Vec<_>>())));
         let way = |s| match nori_core::browse::album_sort_direction(s) {
@@ -3361,10 +3414,16 @@ impl App {
         self.reload_albums();
     }
 
-    /// Lists only the favorite albums, or every album again, in the same order.
-    fn toggle_album_favorites(&mut self) {
-        self.albums_favorites = !self.albums_favorites;
-        self.reload_albums();
+    /// The Filter's Favorites switched: the list it is open for shows only the favorites, or all again, in the same order.
+    fn toggle_favorites_filter(&mut self) {
+        if self.filter_for_albums {
+            self.albums_favorites = !self.albums_favorites;
+            self.reload_albums();
+        } else {
+            self.songs_favorites = !self.songs_favorites;
+            self.reload_songs();
+        }
+        self.show_meta_filter_dialog();
     }
 
     /// Reads the album list again from the top, in its order and filter.
@@ -3378,15 +3437,12 @@ impl App {
         }
     }
 
-    /// The Songs tab's order menu, the order in use marked with the way it runs, and its Favorites chip.
+    /// The Songs tab's order menu, the order in use marked with the way it runs, and its Filter with a chip for each filter on.
     fn show_song_sorts(&self) {
         use nori_core::browse::{song_sort_direction, song_sorts, sort_way, SortDirection};
         let ui = self.ui();
-        ui.set_songs_favorites(self.songs_favorites);
-        let offered = self.session.as_ref().is_some_and(|s| s.rules().indexed)
-            && (self.songs_facets.as_ref().is_some_and(|f| !f.is_empty()) || !self.songs_filter.is_empty());
-        ui.set_songs_filter_offered(offered);
-        ui.set_songs_filter_chips(filter_chips(&self.songs_filter));
+        ui.set_songs_filter_offered(self.stars() || self.described(false));
+        ui.set_songs_filter_chips(filter_chips(&self.songs_filter, self.songs_favorites));
         let sorts = song_sorts();
         ui.set_song_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|s| SharedString::from(words::song_sort(&s.name))).collect::<Vec<_>>())));
         let way = |name: &str, reversed| match sort_way(song_sort_direction(name.into()), reversed) {
@@ -3498,6 +3554,78 @@ impl App {
         self.narrowed();
     }
 
+    /// What the All list is read with: its order and the kind it is narrowed to.
+    fn library_req(&self) -> Req {
+        Req::Page(PageAsk::Library { sort: self.library_sort, reversed: self.library_reversed, kind: self.library_kind })
+    }
+
+    /// The All list's orders, the one in use marked, and the kinds it has, the one it is narrowed to lit.
+    fn show_library_sorts(&self) {
+        use nori_core::browse::{library_sort_direction, library_sorts, sort_way, SortDirection};
+        let ui = self.ui();
+        let sorts = library_sorts();
+        ui.set_library_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::library_sort(s))).collect::<Vec<_>>())));
+        let way = |s, reversed| match sort_way(library_sort_direction(s), reversed) {
+            SortDirection::Ascending => 1,
+            SortDirection::Descending => -1,
+            SortDirection::Shuffled => 0,
+        };
+        ui.set_library_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.library_sort && self.library_reversed)).collect::<Vec<i32>>())));
+        ui.set_library_sort(sorts.iter().position(|&s| s == self.library_sort).unwrap_or(0) as i32);
+        let kinds = &self.library.kinds;
+        ui.set_library_kinds(ModelRc::new(VecModel::from(kinds.iter().map(|&k| SharedString::from(words::library_kind(k))).collect::<Vec<_>>())));
+        ui.set_library_kind(self.library_kind.and_then(|k| kinds.iter().position(|&c| c == k)).map_or(-1, |i| i as i32));
+    }
+
+    fn sort_library(&mut self, at: usize) {
+        use nori_core::browse::{library_sort_direction, library_sort_kept, library_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
+        let sorts = library_sorts();
+        let Some(&sort) = sorts.get(at) else { return };
+        let now = SortPick { order: sorts.iter().position(|&s| s == self.library_sort).unwrap_or(0) as u32, reversed: self.library_reversed };
+        let picked = sort_picked(now, at as u32, library_sort_direction(sort) != SortDirection::Shuffled);
+        (self.library_sort, self.library_reversed) = (sort, picked.reversed);
+        let settings = &self.root.app.settings;
+        let mut prefs = settings.current().unwrap_or_default();
+        for kept in [library_sort_kept(sort), sort_reversed_kept(SortedList::Library, self.library_reversed)] {
+            prefs.list_prefs.insert(kept.key, kept.value);
+        }
+        settings.put(prefs);
+        self.show_library_sorts();
+        self.load(self.library_req());
+    }
+
+    /// The All list narrowed to the kind of pill `at`, or to every kind again when it is the one lit.
+    fn narrow_library(&mut self, at: usize) {
+        let Some(&kind) = self.library.kinds.get(at) else { return };
+        self.library_kind = (self.library_kind != Some(kind)).then_some(kind);
+        self.show_library_sorts();
+        self.load(self.library_req());
+    }
+
+    /// The All list's item card `c` stands for, if the list holds it.
+    fn library_row(&self, c: &Card) -> Option<&nori_core::browse::LibraryRow> {
+        self.library.rows.iter().find(|r| {
+            let card = library_card(r);
+            (card.kind, &card.id, &card.source) == (c.kind, &c.id, &c.source)
+        })
+    }
+
+    /// What card `c`'s menu offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
+    fn menu_pin(&self, c: &Card) -> i32 {
+        match self.library_row(c) {
+            Some(r) if !matches!(r.item, nori_core::browse::LibraryItem::FavoriteSongs { .. }) => if r.pinned { 2 } else { 1 },
+            _ => 0,
+        }
+    }
+
+    /// Pins card `c`'s item to the top of the All list, or unpins it, and reads the list again.
+    fn pin_card(&mut self, c: &Card) {
+        let Some(row) = self.library_row(c).cloned() else { return };
+        let Some(s) = &self.session else { return };
+        s.core.pin_to_library(row.item, !row.pinned);
+        self.load(self.library_req());
+    }
+
     fn load_facets_if_needed(&self, albums: bool) {
         let missing = if albums { self.albums_facets.is_none() } else { self.songs_facets.is_none() };
         if missing && self.session.as_ref().is_some_and(|s| s.rules().indexed) {
@@ -3524,9 +3652,12 @@ impl App {
         let ui = self.ui();
         let albums = self.filter_for_albums;
         let filter = if albums { &self.albums_filter } else { &self.songs_filter };
+        let favorites = if albums { self.albums_favorites } else { self.songs_favorites };
         let empty = LibraryFacets::default();
-        let facets = if albums { self.albums_facets.as_ref() } else { self.songs_facets.as_ref() }.unwrap_or(&empty);
-        ui.set_meta_filter_any(!filter.is_empty());
+        let facets = if albums { self.albums_facets.as_ref() } else { self.songs_facets.as_ref() }.filter(|_| self.described(albums)).unwrap_or(&empty);
+        ui.set_meta_filter_any(!filter.is_empty() || favorites);
+        ui.set_meta_filter_favorites_offered(self.stars());
+        ui.set_meta_filter_favorites(favorites);
         if let Some(field) = &self.filter_picking {
             ui.set_meta_filter_picking(true);
             ui.set_meta_filter_title(words::filter_field(field).into());
@@ -3660,6 +3791,8 @@ impl App {
     fn remove_meta_filter(&mut self, albums: bool, field: &str) {
         let filter = if albums { &mut self.albums_filter } else { &mut self.songs_filter };
         match field {
+            "favorites" if albums => self.albums_favorites = false,
+            "favorites" => self.songs_favorites = false,
             "genre" => filter.genre = None,
             "year" => (filter.year_from, filter.year_to) = (0, 0),
             "grouping" => filter.grouping = None,
@@ -3680,10 +3813,10 @@ impl App {
 
     fn clear_meta_filter(&mut self) {
         if self.filter_for_albums {
-            self.albums_filter = LibraryFilter::default();
+            (self.albums_filter, self.albums_favorites) = (LibraryFilter::default(), false);
             self.reload_albums();
         } else {
-            self.songs_filter = LibraryFilter::default();
+            (self.songs_filter, self.songs_favorites) = (LibraryFilter::default(), false);
             self.reload_songs();
         }
         self.filter_picking = None;
@@ -6040,7 +6173,7 @@ impl App {
         self.songs_facets = None;
         // Read again where the list is scrolled to and narrowed by kept.
         let view = self.ui().get_view();
-        if matches!(view, View::Home | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
+        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
             self.read_view(view);
         }
     }
@@ -6293,6 +6426,10 @@ impl App {
                 if self.ui().get_view() == View::Favorites {
                     self.load(Req::Page(PageAsk::Favorites));
                     // Read again in place: the list stays while it comes.
+                    self.ui().set_loading(false);
+                }
+                if self.ui().get_view() == View::All {
+                    self.load(self.library_req());
                     self.ui().set_loading(false);
                 }
                 if let Some(s) = &self.session {
@@ -7757,7 +7894,10 @@ impl App {
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
             Some(Act::Equalizer) => self.go(View::Equalizer),
-            Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::report_copied()),
+            Some(Act::CopyReport) => {
+                let source = self.session.as_ref().map(|s| s.account().client().core().source_report());
+                self.copy(crate::settings::about_report(source), words::report_copied())
+            }
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::HomeRows) => self.go(View::HomeRows),
             Some(Act::Licence(at)) => {
@@ -8277,6 +8417,35 @@ fn decade_lines(decades: &[nori_core::browse::Decade]) -> ModelRc<crate::DecadeL
 /// A genre's card: its songs counted, a cover of them.
 fn genre_card(g: &nori_core::browse::GenreTile) -> Card {
     Card { id: g.name.as_str().into(), title: g.name.as_str().into(), sub: words::songs(g.song_count as usize).into(), art: g.cover_art.clone().unwrap_or_default().into(), kind: 6, count: g.song_count as i32, ..Default::default() }
+}
+
+/// An item's name on the All list, which the find field keeps it by.
+fn library_item_name(item: &nori_core::browse::LibraryItem) -> String {
+    use nori_core::browse::LibraryItem;
+    match item {
+        LibraryItem::FavoriteSongs { .. } => words::favorite_songs().into(),
+        LibraryItem::Playlist { playlist } => playlist.name.clone(),
+        LibraryItem::Album { album } => album.name.clone(),
+        LibraryItem::Artist { artist } => artist.name.clone(),
+    }
+}
+
+/// An All list row's card: the favorite songs their mix's, every other item its own card, its line led by
+/// what it is and the pin when pinned.
+fn library_card(r: &nori_core::browse::LibraryRow) -> Card {
+    use nori_core::browse::{LibraryItem, LibraryKind};
+    let (kind, mut card) = match &r.item {
+        LibraryItem::FavoriteSongs { count } => {
+            let id = nori_core::mixes::board::FAVOURITES_MIX;
+            return Card { id: id.into(), title: words::favorite_songs().into(), sub: words::songs(*count as usize).into(), kind: 4, count: *count as i32, ..Default::default() };
+        }
+        LibraryItem::Playlist { playlist } => (LibraryKind::Playlists, playlist_card(playlist)),
+        LibraryItem::Album { album } => (LibraryKind::Albums, album_card(album)),
+        LibraryItem::Artist { artist } => (LibraryKind::Artists, artist_card(artist)),
+    };
+    card.sub = words::library_line(kind, &card.sub).into();
+    card.pinned = r.pinned;
+    card
 }
 
 fn artist_card(a: &nori_core::Artist) -> Card {
@@ -9400,7 +9569,7 @@ pub(crate) mod tests {
         .unwrap();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
-        ui.set_library_tabs(crate::LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
         let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
         ui.set_albums(cards(40, "Album"));
         ui.set_artists(cards(40, "Artist"));
@@ -10920,7 +11089,7 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
         // An 800 px window's pill on macOS, up to the widest pill; the current tab is named even while the
         // others are not.
@@ -11006,10 +11175,10 @@ pub(crate) mod tests {
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
         let server = nori_core::browse::profile_rules(false);
         bar.set_tabs(library_tabs(&server));
-        assert_eq!(tabs(&bar), 6, "Home, Albums, Artists, Songs, Playlists and Favorites; genres are browsed from Search");
+        assert_eq!(tabs(&bar), 7, "Home, All, Albums, Artists, Songs, Playlists and Favorites; genres are browsed from Search");
         let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server };
         bar.set_tabs(library_tabs(&provider));
-        assert_eq!(tabs(&bar), 3, "Home, Playlists and Favorites: no empty Albums, Artists or Songs");
+        assert_eq!(tabs(&bar), 4, "Home, All, Playlists and Favorites: no empty Albums, Artists or Songs");
     }
 
     #[test]
@@ -12735,9 +12904,9 @@ pub(crate) mod tests {
         assert_eq!(song_order_picked("TITLE", false, 99), None);
     }
 
-    /// The Songs tab's bar, as the Albums page's: the order menu sends the order chosen, the Favorites chip
-    /// its toggle, Shuffle random songs; the Albums page's Shuffle random albums. Without an account's
-    /// library there is no Shuffle.
+    /// The Songs tab's bar, as the Albums page's: the order menu sends the order chosen, the Filter opens its
+    /// sheet, the favorites' chip takes them off, Shuffle random songs; the Albums page's Shuffle random albums.
+    /// Without an account's library there is no Shuffle.
     #[test]
     fn the_songs_bar_orders_filters_and_shuffles() {
         let ui = shown_window(1280.0, 820.0);
@@ -12751,7 +12920,11 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_song_sort_chosen(move |i| seen.borrow_mut().push(format!("order {i}")));
         let seen = did.clone();
-        ui.on_songs_favorites_toggled(move || seen.borrow_mut().push("favorites".into()));
+        ui.on_songs_filter_opened(move || seen.borrow_mut().push("filter".into()));
+        let seen = did.clone();
+        ui.on_songs_filter_removed(move |field| seen.borrow_mut().push(format!("off {field}")));
+        ui.set_songs_filter_offered(true);
+        ui.set_songs_filter_chips(ModelRc::new(VecModel::from(vec![FilterChip { field: "favorites".into(), label: "Favorites".into() }])));
         let seen = did.clone();
         ui.on_shuffle_library(move |albums| seen.borrow_mut().push(format!("shuffle albums={albums}")));
         ui.show().unwrap();
@@ -12767,9 +12940,10 @@ pub(crate) mod tests {
         };
         press(ui.window(), left + 40.0, top + 6.0 + 2.0 * 32.0 + 16.0, slint::platform::PointerEventButton::Left);
         settled(&ui);
+        click(&ui, "Filter");
         click(&ui, "Favorites");
         click(&ui, "Shuffle");
-        assert_eq!(*did.borrow(), ["order 2", "favorites", "shuffle albums=false"]);
+        assert_eq!(*did.borrow(), ["order 2", "filter", "off favorites", "shuffle albums=false"]);
 
         did.borrow_mut().clear();
         ui.set_view(View::Albums);
@@ -13117,7 +13291,7 @@ pub(crate) mod tests {
     #[test]
     fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
-        let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
         ui.set_library_tabs(all);
         ui.set_now_title("Light Which Shakes Quietly".into());
         ui.set_now_artist("Yutaka Hirose".into());
@@ -13194,6 +13368,58 @@ pub(crate) mod tests {
     }
 
     /// A library page's actions (the chosen artist's Play and Shuffle, a list's bar) sit clear of the
+    /// The All tab: the order's pill, then a pill per kind that narrows the list to it; on Albums the Filter
+    /// holds the favorites, and no Favorites pill stands beside it.
+    #[test]
+    fn the_all_tab_narrows_by_kind_and_the_filter_holds_the_favorites() {
+        use i_slint_backend_testing::ElementHandle;
+        let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
+        let ui = shown_window(1280.0, 860.0);
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_sorts(strings(&["Played", "Name"]));
+        ui.set_library_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
+        ui.set_library_kinds(strings(&["Playlists", "Albums", "Artists"]));
+        ui.set_library_cards(ModelRc::new(VecModel::from(vec![
+            card("favourites", "Favorite songs", "42 songs", 4, false),
+            card("pl-1", "Road trip", "Playlist · 18 songs", 2, true),
+            card("al-1", "Blue Hour", "Album · Nori Sessions", 0, false),
+            card("ar-1", "Alpha Waves", "Artist", 1, false),
+            card("pl-2", "Late night", "Playlist · 9 songs", 2, false),
+        ])));
+        let picked = std::rc::Rc::new(std::cell::Cell::new(-1));
+        let seen = picked.clone();
+        ui.on_library_kind_chosen(move |at| seen.set(at));
+        ui.show().unwrap();
+        ui.set_view(View::All);
+        keep_shot(&settled(&ui), "all");
+        // The list's bar, under the title's line with Downloads and History.
+        let bar_pills = |ui: &AppWindow| {
+            let mut v: Vec<_> = ElementHandle::find_by_element_type_name(ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).collect();
+            v.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
+            v
+        };
+        let pills = bar_pills(&ui);
+        assert_eq!(pills.len(), 4, "the order and three kinds");
+        click_middle(&ui, &pills[2]);
+        assert_eq!(picked.get(), 1, "the second kind, Albums");
+        ui.set_album_sorts(strings(&["Title"]));
+        ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));
+        ui.set_albums_filter_offered(true);
+        ui.set_albums(ModelRc::new(VecModel::from(vec![card("al-1", "Blue Hour", "Nori Sessions · 2026", 0, false)])));
+        ui.set_view(View::Albums);
+        let bar = settled(&ui);
+        keep_shot(&bar, "albums-bar");
+        assert_eq!(bar_pills(&ui).len(), 2, "the order and the Filter, no Favorites beside them");
+        ui.set_meta_filter_title("Filter albums".into());
+        ui.set_meta_filter_favorites_offered(true);
+        ui.set_meta_filter_favorites(true);
+        ui.set_meta_filter_any(true);
+        ui.set_meta_filter_rows(ModelRc::new(VecModel::from(vec![crate::FilterRow { field: "genre".into(), label: "Genre".into(), value: "Any".into(), active: false }])));
+        ui.set_meta_filter_open(true);
+        keep_shot(&settled(&ui), "albums-filter");
+        assert!(ElementHandle::find_by_element_type_name(&ui, "Toggle").count() >= 1, "the favorites' switch in the Filter");
+    }
+
     /// Downloads and History pills and the find field on its title's line, in the narrowest window and a wide one.
     #[test]
     fn library_actions_stay_clear_of_the_title_line() {
@@ -13206,7 +13432,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         // The window's least width (AppWindow's min-width), then a wide one.
         let ui = shown_window(860.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));

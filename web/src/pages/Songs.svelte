@@ -8,7 +8,7 @@
   import { ui } from "../state/ui.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
-  import FilterDialog, { facetsOffered, filterChips, filterEmpty, removeFilterField } from "../ui/FilterDialog.svelte";
+  import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -36,7 +36,7 @@
     };
   });
   const chips = $derived(filterChips(metaFilter));
-  const showFilter = $derived(facetsOffered(facets, metaFilter));
+  const filtered = $derived(favorites || !filterEmpty(metaFilter));
   // Read once the order is known, and again whenever it or the filter changes; not shown before.
   const page = reading("songs", () => "songs", () => {
     const [by, starred, filter] = [sort, favorites, metaFilter];
@@ -67,12 +67,12 @@
         {#if sort.way === "up"}<Icon name="arrow-up" />{:else if sort.way === "down"}<Icon name="arrow-down" />{/if}
         <Icon name="nav-arrow-down" />
       </button>
-      <button class="chip filter" class:on={favorites} aria-pressed={favorites} onclick={() => (favorites = !favorites)}>
-        <Icon name={favorites ? "sealed" : "seal"} />{W.favorites}
+      <button class="chip filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
+        <Icon name="filter-list" />{W.filter}
       </button>
-      {#if showFilter}
-        <button class="chip filter" class:on={!filterEmpty(metaFilter)} aria-pressed={!filterEmpty(metaFilter)} onclick={() => (filterOpen = true)}>
-          <Icon name="filter-list" />{W.filter}
+      {#if favorites}
+        <button class="chip on active-filter" onclick={() => (favorites = false)}>
+          <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
         </button>
       {/if}
       {#each chips as c (c.field)}
@@ -83,8 +83,8 @@
     </div>
   {/if}
   {#if page.data?.length}<SongList songs={page.data} kind="Songs" />{:else}<p class="empty">{!filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
-  {#if filterOpen && facets}
-    <FilterDialog albums={false} {facets} filter={metaFilter} onchange={(next) => (metaFilter = next)} close={() => (filterOpen = false)} />
+  {#if filterOpen}
+    <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}
 </Page>
 

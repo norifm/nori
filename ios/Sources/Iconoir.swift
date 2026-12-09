@@ -117,6 +117,12 @@ enum Iconoir {
         GlyphPart("M6 12 L12 12 M18 12 L12 12 M12 12 L12 6 M12 12 L12 18"),
     ]
 
+    /// pin
+    static let pin = [
+        GlyphPart("M9.5 14.5 L3 21"),
+        GlyphPart("M5 9.485 L14.193 18.678 L15.889 16.981 L15.497 13.194 L21.006 8.521 L15.157 2.671 L10.483 8.18 L6.697 7.788 L5 9.485 Z"),
+    ]
+
     /// minus
     static let minus = [
         GlyphPart("M6 12 L18 12"),

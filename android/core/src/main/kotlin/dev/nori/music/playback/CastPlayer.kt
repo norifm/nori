@@ -68,7 +68,10 @@ class CastPlayer(private val controls: Player, private val plugins: PluginHost) 
     }
 
     private companion object {
-        /** The volume keys' steps over the device's 0 to 100. */
-        const val STEPS = 20
+        /**
+         * The device's volume as the system shows it: its own 0 to 100. A volume key goes to the plugin,
+         * which picks the step; on a coarser scale a step that falls between two marks puts the slider back.
+         */
+        const val STEPS = 100
     }
 }

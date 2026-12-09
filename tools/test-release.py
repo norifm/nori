@@ -197,6 +197,34 @@ class FlatpakPackaging(unittest.TestCase):
         self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
 
 
+class FdroidNotes(unittest.TestCase):
+    def setUp(self):
+        self.fdroid = runpy.run_path(str(ROOT / "tools/fdroid.py"))
+
+    def test_sync_writes_one_file_per_abi_within_the_limit(self):
+        with tempfile.TemporaryDirectory(prefix="nori-fdroid-notes-") as temporary:
+            root = Path(temporary)
+            changelog = root / "CHANGELOG.md"
+            items = "".join(f"- A change long enough that eight of them pass F-Droid's limit on notes, number {n} (#{n})\n" for n in range(8))
+            changelog.write_text(f"# Changelog\n\n## [Unreleased]\n\n## [2.1.0] - 2026-12-10\n\n### Added\n\n{items}")
+            notes = root / "changelogs"
+            notes.mkdir()
+            (notes / "10000991.txt").write_text("a release F-Droid no longer keeps\n")
+            self.assertFalse(self.fdroid["sync"](changelog, notes, check=True))
+            self.assertTrue(self.fdroid["sync"](changelog, notes))
+            self.assertTrue(self.fdroid["sync"](changelog, notes, check=True))
+            self.assertEqual(sorted(f.name for f in notes.iterdir()), ["20100991.txt", "20100992.txt", "20100993.txt"])
+            text = (notes / "20100992.txt").read_text()
+            self.assertLessEqual(len(text.encode()), 500)
+            self.assertTrue(text.startswith("- A change long enough that eight of them pass F-Droid's limit on notes, number 0\n"), text)
+            self.assertIn("number 4\n", text)
+            self.assertNotIn("number 7", text)
+            self.assertNotIn("#", text)
+
+    def test_repo_notes_match_the_changelog(self):
+        self.assertTrue(self.fdroid["sync"](ROOT / "CHANGELOG.md", self.fdroid["CHANGELOGS"], check=True))
+
+
 class NixPackaging(unittest.TestCase):
     def setUp(self):
         self.nix = runpy.run_path(str(ROOT / "tools/nix.py"))

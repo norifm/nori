@@ -32,9 +32,10 @@ pub trait Clock: Clone + Send + 'static {
     fn waits(&self) -> crate::source::Waits {
         crate::source::Waits::default()
     }
-    /// Rests a loader's thread `ms` of this clock before it asks a server again; false for a clock on the
-    /// machine's time, whose loaders rest in real time (and stop resting once let go).
-    fn rest(&self, _ms: u64) -> bool {
+    /// Rests a loader's thread until `at_us` of this clock (before it asks a server again, or till a
+    /// stall is due); false for a clock on the machine's time, whose loaders rest in real time (and stop
+    /// resting once let go).
+    fn rest_until(&self, _at_us: i64) -> bool {
         false
     }
 }

@@ -243,6 +243,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
                 Item(say.menuPlayNext, Iconoir.PlaylistPlay) { actions.queue(card, next = true); onDismiss() }
                 Item(say.addToQueue, Iconoir.Playlist, divider = false) { actions.queue(card, next = false); onDismiss() }
             }
+            LibraryPinItem(card, actions, onDismiss)
             if (card is CardItem.OfPlaylist && actions.editable(card.playlist)) SheetGroup {
                 Item(say.rename, Iconoir.EditPencil) { renaming = card.playlist; onDismiss() }
                 Item(say.delete, Iconoir.Trash, divider = false) { deleting = card.playlist; onDismiss() }
@@ -254,6 +255,26 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
                 is CardItem.OfMix -> {}
             }
         }
+    }
+}
+
+/**
+ * Pin or Unpin on the Library's All list: a playlist, or an album or artist while it is a favorite (the list
+ * holds those alone). Kept on this phone, by the account's own.
+ */
+@Composable
+private fun LibraryPinItem(card: CardItem, actions: ActionsViewModel, onDismiss: () -> Unit) {
+    if (!LocalRules.current.account) return
+    val (item, favorite) = when (card) {
+        is CardItem.OfPlaylist -> dev.nori.music.ffi.library.LibraryItem.Playlist(card.playlist) to null
+        is CardItem.OfAlbum -> dev.nori.music.ffi.library.LibraryItem.Album(card.album) to remember(card.album) { actions.sealed(dev.nori.music.data.StarKind.ALBUM, card.album.key, card.album.starred) }.collectAsState(card.album.starred).value
+        is CardItem.OfArtist -> dev.nori.music.ffi.library.LibraryItem.Artist(card.artist) to remember(card.artist) { actions.sealed(dev.nori.music.data.StarKind.ARTIST, card.artist.key, card.artist.starred) }.collectAsState(card.artist.starred).value
+        is CardItem.OfMix -> return
+    }
+    if (favorite == false) return
+    val pinned = remember(item) { actions.libraryPinned(item) }.collectAsState(false).value
+    SheetGroup {
+        Item(if (pinned) say.unpin else say.pin, Iconoir.Pin, divider = false) { actions.pinToLibrary(item, !pinned); onDismiss() }
     }
 }
 

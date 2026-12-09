@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -67,6 +68,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         else songs.mapIndexed { i, s -> if (s.starred == seals[i]) s else s.copy(starred = seals[i]) }
     }.flowOn(Dispatchers.IO)
 
+    /** Whether [item] is pinned to the top of the Library's All list, as the profile open lists it. */
+    fun libraryPinned(item: dev.nori.music.ffi.library.LibraryItem): Flow<Boolean> =
+        nori.settings.prefs.map { dev.nori.music.ffi.library.libraryPinned(it, item, dev.nori.music.ffi.settings.serverDb(it.activeServerId)) }.distinctUntilChanged()
+
+    /** Pins [item] to the top of the Library's All list on this phone, or lets it go (the core's `library_pin_toggled`). */
+    fun pinToLibrary(item: dev.nori.music.ffi.library.LibraryItem, on: Boolean) =
+        nori.settings.update { dev.nori.music.ffi.library.libraryPinToggled(it, item, dev.nori.music.ffi.settings.serverDb(it.activeServerId), on) }
+
     /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun sealed(kind: StarKind, key: ItemKey, record: Boolean): Flow<Boolean> =
@@ -95,6 +104,27 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     // Plugins off at this start (safe mode), said once a process.
     init { viewModelScope.launch { logged("plugins: safe start") { nori.plugins.takeSafeStart() }?.let { (safe, names) -> _messages.trySend(say.pluginsSafe(safe, names)) } } }
+
+    private val _crash = MutableStateFlow<String?>(null)
+    /** The crash that ended the app's process before this one, offered once for a report ([dev.nori.music.Report.lastCrash]). */
+    val crash: StateFlow<String?> = _crash.asStateFlow()
+    init {
+        val app = getApplication<Application>()
+        viewModelScope.launch { _crash.value = withContext(Dispatchers.IO) { logged("crash offer") { dev.nori.music.Report.lastCrash(app) } } }
+    }
+
+    /**
+     * The offered crash answered; when [report], the address of a new issue reporting it, its form filled
+     * in. It is offered no more once the address is made: that ends the offer's own effect.
+     */
+    suspend fun crashAnswered(report: Boolean): String? {
+        val crash = _crash.value?.takeIf { report }
+        val version = "${dev.nori.music.app.BuildConfig.VERSION_NAME} (${dev.nori.music.app.BuildConfig.BUILD_TYPE})"
+        val platform = "Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}), ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+        val link = crash?.let { withContext(Dispatchers.IO) { dev.nori.music.ffi.crashIssueLink(version, platform, runCatching { nori.core.sourceReport() }.getOrDefault(""), it) } }
+        _crash.value = null
+        return link
+    }
 
     /** The actions plugins add to each kind of item's menu, read before any menu opens. */
     val pluginMenus = nori.plugins.menus

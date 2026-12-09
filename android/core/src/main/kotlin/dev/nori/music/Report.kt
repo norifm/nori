@@ -10,7 +10,7 @@ import java.time.format.DateTimeFormatter
 /**
  * What a report of a problem says, for someone to paste into an issue: the app and the phone, the time now
  * (the log's lines carry theirs, so "it stuttered ten minutes ago" can be found), what was playing and to
- * which output, the settings changed from their defaults, the plugins on with what they override, and the
+ * which output, what the profile plays from and what its server says it is, the settings changed from their defaults, the plugins on with what they override, and the
  * app's log as kept on the disk for the last day or so (nori-model's alog, [start]). Tooling, so in English.
  * Never the server's address, the user or a typed key: the settings leave text out, and the log says none of them.
  */
@@ -19,12 +19,59 @@ object Report {
     fun start(context: Context) {
         val offset = ZonedDateTime.now().offset.totalSeconds / 60
         runCatching { dev.nori.music.ffi.model.alogPersist(context.filesDir.resolve("logs").path, offset) }
-        // A crash is said in the log too, with where it happened, before the platform's handler ends the process.
+        // A crash is said in the log too, with where it happened, before the platform's handler ends the process;
+        // and its trace kept for the next start to offer in its report ([lastCrash]).
         val platform = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching { NoriLog.w("crashed on ${thread.name}: ${e.stackTraceToString()}") }
+            runCatching { trace(context).writeText("${e.stackTraceToString()}\non thread ${thread.name}") }
             platform?.uncaughtException(thread, e)
         }
+    }
+
+    /** Where the trace of the crash that ended the process is kept, for the next start's report. */
+    private fun trace(context: Context) = context.filesDir.resolve("logs/crash-trace.txt")
+
+    /**
+     * How the app's process before this one ended, as Android tells it (API 30+); null where it doesn't.
+     * The list also holds the package's other processes, such as WebView's sandbox. One process can end
+     * twice in it, newest first: a crash, then the force stop that cleaned up after it; the crash is how
+     * it ended.
+     */
+    fun previousExit(context: Context): android.app.ApplicationExitInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        val exits = runCatching { am.getHistoricalProcessExitReasons(context.packageName, 0, 8).filter { it.processName == context.packageName } }.getOrNull()
+        val last = exits?.firstOrNull() ?: return null
+        return exits.takeWhile { it.pid == last.pid }.firstOrNull { it.reason in CRASHES } ?: last
+    }
+
+    /** The exit reasons that are a crash: an exception, a native crash, not answering. */
+    private val CRASHES = setOf(
+        android.app.ApplicationExitInfo.REASON_CRASH,
+        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,
+        android.app.ApplicationExitInfo.REASON_ANR,
+    )
+
+    /**
+     * The crash that ended the process before this one, for its report: what ended it on the first line,
+     * then what Android and nori kept of it (a crash's trace). Null after any other end, before Android 11,
+     * and for a crash offered before (the core's `crash_first_offer`). Reads files: off the main thread.
+     */
+    fun lastCrash(context: Context): String? {
+        val last = previousExit(context) ?: return null
+        val what = when (last.reason) {
+            android.app.ApplicationExitInfo.REASON_CRASH -> "Crash"
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"
+            android.app.ApplicationExitInfo.REASON_ANR -> "Not responding (ANR)"
+            else -> return null
+        }
+        if (!dev.nori.music.ffi.crashFirstOffer(context.filesDir.resolve("logs/crash-offered").path, last.timestamp)) return null
+        // The trace kept is this crash's when it was written as the process ended, not an earlier one's.
+        val kept = trace(context).takeIf { last.reason == android.app.ApplicationExitInfo.REASON_CRASH && kotlin.math.abs(it.lastModified() - last.timestamp) < 60_000 }
+        val trace = kept?.let { runCatching { it.readText() }.getOrNull() }
+        val described = last.description?.takeIf { it.isNotBlank() }?.let { "$what: $it" } ?: what
+        return if (trace != null) "$trace\n\n$described" else described
     }
 
     /**
@@ -50,6 +97,9 @@ object Report {
             )
             appendLine("queue ${p.queue.size} songs, at ${p.index + 1}, shuffle ${p.shuffle}, repeat ${p.repeat}")
             appendLine("outputs: ${outputs(context)}")
+            appendLine()
+            appendLine("## Source")
+            append(runCatching { nori.core.sourceReport() }.getOrDefault("(could not be read)\n"))
             appendLine()
             appendLine("## Settings changed")
             append(runCatching { nori.settings.core.settingsChanged() }.getOrDefault("(could not be read)\n").ifEmpty { "none\n" })

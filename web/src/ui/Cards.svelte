@@ -1,21 +1,24 @@
 <script lang="ts">
   // Albums, artists or playlists as cards: a grid filling the page, or a shelf of one row that scrolls
   // sideways (`Shelf`). An album's line is the core's (`subtitle`: its artist and year). A card opened is
-  // kept for its page's head (`known`).
+  // kept for its page's head (`known`). Given cells of its own (`children`), it lays those out in its grid.
   import { know } from "../state/known";
   import { itemHref, itemKey } from "../state/route.svelte";
   import { sources } from "../state/sources.svelte";
   import { W } from "../words";
+  import type { Snippet } from "svelte";
   import type { Album, Artist, Playlist } from "../state/types";
   import Card from "./Card.svelte";
   import Icon from "./Icon.svelte";
   import Shelf from "./Shelf.svelte";
   import { come, go, settle } from "./motion";
 
-  let { albums = [], artists = [], playlists = [], row = false, sub }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string } = $props();
+  let { albums = [], artists = [], playlists = [], row = false, sub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string; children?: Snippet } = $props();
 </script>
 
-{#if albums.length === 0 && artists.length === 0 && playlists.length === 0}
+{#if children}
+  <div class="grid">{@render children()}</div>
+{:else if albums.length === 0 && artists.length === 0 && playlists.length === 0}
   <p class="empty"><Icon name="music-note" />{W.empty}</p>
 {:else if row}
   <Shelf count={albums.length + artists.length + playlists.length}>{@render cells()}</Shelf>

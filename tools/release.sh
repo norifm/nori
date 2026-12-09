@@ -118,7 +118,8 @@ PY
 is_beta() { [[ "$1" == *-beta.* ]]; }
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$'
 # A release's notes are its CHANGELOG section; a beta's are written from the commits. A release is what
-# Flathub builds, so its metainfo and offline crate list match CHANGELOG.md and Cargo.lock.
+# Flathub and F-Droid build, so its metainfo, offline crate list and F-Droid notes match CHANGELOG.md and
+# Cargo.lock.
 notes_ready() {
   is_beta "$1" && return
   ./tools/changelog.py --notes "$1" >/dev/null ||
@@ -126,6 +127,8 @@ notes_ready() {
 write one, or generate it:  tools/changelog.py --update && tools/changelog.py --release $1"
   python3 tools/flatpak.py --check-metainfo --check-sources >/dev/null ||
     die "the Flatpak files are out of date: python3 tools/flatpak.py --sync-metainfo --generate-sources, and commit"
+  python3 tools/fdroid.py --check-changelogs >/dev/null ||
+    die "F-Droid's notes are out of date: python3 tools/fdroid.py --sync-changelogs, and commit"
 }
 if [ "$CHECK_NOTES" = 1 ]; then
   notes_ready "$(code_version)"
@@ -227,6 +230,7 @@ if [ "$GUIDED" = 1 ]; then
       tools/changelog.py --notes "$new" >/dev/null || die "CHANGELOG.md lost its [$new] section"
     fi
     python3 tools/flatpak.py --sync-metainfo --generate-sources
+    python3 tools/fdroid.py --sync-changelogs
     python3 tools/nix.py --check || die "packaging/nix/sources.json is out of sync; run python3 tools/nix.py --update"
   fi
   read -erp "publish $new as a (d)raft, (l)ive, or (s)top? [d/l/s] " a
@@ -236,6 +240,7 @@ if [ "$GUIDED" = 1 ]; then
     *) exit 0 ;;
   esac
   if [ -n "$(git status --porcelain)" ]; then
+    git add fastlane/metadata/android/en-US/changelogs
     git commit -qam "build: release $new"
     echo "committed: build: release $new"
   fi

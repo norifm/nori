@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.heightIn
@@ -47,9 +48,13 @@ import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
 import dev.nori.music.app.vm.DecadesViewModel
+import dev.nori.music.app.vm.LibraryAllViewModel
+import dev.nori.music.app.vm.emptyLibraryFilter
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.settings.LibrarySection
 import dev.nori.music.ffi.library.LibraryFacets
+import dev.nori.music.ffi.library.LibraryItem
+import dev.nori.music.ffi.library.LibraryKind
 import dev.nori.music.ffi.library.LibraryFilter
 import dev.nori.music.ffi.library.SortDirection
 import dev.nori.music.ffi.library.libraryFacetsEmpty
@@ -75,9 +80,11 @@ import dev.nori.music.app.vm.StarredViewModel
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
 
-private enum class FilterField { GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
+private enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
 
-private fun filterChips(f: LibraryFilter, say: Say): List<Pair<FilterField, String>> = buildList {
+/** The filters on, a removable chip each: the favorites alone where [favorites], then [f]'s. */
+private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
+    if (favorites) add(FilterField.FAVORITES to say.starredFavourites)
     f.genre?.let { add(FilterField.GENRE to it) }
     if (f.yearFrom > 0u) add(FilterField.YEAR to if (f.yearTo > f.yearFrom) "${f.yearFrom}–${f.yearTo}" else "${f.yearFrom}")
     f.grouping?.let { add(FilterField.GROUPING to it) }
@@ -86,7 +93,10 @@ private fun filterChips(f: LibraryFilter, say: Say): List<Pair<FilterField, Stri
     f.compilation?.let { add(FilterField.COMPILATION to if (it) say.filterCompilations else say.filterNotCompilations) }
 }
 
+private fun emptyLibraryFacets() = LibraryFacets(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), false)
+
 private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
+    FilterField.FAVORITES -> f
     FilterField.GENRE -> f.copy(genre = null)
     FilterField.YEAR -> f.copy(yearFrom = 0u, yearTo = 0u)
     FilterField.GROUPING -> f.copy(grouping = null)
@@ -96,41 +106,22 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
 }
 
 /**
- * A long list's bar, pinned over it: the order it is in and which way that runs, which opens the others
- * ([orders], [chosen] among them; the chosen one again turns it around); Favorites, a filter kept apart from the orders ([favorites], where the
- * profile has them); optional metadata [metaOffered] filter with removable [metaChips]; and Shuffle at the end ([shuffle], the account's own library only).
+ * A long list's bar, pinned over it: its [OrderPill]; the Filter (Favorites and the metadata, [metaOffered]) with
+ * a removable chip for each filter on ([metaChips]); and Shuffle at the end ([shuffle], the account's own library only).
  */
 @Composable
 private fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
-    favorites: Boolean?, onFavorites: (Boolean) -> Unit, shuffle: (() -> Unit)?,
+    shuffle: (() -> Unit)?,
     metaOffered: Boolean = false,
     metaChips: List<Pair<FilterField, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
     onMetaRemove: (FilterField) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
         Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                BarPill(true, { open = true }, Modifier.semantics { contentDescription = say.sortByOrder(orders[chosen]) }) {
-                    Text(orders[chosen], style = BAR_TEXT)
-                    when (direction) {
-                        SortDirection.ASCENDING -> Icon(Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
-                        SortDirection.DESCENDING -> Icon(Iconoir.ArrowDown, null, Modifier.padding(start = 4.dp).size(14.dp))
-                        SortDirection.SHUFFLED -> Unit
-                    }
-                    Icon(Iconoir.NavArrowDown, null, Modifier.padding(start = 6.dp).size(16.dp), tint = scheme.onSurfaceVariant)
-                }
-                NoriPopover(open, { open = false }) {
-                    orders.forEachIndexed { i, label -> PopoverItem(label, chosen = i == chosen) { onOrder(i); open = false } }
-                }
-            }
-            if (favorites != null) BarPill(favorites, { onFavorites(!favorites) }, Modifier.padding(start = 8.dp)) {
-                Icon(if (favorites) Kanji.Sealed else Kanji.Seal, null, Modifier.size(16.dp), tint = if (favorites) scheme.primary else LocalContentColor.current)
-                Text(say.starredFavourites, Modifier.padding(start = 6.dp), style = BAR_TEXT)
-            }
+            OrderPill(orders, chosen, direction, onOrder)
             if (metaOffered) {
                 val active = metaChips.isNotEmpty()
                 BarPill(active, onMetaOpen, Modifier.padding(start = 8.dp)) {
@@ -149,11 +140,35 @@ private fun ListBar(
             ) {
                 items(metaChips, key = { it.first }) { (field, label) ->
                     BarPill(true, { onMetaRemove(field) }) {
+                        if (field == FilterField.FAVORITES) Icon(Kanji.Sealed, null, Modifier.padding(end = 6.dp).size(16.dp), tint = scheme.primary)
                         Text(label, style = BAR_TEXT)
                         Icon(Iconoir.Xmark, say.remove, Modifier.padding(start = 6.dp).size(14.dp), tint = scheme.onSurfaceVariant)
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The order a list is in and which way that runs, which opens the others ([orders], [chosen] among them; the
+ * chosen one again turns it around).
+ */
+@Composable
+private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        BarPill(true, { open = true }, Modifier.semantics { contentDescription = say.sortByOrder(orders[chosen]) }) {
+            Text(orders[chosen], style = BAR_TEXT)
+            when (direction) {
+                SortDirection.ASCENDING -> Icon(Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
+                SortDirection.DESCENDING -> Icon(Iconoir.ArrowDown, null, Modifier.padding(start = 4.dp).size(14.dp))
+                SortDirection.SHUFFLED -> Unit
+            }
+            Icon(Iconoir.NavArrowDown, null, Modifier.padding(start = 6.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        NoriPopover(open, { open = false }) {
+            orders.forEachIndexed { i, label -> PopoverItem(label, chosen = i == chosen) { onOrder(i); open = false } }
         }
     }
 }
@@ -168,13 +183,16 @@ private fun FilterSheet(
     onChange: (LibraryFilter) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
+    favorites: Boolean?,
+    onFavorites: (Boolean) -> Unit,
 ) {
     var picking by remember(open) { mutableStateOf<FilterField?>(null) }
     val scheme = MaterialTheme.colorScheme
-    NoriSheet(open && facets != null, onDismiss) {
-        val f = facets ?: return@NoriSheet
+    NoriSheet(open && (facets != null || favorites != null), onDismiss) {
+        val f = facets ?: emptyLibraryFacets()
         val field = picking
         val title = when (field) {
+            FilterField.FAVORITES -> say.starredFavourites
             FilterField.GENRE -> say.filterGenre
             FilterField.YEAR -> say.filterYear
             FilterField.GROUPING -> say.filterGrouping
@@ -189,7 +207,7 @@ private fun FilterSheet(
                 Spacer(Modifier.width(4.dp))
             }
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            if (field == null && !libraryFilterEmpty(filter)) TextAction(say.clear, onClear)
+            if (field == null && (!libraryFilterEmpty(filter) || favorites == true)) TextAction(say.clear, { onClear(); onFavorites(false) })
             if (field == null) TextAction(say.done, onDismiss)
         }
         if (field == null) {
@@ -203,7 +221,14 @@ private fun FilterSheet(
                     add(Triple(FilterField.COMPILATION, say.filterCompilation, filter.compilation?.let { if (it) say.filterCompilations else say.filterNotCompilations }))
                 }
             }
-            GroupCard(Modifier.padding(horizontal = Space.gutter)) {
+            // Favorites alone is a switch over whatever else is picked, where the profile keeps them.
+            if (favorites != null) GroupCard(Modifier.padding(horizontal = Space.gutter).padding(bottom = if (rows.isEmpty()) 0.dp else 12.dp)) {
+                GroupRow(
+                    say.starredFavourites, { onFavorites(!favorites) }, icon = if (favorites) Kanji.Sealed else Kanji.Seal, divider = false,
+                    trailing = { NoriSwitch(favorites, onFavorites) },
+                )
+            }
+            if (rows.isNotEmpty()) GroupCard(Modifier.padding(horizontal = Space.gutter)) {
                 rows.forEachIndexed { i, (fld, label, current) ->
                     GroupRow(
                         title = label,
@@ -234,6 +259,7 @@ private fun FilterSheet(
                     Triple("1", say.filterCompilations, filter.compilation == true),
                     Triple("0", say.filterNotCompilations, filter.compilation == false),
                 )
+                FilterField.FAVORITES -> emptyList()
             }
             var query by remember(open, field) { mutableStateOf("") }
             val searchable = dev.nori.music.ffi.library.filterSearchOffered(choices.size.toUInt())
@@ -266,6 +292,7 @@ private fun FilterSheet(
                                         FilterField.MOOD -> filter.copy(mood = value)
                                         FilterField.RELEASE_TYPE -> filter.copy(releaseType = value)
                                         FilterField.COMPILATION -> filter.copy(compilation = value == "1")
+                                        FilterField.FAVORITES -> filter
                                     }
                                     onChange(next)
                                     picking = null
@@ -309,17 +336,21 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
     var filterOpen by remember { mutableStateOf(false) }
     val sorts = remember { dev.nori.music.ffi.library.albumSorts() }
     val names = remember { sorts.map(say::albumSort) }
-    val chips = filterChips(filter, say)
-    val offered = LocalRules.current.indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || chips.isNotEmpty())
+    val rules = LocalRules.current
+    val chips = filterChips(filter, favorites, say)
+    val described = rules.indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
     ListBar(
         names, sorts.indexOf(sort).coerceAtLeast(0), dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.albumSortDirection(sort), reversed), { vm.pick(sorts[it]) },
-        favorites.takeIf { LocalRules.current.stars }, vm::setFavorites, shuffle.takeIf { LocalRules.current.account },
-        metaOffered = offered,
+        shuffle.takeIf { rules.account },
+        metaOffered = rules.stars || described,
         metaChips = chips,
         onMetaOpen = { filterOpen = true },
-        onMetaRemove = { vm.setFilter(removeFilterField(filter, it)) },
+        onMetaRemove = { if (it == FilterField.FAVORITES) vm.setFavorites(false) else vm.setFilter(removeFilterField(filter, it)) },
     )
-    FilterSheet(filterOpen, albums = true, facets = facets, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false })
+    FilterSheet(
+        filterOpen, albums = true, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
+        favorites = favorites.takeIf { rules.stars }, onFavorites = vm::setFavorites,
+    )
 }
 
 /**
@@ -349,6 +380,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
         // A profile with no section here (a provider's, signed out) is found through search.
         if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
         when (shown) {
+            LibrarySection.ALL -> All()
             LibrarySection.ALBUMS -> Albums(albums!!) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
@@ -385,6 +417,84 @@ private fun Places(favorites: Boolean) {
     }
 }
 
+/**
+ * The Library's All list: the favorite songs, then the playlists, favorite albums and artists as one list in an
+ * order, narrowed to a kind by its pills, the pinned on top. A long press opens an item's menu, where it is pinned.
+ */
+@Composable
+private fun All(vm: LibraryAllViewModel = viewModel()) {
+    val load by vm.list.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val reversed by vm.reversed.collectAsStateWithLifecycle()
+    val kind by vm.kind.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
+    val cardMenu = LocalCardMenu.current
+    val sorts = remember { dev.nori.music.ffi.library.librarySorts() }
+    val names = remember { sorts.map(say::librarySort) }
+    // The order, then a pill for each kind the list has: one row that scrolls sideways where it is too wide.
+    val bar: @Composable (List<LibraryKind>) -> Unit = { kinds ->
+        LazyRow(Modifier.bleedsToEdges().padding(bottom = LIST_GAP), contentPadding = edgePadding(Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "order") { OrderPill(names, sorts.indexOf(sort).coerceAtLeast(0), dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(sort), reversed)) { vm.pick(sorts[it]) } }
+            items(kinds, key = { it.name }) { k -> BarPill(k == kind, { vm.narrow(k) }) { Text(say.libraryKind(k), style = BAR_TEXT) } }
+        }
+    }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { bar(emptyList()) } }) { list ->
+        val scroll = rememberLazyListState()
+        Column {
+            bar(list.kinds)
+            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (list.rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
+                items(list.rows, key = { libraryRowKey(it.item) }) { row ->
+                    val pin: (@Composable () -> Unit)? = if (row.pinned) ({ Icon(Iconoir.Pin, say.pinned, Modifier.padding(end = 4.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null
+                    when (val item = row.item) {
+                        is LibraryItem.FavoriteSongs -> NavRow(
+                            say.favouriteSongs, { nav.mix(dev.nori.music.app.vm.FAVOURITES_MIX) }, itemMotion(),
+                            subtitle = remember(item.count) { say.songs(item.count.toInt()) },
+                            leading = {
+                                Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+                                    Icon(Kanji.Sealed, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+                                }
+                            },
+                        )
+                        is LibraryItem.Playlist -> item.playlist.let { p ->
+                            NavRow(
+                                p.name, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
+                                subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, say.songs(p.songCount.toInt())) },
+                                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
+                                subtitleLead = pin,
+                            )
+                        }
+                        is LibraryItem.Album -> item.album.let { a ->
+                            NavRow(
+                                a.name, { nav.album(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) },
+                                subtitle = remember(a.artist) { say.kindLine(LibraryKind.ALBUMS, a.artist) },
+                                leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, mark = a.source) },
+                                subtitleLead = pin,
+                            )
+                        }
+                        is LibraryItem.Artist -> item.artist.let { a ->
+                            NavRow(
+                                a.name, { nav.artist(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
+                                subtitle = say.kindLine(LibraryKind.ARTISTS, null),
+                                leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source) },
+                                subtitleLead = pin,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A row of the All list, the same across its orders. */
+private fun libraryRowKey(item: LibraryItem): String = when (item) {
+    is LibraryItem.FavoriteSongs -> "songs"
+    is LibraryItem.Playlist -> "pl-" + item.playlist.rowKey
+    is LibraryItem.Album -> "al-" + item.album.rowKey
+    is LibraryItem.Artist -> "ar-" + item.artist.rowKey
+}
+
 /** The narrowest a card is on a wide screen, and the gap between cards: the grid of the Albums page and of a home row's full view. */
 internal val GRID_MIN = 170.dp
 internal val GRID_GAP = 12.dp
@@ -404,6 +514,7 @@ private fun sectionIcon(s: LibrarySection): androidx.compose.ui.graphics.vector.
     LibrarySection.FOLDERS -> Iconoir.Folder
     LibrarySection.RADIO -> Iconoir.AntennaSignal
     LibrarySection.DOWNLOADS -> Iconoir.Download
+    LibrarySection.ALL -> Iconoir.AlbumList
 }
 
 /** One section of the library, a page of its own. Only it is composed, so only its view model loads anything. */
@@ -412,6 +523,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
     Column {
         LargeTitle(say.librarySection(section))
         when (section) {
+            LibrarySection.ALL -> All()
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
@@ -550,7 +662,7 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
             names, sorts.indexOf(sort).coerceAtLeast(0),
             dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.artistSortDirection(sort), reversed),
             { vm.pick(sorts[it]) },
-            favorites = null, onFavorites = {}, shuffle = null,
+            shuffle = null,
         )
         SearchField(filter, { filter = it }, say.filterArtists, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = LIST_GAP))
     }
@@ -602,20 +714,24 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
     val rules = LocalRules.current
     val indexed = rules.indexed
     val read by vm.read.collectAsStateWithLifecycle()
-    val chips = filterChips(filter, say)
+    // A decade's songs narrow to the favorites alone: its years are the decade's.
+    val described = indexed && decade == null && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
+    val chips = filterChips(if (decade == null) filter else emptyLibraryFilter(), starred, say)
     val filtered = chips.isNotEmpty()
-    val metaOffered = indexed && decade == null && (facets?.let { !libraryFacetsEmpty(it) } == true || filtered)
     Column {
         if (decade != null) SectionTitle(remember(decade) { say.decade(decade) })
         if (indexed) ListBar(
             remember { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
-            starred, vm::setStarredOnly, shuffle.takeIf { rules.account },
-            metaOffered = metaOffered,
-            metaChips = if (decade == null) chips else emptyList(),
+            shuffle.takeIf { rules.account },
+            metaOffered = rules.stars || described,
+            metaChips = chips,
             onMetaOpen = { filterOpen = true },
-            onMetaRemove = { vm.setFilter(removeFilterField(filter, it)) },
+            onMetaRemove = { if (it == FilterField.FAVORITES) vm.setStarredOnly(false) else vm.setFilter(removeFilterField(filter, it)) },
         )
-        FilterSheet(filterOpen, albums = false, facets = facets, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false })
+        FilterSheet(
+            filterOpen, albums = false, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
+            favorites = starred.takeIf { rules.stars }, onFavorites = vm::setStarredOnly,
+        )
         val sealed = rememberSealed(songs, actions)
         LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
@@ -705,7 +821,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             sortNames, sorts.indexOf(sort).coerceAtLeast(0),
             dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(sort), reversed),
             { vm.pick(sorts[it]) },
-            favorites = null, onFavorites = {}, shuffle = null,
+            shuffle = null,
         )
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { sortBar(); tools() } }) { split ->

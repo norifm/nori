@@ -47,6 +47,9 @@ pub struct Options {
     pub mpris: bool,
     /// Paint the page in the season's colors; None uses the stored setting.
     pub paint: Option<bool>,
+    /// What the run before left of its crash, when this run was started again after it
+    /// ([`nori_host::keep_log`]), offered for a report.
+    pub crashed: Option<String>,
 }
 
 fn usage() -> ! {
@@ -104,7 +107,7 @@ fn run() {
     }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let mut data = None;
-    let mut o = Options { data: PathBuf::new(), output: None, images: None, mouse: None, login: None, provider: None, install_plugin: None, offline: false, mpris: true, paint: None };
+    let mut o = Options { data: PathBuf::new(), output: None, images: None, mouse: None, login: None, provider: None, install_plugin: None, offline: false, mpris: true, paint: None, crashed: None };
     let (mut url, mut user, mut password) = (env("NORI_URL"), env("NORI_USER"), env("NORI_PASSWORD"));
     if env("NORI_DEBUG").is_some_and(|v| v != "0") {
         term::set_debug(true);
@@ -139,7 +142,7 @@ fn run() {
     // The terminal's own folder, held until the client ends.
     let opened = held_or_said(folder::terminal(data));
     o.data = opened.data.clone();
-    nori_host::keep_log(&o.data);
+    o.crashed = nori_host::keep_log(&o.data);
     nori_core::alog::crash(nori_core::alog::CrashEvent::TerminalStarted);
     if let Some(e) = &opened.unlocked {
         nori_core::alog::info(&format!("terminal: {} locks no files, so a second app may open on it: {e}", o.data.display()));

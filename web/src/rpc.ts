@@ -81,6 +81,11 @@ export function onRestart(f: () => void) {
   restarted.push(f);
 }
 
+/** What ended the last worker that crashed: its panic where it said one, else the error the page saw. */
+export let lastCrash = "";
+/** The panic the worker said last, before its module aborted. */
+let panicked = "";
+
 const unopened: ((failure: RpcError) => void)[] = [];
 
 /** `f` hears that a worker taking over could not open the profile (`failure.unopened`); that worker stays. */
@@ -118,6 +123,8 @@ function start(b: Build): Promise<void> {
         ready();
       } else if (m.startupError) {
         failed(new RpcError(m.startupError));
+      } else if (m.panicked) {
+        panicked = m.panicked;
       } else if (m.crashed) {
         crashed(w, m.crashed);
       } else if (m.said) {
@@ -231,6 +238,8 @@ function crashed(w: Worker, why: string) {
   if (w !== worker || restart) return;
   facts.crashes = ((facts.crashes as number) ?? 0) + 1;
   facts.crashed = why;
+  lastCrash = panicked ? `${panicked}\n\n${why}` : why;
+  panicked = "";
   restart = replace(build, false)
     .then(() => restarted.forEach((f) => f()))
     .catch((e) => console.error("Could not restart the worker", e))

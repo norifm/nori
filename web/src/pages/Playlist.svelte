@@ -4,6 +4,7 @@
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
   import { ask, readShowing } from "../rpc";
+  import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
   import { reading } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
@@ -43,6 +44,9 @@
   const data = $derived(page.data);
   // Until the playlist is read, what the card that opened it knew.
   const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
+  $effect(() => {
+    if (pl) hostConfig.shown = { id: pl.id, own: !pl.remote };
+  });
   const songs = $derived(data?.songs ?? []);
   // The description comes only with the page: its line's room is held with a placeholder until then
   // (the core's `head_line_awaited`), and given back smoothly when there is none.

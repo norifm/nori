@@ -44,6 +44,8 @@
     <string name="add">Add</string>
     <string name="copy_it">Copy</string>
     <string name="report_problem">Report a problem</string>
+    <string name="crash_closed">nori closed unexpectedly</string>
+    <string name="crash_report">Report</string>
     <string name="support_title">Support nori</string>
     <string name="support_line">nori is and always will be free.</string>
     <string name="support_amount">Amount</string>
@@ -672,6 +674,7 @@
     <!-- The empty-list, failure and help lines. -->
     <string name="note_no_index">No songs on this device yet. Settings, then Library and lists, then Update.</string>
     <string name="note_no_playlists">No playlists yet</string>
+    <string name="note_nothing_kept">No playlists or favorites yet</string>
     <string name="note_no_albums">No albums yet</string>
     <string name="note_no_artists">No artists yet</string>
     <string name="note_no_songs">No songs yet</string>
@@ -842,6 +845,10 @@
     <string name="scope_in_library">In library</string>
     <string name="search_fallback">Server search failed: %1$s — showing offline results</string>
     <string name="search_all">All</string>
+    <string name="library_all">All</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="pinned">Pinned</string>
     <string name="top_result">Top result</string>
     <string name="top_kind_song">Song</string>
     <string name="top_kind_album">Album</string>

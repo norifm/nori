@@ -26,15 +26,16 @@ export async function addToPlaylist(songs: Song[]) {
 }
 
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it
- * next, add it to the queue, start a jam with it where one can start, and for a playlist the account may
- * change (`editable`), delete it. */
-export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept: Kept, editable = false) {
+ * next, add it to the queue, pin it to the All list or let it go where it is on it (`pinned` says which),
+ * start a jam with it where one can start, and for a playlist the account may change (`editable`), delete it. */
+export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept: Kept, editable = false, pinned?: boolean) {
   ui.menu(
     head,
     [[
       { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, kept) },
       { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, kept) },
       { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, kept) },
+      ...(pinned === undefined ? [] : [{ label: pinned ? W.unpin : W.pin, icon: "pin", run: () => void library.pinToLibrary(kind, id, kept, !pinned) }]),
       ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
       ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist({ id, ...kept }, head.title) }] : []),
     ]],
@@ -45,14 +46,15 @@ export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept:
 const WHOLES: readonly string[] = ["album", "artist", "playlist", "mix"] satisfies Whole[];
 
 /** What makes an element album, artist, playlist or mix `id`, kept where `kept` says: a right click on it
- * opens its menu ([`itemMenu`]), with `head` at the menu's head, and Delete for a playlist the account may
- * change (`editable`). Spread on the element. */
-export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editable = false) => ({
+ * opens its menu ([`itemMenu`]), with `head` at the menu's head, Delete for a playlist the account may
+ * change (`editable`), and Pin or Unpin on the All list (`pinned`). Spread on the element. */
+export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editable = false, pinned?: boolean) => ({
   "data-item": (kind === "mix" ? href(kind, id) : itemHref(kind, id, kept)).slice(2),
   "data-title": head.title,
   "data-line": head.line ?? "",
   "data-cover": head.cover ?? "",
   "data-editable": editable ? "" : undefined,
+  "data-pinned": pinned === undefined ? undefined : String(pinned),
 });
 
 /** Every item's right click, wherever it is drawn: an element marked by [`itemMark`], or a link to an item's page
@@ -68,7 +70,8 @@ export function itemMenu(e: MouseEvent) {
   e.stopPropagation();
   const head = { title: t.dataset.title ?? t.textContent?.trim() ?? "", line: t.dataset.line || undefined, cover: t.dataset.cover || undefined };
   const kept: Kept = at === "~" ? { source: null, mixed: true } : { source: at ? decodeURIComponent(at) : null };
-  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), kept, t.dataset.editable !== undefined);
+  const pinned = t.dataset.pinned === undefined ? undefined : t.dataset.pinned === "true";
+  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), kept, t.dataset.editable !== undefined, pinned);
 }
 
 /** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */

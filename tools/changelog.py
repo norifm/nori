@@ -26,6 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import fdroid
 import flatpak
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,9 +34,10 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 
 
 def write_dated(text: str) -> None:
-    """Write CHANGELOG.md and the Flatpak's release list, which is made from its dated sections."""
+    """Write CHANGELOG.md and the release notes made from its dated sections: the Flatpak's and F-Droid's."""
     CHANGELOG.write_text(text)
     flatpak.sync_metainfo(CHANGELOG, flatpak.METAINFO)
+    fdroid.sync(CHANGELOG, fdroid.CHANGELOGS)
 
 # Conventional type -> the heading it belongs under. Order is the order sections
 # are printed in: what a reader most wants first.

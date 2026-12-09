@@ -67,7 +67,7 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::Directory => Page::DirectoryPage { v: r.directory.unwrap_or_default().into() },
         Parser::Search => Page::Found { v: listed(r.search_result3, "searchResult3")?.into() },
         Parser::Folders => Page::Folders { v: r.music_folders.unwrap_or_default().music_folder },
-        Parser::Status => Page::Status { v: r.into() },
+        Parser::Status => Page::Status { v: r.server() },
         Parser::Share => {
             let url = r.shares.and_then(|s| s.share.into_iter().next()).map(|s| s.url).filter(|u| !u.is_empty());
             Page::ShareUrl { v: url.ok_or(CoreError::Parse { reason: "The server did not return a share URL".into() })? }
@@ -92,9 +92,9 @@ fn listed<T>(list: Option<T>, name: &str) -> Result<T> {
 }
 
 impl Response {
-    /// The server's name for itself (`navidrome`); empty when it gives none.
-    pub(super) fn kind(&self) -> &str {
-        &self.kind
+    /// What the server says it is; its name (`navidrome`) empty when it gives none.
+    pub(super) fn server(&self) -> ServerInfo {
+        ServerInfo { version: self.version.clone(), server_type: self.kind.clone(), server_version: self.server_version.clone(), open_subsonic: self.open_subsonic }
     }
 }
 
@@ -355,11 +355,6 @@ impl Artists {
     }
 }
 
-impl From<Response> for ServerInfo {
-    fn from(r: Response) -> Self {
-        ServerInfo { version: r.version, server_type: r.kind, server_version: r.server_version, open_subsonic: r.open_subsonic }
-    }
-}
 
 impl From<Found> for SearchResult {
     fn from(f: Found) -> Self {

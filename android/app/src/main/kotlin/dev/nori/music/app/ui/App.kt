@@ -425,6 +425,14 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) settings.eqNoticeAction(n)
         }
         val context = LocalContext.current
+        // The crash that ended the app last time: its report, a new issue on GitHub, opens in the browser.
+        val crash by actions.crash.collectAsStateWithLifecycle()
+        LaunchedEffect(crash) {
+            if (crash == null) return@LaunchedEffect
+            val result = snackbar.showSnackbar(say.crashClosed, actionLabel = say.crashReport, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+            val link = actions.crashAnswered(result == androidx.compose.material3.SnackbarResult.ActionPerformed) ?: return@LaunchedEffect
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+        }
         LaunchedEffect(Unit) {
             actions.shares.collect { url ->
                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))

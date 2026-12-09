@@ -1093,6 +1093,8 @@ fun NavRow(
     divider: Boolean = true,
     /** How many lines the subtitle may take. */
     subtitleLines: Int = 1,
+    /** A mark leading the subtitle (a pinned item's pin), as the cloud leads a provider's line. */
+    subtitleLead: (@Composable () -> Unit)? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -1107,10 +1109,13 @@ fun NavRow(
             if (leadingText != null) Text(leadingText, Modifier.width(LEADING_TEXT), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrEmpty()) Text(
-                    subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                    maxLines = subtitleLines, overflow = TextOverflow.Ellipsis,
-                )
+                if (!subtitle.isNullOrEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    subtitleLead?.invoke()
+                    Text(
+                        subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                        maxLines = subtitleLines, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!trailing.isNullOrEmpty()) Text(
                 trailing, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium,

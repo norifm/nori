@@ -93,10 +93,14 @@ def main():
     changes = git_paths("diff", "--name-only", "--no-renames", base)
     changes += git_paths("ls-files", "--others", "--exclude-standard")
     if {"CHANGELOG.md", "Cargo.lock"} & set(changes):
-        # The Flatpak's release list and offline sources are made from these; a release checks they match.
+        # The Flatpak's release list and offline sources, and F-Droid's notes, are made from these; a release
+        # checks they match.
         subprocess.check_call([sys.executable, "tools/flatpak.py", "--sync-metainfo", "--generate-sources"],
                               stdout=subprocess.DEVNULL)
+        subprocess.check_call([sys.executable, "tools/fdroid.py", "--sync-changelogs"], stdout=subprocess.DEVNULL)
         stale = git_paths("diff", "--name-only", "--", "packaging/linux", "packaging/flatpak")
+        stale += git_paths("ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "--",
+                           "fastlane/metadata/android/en-US/changelogs")
         if stale:
             print("Regenerated from CHANGELOG.md and Cargo.lock, commit them too: " + " ".join(stale), flush=True)
     selected = affected(changes, packages, users)

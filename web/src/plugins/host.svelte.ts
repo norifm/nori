@@ -112,7 +112,7 @@ function song(s: NonNullable<typeof player.song>) {
     year: s.year ?? 0,
     genre: s.genre,
     starred: !!s.starred,
-    external: s.id.startsWith("ext-"),
+    external: !!s.isExternal,
     explicit: s.explicitStatus || "unknown",
     replayGain: s.replayGain && { trackDb: s.replayGain.trackGain, albumDb: s.replayGain.albumGain, trackPeak: s.replayGain.trackPeak, albumPeak: s.replayGain.albumPeak },
     bpm: s.bpm ?? 0,

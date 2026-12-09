@@ -27,6 +27,13 @@ class Library {
     this.rev++;
   }
 
+  /** Pins album, artist or playlist (`kind`) `id`, kept where `kept` says, to the top of the All list, or
+   * lets it go. */
+  async pinToLibrary(kind: string, id: string, kept: Kept, on: boolean) {
+    await ask("pin_to_library", kind, id, kept.source ?? null, !!kept.mixed, on);
+    this.rev++;
+  }
+
   /** The profile changed under the pages (a jam joined or left, another profile opened). */
   changed() {
     this.rev++;
