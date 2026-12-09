@@ -34,6 +34,8 @@ use nori_desktop_ui::*;
 const APP_ID: &str = "com.norifm.nori";
 
 fn main() -> Result<(), String> {
+    // The writer of the app's dump, started by the app as a process of its own (`watch::dump_now`).
+    nori_host::desktop::watch::dump_if_asked();
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).
     nori_sign_in_window::serve_if_asked();
     // Started again after a crash: by a watcher of the same binary, on macOS in its own process. A test

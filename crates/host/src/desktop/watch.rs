@@ -179,34 +179,105 @@ pub fn end_hangs(logs: &std::path::Path) {
     });
 }
 
+/// The argument that runs this binary as the writer of another process's dump ([`dump_if_asked`]).
+#[cfg(windows)]
+const DUMP_ARG: &str = "--dump-threads";
+/// The process the dump writer dumps, and the file it writes.
+#[cfg(windows)]
+const DUMP_PID: &str = "NORI_DUMP_PID";
+#[cfg(windows)]
+const DUMP_TO: &str = "NORI_DUMP_TO";
+/// How long a dump may take before the app goes on without it.
+#[cfg(windows)]
+const DUMP_WAIT: Duration = Duration::from_secs(10);
+
+/// In a process the app started to write its dump ([`DUMP_ARG`]), writes it and ends with 0 or Windows'
+/// error code; elsewhere returns. Call first thing in `main`.
+pub fn dump_if_asked() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == DUMP_ARG) {
+        std::process::exit(write_asked().unwrap_or(2));
+    }
+}
+
+/// The dump asked through [`DUMP_PID`] and [`DUMP_TO`] written: 0, or Windows' error code; None when none
+/// is asked.
+#[cfg(windows)]
+fn write_asked() -> Option<i32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::{MiniDumpWithThreadInfo, MiniDumpWriteDump};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    let pid: u32 = std::env::var(DUMP_PID).ok()?.parse().ok()?;
+    let path = std::env::var_os(DUMP_TO)?;
+    let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
+    let file = match std::fs::File::create(&path) {
+        Ok(f) => f,
+        Err(e) => return Some(e.raw_os_error().unwrap_or(1)),
+    };
+    // SAFETY: a handle opened here and closed, and a file opened for writing that outlives the call.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if process.is_null() {
+            return Some(error());
+        }
+        let written = MiniDumpWriteDump(process, pid, file.as_raw_handle(), MiniDumpWithThreadInfo, std::ptr::null(), std::ptr::null(), std::ptr::null()) != 0;
+        let code = if written { 0 } else { error() };
+        CloseHandle(process);
+        Some(code)
+    }
+}
+
 /// Writes a minidump of this process (every thread's stack) to `path`, named `name` in the journal, on a
-/// thread of its own: the dump suspends the hung thread, and must not hold up the watch if it hangs too.
+/// thread of its own; [`dump_now`] writes it.
 #[cfg(windows)]
 fn dump_threads(path: &std::path::Path, name: &'static str) {
     let path = path.to_owned();
-    let _ = std::thread::Builder::new().name("nori-hang-dump".into()).spawn(move || {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::Diagnostics::Debug::{MiniDumpWithThreadInfo, MiniDumpWriteDump};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
-        // A stall before the journal starts has no logs folder yet.
-        if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let file = match std::fs::File::create(&path) {
-            Ok(f) => f,
-            Err(e) => return nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumpFailed(e.raw_os_error().unwrap_or(0) as u32)),
-        };
-        // SAFETY: this process's own pseudo handle and id, and a file opened for writing that outlives the
-        // call; no exception or callbacks.
-        let written = unsafe {
-            MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file.as_raw_handle(), MiniDumpWithThreadInfo, std::ptr::null(), std::ptr::null(), std::ptr::null())
-        } != 0;
-        if written {
-            nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumped(name));
-        } else {
-            nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumpFailed(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32));
-        }
+    let _ = std::thread::Builder::new().name("nori-hang-dump".into()).spawn(move || dump_now(&path, name));
+}
+
+/// Has another process of this binary write a minidump of this one to `path`, waiting [`DUMP_WAIT`] at
+/// most, and journals it as `name`. Never written from inside: Windows suspends every other thread for
+/// it, and one holding a lock the dump needs (the heap's, the loader's) would leave the process frozen
+/// for good, its watches with it.
+#[cfg(windows)]
+fn dump_now(path: &std::path::Path, name: &'static str) {
+    let mut writer = match std::env::current_exe() {
+        Ok(exe) => Command::new(exe),
+        Err(e) => return nori_core::alog::crash(nori_core::alog::CrashEvent::HangDumpFailed(e.raw_os_error().unwrap_or(0) as u32)),
+    };
+    writer.arg(DUMP_ARG);
+    dump_by(writer, path, name);
+}
+
+/// [`dump_now`] with `writer`, a command that runs [`write_asked`].
+#[cfg(windows)]
+fn dump_by(mut writer: Command, path: &std::path::Path, name: &'static str) {
+    use nori_core::alog::{crash, CrashEvent};
+    // A stall before the journal starts has no logs folder yet.
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    writer.env(DUMP_PID, std::process::id().to_string()).env(DUMP_TO, path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let ended = writer.spawn().map_err(|e| e.raw_os_error().unwrap_or(0) as u32).and_then(|mut child| {
+        // One still writing goes on without the app waiting.
+        wait_within(&child, DUMP_WAIT).then(|| child.wait().ok()).flatten().ok_or(windows_sys::Win32::Foundation::ERROR_TIMEOUT)
     });
+    match ended {
+        Ok(status) if status.success() => crash(CrashEvent::HangDumped(name)),
+        Ok(status) => crash(CrashEvent::HangDumpFailed(status.code().unwrap_or(0) as u32)),
+        Err(code) => crash(CrashEvent::HangDumpFailed(code)),
+    }
+}
+
+/// Whether `child` ended within `wait`.
+#[cfg(windows)]
+fn wait_within(child: &std::process::Child, wait: Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: the child's own process handle, alive while it is borrowed.
+    unsafe { WaitForSingleObject(child.as_raw_handle(), wait.as_millis().min(u32::MAX as u128 - 1) as u32) == WAIT_OBJECT_0 }
 }
 
 /// Ends this process at once, as a crash its watcher starts again after. No exit handlers or library
@@ -405,11 +476,7 @@ pub fn ending() {
         std::thread::sleep(ENDING);
         nori_core::alog::crash(nori_core::alog::CrashEvent::EndHung(ENDING.as_secs()));
         #[cfg(windows)]
-        {
-            dump_threads(&logs.join(END_DUMP), END_DUMP);
-            // The dump's own thread writes it: a few seconds, and no longer.
-            std::thread::sleep(Duration::from_secs(5));
-        }
+        dump_now(&logs.join(END_DUMP), END_DUMP);
         #[cfg(not(windows))]
         let _ = logs;
         end_now();
@@ -465,6 +532,47 @@ fn crashed(status: &ExitStatus) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dump writer [`threads_are_dumped_while_another_holds_the_heap`] starts: this test binary run
+    /// for this test alone, with a dump asked.
+    #[cfg(windows)]
+    #[test]
+    fn writes_the_dump_asked() {
+        if let Some(code) = write_asked() {
+            std::process::exit(code);
+        }
+    }
+
+    /// The app's threads are dumped while one holds the heap. Written from inside, the dump suspends that
+    /// thread and waits for the heap: the app would freeze for good.
+    #[cfg(windows)]
+    #[test]
+    fn threads_are_dumped_while_another_holds_the_heap() {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock, HeapUnlock};
+        let dir = nori_testdir::TempDir::new("watch-dump");
+        let path = dir.join("held.dmp");
+        let (locked, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            // SAFETY: this process's own heap, locked and unlocked on this thread.
+            unsafe { HeapLock(GetProcessHeap()) };
+            let _ = locked.send(());
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: as above.
+            unsafe { HeapUnlock(GetProcessHeap()) };
+        });
+        held.recv().unwrap();
+        let (done, dumped) = std::sync::mpsc::channel();
+        let to = path.clone();
+        std::thread::spawn(move || {
+            let mut writer = Command::new(std::env::current_exe().unwrap());
+            writer.args(["--exact", "desktop::watch::tests::writes_the_dump_asked"]);
+            dump_by(writer, &to, "held.dmp");
+            let _ = done.send(());
+        });
+        assert_eq!(dumped.recv_timeout(nori_testdir::STUCK), Ok(()));
+        holder.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap().get(..4), Some(&b"MDMP"[..]));
+    }
 
     #[test]
     fn a_long_phase_is_a_stall_until_the_next() {
