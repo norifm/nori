@@ -178,5 +178,7 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
+    /* Words only: a click goes to what is under it. */
+    pointer-events: none;
   }
 </style>
