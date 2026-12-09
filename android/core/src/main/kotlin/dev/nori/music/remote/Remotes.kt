@@ -250,7 +250,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         if (remote == null || client !== c) {
             drop()
             val p = nori.settings.effective.value
-            val kind = if (isGuest()) DeviceKind.GUEST else DeviceKind.PHONE
+            val kind = if (isGuest()) DeviceKind.GUEST else deviceKind(context)
             remote = Remote(c, RemoteMe(deviceName(context), kind), player, shown, discovery)
             client = c
             if (isGuest()) remote?.let { r -> engine?.follow(r) }
@@ -475,6 +475,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
         fun deviceName(context: Context): String =
             android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME)
                 ?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+        /** What this device is to the others. */
+        fun deviceKind(context: Context): DeviceKind = if (dev.nori.music.isTv(context)) DeviceKind.TV else DeviceKind.PHONE
 
         private fun audio(context: Context) = context.getSystemService(AudioManager::class.java)
 

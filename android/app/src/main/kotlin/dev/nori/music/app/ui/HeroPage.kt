@@ -206,10 +206,10 @@ fun HeroPage(
                     },
                 )
             } else if (art != null) Box(
-                Modifier.fillMaxWidth().windowInsetsPadding(statusBarRoom).padding(top = 64.dp, bottom = 18.dp),
+                Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(top = 64.dp, bottom = 18.dp),
                 Alignment.Center,
             ) { Box(held) { art() } }
-            else Spacer(Modifier.windowInsetsPadding(statusBarRoom).height(72.dp))
+            else Spacer(Modifier.windowInsetsPadding(pageRoom).height(72.dp))
         }
         // Upright over a picture the title block rises into the melt, overlapping the picture's last rows.
         val rise = !wide && picture != null
@@ -347,7 +347,7 @@ fun HeroPage(
                         androidx.compose.runtime.CompositionLocalProvider(if (atEnd) LocalPageEnd provides 0.dp else LocalPageStart provides 0.dp) {
                         LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = list) {
                             // The first song level with the top of the cover beside it.
-                            item(key = "hero-wide-top") { Spacer(Modifier.windowInsetsPadding(statusBarRoom).height(WIDE_TOP)) }
+                            item(key = "hero-wide-top") { Spacer(Modifier.windowInsetsPadding(pageRoom).height(WIDE_TOP)) }
                             item(key = "hero-wide-head", contentType = "hero") { Column(Modifier.padding(bottom = 8.dp)) { head() } }
                             content()
                             item(key = "tail") { Spacer(Modifier.height(Space.section + LocalChromeInset.current)) }
@@ -357,7 +357,7 @@ fun HeroPage(
                     if (atEnd) { words(); cover() } else { cover(); words() }
                 }
             } else {
-                val room = statusBarRoom
+                val room = pageRoom
                 val pinned = remember { PinnedHead() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalPinnedHead provides pinned) {
                 LazyColumn(state = list) {

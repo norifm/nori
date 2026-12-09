@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** A device's glyph by its kind, as Android draws them. */
-  export const kindGlyph: Record<string, string> = { Phone: "smartphone-device", Desktop: "computer", Terminal: "terminal", Guest: "user" };
+  export const kindGlyph: Record<string, string> = { Phone: "smartphone-device", Desktop: "computer", Terminal: "terminal", Guest: "user", Tv: "tv" };
 </script>
 
 <script lang="ts">

@@ -60,9 +60,9 @@ enum Glyph {
         draw([Iconoir.smartphoneDevice, Iconoir.headset, Iconoir.bluetooth, Iconoir.airplay][safe: glyph] ?? Iconoir.airplay, side)
     }
 
-    /// Another nori device, by its kind (`DeviceKind`): a phone, a computer, a terminal, a guest.
+    /// Another nori device, by its kind (`DeviceKind`): a phone, a computer, a terminal, a guest, a TV.
     static func device(_ kind: Int, _ side: CGFloat) -> UIImage {
-        draw([Iconoir.smartphoneDevice, Iconoir.computer, Iconoir.terminal, Iconoir.user][safe: kind] ?? Iconoir.smartphoneDevice, side)
+        draw([Iconoir.smartphoneDevice, Iconoir.computer, Iconoir.terminal, Iconoir.user, Iconoir.tv][safe: kind] ?? Iconoir.smartphoneDevice, side)
     }
 
     /// The seasons' kanji, 春 夏 秋 冬, spring first.

@@ -2,6 +2,7 @@ package dev.nori.music.app.ui
 
 import dev.nori.music.data.key
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.add
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
@@ -99,7 +100,12 @@ fun BottomChrome(
     player: PlayerViewModel, actions: ActionsViewModel, onOpenPlayer: () -> Unit,
     route: String?, tabs: List<Tab>, onTab: (String) -> Unit, look: Look, below: Boolean,
 ) {
-    Column {
+    // A TV's dock is along the top instead, off the edge by what it stands off the bottom elsewhere.
+    if (LocalTv.current) Column {
+        Spacer(Modifier.height(DOCK_OFF))
+        Box(Modifier.fillMaxWidth().padding(horizontal = BAR_END), Alignment.Center) { ChromeDock(player, actions, onOpenPlayer, route, tabs, onTab, look) }
+        SelectionBar(actions)
+    } else Column {
         SelectionBar(actions)
         val dock = below && LocalWide.current
         if (below) Box(Modifier.fillMaxWidth().padding(horizontal = BAR_END), Alignment.Center) {
@@ -184,8 +190,9 @@ private fun ChromePill(
 }
 
 /**
- * Across a TV's width the pill lies along the bottom in one row, the mini player and then the tabs, as wide
- * as the words need rather than the screen; the tabs alone while nothing plays.
+ * Across a TV's width the pill lies along the top in one row, the mini player and then the tabs, a short
+ * line between them, as wide as the words need rather than the screen; the tabs alone while nothing plays.
+ * The mini player sits a little in from the outline, so the remote's plate on it has corners of its own.
  */
 @Composable
 private fun ChromeDock(
@@ -199,11 +206,10 @@ private fun ChromeDock(
         Pill(PillShape, chrome, Modifier.width(tabsWidth)) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
-    val hairline = with(androidx.compose.ui.platform.LocalDensity.current) { 1f.toDp() }
-    Pill(RoundedCornerShape(CHROME_CORNER), chrome, Modifier.widthIn(max = DOCK_WIDTH).fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { MiniPlayer(player, actions, onOpenPlayer, look) }
-            Box(Modifier.width(hairline).height(MINI_COVER).background(chrome.divider))
+    Pill(RoundedCornerShape(CHROME_CORNER + DOCK_INSET), chrome, Modifier.widthIn(max = DOCK_WIDTH).fillMaxWidth()) {
+        Row(Modifier.padding(DOCK_INSET), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(CHROME_CORNER))) { MiniPlayer(player, actions, onOpenPlayer, look) }
+            Box(Modifier.padding(horizontal = DOCK_SPLIT).width(1.dp).height(DOCK_LINE).background(chrome.divider))
             TabRow(route, tabs, onTab, chrome, Modifier.width(tabsWidth))
         }
     }
@@ -285,6 +291,15 @@ private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chr
 val LocalWide = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
+ * A TV, worked out once at the app's start ([dev.nori.music.isTv]): the chrome is a bar along the top, where a remote starts,
+ * and the player lies its controls in one row along the bottom. Every screen is the same one adapted, not another.
+ */
+val LocalTv = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** On a TV, how tall the chrome at the top is: the room a page keeps above itself ([pageRoom]). */
+val LocalTopChrome = androidx.compose.runtime.compositionLocalOf { 0.dp }
+
+/**
  * On its side, the cover on the right and the controls and words on the left, beside the driver of a car
  * whose wheel is on the left ([DriverSide]). Off, the cover is on the left, as a phone on its side has it.
  */
@@ -307,6 +322,14 @@ private val BAR_END = Space.gutter - MINI_PAD
 /** A tab's share of the dock, and the most the dock spreads to across a TV. */
 private val DOCK_TAB = 76.dp
 private val DOCK_WIDTH = 760.dp
+/** On a TV, what a page is kept off each side so it stands in the dock's column, its words starting at the mini player's cover. */
+internal fun tvPageRoom(width: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp =
+    ((width - DOCK_WIDTH) / 2 + DOCK_INSET + MINI_PAD - Space.gutter).coerceAtLeast(0.dp)
+
+/** How far the dock's mini player stands in from its outline, the line between it and the tabs, and that line's room. */
+private val DOCK_INSET = 4.dp
+private val DOCK_LINE = 28.dp
+private val DOCK_SPLIT = 12.dp
 private val DOCK_OFF = 24.dp
 /** How much the page behind the chrome is blurred, and how much of the page's own color is laid over that. */
 private val BACKDROP_BLUR = 24.dp
@@ -330,12 +353,12 @@ private class ChromeColours(look: Look) {
 }
 
 /**
- * What the page is kept off at its left edge on its side (the camera's strip, or the chrome's), for a page
- * that draws under it anyway: a cover runs to the screen's edge.
+ * What the page is kept off at its left edge on its side (the camera's strip, or the chrome's), or on a TV to
+ * stand in the dock's column, for a page that draws under it anyway: a cover runs to the screen's edge.
  */
 val LocalPageStart = androidx.compose.runtime.compositionLocalOf { 0.dp }
 
-/** What the page is kept off at its right edge on its side (the camera's strip, or the chrome's). */
+/** What the page is kept off at its right edge: on its side the camera's strip or the chrome's, on a TV as [LocalPageStart]. */
 val LocalPageEnd = androidx.compose.runtime.compositionLocalOf { 0.dp }
 
 /**
@@ -732,3 +755,10 @@ val LocalStatusRoomKept = androidx.compose.runtime.staticCompositionLocalOf { fa
 val statusBarRoom: androidx.compose.foundation.layout.WindowInsets
     @Composable get() = if (LocalStatusRoomKept.current) androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility
     else androidx.compose.foundation.layout.WindowInsets.statusBars
+
+/** The room a page keeps above itself: the status bar's ([statusBarRoom]), and on a TV the chrome's along the top. */
+val pageRoom: androidx.compose.foundation.layout.WindowInsets
+    @Composable get() {
+        val top = LocalTopChrome.current
+        return if (top == 0.dp) statusBarRoom else statusBarRoom.add(androidx.compose.foundation.layout.WindowInsets(top = top))
+    }

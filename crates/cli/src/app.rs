@@ -4756,7 +4756,7 @@ impl App {
     fn seek_by(&mut self, delta: i64, now: Instant) {
         let Some(song) = &self.song else { return };
         let len = song.duration as i64 * 1000;
-        let to = (self.now.position(now) + delta).clamp(0, (len - 1000).max(0));
+        let to = nori_core::stage::seek_by(self.now.position(now), delta, len);
         self.sought(to, now);
     }
 

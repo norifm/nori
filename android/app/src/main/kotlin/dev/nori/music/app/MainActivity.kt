@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) launchRoute.value = routeOf(intent)
         if (savedInstanceState == null) joinJam(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
+        // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
+        val tv = dev.nori.music.isTv(this)
         setContent(recomposer) {
             val prefs by Nori.get(this).settings.prefs.collectAsState()
             // Compose's own, a new one on every change the activity takes itself (a turn): what the localized
@@ -98,6 +100,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.ui.platform.LocalConfiguration provides localized.resources.configuration,
                 dev.nori.music.app.ui.LocalIslands provides islands,
                 dev.nori.music.app.ui.LocalFirstFrame provides first,
+                dev.nori.music.app.ui.LocalTv provides tv,
             ) {
                 App(launchRoute)
                 androidx.compose.runtime.SideEffect { first.composed() }

@@ -4296,7 +4296,7 @@ component Field inherits Rectangle {
 global Glyphs {
     // A nori device by its kind (`DeviceRow::kind`).
     public pure function device(kind: int) -> Glyph {
-        return kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : Icons.computer;
+        return kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : kind == 4 ? Icons.tv : Icons.computer;
     }
     // This computer's output by the core's `output_look`: 0 its own speakers, 1 headphones, 2 Bluetooth, 3 another.
     public pure function port(glyph: int) -> Glyph {

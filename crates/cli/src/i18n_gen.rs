@@ -4350,6 +4350,7 @@ const PL: &[(&str, &str)] = &[
     ("Syncing…", "Synchronizowanie…"),
     ("System audio effects", "Systemowe efekty dźwiękowe"),
     ("TOP RESULT", "NAJTRAFNIEJSZY WYNIK"),
+    ("TV", "telewizor"),
     ("Take it out (of the queue, or off this computer); forget a paired device; refuse a jam request (enter accepts)", "Usuń (z kolejki lub z tego komputera); zapomnij sparowane urządzenie; odrzuć prośbę we wspólnym słuchaniu (enter akceptuje)"),
     ("Talk to Discord on a computer (not on a phone): see your Discord name and set your activity", "Łącz się z Discordem na komputerze (nie na telefonie): widzi Twoją nazwę na Discordzie i ustawia Twoją aktywność"),
     ("Talking", "Mówienie"),

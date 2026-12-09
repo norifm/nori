@@ -564,6 +564,12 @@ enum Iconoir {
         GlyphPart("M2 16.4 L2 3.6 C2 3.269 2.269 3 2.6 3 L21.4 3 C21.73 3 22 3.269 22 3.6 L22 16.4 C22 16.73 21.73 17 21.4 17 L2.6 17 C2.269 17 2 16.73 2 16.4 Z", round: false),
     ]
 
+    /// tv
+    static let tv = [
+        GlyphPart("M2 20 L2 9 C2 7.895 2.895 7 4 7 L20 7 C21.1 7 22 7.895 22 9 L22 20 C22 21.1 21.1 22 20 22 L4 22 C2.895 22 2 21.1 2 20 Z", round: false),
+        GlyphPart("M8.5 2.5 L12 6 L15.5 2.5"),
+    ]
+
     /// terminal
     static let terminal = [
         GlyphPart("M12.75 19.5 L23.25 19.5"),

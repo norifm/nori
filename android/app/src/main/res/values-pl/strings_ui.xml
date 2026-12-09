@@ -919,11 +919,11 @@
     <string name="update_changelog_title">Nowości w nori %1$s</string>
     <string name="update_changelog_done">OK</string>
     <string name="devices_title">Odtwarzanie na</string>
-    <string name="devices_this">\@string/remote_this_phone</string>
     <string name="devices_kind_phone">telefon</string>
     <string name="devices_kind_desktop">komputer</string>
     <string name="devices_kind_terminal">terminal</string>
     <string name="devices_kind_guest">gość</string>
+    <string name="devices_kind_tv">telewizor</string>
     <string name="devices_output">Wyjście audio</string>
     <string name="devices_nearby">W pobliżu</string>
     <string name="devices_idle">Bezczynny</string>

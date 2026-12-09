@@ -76,6 +76,15 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun previousRestarts(positionMs: Long, hasPrevious: Boolean): Boolean = nori.session.queuePreviousRestarts(positionMs, hasPrevious)
 
     /**
+     * The cover of [song]'s artist as their page shows it (`read_artist`): a TV's player draws it behind
+     * itself. Null without an artist, a cover, or an answer.
+     */
+    fun artistCoverArt(song: dev.nori.music.ffi.model.Song?): kotlinx.coroutines.flow.Flow<String?> {
+        val id = song?.artistId ?: return kotlinx.coroutines.flow.flowOf(null)
+        return nori.library.artist(id, song.source).map<dev.nori.music.ffi.library.ArtistDetail, String?> { it.artist.coverArt }.catch { emit(null) }
+    }
+
+    /**
      * The queue's rows as the core orders them (`Core::queue_rows`); a mirrored device's are in play order
      * already. None while the profile is not open.
      */
@@ -312,6 +321,9 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun previous() = player.previous()
     fun previousItem(): Long { player.previousItem(); return player.ticket() }
     fun seekTo(ms: Long) = player.seekTo(ms)
+    /** A remote's Left or Right on the seek bar, from [from] (the place a press before it asked for): where it went (the core's `remote_seek`). */
+    fun remoteSeek(forward: Boolean, from: Long = positionMs): Long =
+        dev.nori.music.ffi.remoteSeek(from, forward, state.value.durationMs).also(::seekTo)
     fun skipTo(index: Int) = player.skipTo(index)
     fun remove(index: Int): Long { player.remove(index); return player.ticket() }
     fun restore(song: dev.nori.music.ffi.model.Song, index: Int) = player.restore(song, index)

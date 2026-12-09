@@ -21,6 +21,8 @@ pub enum DeviceKind {
     Terminal,
     /// A jam guest without an account.
     Guest,
+    /// A TV. Older versions read it as a phone.
+    Tv,
 }
 
 /// One member of a room as the relay lists it.
@@ -564,6 +566,8 @@ mod tests {
         let answer: Answer = serde_json::from_str(r#"{"seq":4,"rooms":[{"room":"u","members":[{"id":"a","kind":"tablet","name":"A","state":{"rev":"x"}}]}]}"#).unwrap();
         let a = &answer.rooms[0].members[0];
         assert_eq!((a.id.as_str(), a.kind, a.state.is_none()), ("a", DeviceKind::Phone, true));
+        let tv: Member = serde_json::from_str(r#"{"id":"t","kind":"tv"}"#).unwrap();
+        assert_eq!(tv.kind, DeviceKind::Tv);
         let answer: Answer = serde_json::from_str(r#"{"seq":5,"events":[{"seq":4,"room":"u","from":"a","body":{"t":"command","id":1,"op":{"op":"dance"}}},{"seq":5,"room":"u","from":"a","body":{"t":"command","id":2,"op":{"op":"pause"}}}]}"#).unwrap();
         assert_eq!(answer.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [5], "an op this version does not know is passed over");
 

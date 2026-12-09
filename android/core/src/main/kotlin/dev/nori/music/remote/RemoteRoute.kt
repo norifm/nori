@@ -112,8 +112,10 @@ object RemoteRoute {
 
         private fun route(id: String, name: String, local: Boolean, selected: Boolean, volume: Int?): MediaRoute2Info {
             val builder = MediaRoute2Info.Builder(id, name).addFeature(FEATURE).addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
-                .setType(if (local) MediaRoute2Info.TYPE_BUILTIN_SPEAKER else MediaRoute2Info.TYPE_REMOTE_SPEAKER)
                 .setConnectionState(if (selected) MediaRoute2Info.CONNECTION_STATE_CONNECTED else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED)
+            // A route's kind (its icon in the picker) is Android 14's: before it the method is not there, and calling
+            // it threw as the system bound this provider - the app gone the moment it opened on another device playing.
+            if (Build.VERSION.SDK_INT >= 34) builder.setType(if (local) MediaRoute2Info.TYPE_BUILTIN_SPEAKER else MediaRoute2Info.TYPE_REMOTE_SPEAKER)
             volume?.let { builder.setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE).setVolumeMax(mirrorVolumeSteps().toInt()).setVolume(it) }
             return builder.build()
         }
