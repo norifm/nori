@@ -922,10 +922,15 @@ mod tests {
         assert_eq!(differ, 0, "bytes the step left unlike a whole repaint");
     }
 
-    #[test]
+    /// The layers a test platform made, in order.
     #[cfg(target_os = "macos")]
-    fn cover_pixels_survive_async_layers_and_mosaics() {
-        struct TestPlatform { gpu: Rc<Gpu>, layers: Rc<RefCell<Vec<Rc<Layer>>>> }
+    type Layers = Rc<RefCell<Vec<Rc<Layer>>>>;
+
+    /// A Slint platform whose windows are 256 px square layers drawn on this Mac's GPU, and the layers it
+    /// made.
+    #[cfg(target_os = "macos")]
+    fn cover_platform() -> (Rc<Gpu>, Layers) {
+        struct TestPlatform { gpu: Rc<Gpu>, layers: Layers }
         impl slint::platform::Platform for TestPlatform {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
                 let gpu = &self.gpu;
@@ -940,14 +945,48 @@ mod tests {
                 Ok(layer)
             }
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() })).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })).unwrap();
-        let gpu = Rc::new(Gpu { instance, adapter, device, queue, step: None, glass: Cell::new(None) });
+        let gpu = Rc::new(Gpu::with(wgpu::PowerPreference::LowPower, false, None).unwrap());
         let layers = Rc::new(RefCell::new(Vec::new()));
         slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
+        (gpu, layers)
+    }
+
+    /// A 256 px square texture a cover layer is drawn into.
+    #[cfg(target_os = "macos")]
+    fn cover_target(gpu: &Gpu) -> wgpu::Texture {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cover layer"), size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        })
+    }
+
+    /// A cover whose texture the GPU could not make (its memory full) is left out of the layer, which is
+    /// drawn, not a panic that loses the frame.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_cover_the_gpu_could_not_make_is_left_out() {
+        let (gpu, layers) = cover_platform();
+        let past = gpu.device.limits().max_texture_dimension_2d + 1;
+        let unmade = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cover"), size: wgpu::Extent3d { width: past, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let cover = slint::Image::try_from(unmade).unwrap();
+        use slint::ComponentHandle;
+        let ui = CoverWindow::new().unwrap();
+        ui.on_cover(move |_, _| cover.clone());
+        ui.show().unwrap();
+        let target = cover_target(&gpu);
+        prepare_layer(&gpu, &target, true);
+        layers.borrow()[0].gpu.renderer.render_to_texture(&target).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn cover_pixels_survive_async_layers_and_mosaics() {
+        let (gpu, layers) = cover_platform();
         use slint::ComponentHandle;
         let cover = gpu.picture(&[27, 91, 173, 255].repeat(256 * 256), 256, 256);
         let windows: Vec<_> = (0..3).map(|_| {
@@ -957,11 +996,7 @@ mod tests {
             ui.show().unwrap();
             ui
         }).collect();
-        let targets: Vec<_> = (0..3).map(|_| gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cover layer"), size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
-        })).collect();
+        let targets: Vec<_> = (0..3).map(|_| cover_target(&gpu)).collect();
         let frame_bytes = 256 * 1024;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("async cover frames"), size: frame_bytes * 3 * 32,

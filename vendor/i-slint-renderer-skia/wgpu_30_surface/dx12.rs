@@ -97,8 +97,9 @@ pub unsafe fn import_dx12_texture(
         let color_space = super::sampled_texture_color_space(&texture);
         let dx12_texture = texture.as_hal::<wgpu::wgc::api::Dx12>();
 
+        // NORI: a texture wgpu could not make (its memory full) has no native one, and is not drawn.
         let resource: ID3D12Resource = windows_core::Interface::from_raw(
-            windows_core::Interface::into_raw(dx12_texture.unwrap().raw_resource().clone()),
+            windows_core::Interface::into_raw(dx12_texture?.raw_resource().clone()),
         );
 
         let dxgi_texture_format = resource.GetDesc().Format;
@@ -131,16 +132,13 @@ pub unsafe fn import_dx12_texture(
             "slint_imported_wgpu_texture",
         );
 
-        Some(
-            skia_safe::image::Image::from_texture(
-                canvas.recording_context().as_mut().unwrap(),
-                &backend_texture,
-                skia_safe::gpu::SurfaceOrigin::TopLeft,
-                color_type,
-                skia_safe::AlphaType::Unpremul,
-                color_space,
-            )
-            .unwrap(),
+        skia_safe::image::Image::from_texture(
+            canvas.recording_context().as_mut()?,
+            &backend_texture,
+            skia_safe::gpu::SurfaceOrigin::TopLeft,
+            color_type,
+            skia_safe::AlphaType::Unpremul,
+            color_space,
         )
     }
 }

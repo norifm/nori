@@ -73,7 +73,8 @@ pub unsafe fn import_metal_texture(
         let color_space = super::sampled_texture_color_space(&texture);
         let metal_texture = texture.as_hal::<wgpu::wgc::api::Metal>();
 
-        let texture_info = mtl::TextureInfo::new(metal_texture.unwrap().raw_handle()
+        // NORI: a texture wgpu could not make (its memory full) has no native one, and is not drawn.
+        let texture_info = mtl::TextureInfo::new(metal_texture?.raw_handle()
             as *const ProtocolObject<dyn MTLTexture>
             as mtl::Handle);
         let size = texture.size();
@@ -84,20 +85,17 @@ pub unsafe fn import_metal_texture(
             &texture_info,
             "Borrowed Metal texture",
         );
-        Some(
-            skia_safe::image::Image::from_texture(
-                canvas.recording_context().as_mut().unwrap(),
-                &backend_texture,
-                skia_safe::gpu::SurfaceOrigin::TopLeft,
-                match texture.format() {
-                    wgpu::TextureFormat::Rgba8Unorm => skia_safe::ColorType::RGBA8888,
-                    wgpu::TextureFormat::Rgba8UnormSrgb => skia_safe::ColorType::SRGBA8888,
-                    _ => return None,
-                },
-                skia_safe::AlphaType::Unpremul,
-                color_space,
-            )
-            .unwrap(),
+        skia_safe::image::Image::from_texture(
+            canvas.recording_context().as_mut()?,
+            &backend_texture,
+            skia_safe::gpu::SurfaceOrigin::TopLeft,
+            match texture.format() {
+                wgpu::TextureFormat::Rgba8Unorm => skia_safe::ColorType::RGBA8888,
+                wgpu::TextureFormat::Rgba8UnormSrgb => skia_safe::ColorType::SRGBA8888,
+                _ => return None,
+            },
+            skia_safe::AlphaType::Unpremul,
+            color_space,
         )
     }
 }

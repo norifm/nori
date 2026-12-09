@@ -171,8 +171,9 @@ pub unsafe fn import_vulkan_texture(
             _ => return None,
         };
 
+        // NORI: a texture wgpu could not make (its memory full) has no native one, and is not drawn.
         let texture_info = &skia_safe::gpu::vk::ImageInfo::new(
-            vk_image(&vulkan_texture.unwrap()) as _,
+            vk_image(&*vulkan_texture?) as _,
             alloc,
             skia_safe::gpu::vk::ImageTiling::OPTIMAL,
             skia_safe::gpu::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -191,16 +192,13 @@ pub unsafe fn import_vulkan_texture(
             texture_info,
             "Borrowed Vulkan texture",
         );
-        Some(
-            skia_safe::image::Image::from_texture(
-                canvas.recording_context().as_mut().unwrap(),
-                &backend_texture,
-                skia_safe::gpu::SurfaceOrigin::TopLeft,
-                color_type,
-                skia_safe::AlphaType::Unpremul,
-                color_space,
-            )
-            .unwrap(),
+        skia_safe::image::Image::from_texture(
+            canvas.recording_context().as_mut()?,
+            &backend_texture,
+            skia_safe::gpu::SurfaceOrigin::TopLeft,
+            color_type,
+            skia_safe::AlphaType::Unpremul,
+            color_space,
         )
     }
 }

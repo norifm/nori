@@ -14,6 +14,9 @@ A wgpu 30 renderer can be made retained, as the OpenGL layers are: drawing into 
 holds its last frame repaints only what changed (`SkiaWGPU30Renderer::retained`,
 `render_to_texture_kept`), so a seek bar step repaints the bar, not the whole player.
 
+A wgpu texture with no native one (wgpu could not make it, its memory full) is left out of a frame:
+the crate's import panicked, which lost the frame.
+
 A Path fills by its `fill-rule`: the crate built every path nonzero, so an even-odd shape (the stamp
 book's seals, their inner border) filled solid.
 
