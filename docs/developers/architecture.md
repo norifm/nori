@@ -107,6 +107,9 @@ index.
   sooner. Too few artists: the seed's genre, artist and decade in the index fill up. No artist plays
   twice in a row.
 
+`nori-cli --script ... --data DIR --radio QUERY` prints the radio of the first song a search finds,
+drawn from the index and settings in DIR, to see what a change to the draw does on a real library.
+
 ### The app database
 
 Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's
