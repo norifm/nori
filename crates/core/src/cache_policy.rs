@@ -73,7 +73,10 @@ pub enum Read {
     RandomSongs { size: i32, genre: Option<String> },
     /// `count` of the genre's songs from `offset`.
     SongsByGenre { genre: String, count: i32, offset: i32 },
+    /// Songs like song `id`.
     SimilarSongs { id: String, count: i32 },
+    /// Songs like artist `id`'s.
+    SimilarToArtist { id: String, count: i32 },
     SongById { id: String },
     AlbumSongs { id: String },
     PlaylistSongs { id: String },
@@ -187,6 +190,7 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         | Read::RandomSongs { .. }
         | Read::SongsByGenre { .. }
         | Read::SimilarSongs { .. }
+        | Read::SimilarToArtist { .. }
         | Read::SongById { .. }
         | Read::AlbumSongs { .. }
         | Read::PlaylistSongs { .. }
@@ -255,7 +259,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
         Read::ArtistAbout { .. } => Page::About { v: ArtistInfo::default() },
-        Read::TopSongs { .. } | Read::RandomSongs { .. } | Read::SongsByGenre { .. } | Read::SimilarSongs { .. } | Read::AlbumSongs { .. } | Read::PlaylistSongs { .. } => {
+        Read::TopSongs { .. } | Read::RandomSongs { .. } | Read::SongsByGenre { .. } | Read::SimilarSongs { .. } | Read::SimilarToArtist { .. } | Read::AlbumSongs { .. } | Read::PlaylistSongs { .. } => {
             Page::Songs { v: Vec::new() }
         }
         Read::SongById { .. } => Page::OneSong { v: None },

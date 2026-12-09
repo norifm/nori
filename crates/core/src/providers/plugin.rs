@@ -225,7 +225,7 @@ fn request(read: &Read) -> Option<w::Request> {
         Read::ArtistIndex => w::Request::Artists,
         Read::SongPage { offset, count } => w::Request::Songs((n(*count), n(*offset))),
         Read::StarredItems => w::Request::Starred,
-        Read::SimilarSongs { id, count } => w::Request::SimilarSongs((id.clone(), n(*count))),
+        Read::SimilarSongs { id, count } | Read::SimilarToArtist { id, count } => w::Request::SimilarSongs((id.clone(), n(*count))),
         Read::SongById { id } => w::Request::Song(id.clone()),
         Read::HomeFeed => w::Request::HomeFeed,
         _ => return None,

@@ -19,7 +19,7 @@ fn holding_server() -> (String, std::sync::mpsc::Receiver<String>) {
             let mut buf = [0u8; 2048];
             let n = c.read(&mut buf).unwrap_or(0);
             let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-            if !line.contains("getSimilarSongs2") {
+            if !line.contains("getSimilarSongs?") {
                 let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                 continue;
             }
@@ -335,7 +335,7 @@ fn a_kept_playlist_deletes_what_left_it() {
 #[test]
 fn a_radio_from_the_song_playing_keeps_it_playing() {
     let dir = nori_testdir::TempDir::new("host-radio");
-    let url = answering_server(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","similarSongs2":{"song":[{"id":"b","title":"b","duration":1,"suffix":"wav"},{"id":"c","title":"c","duration":1,"suffix":"wav"}]}}}"#);
+    let url = answering_server(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","similarSongs":{"song":[{"id":"b","title":"b","duration":1,"suffix":"wav"},{"id":"c","title":"c","duration":1,"suffix":"wav"}]}}}"#);
     let (card, clock) = (Card::new(), Virtual::default());
     let time = Stepper::new(clock.clone(), card.pull.clone());
     let (s, songs) = session_of_songs(&dir, &url, &card, clock);

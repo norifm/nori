@@ -369,8 +369,16 @@ stored SimilarSongs { id: "s1", count: 5 }: none digest=false fresh=false
 read_each SimilarSongs { id: "s1", count: 5 }
 page songs [s2*/180] #639165d3690d3783
 ended: ok
-asked getSimilarSongs2&id=s1&count=5
-asked getSimilarSongs2&id=s1&count=5
+asked getSimilarSongs&id=s1&count=5
+asked getSimilarSongs&id=s1&count=5
+read_now SimilarToArtist { id: "ar1", count: 5 }
+page songs [s2*/180] #639165d3690d3783
+stored SimilarToArtist { id: "ar1", count: 5 }: none digest=false fresh=false
+read_each SimilarToArtist { id: "ar1", count: 5 }
+page songs [s2*/180] #639165d3690d3783
+ended: ok
+asked getSimilarSongs2&id=ar1&count=5
+asked getSimilarSongs2&id=ar1&count=5
 read_now SongById { id: "s1" }
 page song Some("s1/200") #e1f4e87da6174ec5
 stored SongById { id: "s1" }: none digest=false fresh=false

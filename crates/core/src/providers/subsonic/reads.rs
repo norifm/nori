@@ -59,7 +59,9 @@ pub(super) fn request(read: &Read) -> Option<Request> {
             ("getRandomSongs", p, Parser::Songs)
         }
         Read::SongsByGenre { genre, count, offset } => ("getSongsByGenre", pairs(&[("genre", genre.clone()), ("count", count.to_string()), ("offset", offset.to_string())]), Parser::Songs),
-        Read::SimilarSongs { id: i, count } => ("getSimilarSongs2", pairs(&[("id", i.clone()), ("count", count.to_string())]), Parser::Songs),
+        // getSimilarSongs2 takes only an artist id (gonic holds to that); getSimilarSongs takes a song's.
+        Read::SimilarSongs { id: i, count } => ("getSimilarSongs", pairs(&[("id", i.clone()), ("count", count.to_string())]), Parser::Songs),
+        Read::SimilarToArtist { id: i, count } => ("getSimilarSongs2", pairs(&[("id", i.clone()), ("count", count.to_string())]), Parser::Songs),
         Read::SongById { id: i } => ("getSong", id(i), Parser::OneSong),
         Read::AlbumSongs { id: i } => ("getAlbum", id(i), Parser::AlbumSongs),
         Read::PlaylistSongs { id: i } => ("getPlaylist", id(i), Parser::PlaylistSongs),

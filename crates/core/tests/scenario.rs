@@ -100,9 +100,9 @@ impl Server {
                 ok(&format!(r#""searchResult3":{{"song":[{}]}}"#, page.join(",")))
             }
             "getSong" => ok(&format!(r#""song":{}"#, self.songs(|t| t.0 == id))),
-            "getSimilarSongs2" => {
+            "getSimilarSongs" => {
                 let genre = LIBRARY.iter().chain(&PROVIDER).find(|t| t.0 == id).map_or("", |t| t.4);
-                ok(&format!(r#""similarSongs2":{{"song":[{}]}}"#, self.songs(|t| t.4 == genre && t.0 != id)))
+                ok(&format!(r#""similarSongs":{{"song":[{}]}}"#, self.songs(|t| t.4 == genre && t.0 != id)))
             }
             "star" | "unstar" | "scrobble" => {
                 self.took.lock().push(format!("{endpoint} {id}"));

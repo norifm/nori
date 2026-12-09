@@ -120,7 +120,7 @@ impl Client {
             Some(seed) => self.core.mix_instant(seed.id, RADIO as u32, seed_now())?,
             None => Vec::new(),
         };
-        let similar = match self.songs(Read::SimilarSongs { id, count: RADIO }).await {
+        let similar = match self.songs(Read::SimilarToArtist { id, count: RADIO }).await {
             Ok(similar) => similar,
             Err(_) if !picks.is_empty() => Vec::new(),
             Err(e) => return Err(e),
@@ -187,17 +187,17 @@ pub(crate) mod tests {
         let plenty: Vec<String> = (0..RADIO + 10).map(|i| format!("s{i}")).collect();
         let first_of_plenty = plenty[..RADIO as usize - 1].iter().map(String::as_str);
         let cases: Vec<(&str, &str, Vec<String>, Vec<&str>)> = vec![
-            ("the server has plenty", "seed", vec![songs_json("similarSongs2", &plenty.iter().map(String::as_str).collect::<Vec<_>>())], std::iter::once("seed").chain(first_of_plenty).collect()),
-            ("the server has a few", "seed", vec![songs_json("similarSongs2", &["s2", "s1"])], vec!["seed", "s2", "s1", "a"]),
+            ("the server has plenty", "seed", vec![songs_json("similarSongs", &plenty.iter().map(String::as_str).collect::<Vec<_>>())], std::iter::once("seed").chain(first_of_plenty).collect()),
+            ("the server has a few", "seed", vec![songs_json("similarSongs", &["s2", "s1"])], vec!["seed", "s2", "s1", "a"]),
             (
                 "the server's answer leaves out the seed, excluded, repeated and provider songs",
                 "seed",
-                vec![songs_json("similarSongs2", &["s1", "left-out", "s1", "seed", "a", "ext-deezer-song-1", "s2"])],
+                vec![songs_json("similarSongs", &["s1", "left-out", "s1", "seed", "a", "ext-deezer-song-1", "s2"])],
                 vec!["seed", "s1", "a", "s2"],
             ),
-            ("the server has none", "seed", vec![songs_json("similarSongs2", &[])], vec!["seed", "a"]),
+            ("the server has none", "seed", vec![songs_json("similarSongs", &[])], vec!["seed", "a"]),
             ("the server can't be asked", "seed", vec![], vec!["seed", "a"]),
-            ("neither has any", "lone", vec![songs_json("similarSongs2", &["lone"]), songs_json("randomSongs", &["x", "lone", "ext-deezer-song-1", "y"])], vec!["lone", "x", "y"]),
+            ("neither has any", "lone", vec![songs_json("similarSongs", &["lone"]), songs_json("randomSongs", &["x", "lone", "ext-deezer-song-1", "y"])], vec!["lone", "x", "y"]),
         ];
         for (case, seed, answers, want) in cases {
             let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -210,6 +210,7 @@ pub(crate) mod tests {
             }
             let got = block(c.radio(seed.into())).unwrap();
             assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), want, "{case}");
+            assert!(answers.is_empty() || fake.asked()[0].contains("getSimilarSongs?") && fake.asked()[0].contains(&format!("id={seed}")), "{case}: asked by the song, which every server takes: {:?}", fake.asked());
             let random = fake.asked().iter().any(|u| u.contains("getRandomSongs") && u.contains("genre=Jazz"));
             assert_eq!(random, seed == "lone", "{case}: random songs of the seed's genre only when neither has any");
         }

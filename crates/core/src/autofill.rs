@@ -350,7 +350,7 @@ pub(crate) mod tests {
 
     fn songs_json(ids: &[(&str, &str)]) -> String {
         let s: Vec<String> = ids.iter().map(|(i, a)| format!(r#"{{"id":"{i}","title":"{i}","albumId":"{a}","isDir":false}}"#)).collect();
-        format!(r#"{{"subsonic-response":{{"status":"ok","similarSongs2":{{"song":[{}]}}}}}}"#, s.join(","))
+        format!(r#"{{"subsonic-response":{{"status":"ok","similarSongs":{{"song":[{}]}}}}}}"#, s.join(","))
     }
 
     fn song(id: &str, album: &str) -> Song {
@@ -431,7 +431,8 @@ pub(crate) mod tests {
         note(&c.core.db.lock(), Picked::Songs, &["s1".to_string()], crate::db::now_ms()).unwrap();
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
         assert_eq!(got.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s2", "s1"]);
-        assert!(fake.asked.lock()[0].0.contains("getSimilarSongs2"));
+        // getSimilarSongs2 takes only an artist's id on gonic.
+        assert!(fake.asked.lock()[0].0.contains("getSimilarSongs?") && fake.asked.lock()[0].0.contains("id=af-q"), "{:?}", fake.asked.lock());
         assert_eq!((got.picked, got.picks()), (Some(Picked::Songs), vec!["s2".to_string(), "s1".into()]));
     }
 
@@ -528,14 +529,14 @@ pub(crate) mod tests {
         crate::db::index(&mut c.core.db.lock(), &[], &[], &[mine]).unwrap();
         c.core.session.register(vec![provider("ext-deezer-afp-1", "The Band")]);
         fake.answer(
-            r#"{"subsonic-response":{"status":"ok","similarSongs2":{"song":[
+            r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[
                 {"id":"ext-deezer-afp-2","title":"x","isExternal":true},{"id":"afp-s1","title":"s1"},{"id":"afp-s2","title":"s2","isExternal":true}]}}}"#,
         );
         queued(&c, &["ext-deezer-afp-1"], 0);
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs;
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["afp-s1"]);
         let asked = fake.asked.lock();
-        assert!(asked[0].0.contains("getSimilarSongs2") && asked[0].0.contains("id=afp-lib"), "seeded by the artist's song in the library: {}", asked[0].0);
+        assert!(asked[0].0.contains("getSimilarSongs?") && asked[0].0.contains("id=afp-lib"), "seeded by the artist's song in the library: {}", asked[0].0);
 
         // Provider seed falls back to queued library song.
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -566,7 +567,7 @@ pub(crate) mod tests {
         // Remote allows provider seed and songs.
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         c.core.session.register(vec![provider("ext-deezer-afs-1", "The Band")]);
-        fake.answer(r#"{"subsonic-response":{"status":"ok","similarSongs2":{"song":[{"id":"ext-deezer-afs-2","title":"x","isExternal":true},{"id":"afs-s1","title":"s1"}]}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[{"id":"ext-deezer-afs-2","title":"x","isExternal":true},{"id":"afs-s1","title":"s1"}]}}}"#);
         queued(&c, &["ext-deezer-afs-1"], 0);
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, true)).songs;
         let mut ids: Vec<&str> = got.iter().map(|s| s.id.as_str()).collect();
