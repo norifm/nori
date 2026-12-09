@@ -516,9 +516,13 @@ The host's songs reach each guest the first way that works:
    it added.
 5. None: the guest only asks for songs.
 
-A way whose stream is refused (a guest's account whose password changed, an expired address) is not
-tried again for that song: the next one is, at once and without spending the loader's retries on
-the song (`ResolveStream::refused` says another way is left), and with none left the song is skipped.
+A way whose stream is refused (a client error status, or an API error in place of audio: a guest's
+account whose password changed, an expired address) is not tried again for that song: the next one
+is, at once and without spending the loader's retries on the song (`ResolveStream::refused` says
+another way is left, `OpenError::Moved`), and with none left the song is skipped. Once some of the
+song's bytes came from the refused way, the next is not spliced on at that byte (an account's
+transcode and a share's original file differ): the engine opens the song again from scratch where the
+ear is (`Loader::moved`), its bytes, cache entry and decoder new.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.

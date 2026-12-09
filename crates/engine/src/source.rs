@@ -58,9 +58,21 @@ pub enum OpenError {
     /// No answer or next byte within [`Waits::stall_ms`]. Fails a song whose first bytes never come;
     /// a body that stalls half way is asked again from where it stopped.
     TimedOut,
+    /// The source refused the song and another way to it is left ([`ResolveStream::refused`]): no
+    /// failure of the song's. Before any of its bytes came the loader opens that way at once; after,
+    /// the song opens again from scratch, as another source's bytes need not go on from these.
+    ///
+    /// [`ResolveStream::refused`]: nori_core::providers::ResolveStream::refused
+    Moved,
 }
 
 impl OpenError {
+    /// The source would not serve the song (a client error status, or an answer in place of audio), as
+    /// against the network or the server failing.
+    pub fn refusal(&self) -> bool {
+        matches!(self, OpenError::Status(400..=499) | OpenError::Refused(_))
+    }
+
     pub fn stream_response() -> Self {
         Self::Refused("The server returned an API response in place of audio".into())
     }
@@ -106,6 +118,7 @@ impl std::fmt::Display for OpenError {
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
             OpenError::TimedOut => f.write_str("The audio stream timed out"),
+            OpenError::Moved => f.write_str("The song's source refused it; another is left"),
         }
     }
 }
@@ -781,6 +794,9 @@ struct State {
     provider: bool,
     /// Some of the song's bytes came.
     came: bool,
+    /// Its source changed after some of its bytes came ([`OpenError::Moved`]): nothing more is fetched,
+    /// and the song opens again from scratch ([`Loader::moved`]).
+    moved: bool,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
     /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
@@ -1141,12 +1157,10 @@ impl Filling {
     /// The answer to [`Next::Open`] from `from`: where its body starts and the song's length, or why there
     /// is none. Rest this long before the next step, if any.
     pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
-        // Refused with another way to the song left: it is asked for at once, no failure of the song's.
-        if let (Err(OpenError::Status(403)), Some(by)) = (&answer, &self.resolving) {
-            if by.refused(&self.url) {
-                return None;
-            }
-        }
+        let answer = match (answer, &self.resolving) {
+            (Err(e), Some(by)) if e.refusal() && by.refused(&self.url) => Err(OpenError::Moved),
+            (answer, _) => answer,
+        };
         let from = self.rewound.take().unwrap_or(from);
         match answer {
             // A rangeless answer: read forward to `from`.
@@ -1338,11 +1352,17 @@ impl Loader {
         Arc::new(Loader(loaded, source, url))
     }
 
-    /// Bytes are still on their way: wanted, not failed, not complete.
+    /// Bytes are still on their way: wanted, not failed, not complete, its source not changed.
     pub fn fetching(&self) -> bool {
         self.0.fetching.look();
         let s = self.0.state.lock();
-        !s.closed && !s.failed() && !s.at_end()
+        !s.closed && !s.failed() && !s.at_end() && !s.moved
+    }
+
+    /// Its source changed after some of its bytes came ([`OpenError::Moved`]): the song is to open again
+    /// from scratch, its bytes and cache entry dropped.
+    pub fn moved(&self) -> bool {
+        self.0.state.lock().moved
     }
 
     /// A live stream at `url` among `fetching`'s, loaded while held.
@@ -1773,6 +1793,10 @@ impl Loaded {
         if s.closed {
             return Next::Stop;
         }
+        if s.moved {
+            run.let_go(s);
+            return Next::Wait;
+        }
         let low = s.window(run.load, run.duration_ms).low;
         // An opening reading on its own thread asks for what it misses itself, wherever it jumps next.
         if s.restart.is_none() && (s.pushed || s.opening == 0) {
@@ -1837,6 +1861,15 @@ impl Loaded {
     /// the next step, if any.
     fn opened(&self, run: &mut Run, from: u64, answer: Result<Option<u64>, OpenError>) -> Option<Duration> {
         match answer {
+            // Another way to the song: opened at once before any bytes came; after, not spliced on.
+            Err(OpenError::Moved) => {
+                let mut s = self.state.lock();
+                if s.came {
+                    s.moved = true;
+                    self.wake(&mut s);
+                }
+                None
+            }
             Ok(len) => {
                 run.go_on = false;
                 run.brought = false;

@@ -246,7 +246,15 @@ impl Ahead {
                 entry.leave();
                 return;
             }
-            let body = match open_watched(bytes, &song.url, Some(&song.key), from, request) {
+            let opened = loop {
+                match open_watched(bytes, &song.url, Some(&song.key), from, request) {
+                    // Another way to the song before any of its bytes: that way. After some, the part
+                    // is dropped rather than spliced onto another source's bytes.
+                    Err(OpenError::Moved) if from == 0 => {}
+                    opened => break opened,
+                }
+            };
+            let body = match opened {
                 Ok(b) if b.start == from => b,
                 // Nothing past what the entry holds: complete.
                 Err(OpenError::PastEnd { len }) if from > 0 && len.is_none_or(|l| l == from) => {

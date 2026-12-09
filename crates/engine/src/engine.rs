@@ -1313,6 +1313,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.follow_lead(now);
         self.say_followed();
         self.follow_why();
+        self.restart_if_moved();
         self.restart_if_stalled(now);
         self.watch(now);
         self.follow_awake();
@@ -1749,6 +1750,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some(r) = self.p.reading_index().filter(|_| self.p.waiting_for_bytes()) else { return false };
         let next = self.p.queue.read(|q| q.next_of(r, q.repeat()));
         [Some(r), next].into_iter().flatten().any(|i| self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.fetching()))
+    }
+
+    /// The song's source changed after some of its bytes came ([`crate::Loader::moved`]): it opens again
+    /// from scratch where the ear is, from the next way to it, its bytes and decoder new.
+    fn restart_if_moved(&mut self) {
+        let Some(i) = self.current() else { return };
+        if self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.moved()) {
+            self.start_again("its source changed");
+        }
     }
 
     /// While music should move, opens the song again from scratch ([`Worker::start_again`]) once the

@@ -747,35 +747,62 @@ impl nori_core::providers::ResolveStream for Ways {
     }
 }
 
-/// The first two ways refuse, the third serves.
-struct ThirdServes;
+/// The first two ways refuse with the error it makes, the third serves.
+struct ThirdServes(fn() -> nori_engine::OpenError);
 
 impl ByteSource for ThirdServes {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         match url {
             "https://way/3" => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Cursor::new(vec![0; LEN - from as usize])) }),
-            _ => Err(nori_engine::OpenError::Status(403)),
+            _ => Err((self.0)()),
         }
     }
 }
 
-/// Two refused ways to a song are no failure of the song's while a third is left: it plays from that.
+/// Refused ways, by an error status or by an API error in place of audio, are no failure of the song's
+/// while another is left: before any of its bytes came, each next way is opened at once.
 #[test]
 fn refused_ways_give_way_to_the_next_before_the_song_fails() {
-    let resolving = nori_engine::core::Resolving::new(Arc::new(ThirdServes), Arc::new(Ways::default()));
-    assert!(resolving.open("way:song", 0).is_ok(), "the third way, in one open");
+    let refusals: [fn() -> nori_engine::OpenError; 2] = [|| nori_engine::OpenError::Status(403), nori_engine::OpenError::stream_response];
+    for refusal in refusals {
+        let resolving = nori_engine::core::Resolving::new(Arc::new(ThirdServes(refusal)), Arc::new(Ways::default()));
+        for way in 1..=2 {
+            assert!(matches!(resolving.open("way:song", 0), Err(nori_engine::OpenError::Moved)), "way {way}: another is left");
+        }
+        assert!(resolving.open("way:song", 0).is_ok(), "the third way");
 
+        let (pushes, ways) = (Arc::new(Pushes::default()), Arc::new(Ways::default()));
+        let resolving = Arc::new(nori_engine::core::Resolving::new(pushes.clone(), ways));
+        let loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "way:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
+        let mut fill = pushes.0.lock().pop().expect("pushed");
+        for way in 1..=3 {
+            let next = fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+            assert!(matches!(next, std::task::Poll::Ready(nori_engine::Next::Open(0))), "way {way} asked for at once");
+            assert_eq!(fill.at().unwrap(), format!("https://way/{way}"));
+            fill.opened(0, if way < 3 { Err(refusal()) } else { Ok((0, Some(LEN as u64))) });
+        }
+        assert!(matches!(fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(nori_engine::Next::Read(0))), "the third way read");
+        assert!(!loader.moved());
+    }
+}
+
+/// A way refused after some of the song's bytes came from it is not spliced on at that byte: the
+/// loader stops, and the song is to open again from scratch.
+#[test]
+fn a_way_refused_after_bytes_came_moves_the_song() {
     let (pushes, ways) = (Arc::new(Pushes::default()), Arc::new(Ways::default()));
     let resolving = Arc::new(nori_engine::core::Resolving::new(pushes.clone(), ways));
-    let _loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "way:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
+    let loader = nori_engine::Loader::start_within(&Arc::default(), resolving, "way:song".into(), [5_000, 20_000, 0, 0, 1 << 30], Some(10_000), None, None, None, nori_engine::Waits::default(), nori_player::pipeline::Patience::Full, true);
     let mut fill = pushes.0.lock().pop().expect("pushed");
-    for way in 1..=3 {
-        let next = fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()));
-        assert!(matches!(next, std::task::Poll::Ready(nori_engine::Next::Open(0))), "way {way} asked for at once");
-        assert_eq!(fill.at().unwrap(), format!("https://way/{way}"));
-        fill.opened(0, if way < 3 { Err(nori_engine::OpenError::Status(403)) } else { Ok((0, Some(LEN as u64))) });
-    }
-    assert!(matches!(fill.poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(nori_engine::Next::Read(0))), "the third way read");
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(fill.poll_next(&mut cx), std::task::Poll::Ready(nori_engine::Next::Open(0))));
+    fill.opened(0, Ok((0, Some(LEN as u64))));
+    fill.took(0, Ok(&[0; 1000]));
+    fill.took(1000, Err("reset".into()));
+    assert!(matches!(fill.poll_next(&mut cx), std::task::Poll::Ready(nori_engine::Next::Open(1000))), "asked again from where it broke");
+    fill.opened(1000, Err(nori_engine::OpenError::Status(403)));
+    assert!(loader.moved() && !loader.fetching(), "the song moves");
+    assert!(matches!(fill.poll_next(&mut cx), std::task::Poll::Pending), "nothing more fetched");
 }
 
 /// Addresses `fails:<n>` resolve to the provider's failure `n`.
