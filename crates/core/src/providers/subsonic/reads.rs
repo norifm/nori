@@ -73,7 +73,7 @@ pub(super) fn request(read: &Read) -> Option<Request> {
 /// The server's answer `body` to `read` as a page.
 pub(super) fn page(client: &Client, read: &Read, body: &[u8]) -> NetResult<Page> {
     let r = wire::parse(body)?;
-    client.core.heard_from_server(r.kind());
+    client.core.heard_from_server(r.server());
     let (_, _, parser) = request(read).ok_or_else(|| crate::transport::NetError::Parse { reason: "This page has no Subsonic endpoint".into() })?;
     wire::page(parser, r)
 }

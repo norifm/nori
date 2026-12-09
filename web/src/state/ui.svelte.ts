@@ -30,6 +30,8 @@ export const pointer = (e: MouseEvent): Anchor => ({ left: e.clientX, top: e.cli
 
 class Ui {
   toast = $state("");
+  /** The toast's button: what it says and does; none on a plain line. */
+  toastAction = $state.raw<{ label: string; run: () => void } | null>(null);
   /** The profile in use did not open: its name and why, shown in place of the pages until it opens. */
   unopened = $state.raw<{ name: string; reason: string } | null>(null);
 
@@ -112,8 +114,21 @@ class Ui {
   /** A line of news for a few seconds (`ms`). */
   say(text: string, ms = 4000) {
     this.toast = text;
+    this.toastAction = null;
     clearTimeout(this.toastTimer);
     if (text) this.toastTimer = setTimeout(() => (this.toast = ""), ms);
+  }
+
+  /** A line of news with a button that does `run`, for longer (`ms`); the button takes the line down. */
+  offer(text: string, label: string, run: () => void, ms = 10000) {
+    this.say(text, ms);
+    this.toastAction = {
+      label,
+      run: () => {
+        this.say("");
+        run();
+      },
+    };
   }
 
   /** Offers the undo of song `id` taken out of the queue (null: a clear), saying `text`, for `ms`, the

@@ -59,16 +59,21 @@ pub fn db_path(data: &Path) -> String {
 pub use nori_core::{net_profile as net, server_config as config};
 
 /// Saves crash diagnostics under `data` for the desktop and terminal clients, and starts the steps a
-/// crash makes the next run skip ([`nori_core::recovery`]).
-pub fn keep_log(data: &std::path::Path) {
+/// crash makes the next run skip ([`nori_core::recovery`]). When this run was started again after a
+/// crash, what the journal says of it ([`nori_core::alog::last_run_crash`]), for its report.
+pub fn keep_log(data: &std::path::Path) -> Option<String> {
     let journaled = nori_core::alog::start_crash_journal(data.join("logs"));
     nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
-    if !journaled {
-        return;
-    }
     #[cfg(feature = "desktop")]
-    if let Some(times) = std::num::NonZeroU32::new(desktop::watch::restarts()) {
+    let crashed = std::num::NonZeroU32::new(desktop::watch::restarts()).map(|times| {
+        let crash = nori_core::alog::last_run_crash();
         nori_core::alog::crash(nori_core::alog::CrashEvent::Restarted(times.get()));
+        crash
+    });
+    #[cfg(not(feature = "desktop"))]
+    let crashed = None;
+    if !journaled {
+        return crashed;
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -78,6 +83,7 @@ pub fn keep_log(data: &std::path::Path) {
     }));
     #[cfg(all(windows, feature = "desktop"))]
     native_crash::keep();
+    crashed
 }
 
 /// Windows faults outside Rust (an access violation in a system library) end the process without a panic;

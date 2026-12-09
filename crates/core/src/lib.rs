@@ -37,6 +37,7 @@ pub mod mixed_playlists;
 mod favorites;
 #[cfg(feature = "neural-beats")]
 pub mod model_download;
+pub mod report;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -201,9 +202,8 @@ pub struct Core {
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
     saved_queue: Mutex<Option<queue::SavedQueue>>,
-    /// The server starts a transcode at the second asked for (Navidrome's `timeOffset`), as its answers
-    /// said ([`Core::heard_from_server`]).
-    starts_transcodes: std::sync::atomic::AtomicBool,
+    /// What the server says it is, as its last answer naming itself said ([`Core::heard_from_server`]).
+    server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
     lyrics_here: race::ShownHere,
 }
@@ -233,16 +233,17 @@ struct StoredPlace {
 }
 
 impl Core {
-    /// An answer named the server: Navidrome starts a transcode where `timeOffset` asks.
-    pub(crate) fn heard_from_server(&self, kind: &str) {
-        if !kind.is_empty() {
-            self.starts_transcodes.store(kind.eq_ignore_ascii_case("navidrome"), std::sync::atomic::Ordering::Relaxed);
+    /// An answer said what the server is; one naming no server says nothing of it.
+    pub(crate) fn heard_from_server(&self, said: ServerInfo) {
+        if !said.server_type.is_empty() {
+            *self.server_said.lock() = said;
         }
     }
 
-    /// Whether a transcode can be asked for from a whole second on ([`Core::heard_from_server`]).
+    /// Whether a transcode can be asked for from a whole second on: Navidrome starts one where
+    /// `timeOffset` asks.
     pub fn starts_transcodes(&self) -> bool {
-        self.starts_transcodes.load(std::sync::atomic::Ordering::Relaxed)
+        self.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
     }
 
     /// The queue as saved; nothing saved, or a save that no longer parses, is an empty one.
@@ -392,7 +393,7 @@ impl Core {
             album_lists: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
-            starts_transcodes: std::sync::atomic::AtomicBool::new(false),
+            server_said: Mutex::default(),
             lyrics_here: Default::default(),
         });
         core.session.db.set(&core.db);

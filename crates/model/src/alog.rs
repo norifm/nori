@@ -199,11 +199,18 @@ pub enum CrashEvent<'a> {
     NativeException { code: u32, module: Option<&'a str>, offset: usize },
 }
 
+/// How a run's first line in the crash journal starts, the desktop's and the terminal's.
+const STARTED: [&str; 2] = ["Desktop started, nori ", "Terminal started, nori "];
+/// A crash's journal lines kept for its report, the last ones.
+const CRASH_LINES: usize = 40;
+
 pub fn crash(event: CrashEvent<'_>) {
     use CrashEvent::*;
     let message = match event {
-        DesktopStarted => concat!("Desktop started, nori ", env!("CARGO_PKG_VERSION"), " (UTC)"),
-        TerminalStarted => concat!("Terminal started, nori ", env!("CARGO_PKG_VERSION"), " (UTC)"),
+        DesktopStarted | TerminalStarted => {
+            let started = STARTED[usize::from(matches!(event, TerminalStarted))];
+            return journal(JournalKind::Crash, wall_ms(), &format!("{started}{} (UTC)", env!("CARGO_PKG_VERSION")));
+        }
         SettingsOpenFailed => "Settings could not be opened",
         RendererStartFailed => "The renderer could not start",
         WindowStartFailed => "The window could not open",
@@ -244,6 +251,29 @@ pub fn crash(event: CrashEvent<'_>) {
         }
     };
     journal(JournalKind::Crash, wall_ms(), message);
+}
+
+/// What the crash journal says of the run before, which crashed: what ended it (its last panic or
+/// fault, where it left one) on the first line, then its last lines. Read as a run starts, before it
+/// journals its own start.
+pub fn last_run_crash() -> String {
+    run_crash(&alog_journal())
+}
+
+/// [`last_run_crash`] of the crash journal's text `journal`.
+fn run_crash(journal: &str) -> String {
+    let lines: Vec<&str> = journal.lines().collect();
+    let run = &lines[lines.iter().rposition(|l| STARTED.iter().any(|s| message(l).starts_with(s))).unwrap_or(0)..];
+    let ended = run.iter().rev().map(|l| message(l)).find(|m| m.starts_with("Rust panic") || m.starts_with("Native exception"));
+    let last = &run[run.len().saturating_sub(CRASH_LINES)..];
+    format!("{}\n\n{}", ended.unwrap_or("nori stopped and was started again"), last.join("\n"))
+}
+
+/// A journal line's message: what follows its local time ("2026-09-28 13:22:05.123 "); a message's
+/// later lines have none.
+fn message(line: &str) -> &str {
+    let b = line.as_bytes();
+    if b.len() > 24 && b[4] == b'-' && b[23] == b' ' { &line[24..] } else { line }
 }
 
 /// Both journal files' contents, oldest first; empty without a journal. Read under the lock, so no
@@ -287,6 +317,23 @@ pub fn alog_keep(line: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crash's report holds the run before's lines alone, what ended it first: its last panic, or a
+    /// plain line where it left none (a signal).
+    #[test]
+    fn the_last_runs_crash_is_its_own_lines_and_what_ended_it() {
+        let earlier = "2026-12-08 10:00:00.000 Desktop started, nori 1.3.1 (UTC)\n2026-12-08 10:00:01.000 Rust panic at crates/old.rs:1:1\n";
+        let panicked = "2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started Wgpu\n2026-12-09 09:00:02.000 Rust panic at crates/core/src/x.rs:4:2\nstack frame 0x1f\n";
+        assert_eq!(
+            run_crash(&format!("{earlier}{panicked}")),
+            "Rust panic at crates/core/src/x.rs:4:2\n\n2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started Wgpu\n2026-12-09 09:00:02.000 Rust panic at crates/core/src/x.rs:4:2\nstack frame 0x1f"
+        );
+        let signalled = "2026-12-09 09:00:00.000 Terminal started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started RestoreQueue\n";
+        assert_eq!(
+            run_crash(&format!("{earlier}{signalled}")),
+            "nori stopped and was started again\n\n2026-12-09 09:00:00.000 Terminal started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started RestoreQueue"
+        );
+    }
 
     /// A launcher that has exited leaves stderr a pipe nobody reads.
     #[test]

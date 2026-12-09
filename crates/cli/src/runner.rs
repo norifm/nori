@@ -259,6 +259,9 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     if let Some((safe, names)) = r.root.safe_start() {
         app.say(crate::text::plugins_safe(&safe, &names), true);
     }
+    if let Some(crash) = r.o.crashed.take() {
+        app.offer_crash(crash);
+    }
     match prefs.active_server().cloned() {
         Some(p) => r.open(&mut app, p, None, View::Home),
         None => {
@@ -1227,6 +1230,11 @@ impl Runner {
                 });
                 return;
             }
+            Cmd::ReportCrash(crash) => {
+                let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
+                nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Terminal.crash_issue_link(source, crash));
+                return;
+            }
             Cmd::SwitchServer(id) => {
                 let settings = &self.root.app.settings;
                 let Some(p) = nori_host::profile_picked(settings, &id) else { return };
@@ -1467,7 +1475,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 
@@ -1606,7 +1614,7 @@ mod tests {
         prefs.active_server_id = servers[0].id.clone();
         prefs.servers = servers;
         root.app.settings.put(prefs.clone());
-        let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false) };
+        let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false), crashed: None };
         let (tx, rx) = channel();
         let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());

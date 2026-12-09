@@ -1115,7 +1115,9 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
 }
 
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
-pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
+/// Starts the app in `ui`; `crashed` is what the run before left of its crash, when this run was started
+/// again after it, offered for a report.
+pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: Option<String>) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
     words::bind(ui.global::<crate::L10n>());
@@ -1359,6 +1361,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         if let Some((safe, names)) = a.root.safe_start() {
             a.say(&words::plugins_safe(&safe, &names), true);
         }
+        if let Some(crash) = crashed {
+            a.ask(crate::i18n_gen::tr("nori closed unexpectedly"), crate::i18n_gen::tr("Report"), Asked::Crash(crash));
+        }
         a.plugins_read();
         let wake = a.me.clone();
         a.compositor.on_wake(move || {
@@ -1439,6 +1444,8 @@ enum Asked {
     Curve,
     /// Opens this page: a newer release's.
     Page(String),
+    /// Opens a new bug report about this crash of the run before ([`nori_core::report::crash_issue_link`]).
+    Crash(String),
 }
 
 /// The words of a kind of profile's page: `about`, the plugin's own, in place of the note. Which boxes it
@@ -2050,11 +2057,16 @@ impl App {
         });
     }
 
-    /// The note's button: the session's last AutoEQ notice answered, or a release's page opened.
+    /// The note's button: the session's last AutoEQ notice answered, a release's page opened, or a crash's
+    /// report.
     fn note_act(&self) {
         match self.note_asks.take() {
             Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
+            Some(Asked::Crash(crash)) => {
+                let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
+                nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Desktop.crash_issue_link(source, crash));
+            }
             None => {}
         }
         let ui = self.ui();
@@ -7581,7 +7593,10 @@ impl App {
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
             Some(Act::Equalizer) => self.go(View::Equalizer),
-            Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::report_copied()),
+            Some(Act::CopyReport) => {
+                let source = self.session.as_ref().map(|s| s.account().client().core().source_report());
+                self.copy(crate::settings::about_report(source), words::report_copied())
+            }
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::HomeRows) => self.go(View::HomeRows),
             Some(Act::Licence(at)) => {

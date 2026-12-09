@@ -1,7 +1,8 @@
 <script lang="ts">
   // About, as Android's: what this is and what it is built out of. Most of a bug report is answered here
-  // (which version, which browser), and a click on the first row copies all of it. Then what it runs on, and its license with the page of every credit
+  // (which version, which browser, which server), and a click on the first row copies all of it. Then what it runs on, and its license with the page of every credit
   // (`#/settings/About/licenses`).
+  import { ask } from "../rpc";
   import { href } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -19,7 +20,8 @@
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(W.aboutReport(title, build, lines));
+      const source = await ask<string>("source_report");
+      await navigator.clipboard.writeText(W.aboutReport(title, build, lines, source));
       ui.say(W.copied);
     } catch {
       ui.say(W.copyFailed);

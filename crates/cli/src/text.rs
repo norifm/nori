@@ -2256,6 +2256,11 @@ pub fn jam_left() -> &'static str {
     tr("You left the jam")
 }
 
+/// The offer to report the crash nori was started again after, with the key that opens the report.
+pub fn crash_offer() -> &'static str {
+    tr("nori closed unexpectedly (B: report it)")
+}
+
 /// What to say about a device's AutoEQ curve, with the key that answers it.
 pub fn curve_notice(n: &CurveNotice) -> String {
     match n {

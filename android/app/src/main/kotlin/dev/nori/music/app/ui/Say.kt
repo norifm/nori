@@ -164,6 +164,8 @@ class Say(private val r: Resources) {
     val add: String = r.getString(R.string.add)
     val copyIt: String = r.getString(R.string.copy_it)
     val reportProblem: String = r.getString(R.string.report_problem)
+    val crashClosed: String = r.getString(R.string.crash_closed)
+    val crashReport: String = r.getString(R.string.crash_report)
     val supportTitle: String = r.getString(R.string.support_title)
     val supportLine: String = r.getString(R.string.support_line)
     val supportAmount: String = r.getString(R.string.support_amount)

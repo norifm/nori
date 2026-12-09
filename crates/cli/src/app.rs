@@ -185,6 +185,8 @@ pub enum Cmd {
     Action(Chore),
     /// The answer to the last AutoEQ note (`Session::curve_answer`).
     Curve,
+    /// Opens a new bug report about this crash of the run before, in the browser.
+    ReportCrash(String),
     /// Checks for a newer nori now (`Session::update_check`).
     CheckUpdate,
     /// Starts paying what is chosen on Stripe's checkout page, in the browser.
@@ -357,6 +359,7 @@ impl Cmd {
             Cmd::Setting(k, v) => format!("setting {k}={v}"),
             Cmd::Action(a) => format!("action {a:?}"),
             Cmd::Curve => "curve".into(),
+            Cmd::ReportCrash(_) => "report crash".into(),
             Cmd::CheckUpdate => "check update".into(),
             Cmd::SupportGive(c) => format!("support give {:?} {}", c.amount, c.currency.code),
             Cmd::SupportRefresh => "support refresh".into(),
@@ -2001,6 +2004,8 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// The crash of the run before offered for a report, until `B` opens it.
+    crash: Option<String>,
     /// `c` was pressed once on History: the next key clears it if it is `c` again.
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
@@ -2046,6 +2051,12 @@ impl App {
     /// What the terminal calls profile kind `kind`.
     pub fn provider_words(&self, kind: &nori_core::settings::ServerKind) -> crate::text::ProviderWords {
         crate::text::provider_of(&self.settings.own.kinds, kind)
+    }
+
+    /// Offers a report of `crash`, the run before's: `B` opens it in the browser.
+    pub fn offer_crash(&mut self, crash: String) {
+        self.say(crate::text::crash_offer(), false);
+        self.crash = Some(crash);
     }
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
@@ -4281,6 +4292,7 @@ impl App {
             Action::ClearHistory if self.view == View::History && self.pages.is_empty() => self.clear_history(),
             Action::Stats | Action::ClearHistory => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::ReportCrash => self.cmds.extend(self.crash.take().map(Cmd::ReportCrash)),
             Action::Mouse => {
                 self.mouse = !self.mouse;
                 self.cmds.push(Cmd::Mouse(self.mouse));

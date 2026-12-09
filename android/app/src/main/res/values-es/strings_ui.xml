@@ -39,6 +39,8 @@
     <string name="add">Añadir</string>
     <string name="copy_it">Copiar</string>
     <string name="report_problem">Informar de un problema</string>
+    <string name="crash_closed">nori se cerró inesperadamente</string>
+    <string name="crash_report">Informar</string>
     <string name="support_title">Apoyar a nori</string>
     <string name="support_line">nori es gratis y siempre lo será.</string>
     <string name="support_amount">Cantidad</string>

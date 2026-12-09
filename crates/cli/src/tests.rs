@@ -5390,3 +5390,16 @@ fn an_artists_page_offers_its_instant_mix() {
     click(&mut a, mix.x, mix.y);
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::ArtistRadio(id, None), false)) if id == "ar-1"), "{:?}", a.cmds);
 }
+
+/// After a crash the note offers its report: `B` opens it once, and does nothing more after.
+#[test]
+fn a_crash_is_offered_for_a_report_once() {
+    let mut a = app();
+    a.offer_crash("Rust panic at crates/x.rs:1:1".into());
+    let screen = draw(&mut a, 120, 30);
+    assert!(screen.contains("nori closed unexpectedly (B: report it)"), "{screen}");
+    key(&mut a, KeyCode::Char('B'));
+    key(&mut a, KeyCode::Char('B'));
+    let reports: Vec<&Cmd> = a.cmds.iter().filter(|c| matches!(c, Cmd::ReportCrash(_))).collect();
+    assert_eq!(reports, [&Cmd::ReportCrash("Rust panic at crates/x.rs:1:1".into())]);
+}

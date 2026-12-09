@@ -154,7 +154,7 @@ impl Core {
         let base = s.base.clone();
         *self.server.write() = s;
         self.install_kind(settings::ServerKind::Subsonic)?;
-        self.starts_transcodes.store(false, Ordering::Relaxed);
+        *self.server_said.lock() = ServerInfo::default();
         let key = config.api_key.unwrap_or_default();
         self.set_rules(browse::profile_rules(nori_remote::is_guest_key(&key)));
         let secret = match (key.is_empty(), nori_remote::is_guest_key(&key)) {
@@ -194,7 +194,9 @@ impl Core {
 
     /// Validates any response; used for ping and for calls with no payload.
     pub(crate) fn parse_status(&self, body: Vec<u8>) -> Result<ServerInfo> {
-        Ok(wire::parse(&body)?.into())
+        let said = wire::parse(&body)?.server();
+        self.heard_from_server(said.clone());
+        Ok(said)
     }
 
     /// Library sync: indexes a search3 page; how many of each it lists, and the index rows it filled.
