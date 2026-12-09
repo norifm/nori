@@ -475,7 +475,7 @@ impl Draw {
         )
         .map_err(|e| e.to_string())?;
         #[cfg(target_os = "linux")]
-        if composited_x11(&window) {
+        if paced_by_compositor(&window) {
             surface
                 .set_swap_interval(false)
                 .map_err(|e| e.to_string())?;
@@ -906,17 +906,17 @@ impl Draw {
     }
 }
 
+/// Whether the compositor paces frames, so a swap must not wait for a vblank of its own: on Wayland, winit
+/// delivers a redraw only after the frame callback, and a swap that waits as well (NVIDIA's EGL) lands a
+/// vblank late, halving the frame rate; on a composited X11 display, the compositor's vsync.
 #[cfg(target_os = "linux")]
-fn composited_x11(window: &WinitWindow) -> bool {
+fn paced_by_compositor(window: &WinitWindow) -> bool {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::protocol::xproto::ConnectionExt;
-    if !window.window_handle().is_ok_and(|h| {
-        matches!(
-            h.as_raw(),
-            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
-        )
-    }) {
-        return false;
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(_)) => return true,
+        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => {}
+        _ => return false,
     }
     (|| {
         let (connection, screen) = x11rb::connect(None).ok()?;

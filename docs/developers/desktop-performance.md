@@ -105,7 +105,9 @@ The desktop app keeps these cost rules. Tests in `crates/desktop` guard most of 
 - **Retained layers.** A layer keeps its texture between frames and repaints only what changed
   (`SkiaWGPU30Renderer::retained` on wgpu, the OpenGL layers otherwise).
 - **Frame pacing.** Redraws coalesce at the monitor's refresh interval, and with nothing to redraw there
-  is no frame timer. Composited X11 presents with Immediate, and everything else with AutoVsync.
+  is no frame timer. Where the compositor paces frames, a swap does not wait for vsync as well: on
+  Wayland, and on composited X11 (OpenGL's swap interval 0, wgpu's Immediate). Waiting twice halved the
+  frame rate on NVIDIA under Wayland. Everything else presents with vsync.
 - **The main thread never waits for the GPU.** On wgpu (macOS, Windows), a frame begins only once the GPU
   has finished the last. A thread waits for it and wakes the event loop, so input is handled while a slow
   GPU draws.
