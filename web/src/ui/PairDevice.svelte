@@ -1,8 +1,9 @@
 <script lang="ts">
   // Pair a device, as Android's and the desktop's: in no group, this browser's code shows at once (the QR
-  // code, its three words, how long it works, Copy link, a new one once it ran out); with profiles to give,
+  // code, how long it works, Copy link, a new one once it ran out); with profiles to give,
   // it takes another device's pasted link. The other device's yes comes here as a question: who and how many
-  // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy. A browser has
+  // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy; the new
+  // device is asked to join that device's group, with the same words. A browser has
   // no local network, so no device waiting nearby is listed. Closing stops a pairing that did not finish.
   import { ask } from "../rpc";
   import { sync } from "../state/sync.svelte";
@@ -16,14 +17,14 @@
   let keep = $state(true);
   let copied = $state(false);
   /** The code shown last: it stays while the new device waits on after a key that did not fit. */
-  let shown = $state<{ code: string; words: string[] } | null>(null);
+  let shown = $state<string | null>(null);
   let qr = $state<{ size: number; dark: string } | null>(null);
 
   /** Opens on the side the core says, taking up a pairing under way. */
   async function open() {
     const now = await sync.read();
     side = now.opens;
-    if (now.pairing === "Code" || now.pairing === "Confirm" || now.pairing === "Starting") return;
+    if (["Code", "Confirm", "Join", "Waiting", "Starting"].includes(now.pairing)) return;
     await sync.act(side === "Show" ? "sync_code" : "sync_cancel");
   }
   void open();
@@ -49,10 +50,10 @@
   }
 
   $effect(() => {
-    if (v?.pairing === "Code" && v.code && v.words) shown = { code: v.code, words: v.words };
+    if (v?.pairing === "Code" && v.code) shown = v.code;
   });
   $effect(() => {
-    const code = shown?.code;
+    const code = shown;
     if (code) void ask<string>("qr", code).then((q) => (qr = JSON.parse(q)));
   });
   // Over: the new device says it is paired, the other hears the group's notice.
@@ -82,10 +83,8 @@
       {#if v?.pairing === "Confirm" && v.confirm}
         {@const c = v.confirm}
         <h3 id="pair-confirm-title">{W.syncConfirmTitle(c.name, c.profiles)}</h3>
-        {#if c.words}
-          <p class="words" id="pair-words">{c.words.join("  ")}</p>
-          <p class="sub">{W.syncConfirmWords}</p>
-        {/if}
+        <p class="words" id="pair-words">{c.words.join("  ")}</p>
+        <p class="sub">{W.syncConfirmWords}</p>
         {#if c.leaves !== null}<p>{W.syncConfirmLeaves(c.name, c.leaves)}</p>{/if}
         {#if c.asksKeepCopy}
           <label class="keep" id="keep-copy">
@@ -96,6 +95,19 @@
         <div class="buttons">
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
           <button type="button" class="pill small" id="pair-confirm" onclick={() => void sync.act("sync_confirm", keep)}>{W.syncPairAction}</button>
+        </div>
+      {:else if v?.pairing === "Join" && v.join}
+        <h3 id="pair-join-title">{W.syncJoinTitle(v.join.name)}</h3>
+        <p class="words" id="pair-words">{v.join.words.join("  ")}</p>
+        <p class="sub">{W.syncConfirmWords}</p>
+        <div class="buttons">
+          <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
+          <button type="button" class="pill small" id="pair-join" onclick={() => void sync.act("sync_join")}>{W.syncJoinAction}</button>
+        </div>
+      {:else if v?.pairing === "Waiting" && v.waiting}
+        <p class="sub" id="pair-waiting">{W.syncWaitingFor(v.waiting)}</p>
+        <div class="buttons">
+          <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
         </div>
       {:else}
         {#if v?.gives}
@@ -109,11 +121,9 @@
             {#if qr}
               <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={path(qr)} fill="black" /></svg>
             {/if}
-            <p class="words" id="pair-words">{shown.words.join("  ")}</p>
-            <p class="sub">{W.syncCodeWords}</p>
             {#if waitsOn}<p class="error">{refused}</p>{/if}
             <p class="sub">{W.syncCodeLasts}</p>
-            <button class="pill" id="copy-link" onclick={() => void navigator.clipboard?.writeText(shown?.code ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
+            <button class="pill" id="copy-link" onclick={() => void navigator.clipboard?.writeText(shown ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
           {:else if v?.pairing === "Refused"}
             <p class="error" id="pair-refused">{refused}</p>
             <button class="pill" id="new-code" onclick={() => ((shown = null), void sync.act("sync_code"))}><Icon name="refresh" />{W.syncNewCode}</button>

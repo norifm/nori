@@ -35,15 +35,13 @@ serde_json = "1"
 getrandom = "0.4"
 # What a group's devices say to each other and its kept copy: XChaCha20-Poly1305.
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
-# The group room's name and the keys under the group key: HKDF-SHA256.
+# The group room's name and the keys under the group key: HKDF-SHA256; the pairing words: SHA-256.
 hkdf = "0.12"
 sha2 = "0.10"
 # The group key sealed to a new device's lock: HPKE (RFC 9180), X25519, HKDF-SHA256, ChaCha20-Poly1305.
 hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
 # HPKE asks its randomness through rand_core's traits; getrandom fills them.
 rand_core = "0.6"
-# The three words from a lock, slow to search for: Argon2id.
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 base64 = "0.22"
 
 [dev-dependencies]

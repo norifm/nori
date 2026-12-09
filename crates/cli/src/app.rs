@@ -278,6 +278,8 @@ pub enum SyncCmd {
     Take { link: String, nearby: bool },
     /// Yes to the confirmation; `keep` answers the first pairing's question.
     Confirm { keep: bool },
+    /// Yes to joining the group of the device that took this computer's code.
+    Join,
     /// Stops the pairing under way, or forgets how the last one ended.
     Cancel,
     /// A pairing sheet opened or closed: devices waiting nearby are looked for while it is open.
@@ -1503,7 +1505,7 @@ pub enum Overlay {
     Invite { link: String },
     /// Pair a device, in `role`: the link typed or pasted, the nearby device picked (`at`), whether to keep
     /// an encrypted copy at a first pairing, and the code shown last.
-    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<(String, Vec<String>)> },
+    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<String> },
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
     JamSettings,
@@ -5765,8 +5767,8 @@ impl App {
     /// says it is paired.
     pub fn sync_shown(&mut self, shown: crate::pairing::SyncShown) {
         if let Some(Overlay::Pair { role, shown: code, .. }) = &mut self.overlay {
-            if let nori_core::sync::PairingView::Code { link, words } = &shown.pairing {
-                *code = Some((link.clone(), words.clone()));
+            if let nori_core::sync::PairingView::Code { link } = &shown.pairing {
+                *code = Some(link.clone());
             }
             if crate::pairing::stage(*role, &shown.pairing, code.as_ref()) == crate::pairing::Stage::Done {
                 if shown.pairing == nori_core::sync::PairingView::Paired {
@@ -5839,7 +5841,8 @@ impl App {
                 self.cmds.push(Cmd::Sync(SyncCmd::Confirm { keep }));
             }
             (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
-            (Stage::Confirm { .. }, _) => self.dirty = false,
+            (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_), _) => self.dirty = false,
             (_, KeyCode::Tab | KeyCode::BackTab) => {
                 let to = if *role == Role::Show { Role::Take } else { Role::Show };
                 self.pair_role(to);

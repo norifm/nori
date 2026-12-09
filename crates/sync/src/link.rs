@@ -32,15 +32,16 @@ pub trait Sockets: Send + Sync {
 }
 
 /// How a socket ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Ended {
     /// The server closed it with this close code.
     Closed { code: u16 },
     /// The network dropped it or it never opened: no close frame came.
     Dropped,
-    /// The server answered the handshake with this HTTP status instead: it cannot run now.
-    Status { status: u16 },
+    /// The server answered the handshake with this HTTP status instead, and the start of its body: it
+    /// cannot run now.
+    Status { status: u16, body: String },
 }
 
 /// Where a room's connection stands.
@@ -68,6 +69,8 @@ const ROOMS_WAIT_US: i64 = 60 * 1_000_000;
 /// devices do not all come at once.
 const WALL_SPREAD_US: i64 = 30 * 60 * 1_000_000;
 const DAY_US: i64 = 24 * 60 * 60 * 1_000_000;
+/// The error number on the page Cloudflare answers with once a Worker's daily requests are spent.
+const CLOUDFLARE_DAILY_LIMIT: &str = "1027";
 
 struct Room {
     kind: RoomKind,
@@ -272,9 +275,11 @@ impl Link {
             let Some((name, r)) = s.rooms.iter_mut().find(|(_, r)| r.socket == id) else { return };
             let name = name.clone();
             let members = std::mem::take(&mut r.members);
-            let code = match how {
-                Ended::Closed { code } => Code::of(code),
+            let code = match &how {
+                Ended::Closed { code } => Code::of(*code),
                 Ended::Dropped => None,
+                // Cloudflare's own page when a Worker's daily requests are spent, before the server runs.
+                Ended::Status { body, .. } if body.contains(CLOUDFLARE_DAILY_LIMIT) => Some(Code::DailyLimit),
                 Ended::Status { .. } => Some(Code::Unavailable),
             };
             if code == Some(Code::RoomClosed) {

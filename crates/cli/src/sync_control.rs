@@ -17,7 +17,7 @@ use nori_core::settings_store::Settings;
 use nori_core::sync::{Came, Here, PairingView, ProfilesSynced, Reach, SyncClient, SyncEvent};
 use nori_host::desktop::Root;
 
-const HELP: &str = "state, code, take <link>, confirm [keep], cancel, devices, reset, keep-copy on|off, profiles, \
+const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, open, play <query>, now, \
 remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
@@ -98,9 +98,13 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 syncing.pair_show(name.clone());
                 pairing(&syncing.pairing())
             }
-            ["take", link] => format!("take {:?}", syncing.pair_take(link.to_string(), Came::Link)),
+            ["take", link] => format!("take {:?}", syncing.pair_take(link.to_string(), Came::Link, name.clone())),
             ["confirm", rest @ ..] => {
-                syncing.pair_confirm(name.clone(), rest.first() == Some(&"keep"));
+                syncing.pair_confirm(rest.first() == Some(&"keep"));
+                pairing(&syncing.pairing())
+            }
+            ["join"] => {
+                syncing.pair_join();
                 pairing(&syncing.pairing())
             }
             ["cancel"] => {
@@ -177,8 +181,8 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 "look".into()
             }
             ["nearby"] => format!("nearby {}", syncing.nearby().iter().map(|d| d.name.clone()).collect::<Vec<_>>().join(",")),
-            ["take-nearby", name] => match syncing.nearby().into_iter().find(|d| d.name == *name) {
-                Some(d) => format!("take {:?}", syncing.pair_take(d.link, Came::Nearby)),
+            ["take-nearby", waiting] => match syncing.nearby().into_iter().find(|d| d.name == *waiting) {
+                Some(d) => format!("take {:?}", syncing.pair_take(d.link, Came::Nearby, name.clone())),
                 None => "take none".into(),
             },
             ["open"] => {
@@ -284,10 +288,11 @@ fn remote(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
     }
 }
 
-/// The pairing as a line: a code shows its link and words.
+/// The pairing as a line: a code shows its link, a question its words.
 fn pairing(view: &PairingView) -> String {
     match view {
-        PairingView::Code { link, words } => format!("pairing Code {link} {}", words.join(" ")),
+        PairingView::Code { link } => format!("pairing Code {link}"),
+        PairingView::Join { name, words } => format!("pairing Join {} {name}", words.join(" ")),
         other => format!("pairing {other:?}"),
     }
 }

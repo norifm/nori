@@ -26,11 +26,15 @@ struct SyncView {
     var state: String {
         Say.syncState(d["state"] as? String ?? "", refused: d["refused"] as? String, retryMs: (d["retryMs"] as? NSNumber)?.int64Value)
     }
-    /// The code shown, with its words.
-    var code: (link: String, words: [String])? {
-        guard let p = pairing as? [String: Any], let link = p["code"] as? String else { return nil }
-        return (link, p["words"] as? [String] ?? [])
+    /// The code shown.
+    var code: String? { (pairing as? [String: Any])?["code"] as? String }
+    /// The device that took this iPod's code, with the three words: join its group?
+    var join: (name: String, words: [String])? {
+        guard let j = (pairing as? [String: Any])?["join"] as? [String: Any] else { return nil }
+        return (j["name"] as? String ?? "", j["words"] as? [String] ?? [])
     }
+    /// The other device, which has yet to say yes.
+    var waiting: String? { (pairing as? [String: Any])?["waiting"] as? String }
     var confirm: [String: Any]? { (pairing as? [String: Any])?["confirm"] as? [String: Any] }
     /// A refused pairing: its `PairingRefused` by name, and the server's refusal with it.
     var refused: (reason: String, server: String?)? {
@@ -150,16 +154,16 @@ private func inset(_ v: UIView) -> UIView {
     return s
 }
 
-/// Pair a device, as Android's: in no group, this iPod's code shows at once (the QR code, its three words, how
+/// Pair a device, as Android's: in no group, this iPod's code shows at once (the QR code, how
 /// long it works, Copy link, a new one once it ran out); with profiles to give, it takes a device waiting
 /// nearby or a pasted link. The other device's yes comes here as a question: who and how many sign-ins, the
 /// three words, the group it leaves and, at a first pairing, the encrypted copy. Leaving stops a pairing that
-/// did not finish.
+/// did not finish. The device that took this iPod's code asks it to join, with the same three words.
 final class PairPage: CardsPage {
     private var showing = true
     private var keep = true
     /// The code shown last: it stays while the new device waits on after a key that did not fit.
-    private var shown: (link: String, words: [String])?
+    private var shown: String?
     private var opened = false
 
     override func viewDidLoad() {
@@ -168,7 +172,7 @@ final class PairPage: CardsPage {
         NotificationCenter.default.addObserver(self, selector: #selector(lay), name: .noriSync, object: nil)
         let v = SyncView.read()
         showing = v.opensShowing
-        if v.code == nil && v.confirm == nil && !v.starting {
+        if v.code == nil && v.confirm == nil && v.join == nil && v.waiting == nil && !v.starting {
             if showing { nori_ios_sync_code() } else { nori_ios_sync_cancel() }
         }
     }
@@ -215,6 +219,10 @@ final class PairPage: CardsPage {
         var views: [UIView] = []
         if let c = v.confirm {
             views += question(c)
+        } else if let j = v.join {
+            views += joinQuestion(j)
+        } else if let w = v.waiting {
+            views.append(inset(line(Say.syncWaitingFor(w), Theme.secondary)))
         } else {
             if v.gives {
                 let sides = ChipStrip()
@@ -227,7 +235,7 @@ final class PairPage: CardsPage {
         set(views)
     }
 
-    /// This iPod's code: the QR code, its words, how long it works and Copy link; ran out, a new one.
+    /// This iPod's code: the QR code, how long it works and Copy link; ran out, a new one.
     private func code(_ v: SyncView) -> [UIView] {
         let waitsOn = v.refused.map { ["Tampered", "Spent"].contains($0.reason) } ?? false
         if let r = v.refused, !waitsOn {
@@ -241,21 +249,17 @@ final class PairPage: CardsPage {
         }
         guard let c = shown, v.code != nil || waitsOn else { return [inset(line(Say.syncStarting, Theme.secondary))] }
         var views: [UIView] = []
-        if let qr = c.link.withCString({ takenJSON(nori_ios_qr($0)) }) as? [String: Any] {
+        if let qr = c.withCString({ takenJSON(nori_ios_qr($0)) }) as? [String: Any] {
             let holder = UIStackView(arrangedSubviews: [QRCode(qr)])
             holder.axis = .vertical
             holder.alignment = .center
             views.append(holder)
         }
-        let words = line(c.words.joined(separator: "  "), Theme.label, Fonts.font(20, .semibold))
-        words.textAlignment = .center
-        views.append(inset(words))
-        views.append(inset(line(Say.syncCodeWords, Theme.secondary)))
         if let r = v.refused, waitsOn { views.append(inset(line(Say.pairingRefused(r.reason, showing: true, server: r.server), Theme.label))) }
         views.append(inset(line(Say.syncCodeLasts, Theme.secondary)))
         let copy = PillButton(Say.syncCopyLink, nil)
         copy.addAction {
-            UIPasteboard.general.string = c.link
+            UIPasteboard.general.string = c
             Toast.show(Say.linkCopied)
         }
         views.append(inset(copy))
@@ -301,11 +305,7 @@ final class PairPage: CardsPage {
         let name = c["name"] as? String ?? ""
         let title = line(Say.syncConfirmTitle(name, c["profiles"] as? Int ?? 0), Theme.label, Fonts.font(17, .semibold))
         var views: [UIView] = [inset(title)]
-        if let words = c["words"] as? [String] {
-            let w = line(words.joined(separator: "  "), Theme.label, Fonts.font(20, .semibold))
-            w.textAlignment = .center
-            views += [inset(w), inset(line(Say.syncConfirmWords, Theme.secondary))]
-        }
+        views += words(c["words"] as? [String] ?? [])
         if let leaves = c["leaves"] as? Int { views.append(inset(line(Say.syncConfirmLeaves(name, leaves), Theme.label))) }
         var rows: [UIView] = []
         if c["asksKeepCopy"] as? Bool == true {
@@ -330,6 +330,30 @@ final class PairPage: CardsPage {
         }
         views += [inset(pair), inset(cancel)]
         return views
+    }
+
+    /// The question on the new device, once the other took its code.
+    private func joinQuestion(_ j: (name: String, words: [String])) -> [UIView] {
+        var views: [UIView] = [inset(line(Say.syncJoinTitle(j.name), Theme.label, Fonts.font(17, .semibold)))]
+        views += words(j.words)
+        let join = PillButton(Say.syncJoinAction, nil)
+        join.addAction { [weak self] in
+            nori_ios_sync_join()
+            self?.lay()
+        }
+        let cancel = PillButton(Say.cancel, nil, prominent: false)
+        cancel.addAction { [weak self] in
+            nori_ios_sync_cancel()
+            self?.navigationController?.popViewController(animated: true)
+        }
+        return views + [inset(join), inset(cancel)]
+    }
+
+    /// The three words both screens show, and what to do with them.
+    private func words(_ words: [String]) -> [UIView] {
+        let w = line(words.joined(separator: "  "), Theme.label, Fonts.font(20, .semibold))
+        w.textAlignment = .center
+        return [inset(w), inset(line(Say.syncConfirmWords, Theme.secondary))]
     }
 
     private func line(_ text: String, _ color: UIColor, _ font: UIFont = Fonts.font(14)) -> UILabel {

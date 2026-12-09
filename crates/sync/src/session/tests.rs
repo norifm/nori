@@ -67,7 +67,7 @@ fn a_device_that_reaches_the_room_after_the_new_one_said_hello_still_hears_it_is
 }
 
 #[test]
-fn a_device_that_cannot_play_a_profile_gets_no_sign_in_for_it() {
+fn a_device_that_cannot_play_a_profile_gets_its_sign_in_too() {
     let hub = Hub::new(NOW);
     let copies = crate::profile::Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
     let mut pixel = Device::new(&hub, "Pixel", copies.clone(), vec![navidrome("a", "https://m.example"), youtube("y")]);
@@ -76,20 +76,20 @@ fn a_device_that_cannot_play_a_profile_gets_no_sign_in_for_it() {
     pair(&mut pixel, &mut mac, NOW);
     settle(&mut [&mut pixel, &mut web, &mut mac], NOW);
     let key = |d: &Device, name: &str| d.servers.iter().find(|s| s.name == name).map(|s| (s.password.clone(), s.api_key.clone())).unwrap();
-    assert_eq!(key(&web, "YT").1, "", "the browser lists it without its sign-in");
-    assert_eq!(key(&web, "Home").0, "pw", "and plays the server's");
+    assert_eq!(key(&web, "YT").1, "cookie", "paired devices are trusted alike");
+    assert_eq!(key(&web, "Home").0, "pw");
     assert_eq!(key(&mac, "YT").1, "cookie");
     pixel.edit(NOW + 1, |s| s[1].api_key = "new cookie".into());
     settle(&mut [&mut pixel, &mut web, &mut mac], NOW + 1);
-    assert_eq!((key(&web, "YT").1.as_str(), key(&mac, "YT").1.as_str()), ("", "new cookie"));
-    // Nor does the kept copy hand it over.
+    assert_eq!((key(&web, "YT").1.as_str(), key(&mac, "YT").1.as_str()), ("new cookie", "new cookie"));
+    // The kept copy hands it over as well.
     let mut late = Device::new(&hub, "Late browser", browser(), vec![]);
     pair(&mut mac, &mut late, NOW + 2);
     mac.link.drop_connection();
     pixel.link.drop_connection();
     web.link.drop_connection();
     settle(&mut [&mut late], NOW + 2);
-    assert_eq!(key(&late, "YT").1, "");
+    assert_eq!(key(&late, "YT").1, "new cookie");
 }
 
 #[test]

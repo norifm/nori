@@ -105,7 +105,6 @@
 "Cancel" = "Cancelar";
 "Card and receipts" = "Tarjeta y recibos";
 "Check that the other screen shows the same three words." = "Comprueba que la otra pantalla muestra las mismas tres palabras.";
-"Check that your other device shows these three words." = "Comprueba que tu otro dispositivo muestra estas tres palabras.";
 "Choose an amount" = "Elija una cantidad";
 "Choose picture" = "Elegir imagen";
 "Chosen by" = "elegido por";
@@ -254,6 +253,7 @@
 "January" = "enero";
 "Japanese Yen" = "Yen japonés";
 "Join" = "Unirse";
+"Join %@’s devices?" = "¿Unirte a los dispositivos de %@?";
 "Join a Jam" = "Unirse a una Jam";
 "Joining…" = "Uniéndose…";
 "July" = "julio";
@@ -637,6 +637,7 @@
 "Volume leveling" = "Nivelación del volumen";
 "Waiting" = "Esperando";
 "Waiting for %@" = "Esperando %@";
+"Waiting for %@ to confirm…" = "Esperando a que %@ confirme…";
 "Waiting for a network" = "Esperando una red";
 "Waiting for the server…" = "Esperando al servidor…";
 "Waiting nearby" = "Esperando cerca";

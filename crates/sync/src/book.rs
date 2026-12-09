@@ -5,7 +5,7 @@ use nori_settings::settings::{new_server_id, SavedServer};
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{b64, random};
-use crate::profile::{body, guest, sign_in_check, Here, NeededPlugin, Plays, Shared, SignInCheck, Stamp};
+use crate::profile::{body, guest, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
 
 /// One synced profile and this device's profile it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,11 +42,6 @@ pub(crate) struct Changes {
 impl Changes {
     pub(crate) fn is_empty(&self) -> bool {
         self.profiles.is_empty() && self.removed.is_empty()
-    }
-
-    /// As told to a device that plays `plays`: without a sign-in it could not use.
-    pub(crate) fn fitted(self, plays: Plays) -> Changes {
-        Changes { profiles: self.profiles.into_iter().map(|p| p.fitted(plays)).collect(), removed: self.removed }
     }
 }
 

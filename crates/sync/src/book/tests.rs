@@ -25,7 +25,6 @@ impl Device {
 
     fn hear(&mut self, theirs: Changes) -> bool {
         self.say();
-        let theirs = theirs.fitted(self.here.plays);
         self.book.take(theirs, &mut self.servers, &self.here)
     }
 
@@ -268,12 +267,12 @@ fn a_plugin_a_profile_needs_is_installed_where_plugins_run() {
 }
 
 #[test]
-fn a_device_that_cannot_play_a_profile_keeps_no_sign_in_for_it_and_takes_none_away() {
+fn a_device_that_cannot_play_a_profile_still_gets_its_sign_in_and_takes_none_away() {
     let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
     let mut a = Device { here: copied, ..Device::new("a", vec![youtube("yt")]) };
     let mut web = Device { here: browser(), ..Device::new("w", vec![]) };
     a.meet(&mut web);
-    assert_eq!(web.get("YT").api_key, "");
+    assert_eq!(web.get("YT").api_key, "cookie", "paired devices are trusted alike");
     assert_eq!(web.here.plays, Plays::Servers);
     web.edit("YT", |s| s.name = "Renamed on the web".into());
     let rename = web.say();

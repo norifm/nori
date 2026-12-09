@@ -2406,7 +2406,16 @@ pub const CODE_VALID: &str = "The code works for five minutes.";
 pub const PAIRING_LINK: &str = "Pairing link";
 pub const WAITING_NEARBY: &str = "Waiting nearby";
 pub const CHECK_WORDS: &str = "Check that the other screen shows the same three words.";
-pub const CODE_CHECK: &str = "Check that your other device shows these three words.";
+
+/// The new device's question: whether to join the group of `name`, the device that took its code.
+pub fn join_devices(name: &str) -> String {
+    format!("Join {name}’s devices?")
+}
+
+/// This side said yes; the other device, `name`, has not yet.
+pub fn waiting_for(name: &str) -> String {
+    format!("Waiting for {name} to confirm…")
+}
 pub const KEEP_COPY_ASK: &str = "Keep an encrypted copy on the sync server";
 pub const KEEP_COPY_ASK_DETAIL: &str = "It's encrypted on your devices. Nobody running the server can read it, only devices you pair.";
 pub const PAIR_REACHING_SERVER: &str = "Reaching the sync server…";
@@ -2419,6 +2428,8 @@ pub const PAIR_CODE_ONLY_KEYS: &str = "y copy link · esc close";
 pub const PAIR_STOPPED_KEYS: &str = "enter new code · esc close";
 pub const PAIR_TAKE_KEYS: &str = "type or paste the link · ↑ ↓ waiting nearby · enter pair · tab this computer's code · esc close";
 pub const PAIR_CONFIRM_KEYS: &str = "enter pair · space switch the copy · esc cancel";
+pub const PAIR_JOIN_KEYS: &str = "enter join · esc cancel";
+pub const PAIR_WAITING_KEYS: &str = "esc cancel";
 
 /// A sign-in to another account than the one profile sync holds, `name`d when known.
 pub fn other_account(name: Option<&str>) -> String {

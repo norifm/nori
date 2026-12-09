@@ -9,6 +9,7 @@ import dev.nori.music.ffi.sync.MergeOffer
 import dev.nori.music.ffi.sync.NearbyDevice
 import dev.nori.music.ffi.sync.NeededPlugin
 import dev.nori.music.ffi.sync.PairingRefused
+import dev.nori.music.ffi.sync.PairSide
 import dev.nori.music.ffi.sync.PairingView
 import dev.nori.music.ffi.sync.ResetNotice
 import dev.nori.music.ffi.sync.Seen
@@ -60,7 +61,11 @@ sealed interface PairStep {
     data object Idle : PairStep
     data object Starting : PairStep
     /** The code to show; [note] is a refusal the new device goes on waiting after. */
-    data class Code(val link: String, val words: List<String>, val note: PairingRefused? = null) : PairStep
+    data class Code(val link: String, val note: PairingRefused? = null) : PairStep
+    /** The other device took this one's code: join its group, after comparing the words? */
+    data class Join(val name: String, val words: List<String>) : PairStep
+    /** This side said yes; [name] has yet to. */
+    data class Waiting(val name: String) : PairStep
     /** The code shown here ran out: a new one is a tap away. */
     data object RanOut : PairStep
     data class Confirm(val confirmation: Confirmation) : PairStep
@@ -79,21 +84,24 @@ sealed interface PairStep {
 fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): PairStep = when (view) {
     PairingView.Idle -> PairStep.Idle
     PairingView.Starting -> PairStep.Starting
-    is PairingView.Code -> PairStep.Code(view.link, view.words)
+    is PairingView.Code -> PairStep.Code(view.link)
+    is PairingView.Join -> PairStep.Join(view.name, view.words)
+    is PairingView.Waiting -> PairStep.Waiting(view.name)
     is PairingView.Confirm -> PairStep.Confirm(view.confirmation)
     PairingView.Paired -> PairStep.Paired
     PairingView.Sent -> PairStep.Sent
     is PairingView.Refused -> when {
         role != PairRole.SHOWS -> PairStep.Refused(view.reason)
         view.reason == PairingRefused.Expired -> PairStep.RanOut
-        shown != null && (view.reason == PairingRefused.Tampered || view.reason == PairingRefused.Spent) -> PairStep.Code(shown.link, shown.words, view.reason)
+        shown != null && (view.reason == PairingRefused.Tampered || view.reason == PairingRefused.Spent) -> PairStep.Code(shown.link, view.reason)
         else -> PairStep.Refused(view.reason)
     }
 }
 
 /** The side of a pairing the core has under way, which a screen opened later takes up; null for none. */
 fun pairRole(view: PairingView): PairRole? = when (view) {
-    is PairingView.Code -> PairRole.SHOWS
+    is PairingView.Code, is PairingView.Join -> PairRole.SHOWS
+    is PairingView.Waiting -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
     is PairingView.Confirm -> PairRole.TAKES
     else -> null
 }
@@ -221,7 +229,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     /** Takes another device's code: scanned, pasted, or a nearby device's. A code that does not read is refused at once. */
     fun take(text: String, came: Came) {
         _role.value = PairRole.TAKES
-        act { it.pairTake(text.trim(), came) }
+        act { it.pairTake(text.trim(), came, name) }
     }
 
     fun take(waiting: NearbyDevice) = take(waiting.link, Came.NEARBY)
@@ -230,7 +238,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     fun look(on: Boolean) = sync.look(on)
 
     /** Yes to the confirmation; [keepCopy] answers the first pairing's question. */
-    fun confirm(keepCopy: Boolean) = act { it.pairConfirm(name, keepCopy) }
+    fun confirm(keepCopy: Boolean) = act { it.pairConfirm(keepCopy) }
+
+    /** Yes to joining the group whose device took this one's code. */
+    fun join() = act { it.pairJoin() }
 
     /** Stops the pairing under way, or forgets how the last one ended. */
     fun cancelPairing() {

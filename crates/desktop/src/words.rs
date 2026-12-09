@@ -2081,7 +2081,7 @@ pub fn pair_words() -> crate::PairWords {
         done: "Done".into(),
         nearby: "Waiting nearby".into(),
         check: "Check that the other screen shows the same three words.".into(),
-        code_check: "Check that your other device shows these three words.".into(),
+        join: "Join".into(),
         keep_title: "Keep an encrypted copy on the sync server".into(),
         keep_line: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.".into(),
     }
@@ -2097,6 +2097,16 @@ pub fn give_sign_ins(name: &str, profiles: u32) -> String {
         1 => format!("Give ‘{name}’ your sign-ins for 1 profile?"),
         n => format!("Give ‘{name}’ your sign-ins for {n} profiles?"),
     }
+}
+
+/// The new device asks before it joins the devices of `name`, which took its code.
+pub fn join_devices(name: &str) -> String {
+    format!("Join {name}’s devices?")
+}
+
+/// This side said yes; `name` has yet to.
+pub fn waiting_for(name: &str) -> String {
+    format!("Waiting for {name} to confirm…")
 }
 
 /// The new device `name` leaves its group of `others` other devices.

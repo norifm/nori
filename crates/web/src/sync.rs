@@ -186,10 +186,17 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
         other => v["state"] = format!("{other:?}").into(),
     }
     match pairing {
-        PairingView::Code { link, words } => {
+        PairingView::Code { link } => {
             v["pairing"] = "Code".into();
             v["code"] = link.into();
-            v["words"] = words.into();
+        }
+        PairingView::Join { name, words } => {
+            v["pairing"] = "Join".into();
+            v["join"] = json!({ "name": name, "words": words });
+        }
+        PairingView::Waiting { name, .. } => {
+            v["pairing"] = "Waiting".into();
+            v["waiting"] = name.into();
         }
         PairingView::Confirm { confirmation: c } => {
             v["pairing"] = "Confirm".into();

@@ -808,16 +808,16 @@ export struct PairWords {
     cancel: string,
     done: string,
     nearby: string,
-    // Under the words in the confirmation, and under this computer's code.
+    // Under the words in either device's question.
     check: string,
-    code-check: string,
+    join: string,
     keep-title: string,
     keep-line: string,
 }
 
 // Pair a device (pairing.rs fills it): this computer's code to show (`role` 0), or another device's to
 // take (1), and what pairing came to. `stage`: 0 a line while it waits, 1 the code, 2 taking a code, 3 the
-// confirmation, 4 done, 5 stopped, with `again` to start over.
+// confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question.
 export global PairSheet {
     in-out property <bool> open;
     in property <PairWords> words;
@@ -825,7 +825,7 @@ export global PairSheet {
     in property <int> stage;
     in property <image> qr;
     in property <string> link;
-    // The three words, under the code and in the confirmation; empty in a confirmation by camera.
+    // The three words, in either device's question.
     in property <string> code-words;
     in property <string> line;
     // Why the code taken was refused, under its field.
@@ -843,6 +843,7 @@ export global PairSheet {
     callback take(string);
     callback nearby-picked(int);
     callback confirm(bool);
+    callback join();
     callback restart();
     callback close();
 }
@@ -15767,10 +15768,10 @@ export component AppWindow inherits Window {
         // Pair a device, with the sync server: this computer's code to show, or another device's to paste,
         // then the confirmation and what pairing came to (PairSheet, pairing.rs).
         if PairSheet.open: Dialog {
-            title: PairSheet.stage == 3 ? PairSheet.question : PairSheet.words.title;
+            title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
-            if PairSheet.stage != 3 && PairSheet.stage != 4: HorizontalLayout {
+            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage != 6: HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
                 Chip {
@@ -15811,7 +15812,7 @@ export component AppWindow inherits Window {
                 color: Theme.dim;
                 font-size: 13px;
             }
-            if PairSheet.stage == 1 || (PairSheet.stage == 3 && PairSheet.code-words != ""): VerticalLayout {
+            if PairSheet.stage == 3 || PairSheet.stage == 6: VerticalLayout {
                 spacing: 4px;
                 Text {
                     text: PairSheet.code-words;
@@ -15821,7 +15822,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                 }
                 Wrapped {
-                    text: PairSheet.stage == 1 ? PairSheet.words.code-check : PairSheet.words.check;
+                    text: PairSheet.words.check;
                     color: Theme.dim;
                     font-size: 12px;
                     horizontal-alignment: center;
@@ -15922,7 +15923,7 @@ export component AppWindow inherits Window {
                     text: PairSheet.again;
                     clicked => { PairSheet.restart(); }
                 }
-                if PairSheet.stage < 4: SmallButton {
+                if PairSheet.stage < 4 || PairSheet.stage == 6: SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: PairSheet.words.cancel;
                     clicked => { PairSheet.close(); }
@@ -15935,7 +15936,11 @@ export component AppWindow inherits Window {
                     text: PairSheet.words.pair;
                     clicked => { PairSheet.confirm(PairSheet.keep); }
                 }
-                if PairSheet.stage >= 4: Capsule {
+                if PairSheet.stage == 6: Capsule {
+                    text: PairSheet.words.join;
+                    clicked => { PairSheet.join(); }
+                }
+                if PairSheet.stage == 4 || PairSheet.stage == 5: Capsule {
                     text: PairSheet.words.done;
                     clicked => { PairSheet.close(); }
                 }

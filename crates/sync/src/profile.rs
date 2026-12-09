@@ -129,16 +129,6 @@ impl Shared {
         self.profile.get("kind").and_then(Value::as_str).and_then(ServerKind::from_id).unwrap_or_default()
     }
 
-    /// As sent to a device that plays `plays`: without a sign-in it could not use.
-    pub(crate) fn fitted(mut self, plays: Plays) -> Shared {
-        if !plays.plays(&self.kind()) {
-            for key in SIGN_IN {
-                self.profile.remove(key);
-            }
-        }
-        self
-    }
-
     /// The profile it makes on this device: `local`'s own parts (its id, certificate, Sync this profile,
     /// and its sign-in when none came) under this, or a new profile as `new_id`.
     pub(crate) fn server(&self, local: Option<&SavedServer>, new_id: &str) -> Option<SavedServer> {
@@ -224,17 +214,6 @@ pub(crate) mod tests {
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));
         let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
         assert_eq!(shared(&youtube("b2"), &copied).profile["apiKey"], "cookie", "a plugin that lets it go");
-    }
-
-    #[test]
-    fn a_device_that_cannot_play_a_profile_is_not_sent_its_sign_in() {
-        let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
-        let yt = shared(&youtube("b2"), &copied);
-        assert!(!yt.clone().fitted(Plays::Servers).profile.contains_key("apiKey"));
-        assert!(yt.fitted(Plays::ServersAndPlugins).profile.contains_key("apiKey"));
-        let nav = shared(&navidrome("a1", "https://m"), &phone());
-        assert!(nav.fitted(Plays::Servers).profile.contains_key("password"), "a browser plays a server");
-        assert!(!Plays::Servers.plays(&ServerKind::Plugin { id: PLUGIN.into() }));
     }
 
     #[test]

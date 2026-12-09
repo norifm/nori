@@ -3,6 +3,8 @@
 //! back what it hears as [`Heard`], in order. A real server's is [`crate::Link`] (link.rs); its wire is
 //! wire.rs.
 
+use std::cell::RefCell;
+
 use crate::keys::RoomName;
 
 /// A member of a room: the short number the server gave its connection.
@@ -87,4 +89,53 @@ pub trait Relay {
     fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>);
     fn get_copy(&self, room: &RoomName);
     fn delete_copy(&self, room: &RoomName, secret: [u8; 32]);
+}
+
+/// The member a device reached directly, through its LAN door, stands for while its messages are
+/// handled: no server numbers it.
+pub(crate) const DIRECT: Member = Member(u32::MAX);
+
+/// The relay a direct exchange is handled over: what is said to [`DIRECT`] is its answer, and the rest
+/// goes to the server; without a server, everything said is the answer.
+pub(crate) struct Direct<'a> {
+    server: Option<&'a dyn Relay>,
+    answer: RefCell<Vec<Vec<u8>>>,
+}
+
+impl<'a> Direct<'a> {
+    pub(crate) fn new(server: Option<&'a dyn Relay>) -> Direct<'a> {
+        Direct { server, answer: RefCell::default() }
+    }
+
+    /// What was said to [`DIRECT`].
+    pub(crate) fn answer(self) -> Vec<Vec<u8>> {
+        self.answer.into_inner()
+    }
+}
+
+impl Relay for Direct<'_> {
+    fn join(&self, room: &RoomName, kind: RoomKind) {
+        self.server.inspect(|s| s.join(room, kind));
+    }
+    fn leave(&self, room: &RoomName) {
+        self.server.inspect(|s| s.leave(room));
+    }
+    fn send(&self, room: &RoomName, to: To, payload: Vec<u8>) {
+        match (to, self.server) {
+            (to, Some(server)) if to != To::Member(DIRECT) => server.send(room, to, payload),
+            _ => self.answer.borrow_mut().push(payload),
+        }
+    }
+    fn ask_time(&self, room: &RoomName) {
+        self.server.inspect(|s| s.ask_time(room));
+    }
+    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
+        self.server.inspect(|s| s.put_copy(room, secret, blob));
+    }
+    fn get_copy(&self, room: &RoomName) {
+        self.server.inspect(|s| s.get_copy(room));
+    }
+    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
+        self.server.inspect(|s| s.delete_copy(room, secret));
+    }
 }

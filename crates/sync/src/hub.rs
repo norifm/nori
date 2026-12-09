@@ -462,10 +462,12 @@ pub fn grouped(hub: &Hub, sim: &Arc<nori_tasks::Native>, devices: &[&Arc<nori_se
     }).collect();
     for new in &syncs[1..] {
         new.pair_show("New".into());
-        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link, .. } => Some(link), _ => None });
-        assert_eq!(syncs[0].pair_take(link, crate::Came::Camera), None);
+        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link } => Some(link), _ => None });
+        assert_eq!(syncs[0].pair_take(link, crate::Came::Camera, "First".into()), None);
         sim.until("what to confirm", || matches!(syncs[0].pairing(), crate::PairingView::Confirm { .. }).then_some(()));
-        syncs[0].pair_confirm("First".into(), false);
+        sim.until("the new device asks", || matches!(new.pairing(), crate::PairingView::Join { .. }).then_some(()));
+        syncs[0].pair_confirm(false);
+        new.pair_join();
         sim.until("paired", || (new.pairing() == crate::PairingView::Paired).then_some(()));
         new.pair_cancel();
         syncs[0].pair_cancel();

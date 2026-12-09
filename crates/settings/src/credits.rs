@@ -181,13 +181,14 @@ const CORE: &[Entry] = &[
     entry(PLUGIN_HOSTS, &["zip"], "zip", "Plugin packages and backups", "Copyright (c) 2014 Mathijs van de Nes", "MIT", MIT),
     entry(
         EVERY,
-        &["chacha20poly1305", "hkdf", "sha2", "argon2"],
-        "RustCrypto: XChaCha20-Poly1305, HKDF, SHA-2, Argon2",
+        &["chacha20poly1305", "hkdf", "sha2"],
+        "RustCrypto: XChaCha20-Poly1305, HKDF, SHA-2",
         "Sealing what paired devices tell each other, and backups; the words two devices compare while pairing",
         "Copyright (c) RustCrypto Developers",
         "MIT or Apache-2.0",
         MIT,
     ),
+    entry(PLUGIN_HOSTS, &["argon2"], "RustCrypto: Argon2", "A backup's password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
     entry(EVERY, &["hpke"], "hpke", "Sealing a group's key to a new device's one-time lock", "Copyright (c) Michael Rosenberg", "MIT or Apache-2.0", MIT),
     entry(
         EVERY,

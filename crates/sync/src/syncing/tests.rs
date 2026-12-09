@@ -97,28 +97,44 @@ fn settle(devices: &[&Device]) {
 fn pair(old: &Device, new: &Device) {
     new.syncing.pair_show("MacBook".into());
     settle(&[old, new]);
-    let PairingView::Code { link, words } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
-    assert_eq!(words.len(), 3);
-    assert_eq!(old.syncing.pair_take(link, Came::Camera), None);
+    let PairingView::Code { link } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
+    assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
     settle(&[old, new]);
+    confirm_both(old, new, true);
+}
+
+/// Both users say yes, the device with the profiles first, `keep_copy` its answer.
+fn confirm_both(old: &Device, new: &Device, keep_copy: bool) {
     let PairingView::Confirm { confirmation } = old.syncing.pairing() else { panic!("something to confirm: {:?}", old.syncing.pairing()) };
     assert_eq!(confirmation.name, "MacBook");
-    old.syncing.pair_confirm("Pixel".into(), true);
-    assert_eq!(old.told.events.lock().unwrap().last(), Some(&SyncEvent::NewDevice { name: "MacBook".into() }), "told once the key went");
+    assert_eq!(new.syncing.pairing(), PairingView::Join { name: "Pixel".into(), words: confirmation.words.clone() }, "the same words on both screens");
+    old.syncing.pair_confirm(keep_copy);
+    assert_eq!(old.syncing.pairing(), PairingView::Waiting { name: "MacBook".into(), side: PairSide::Take });
+    assert!(old.told.events.lock().unwrap().is_empty(), "nothing went yet");
+    new.syncing.pair_join();
+    assert_eq!(new.syncing.pairing(), PairingView::Waiting { name: "Pixel".into(), side: PairSide::Show });
     settle(&[old, new]);
+    old.tasks.pass(S);
+    settle(&[old, new]);
+    assert_eq!(old.told.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::NewDevice { name: "MacBook".into() }).count(), 1, "told once the key went");
     assert_eq!((old.syncing.pairing(), new.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
 }
 
 #[test]
 fn a_pairing_screen_opens_on_the_side_the_device_can_take() {
-    let confirm = PairingView::Confirm { confirmation: crate::pairing::Confirmation { name: "Pixel".into(), profiles: 1, leaves: None, words: None, asks_keep_copy: false } };
-    let code = PairingView::Code { link: "nori://pair#v=1".into(), words: Vec::new() };
+    let confirm = PairingView::Confirm { confirmation: crate::pairing::Confirmation { name: "Pixel".into(), profiles: 1, leaves: None, words: Vec::new(), asks_keep_copy: false } };
+    let code = PairingView::Code { link: "nori://pair#v=1".into() };
+    let join = PairingView::Join { name: "Pixel".into(), words: Vec::new() };
+    let waiting = |side| PairingView::Waiting { name: "Pixel".into(), side };
     for (view, paired, profiles, side) in [
         (PairingView::Idle, false, 2, PairSide::Show),
         (PairingView::Idle, true, 2, PairSide::Take),
         (PairingView::Idle, true, 0, PairSide::Show),
         (confirm, false, 1, PairSide::Take),
         (code, true, 3, PairSide::Show),
+        (join, true, 3, PairSide::Show),
+        (waiting(PairSide::Show), true, 3, PairSide::Show),
+        (waiting(PairSide::Take), false, 0, PairSide::Take),
     ] {
         assert_eq!(pair_side(view.clone(), paired, profiles), side, "{view:?} paired {paired} with {profiles}");
     }
@@ -158,9 +174,12 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
     pixel.rename("Music");
     assert_eq!((pixel.made.load(Ordering::Relaxed), pixel.net.opened.load(Ordering::Relaxed), pixel.syncing.state()), (0, 0, SyncState::Idle), "not paired: no executor, no socket");
     pixel.set_sync(false);
-    pixel.syncing.pair_show("Pixel".into());
-    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::SyncOff });
+    pixel.syncing.pair_take("nori://pair#v=1".into(), Came::Link, "Pixel".into());
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::SyncOff }, "a code by link meets on the server");
     assert_eq!(pixel.made.load(Ordering::Relaxed), 0);
+    pixel.syncing.pair_show("Pixel".into());
+    assert!(matches!(pixel.syncing.pairing(), PairingView::Code { .. }), "a code for devices nearby");
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed), 0, "and no socket");
     pixel.set_sync(true);
     pixel.syncing.pair_cancel();
     let mac = Device::new(&hub, Reach::Computer, vec![]);
@@ -474,25 +493,37 @@ fn profiles_sync_directly_when_the_server_refuses_both() {
     assert_eq!(mac.told.events.lock().unwrap().iter().filter(|e| matches!(e, SyncEvent::NewDevice { .. })).count(), 0, "meeting directly is no new device");
 }
 
-/// What a device's mDNS was asked: what it announces, and whether it looks.
+/// A device's mDNS and LAN door: what it announces, whether it looks, and the device whose door its
+/// requests reach.
 #[derive(Default)]
-struct Mdns(Mutex<(Option<crate::nearby::NearbyAnnouncement>, bool)>);
+struct Mdns {
+    seen: Mutex<(Option<crate::nearby::NearbyAnnouncement>, bool)>,
+    door: Mutex<Option<(Weak<Syncing>, Arc<Syncing>)>>,
+}
 
 impl crate::nearby::Nearby for Mdns {
     fn announce(&self, waiting: Option<crate::nearby::NearbyAnnouncement>) {
-        self.0.lock().unwrap().0 = waiting;
+        self.seen.lock().unwrap().0 = waiting;
     }
     fn browse(&self, on: bool) {
-        self.0.lock().unwrap().1 = on;
+        self.seen.lock().unwrap().1 = on;
+    }
+    fn send(&self, service: String, payloads: Vec<Vec<u8>>) {
+        let door = self.door.lock().unwrap().clone();
+        let Some((me, there)) = door else { return };
+        let answer = there.pair_direct(payloads);
+        if let Some(me) = me.upgrade() {
+            me.nearby_answered(service, answer);
+        }
     }
 }
 
 impl Mdns {
     fn announced(&self) -> Option<crate::nearby::NearbyAnnouncement> {
-        self.0.lock().unwrap().0.clone()
+        self.seen.lock().unwrap().0.clone()
     }
     fn looks(&self) -> bool {
-        self.0.lock().unwrap().1
+        self.seen.lock().unwrap().1
     }
 }
 
@@ -502,19 +533,25 @@ fn with_mdns(d: &Device) -> Arc<Mdns> {
     mdns
 }
 
+/// `from`'s requests to a nearby device reach `to`'s door.
+fn reaches(from: &Device, mdns: &Mdns, to: &Device) {
+    *mdns.door.lock().unwrap() = Some((Arc::downgrade(&from.syncing), to.syncing.clone()));
+}
+
 #[test]
-fn a_pairing_screen_lists_a_waiting_device_of_the_same_account_and_pairs_it_by_its_words() {
+fn a_pairing_screen_lists_every_waiting_device_by_name_and_pairs_it() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
-    let mac = Device::new(&hub, Reach::Computer, vec![navidrome("m", "https://music.example")]);
-    let stranger = Device::new(&hub, Reach::Computer, vec![SavedServer { password: "other".into(), ..navidrome("s", "https://music.example") }]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let stranger = Device::new(&hub, Reach::Computer, vec![SavedServer { password: "other".into(), user: "else".into(), ..navidrome("s", "https://elsewhere.example") }]);
     let (on_pixel, on_mac, on_stranger) = (with_mdns(&pixel), with_mdns(&mac), with_mdns(&stranger));
     assert!(on_mac.announced().is_none() && !on_pixel.looks(), "nothing outside a pairing screen");
 
     mac.syncing.pair_show("MacBook".into());
     settle(&[&pixel, &mac]);
-    let PairingView::Code { words, .. } = mac.syncing.pairing() else { panic!("a code") };
+    let PairingView::Code { link } = mac.syncing.pairing() else { panic!("a code") };
     let waiting = on_mac.announced().expect("announced while the code shows");
+    assert!(waiting.txt.iter().all(|t| !t.value.contains("me") || link.contains(&t.value)), "the code only");
     for d in [&pixel, &stranger] {
         d.told.changed.swap(0, Ordering::Relaxed);
     }
@@ -524,24 +561,91 @@ fn a_pairing_screen_lists_a_waiting_device_of_the_same_account_and_pairs_it_by_i
         d.syncing.pair_look(true);
         assert!(mdns.looks());
         d.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+        assert!(d.told.changed.swap(0, Ordering::Relaxed) > 0, "the screen hears its list changed");
     }
-    assert!(stranger.syncing.nearby().is_empty(), "another account's device lists nothing");
-    assert!(pixel.told.changed.swap(0, Ordering::Relaxed) > 0 && stranger.told.changed.swap(0, Ordering::Relaxed) == 0, "the screen hears its list changed, and only then");
+    assert_eq!(stranger.syncing.nearby().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["MacBook"], "listed with no account in common");
     let listed = pixel.syncing.nearby();
     assert_eq!(listed.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["MacBook"]);
-    assert_eq!(pixel.syncing.pair_take(listed[0].link.clone(), Came::Nearby), None);
+    assert_eq!(pixel.syncing.pair_take(listed[0].link.clone(), Came::Nearby, "Pixel".into()), None);
     settle(&[&pixel, &mac]);
-    let PairingView::Confirm { confirmation } = pixel.syncing.pairing() else { panic!("something to confirm") };
-    assert_eq!(confirmation.words, Some(words), "the words are checked as for a link");
-    pixel.syncing.pair_confirm("Pixel".into(), false);
-    settle(&[&pixel, &mac]);
-    assert_eq!(mac.syncing.pairing(), PairingView::Paired);
+    confirm_both(&pixel, &mac, false);
+    assert_eq!((pixel.syncing.pairing(), mac.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
     assert!(on_mac.announced().is_none(), "withdrawn once paired");
     pixel.syncing.pair_look(false);
     assert!(!on_pixel.looks() && pixel.syncing.nearby().is_empty());
     pixel.told.changed.swap(0, Ordering::Relaxed);
     pixel.syncing.nearby_lost(waiting.name.clone());
     assert_eq!(pixel.told.changed.load(Ordering::Relaxed), 0, "losing what was not listed changes nothing");
+}
+
+#[test]
+fn two_devices_with_sync_off_pair_on_one_network() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pixel.set_sync(false);
+    mac.set_sync(false);
+    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    mac.syncing.pair_show("MacBook".into());
+    let waiting = on_mac.announced().expect("a code for devices nearby, at once");
+    pixel.syncing.pair_look(true);
+    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+    reaches(&pixel, &on_pixel, &mac);
+    assert_eq!(pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into()), None);
+    settle(&[&pixel, &mac]);
+    confirm_both(&pixel, &mac, false);
+    assert_eq!((pixel.syncing.pairing(), mac.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed) + mac.net.opened.load(Ordering::Relaxed), 0, "nothing reached the server");
+    assert!(crate::paired(&pixel.settings) && crate::paired(&mac.settings));
+    assert_eq!((pixel.syncing.state(), mac.syncing.state()), (SyncState::Idle, SyncState::Idle), "sync stays off");
+    pixel.set_sync(true);
+    mac.set_sync(true);
+    settle(&[&pixel, &mac]);
+    assert_eq!(mac.names(), ["Home"], "one group: once sync is on, its profiles sync");
+    assert_eq!(pixel.syncing.devices().iter().map(|d| (d.name.as_str(), d.online)).collect::<Vec<_>>(), [("MacBook", true)]);
+}
+
+#[test]
+fn a_device_nearby_pairs_through_its_door_while_the_server_refuses() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    hub.wall(true);
+    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let waiting = on_mac.announced().expect("a code for devices nearby, though the server refuses");
+    pixel.syncing.pair_look(true);
+    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+    reaches(&pixel, &on_pixel, &mac);
+    assert_eq!(pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into()), None);
+    settle(&[&pixel, &mac]);
+    confirm_both(&pixel, &mac, false);
+    assert_eq!((pixel.syncing.pairing(), mac.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
+    hub.wall(false);
+    pixel.tasks.pass(25 * 3600 * S);
+    mac.tasks.pass(25 * 3600 * S);
+    settle(&[&pixel, &mac]);
+    assert_eq!(mac.names(), ["Home"], "one group, once the server takes them");
+}
+
+#[test]
+fn a_nearby_device_whose_door_is_gone_ends_the_pairing() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let (on_pixel, on_mac) = (with_mdns(&pixel), with_mdns(&mac));
+    pixel.set_sync(false);
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let waiting = on_mac.announced().unwrap();
+    pixel.syncing.pair_look(true);
+    pixel.syncing.nearby_found(waiting.name.clone(), waiting.txt.clone());
+    reaches(&pixel, &on_pixel, &mac);
+    pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into());
+    settle(&[&pixel, &mac]);
+    pixel.syncing.nearby_unreachable(waiting.name.clone());
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Gone });
 }
 
 #[test]

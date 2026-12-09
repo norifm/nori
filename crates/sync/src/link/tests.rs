@@ -177,9 +177,20 @@ fn a_refusal_is_a_state_with_the_time_to_try_again() {
     assert_eq!((state, heard), (None, vec![Heard::Closed { room: room.clone() }]), "a meeting room's end");
     let (link, _) = link();
     link.join(&room, RoomKind::Group);
-    link.ended(0, Ended::Status { status: 503 });
+    link.ended(0, Ended::Status { status: 503, body: "<h1>Service unavailable</h1>".into() });
     assert!(matches!(link.room(&room), Some(RoomState::Waiting { refused: Some(Refusal::Unavailable), .. })), "the server could not run");
     assert_eq!(link.due_at().map(|d| d <= RETRY_US.1), Some(true));
+}
+
+#[test]
+fn cloudflares_daily_limit_page_waits_for_midnight_like_the_servers_own_wall() {
+    let (link, _) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.ended(0, Ended::Status { status: 429, body: "<title>Worker exceeded resource limits | Cloudflare</title><span>Error 1027</span>".into() });
+    let Some(RoomState::Waiting { until, refused: Some(Refusal::DailyWall) }) = link.room(&room) else { panic!("{:?}", link.room(&room)) };
+    assert!((6_400 * S..=6_400 * S + WALL_SPREAD_US).contains(&until), "after midnight UTC: {} s", until / S);
+    assert_eq!(link.heard(), [Heard::Refused { room: room.clone(), asked: room::Asked::Join, reason: Refusal::DailyWall }]);
 }
 
 #[test]

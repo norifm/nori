@@ -47,6 +47,9 @@ def main():
         if not peer.until("what to confirm", 30, "pairing", r"Confirm"):
             sys.exit("the peer was not asked to confirm")
         peer.ask("confirm")
+        if not sync_check.wait_until("the app asks to join", 30, lambda: "Join" in sync_check.app(serial, "sync", "pairing")):
+            sys.exit("the app was not asked to join")
+        sync_check.app(serial, "sync", "join")
         if not sync_check.wait_until("paired", 30, lambda: "Peer" in sync_check.app(serial, "sync", "profiles")):
             sys.exit("the peer's profile did not reach the app")
     finally:

@@ -692,9 +692,10 @@ impl Runner {
         match c {
             C::Show => s.pair_show(nori_host::device_name()),
             C::Take { link, nearby } => {
-                s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link });
+                s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link }, nori_host::device_name());
             }
-            C::Confirm { keep } => s.pair_confirm(nori_host::device_name(), keep),
+            C::Confirm { keep } => s.pair_confirm(keep),
+            C::Join => s.pair_join(),
             C::Cancel => s.pair_cancel(),
             C::Look(on) => s.pair_look(on),
             C::AskReset => {

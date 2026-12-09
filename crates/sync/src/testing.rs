@@ -7,7 +7,7 @@ use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 
 use crate::hub::{Hub, HubLink};
-use crate::pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining};
+use crate::pairing::{AdmitStep, Admitting, Confirmation, JoinStep, Joining};
 use crate::profile::Here;
 use crate::session::{Session, SyncEvent};
 
@@ -85,30 +85,65 @@ pub(crate) fn settle(devices: &mut [&mut Device], now_ms: i64) {
     panic!("the devices never went quiet");
 }
 
-/// Pairs `new` into `old`'s group (making it, keeping a copy, if `old` has none) by the camera, and
-/// connects both; what `old` was asked to confirm.
-pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmation {
-    let mut joining = Joining::start(&new.link, SERVER.into(), new.name.into(), new.here.plays, new.session.as_ref(), Duration::ZERO);
-    let link = new.link.heard().into_iter().find_map(|h| match joining.heard(&new.link, h, Duration::ZERO) {
-        Some(JoinStep::Code { link, .. }) => Some(link),
+/// The two sides of one pairing through the hub, each with its own connection.
+pub(crate) struct Meeting<'a> {
+    pub joining: Joining,
+    pub new: &'a HubLink,
+    pub admitting: Admitting,
+    pub old: &'a HubLink,
+}
+
+impl Meeting<'_> {
+    /// Hands each side what it heard until neither hears more: what the new device and the device with
+    /// the profiles came to, in order.
+    pub(crate) fn run(&mut self, own: Option<&Session>, servers: &[SavedServer]) -> (Vec<JoinStep>, Vec<AdmitStep>) {
+        let (mut joins, mut admits) = (Vec::new(), Vec::new());
+        loop {
+            let (new, old) = (self.new.heard(), self.old.heard());
+            if new.is_empty() && old.is_empty() {
+                return (joins, admits);
+            }
+            joins.extend(new.into_iter().filter_map(|h| self.joining.heard(self.new, h, Duration::ZERO)));
+            admits.extend(old.into_iter().filter_map(|h| self.admitting.heard(self.old, h, own, servers)));
+        }
+    }
+}
+
+/// The new device's code, as it shows it.
+pub(crate) fn shown(link: &HubLink, joining: &mut Joining) -> String {
+    link.heard().into_iter().find_map(|h| match joining.heard(link, h, Duration::ZERO) {
+        Some(JoinStep::Code { link }) => Some(link),
         _ => None,
-    });
-    let mut admitting = Admitting::read(&link.expect("a code"), Came::Camera, old.session.as_ref()).expect("a code to take");
+    }).expect("a code")
+}
+
+/// Pairs `new` into `old`'s group (making it, keeping a copy, if `old` has none), both users saying yes,
+/// and connects both; what `old` was asked to confirm.
+pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmation {
+    let mut joining = Joining::start(Some(&new.link), SERVER.into(), new.name.into(), new.here.plays, new.session.as_ref(), Duration::ZERO, now_ms);
+    let link = shown(&new.link, &mut joining);
+    let admitting = Admitting::read(&link, old.name.into(), old.session.as_ref()).expect("a code to take");
     admitting.check(&old.link);
-    let confirm = old.link.heard().into_iter().find_map(|h| match admitting.heard(&old.link, h, old.session.as_ref(), &old.servers) {
-        Some(AdmitStep::Confirm(c)) => Some(c),
+    let mut meeting = Meeting { joining, new: &new.link, admitting, old: &old.link };
+    let (joins, admits) = meeting.run(old.session.as_ref(), &old.servers);
+    let confirm = admits.into_iter().find_map(|s| match s {
+        AdmitStep::Confirm(c) => Some(c),
         _ => None,
     });
     let confirm = confirm.expect("something to confirm");
+    assert!(joins.iter().any(|s| matches!(s, JoinStep::Confirm { words, .. } if *words == confirm.words)), "the same words on both screens");
+    assert!(meeting.joining.accept(&new.link));
+    let (_, admits) = meeting.run(old.session.as_ref(), &old.servers);
+    assert_eq!(admits, [AdmitStep::Accepted]);
     let first = old.session.is_none();
     match old.session.as_mut() {
-        Some(own) => assert_eq!(admitting.admit(&old.link, own, now_ms), Some(AdmitStep::Sent)),
-        None => old.session = Some(admitting.admit_first(&old.link, old.name.into(), true, old.store.clone(), now_ms).expect("the new device waits")),
+        Some(own) => assert_eq!(meeting.admitting.admit(&old.link, own, now_ms), Some(AdmitStep::Sent)),
+        None => old.session = Some(meeting.admitting.admit_first(&old.link, true, old.store.clone(), now_ms).expect("the new device waits")),
     }
     if first {
         old.session.as_ref().unwrap().connect(&old.link);
     }
-    let welcomed = new.link.heard().into_iter().find_map(|h| match joining.heard(&new.link, h, Duration::ZERO) {
+    let welcomed = new.link.heard().into_iter().find_map(|h| match meeting.joining.heard(&new.link, h, Duration::ZERO) {
         Some(JoinStep::Paired(w)) => Some(w),
         _ => None,
     });

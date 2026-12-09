@@ -155,7 +155,7 @@ def fixture_up():
 
 
 def pair(old, new):
-    """new shows a code, old takes it and confirms; whether both say so."""
+    """new shows a code, old takes it, and both confirm; whether both say so."""
     shown = re.search(r"^pairing Code (\S+)", new.ask("code")) or new.until("a code", 20, "pairing", r"^pairing Code (\S+)")
     if not shown:
         return False
@@ -163,7 +163,10 @@ def pair(old, new):
     asked = old.until("what to confirm", 20, "pairing", r"Confirm")
     if not asked:
         return False
+    if not new.until("the question", 20, "pairing", r"^pairing Join"):
+        return False
     old.ask("confirm keep")
+    new.ask("join")
     return bool(new.until("paired", 20, "pairing", r"^pairing Paired")) and "Sent" in old.ask("pairing")
 
 
@@ -354,6 +357,8 @@ def check_app(serial, desk, server, address, data):
     desk.ask(f"take {code.group(1)}")
     asked = desk.until("what to confirm", 30, "pairing", r"Confirm")
     desk.ask("confirm")
+    wait_until("the app's question", 30, lambda: "Join" in app(serial, "sync", "pairing"))
+    app(serial, "sync", "join")
     check("the app pairs into the group", asked and wait_until("paired", 30, lambda: "Paired" in app(serial, "sync", "pairing")))
     check("the app is connected", wait_until("connected", 30, lambda: "Connected" in app(serial, "sync", "state")))
     check("the app has the group's profile", wait_until("profiles", 30, lambda: "Records" in app(serial, "sync", "profiles")))

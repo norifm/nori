@@ -94,6 +94,8 @@ enum SyncAsk {
     Take(String),
     /// Confirms the pairing asked; true keeps a copy on the server at a group's first pairing.
     Confirm(bool),
+    /// Yes to joining the group whose device took this computer's code.
+    Join,
     Cancel,
     Reset,
 }
@@ -105,9 +107,10 @@ fn sync_answer(sync: &nori_core::sync::Syncing, ask: SyncAsk) -> serde_json::Val
         SyncAsk::State => {}
         SyncAsk::Code => sync.pair_show(name),
         SyncAsk::Take(link) => {
-            sync.pair_take(link, nori_core::sync::Came::Link);
+            sync.pair_take(link, nori_core::sync::Came::Link, name);
         }
-        SyncAsk::Confirm(keep) => sync.pair_confirm(name, keep),
+        SyncAsk::Confirm(keep) => sync.pair_confirm(keep),
+        SyncAsk::Join => sync.pair_join(),
         SyncAsk::Cancel => sync.pair_cancel(),
         SyncAsk::Reset => sync.reset(),
     }

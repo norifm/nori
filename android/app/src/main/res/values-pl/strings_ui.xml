@@ -1128,7 +1128,6 @@
     <string name="sync_section_code">Kod tego urządzenia</string>
     <string name="sync_section_take">Kod innego urządzenia</string>
     <string name="sync_code_lasts">Kod działa przez pięć minut.</string>
-    <string name="sync_code_words">Sprawdź, czy drugie urządzenie pokazuje te trzy słowa.</string>
     <string name="sync_code_ran_out">Ten kod wygasł.</string>
     <string name="sync_new_code">Nowy kod</string>
     <string name="sync_show_code">Pokaż kod tego urządzenia</string>
@@ -1147,6 +1146,9 @@
         <item quantity="many">Przekazać „%1$s” dane logowania do %2$d profili?</item>
         <item quantity="other">Przekazać „%1$s” dane logowania do %2$d profili?</item>
     </plurals>
+    <string name="sync_join_title">Dołączyć do urządzeń: %1$s?</string>
+    <string name="sync_join_action">Dołącz</string>
+    <string name="sync_waiting_for">Czekam, aż %1$s potwierdzi…</string>
     <string name="sync_confirm_words">Sprawdź, czy drugi ekran pokazuje te same trzy słowa.</string>
     <plurals name="sync_confirm_leaves">
         <item quantity="one">%1$s przestanie synchronizować się ze swoim drugim urządzeniem.</item>

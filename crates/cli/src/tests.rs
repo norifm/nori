@@ -5422,11 +5422,12 @@ fn pair_open(sync: crate::pairing::SyncShown, servers: Vec<nori_core::settings::
 
 fn code_view() -> nori_core::sync::PairingView {
     let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLmV4YW1wbGU&r=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&l=QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQA&n=RGVzaw&p=a&e=1795525500000";
-    nori_core::sync::PairingView::Code { link: link.into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] }
+    nori_core::sync::PairingView::Code { link: link.into() }
 }
 
-/// The new device's side, in Day and in Night: its code as a QR code a camera reads, its three words,
-/// how long it works and its link, copied by a key; a computer with no profiles has only this side.
+/// The new device's side, in Day and in Night: its code as a QR code a camera reads, how long it works
+/// and its link, copied by a key; a computer with no profiles has only this side. Once the other device
+/// took it, the question to join, with the three words.
 #[test]
 fn the_pair_sheet_shows_this_computers_code() {
     use nori_core::settings::ThemeMode;
@@ -5442,7 +5443,7 @@ fn the_pair_sheet_shows_this_computers_code() {
         let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
         LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
         dump(&format!("pair-code-{name}"), &s);
-        for words in ["Pair a device", "acorn bison cedar", crate::text::CODE_CHECK, crate::text::CODE_VALID, "y copy link"] {
+        for words in ["Pair a device", crate::text::CODE_VALID, "y copy link"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains(crate::text::PASTE_LINK), "nothing to give, nothing to take:\n{s}");
@@ -5457,6 +5458,18 @@ fn the_pair_sheet_shows_this_computers_code() {
     assert_eq!(a.cmds, [Cmd::CopyLink(link.clone())]);
     key(&mut a, KeyCode::Tab);
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "no other side without profiles");
+    let join = nori_core::sync::PairingView::Join { name: "MacBook".into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] };
+    a.sync_shown(crate::pairing::SyncShown { pairing: join, ..Default::default() });
+    let s = draw(&mut a, 100, 40);
+    dump("pair-join", &s);
+    for words in ["Join MacBook’s devices?", "acorn bison cedar", crate::text::CHECK_WORDS] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::Sync(SyncCmd::Join)]);
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show }, ..Default::default() });
+    assert!(draw(&mut a, 100, 40).contains("Waiting for MacBook to confirm…"));
     // Its code ran out: New code makes another.
     a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Refused { reason: nori_core::sync::PairingRefused::Expired }, ..Default::default() });
     let s = draw(&mut a, 100, 40);
@@ -5505,7 +5518,7 @@ fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
 fn the_pair_sheet_asks_before_giving_the_sign_ins() {
     use nori_core::settings::ThemeMode;
     let confirm = nori_core::sync::PairingView::Confirm {
-        confirmation: nori_core::sync::Confirmation { name: "Pixel 8".into(), profiles: 2, leaves: Some(1), words: Some(vec!["acorn".into(), "bison".into(), "cedar".into()]), asks_keep_copy: true },
+        confirmation: nori_core::sync::Confirmation { name: "Pixel 8".into(), profiles: 2, leaves: Some(1), words: vec!["acorn".into(), "bison".into(), "cedar".into()], asks_keep_copy: true },
     };
     for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
         let mut a = pair_open(crate::pairing::SyncShown { pairing: confirm.clone(), ..Default::default() }, vec![profile("a", "Home")]);

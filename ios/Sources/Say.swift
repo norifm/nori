@@ -141,7 +141,6 @@ enum Say {
     static var syncLink: String { L("Pairing link") }
     static var syncCopyLink: String { L("Copy link") }
     static var syncCodeLasts: String { L("The code works for five minutes.") }
-    static var syncCodeWords: String { L("Check that your other device shows these three words.") }
     static var syncNewCode: String { L("New code") }
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
@@ -149,6 +148,9 @@ enum Say {
         profiles == 1 ? LF("Give ‘%@’ your sign-ins for 1 profile?", name) : LF("Give ‘%@’ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Check that the other screen shows the same three words.") }
+    static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
+    static var syncJoinAction: String { L("Join") }
+    static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name) }
     static func syncConfirmLeaves(_ name: String, _ others: Int) -> String {
         others == 1 ? LF("%@ will stop syncing with its 1 other device.", name) : LF("%@ will stop syncing with its %lld other devices.", name, others)
     }

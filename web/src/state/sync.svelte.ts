@@ -21,8 +21,9 @@ export type SyncView = {
   retryMs?: number;
   pairing: string;
   code?: string;
-  words?: string[];
-  confirm?: { name: string; profiles: number; leaves: number | null; words: string[] | null; asksKeepCopy: boolean };
+  join?: { name: string; words: string[] };
+  waiting?: string;
+  confirm?: { name: string; profiles: number; leaves: number | null; words: string[]; asksKeepCopy: boolean };
   reason?: string;
   serverRefused?: string;
   devices: { name: string; online: boolean; lastMs: number }[];

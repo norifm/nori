@@ -1102,7 +1102,6 @@
     <string name="sync_section_code">El código de este dispositivo</string>
     <string name="sync_section_take">El código de otro dispositivo</string>
     <string name="sync_code_lasts">El código vale durante cinco minutos.</string>
-    <string name="sync_code_words">Comprueba que tu otro dispositivo muestra estas tres palabras.</string>
     <string name="sync_code_ran_out">Este código caducó.</string>
     <string name="sync_new_code">Código nuevo</string>
     <string name="sync_show_code">Mostrar el código de este dispositivo</string>
@@ -1119,6 +1118,9 @@
         <item quantity="one">¿Dar a «%1$s» tus inicios de sesión de %2$d perfil?</item>
         <item quantity="other">¿Dar a «%1$s» tus inicios de sesión de %2$d perfiles?</item>
     </plurals>
+    <string name="sync_join_title">¿Unirte a los dispositivos de %1$s?</string>
+    <string name="sync_join_action">Unirse</string>
+    <string name="sync_waiting_for">Esperando a que %1$s confirme…</string>
     <string name="sync_confirm_words">Comprueba que la otra pantalla muestra las mismas tres palabras.</string>
     <plurals name="sync_confirm_leaves">
         <item quantity="one">%1$s dejará de sincronizarse con su otro dispositivo.</item>

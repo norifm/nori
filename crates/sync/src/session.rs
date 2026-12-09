@@ -2,7 +2,6 @@
 //! theirs, keeps the group's copy on the server, and notices devices arriving and leaving. Everything
 //! it says is sealed with the group key; the server passes it on unread.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use crate::book::{Changes, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
 use crate::keys::{GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
-use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
+use crate::room::{Direct, Heard, Member, Refusal, Relay, RoomKind, To, DIRECT};
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
@@ -124,44 +123,6 @@ pub struct Outcome {
     pub switch: Option<String>,
     pub events: Vec<SyncEvent>,
     pub remote: Vec<RemoteHeard>,
-}
-
-/// The member a device of the group reached directly stands for while its messages are handled: no
-/// server numbers it.
-const DIRECT: Member = Member(u32::MAX);
-
-/// The relay a direct exchange is handled over: what is said to [`DIRECT`] is its answer, and the rest
-/// goes to the server as usual.
-struct Direct<'a> {
-    server: &'a dyn Relay,
-    answer: RefCell<Vec<Vec<u8>>>,
-}
-
-impl Relay for Direct<'_> {
-    fn join(&self, room: &RoomName, kind: RoomKind) {
-        self.server.join(room, kind);
-    }
-    fn leave(&self, room: &RoomName) {
-        self.server.leave(room);
-    }
-    fn send(&self, room: &RoomName, to: To, payload: Vec<u8>) {
-        match to {
-            To::Member(DIRECT) => self.answer.borrow_mut().push(payload),
-            to => self.server.send(room, to, payload),
-        }
-    }
-    fn ask_time(&self, room: &RoomName) {
-        self.server.ask_time(room);
-    }
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
-        self.server.put_copy(room, secret, blob);
-    }
-    fn get_copy(&self, room: &RoomName) {
-        self.server.get_copy(room);
-    }
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
-        self.server.delete_copy(room, secret);
-    }
 }
 
 /// One paired device.
@@ -326,7 +287,7 @@ impl Session {
     /// what this device says back to it; what the client is to do. What the server is to hear goes to
     /// `server`.
     pub(crate) fn direct(&mut self, server: &dyn Relay, payloads: Vec<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> (Outcome, Vec<Vec<u8>>) {
-        let direct = Direct { server, answer: RefCell::default() };
+        let direct = Direct::new(Some(server));
         let (mut out, mut list) = (Outcome::default(), servers.to_vec());
         for payload in payloads {
             let o = self.message(&direct, DIRECT, &payload, &list, here, now_ms);
@@ -337,19 +298,12 @@ impl Session {
             out.events.extend(o.events);
         }
         self.members.remove(&DIRECT);
-        (out, direct.answer.into_inner())
+        (out, direct.answer())
     }
 
-    /// Tells every member that said who it is `changes`, each without the sign-ins it cannot use.
+    /// Tells every member `changes`: paired devices are trusted alike.
     fn tell(&self, relay: &dyn Relay, changes: &Changes) {
-        let fitted = |plays: Plays| changes.clone().fitted(plays);
-        let keep = self.group().keep.clone();
-        if self.members.values().all(|c| fitted(c.plays) == *changes) {
-            return self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep, whole: false });
-        }
-        for (member, card) in &self.members {
-            self.say(relay, To::Member(*member), &Said::Profiles { changes: fitted(card.plays), keep: keep.clone(), whole: false });
-        }
+        self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false });
     }
 
     fn put_copy(&self, relay: &dyn Relay) {
@@ -380,7 +334,6 @@ impl Session {
     /// Takes `theirs` into `servers` and the group's choice; what changed for the client.
     fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: &[SavedServer], here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
         self.changed(relay, servers, here, now_ms);
-        let theirs = theirs.fitted(here.plays);
         let mut list = servers.to_vec();
         let changed = self.kept.book.take(theirs, &mut list, here);
         self.kept.book.seen(&keep.stamp);
@@ -436,8 +389,7 @@ impl Session {
                 if !answer {
                     self.say(relay, To::Member(from), &Said::Hello { card: self.card(here), answer: true, new: self.new });
                 }
-                let whole = self.kept.book.state().fitted(card.plays);
-                self.say(relay, To::Member(from), &Said::Profiles { changes: whole, keep: self.group().keep.clone(), whole: true });
+                self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
                 if card.open.is_some() {
                     out.remote.push(RemoteHeard::Opened);
                 }
@@ -449,8 +401,8 @@ impl Session {
                 out = self.take(changes, keep, servers, here, now_ms, relay);
                 // What this device holds newer than the sender, or what a whole state lacked, goes back.
                 let back = self.kept.book.answer(&said, whole);
-                if let Some(card) = self.members.get(&from).filter(|_| !back.is_empty() || self.group().keep.stamp > their_keep) {
-                    self.say(relay, To::Member(from), &Said::Profiles { changes: back.fitted(card.plays), keep: self.group().keep.clone(), whole: false });
+                if self.members.contains_key(&from) && (!back.is_empty() || self.group().keep.stamp > their_keep) {
+                    self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false });
                 }
                 if out.servers.is_some() && self.keeps_copy() {
                     self.put_copy(relay);

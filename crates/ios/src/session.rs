@@ -1603,9 +1603,11 @@ mod tests {
         new.0.pair_show("Phone".into());
         until("a code", new.1, &|| matches!(new.0.pairing(), PairingView::Code { .. }));
         let PairingView::Code { link, .. } = new.0.pairing() else { unreachable!() };
-        assert_eq!(old.0.pair_take(link, Came::Camera), None);
+        assert_eq!(old.0.pair_take(link, Came::Camera, "iPod touch".into()), None);
         until("what to confirm", old.1, &|| matches!(old.0.pairing(), PairingView::Confirm { .. }));
-        old.0.pair_confirm("iPod touch".into(), false);
+        until("the new device asks", new.1, &|| matches!(new.0.pairing(), PairingView::Join { .. }));
+        old.0.pair_confirm(false);
+        new.0.pair_join();
         until("paired", new.1, &|| new.0.pairing() == PairingView::Paired);
         until("connected", new.1, &|| new.0.state() == SyncState::Connected);
     }

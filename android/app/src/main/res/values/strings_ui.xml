@@ -1161,7 +1161,6 @@
     <string name="sync_section_code">This device’s code</string>
     <string name="sync_section_take">Another device’s code</string>
     <string name="sync_code_lasts">The code works for five minutes.</string>
-    <string name="sync_code_words">Check that your other device shows these three words.</string>
     <string name="sync_code_ran_out">This code ran out.</string>
     <string name="sync_new_code">New code</string>
     <string name="sync_show_code">Show this device’s code</string>
@@ -1178,6 +1177,9 @@
         <item quantity="one">Give ‘%1$s’ your sign-ins for %2$d profile?</item>
         <item quantity="other">Give ‘%1$s’ your sign-ins for %2$d profiles?</item>
     </plurals>
+    <string name="sync_join_title">Join %1$s’s devices?</string>
+    <string name="sync_join_action">Join</string>
+    <string name="sync_waiting_for">Waiting for %1$s to confirm…</string>
     <string name="sync_confirm_words">Check that the other screen shows the same three words.</string>
     <plurals name="sync_confirm_leaves">
         <item quantity="one">%1$s will stop syncing with its %2$d other device.</item>

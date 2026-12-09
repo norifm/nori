@@ -387,21 +387,36 @@ fn a_backup_without_favorites_restores() {
     assert!(b.favorites("s1").is_empty());
 }
 
-/// Pairs `settings`' device as the first of a group, through an in-memory sync server.
+/// Pairs `settings`' device as the first of a group, through an in-memory sync server, both devices saying yes.
 fn pair(settings: Arc<Settings>) {
-    use nori_sync::{hub::Hub, AdmitStep, Admitting, Came, JoinStep, Joining, Plays};
+    use nori_sync::{hub::Hub, Admitting, JoinStep, Joining, Plays};
     use std::time::Duration;
     let hub = Hub::new(0);
     let (new, old) = (hub.link(), hub.link());
-    let mut joining = Joining::start(&new, "https://sync.example".into(), "Mac".into(), Plays::Servers, None, Duration::ZERO);
+    let mut joining = Joining::start(Some(&new), "https://sync.example".into(), "Mac".into(), Plays::Servers, None, Duration::ZERO, 0);
     let link = new.heard().into_iter().find_map(|h| match joining.heard(&new, h, Duration::ZERO) {
-        Some(JoinStep::Code { link, .. }) => Some(link),
+        Some(JoinStep::Code { link }) => Some(link),
         _ => None,
     });
-    let mut admitting = Admitting::read(&link.unwrap(), Came::Camera, None).unwrap();
+    let mut admitting = Admitting::read(&link.unwrap(), "Pixel".into(), None).unwrap();
     admitting.check(&old);
-    assert!(old.heard().into_iter().any(|h| matches!(admitting.heard(&old, h, None, &[]), Some(AdmitStep::Confirm(_)))));
-    admitting.admit_first(&old, "Pixel".into(), true, settings.clone(), 0).unwrap();
+    let mut joined = false;
+    loop {
+        let (to_new, to_old) = (new.heard(), old.heard());
+        if to_new.is_empty() && to_old.is_empty() {
+            break;
+        }
+        for h in to_new {
+            if let Some(JoinStep::Confirm { .. }) = joining.heard(&new, h, Duration::ZERO) {
+                joined = joining.accept(&new);
+            }
+        }
+        for h in to_old {
+            admitting.heard(&old, h, None, &[]);
+        }
+    }
+    assert!(joined && admitting.accepted());
+    admitting.admit_first(&old, true, settings.clone(), 0).unwrap();
     settings.writer.flush();
 }
 

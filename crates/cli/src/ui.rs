@@ -2798,7 +2798,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     let fits = qr_w + 4 <= area.width && qr.len() as u16 + 16 <= area.height;
     let mut lines: Vec<Line> = Vec::new();
     let said = |lines: &mut Vec<Line>, words: &str, style: Style| lines.extend(wrap(words, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
-    let tabs = gives && !matches!(now, Stage::Confirm { .. });
+    let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_));
     if tabs {
         lines.push(Line::from(""));
     }
@@ -2806,11 +2806,9 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
         Stage::Confirm { question, words, leaves, asks_keep } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
-            if let Some(w) = words {
-                lines.push(Line::from(Span::styled(w.clone(), bold().fg(t.accent))));
-                said(&mut lines, crate::text::CHECK_WORDS, t.dim());
-                lines.push(Line::from(""));
-            }
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            lines.push(Line::from(""));
             if let Some(l) = leaves {
                 said(&mut lines, l, ink);
                 lines.push(Line::from(""));
@@ -2823,15 +2821,26 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             }
             crate::text::PAIR_CONFIRM_KEYS
         }
-        Stage::Code { link, words, note } => {
+        Stage::Join { question, words } => {
+            lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            lines.push(Line::from(""));
+            crate::text::PAIR_JOIN_KEYS
+        }
+        Stage::Asked(waiting) => {
+            said(&mut lines, waiting, t.dim());
+            lines.push(Line::from(""));
+            crate::text::PAIR_WAITING_KEYS
+        }
+        Stage::Code { link, note } => {
             if fits {
                 lines.extend(qr.into_iter().map(|l| l.alignment(Alignment::Center)));
             } else {
                 lines.push(Line::from(Span::styled(crate::text::PAIR_ROOM, t.dim())).alignment(Alignment::Center));
             }
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.ink))).alignment(Alignment::Center));
-            lines.push(Line::from(Span::styled(crate::text::CODE_CHECK, t.dim())).alignment(Alignment::Center));
             if let Some(n) = note {
                 lines.push(Line::from(Span::styled(n.clone(), red)).alignment(Alignment::Center));
             }
