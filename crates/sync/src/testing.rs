@@ -57,7 +57,8 @@ impl Device {
     pub(crate) fn edit(&mut self, now_ms: i64, f: impl FnOnce(&mut Vec<SavedServer>)) {
         f(&mut self.servers);
         let (link, servers, here) = (&self.link, &self.servers, &self.here);
-        self.session.as_mut().expect("paired").changed(link, servers, here, now_ms);
+        let events = self.session.as_mut().expect("paired").changed(link, servers, here, now_ms);
+        self.events.extend(events);
     }
 
     pub(crate) fn names(&self) -> Vec<&str> {

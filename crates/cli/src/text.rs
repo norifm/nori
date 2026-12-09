@@ -2543,6 +2543,10 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
         E::UpdateThis => "Another device runs a newer nori. Update nori to keep syncing.".into(),
         E::UpdateOther { name } => format!("{name} needs a newer nori to keep syncing."),
         E::Refused { reason } => sync_refused(*reason),
+        E::Conflict { profile, kept, other, .. } => format!("“{profile}” was changed on {other} and {kept}. Kept {kept}’s. (O: use the other)"),
+        E::RemovedWhileChanged { profile, removed, changed, .. } => format!("“{profile}” was removed on {removed} while {changed} changed it. (O: restore)"),
+        E::CertificateDropped { profile } => format!("“{profile}” moved to another server. Choose its certificate again."),
+        E::CopyTooLarge => "Your profiles are too large to keep a copy on the sync server.".into(),
     }
 }
 

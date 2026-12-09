@@ -525,7 +525,7 @@ impl Syncing {
                 if profiles {
                     let servers = s.servers();
                     let here = s.client.here();
-                    paired.session.changed(&paired.link, &servers, &here, unix_ms);
+                    tells.extend(paired.session.changed(&paired.link, &servers, &here, unix_ms).into_iter().map(Tell::Event));
                     tells.extend(inner.remote.as_ref().map(|a| Tell::Remote(a.room.clone(), ToRemote::Changed)));
                 }
             }
@@ -942,12 +942,13 @@ impl Syncing {
 
     /// Turns the group's kept copy on or off; off deletes it from the server.
     pub fn keep_copy(&self, on: bool) {
-        self.with(|_, inner, now| {
-            let unix_ms = Syncing::unix_ms(inner, now);
+        let mut tells = Vec::new();
+        self.with(|_, inner, _| {
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                p.session.keep_copy(&p.link, on, unix_ms);
+                tells.extend(p.session.keep_copy(&p.link, on).into_iter().map(Tell::Event));
             }
         });
+        self.tell(tells);
     }
 
     /// What Reset pairing does, for its confirmation; None while not paired.
@@ -972,12 +973,14 @@ impl Syncing {
     /// Sync this profile off for `local`; with `elsewhere`, it is removed from the other devices too.
     /// The client then keeps the profile's `sync_off`.
     pub fn sync_off(&self, local: String, elsewhere: bool) {
+        let mut tells = Vec::new();
         self.with(|_, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                p.session.sync_off(&p.link, &local, elsewhere, unix_ms);
+                tells.extend(p.session.sync_off(&p.link, &local, elsewhere, unix_ms).into_iter().map(Tell::Event));
             }
         });
+        self.tell(tells);
     }
 
     /// Profiles that may be one, for the user to merge.
@@ -994,8 +997,8 @@ impl Syncing {
         self.with(|s, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                let servers = p.session.merge(&p.link, keep, drop, &s.servers(), unix_ms);
-                s.keep(servers, &mut tells);
+                let out = p.session.merge(&p.link, keep, drop, &s.servers(), unix_ms);
+                s.outcome(out, &mut tells);
             }
         });
         self.tell(tells);
@@ -1013,13 +1016,26 @@ impl Syncing {
     /// A sign-in here to `account`, called `name` by its provider, for profile `local`: accepted only
     /// for the account the profile syncs with.
     pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
-        self.with(|_, inner, now| {
-            let unix_ms = Syncing::unix_ms(inner, now);
-            match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                Some(p) => p.session.signed_in(&p.link, &local, account, name, unix_ms),
-                None => SignInCheck::Accepted,
+        let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+            Some(p) => p.session.signed_in(&p.link, &local, account, name),
+            None => (SignInCheck::Accepted, Vec::new()),
+        });
+        self.tell(events.into_iter().map(Tell::Event).collect());
+        check
+    }
+
+    /// Takes the side of synced profile `id` that a [`SyncEvent::Conflict`] or
+    /// [`SyncEvent::RemovedWhileChanged`] set aside, in place of what is here.
+    pub fn use_other(&self, id: String) {
+        let here = self.client.here();
+        let mut tells = Vec::new();
+        self.with(|s, inner, _| {
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                let out = p.session.use_other(&p.link, &id, &s.servers(), &here);
+                s.outcome(out, &mut tells);
             }
-        })
+        });
+        self.tell(tells);
     }
 
     /// The plugins the synced profiles play from that this device runs plugins for and lacks: Install

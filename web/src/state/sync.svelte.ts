@@ -4,7 +4,7 @@
 
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
-import { W } from "../words";
+import { type SyncEventSaid, W } from "../words";
 import { ui } from "./ui.svelte";
 
 /** Where sync stands, as the worker's `sync_state` says. */
@@ -66,9 +66,12 @@ class Sync {
   follow(profilesChanged: (open: boolean) => void) {
     rpc.onSaid((s) => {
       if (s.kind !== "sync") return;
-      const event = s.event as { kind: string; name?: string; refused?: string } | undefined;
+      const event = s.event as SyncEventSaid | undefined;
       const said = event && W.syncEvent(event);
-      if (said) ui.say(said);
+      if (event?.id && said) {
+        // A conflict or a removal kept one side: the other is offered.
+        void ui.confirm(said, "", event.kind === "Conflict" ? W.syncUseOther : W.syncRestore).then((yes) => yes && this.act("sync_use_other", event.id));
+      } else if (said) ui.say(said);
       if (typeof s.profiles === "string") {
         this.profiles++;
         profilesChanged(s.profiles !== "Same");

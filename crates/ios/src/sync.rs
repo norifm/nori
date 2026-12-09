@@ -47,6 +47,10 @@ impl SyncClient for Told {
             SyncEvent::UpdateThis => json!({ "kind": "UpdateThis" }),
             SyncEvent::UpdateOther { name } => json!({ "kind": "UpdateOther", "name": name }),
             SyncEvent::Refused { reason } => json!({ "kind": "Refused", "refused": format!("{reason:?}") }),
+            SyncEvent::Conflict { id, profile, kept, other } => json!({ "kind": "Conflict", "id": id, "profile": profile, "kept": kept, "other": other }),
+            SyncEvent::RemovedWhileChanged { id, profile, removed, changed } => json!({ "kind": "RemovedWhileChanged", "id": id, "profile": profile, "removed": removed, "changed": changed }),
+            SyncEvent::CertificateDropped { profile } => json!({ "kind": "CertificateDropped", "profile": profile }),
+            SyncEvent::CopyTooLarge => json!({ "kind": "CopyTooLarge" }),
         };
         report(REPORT_SYNC, SYNC_EVENT, 0, &said.to_string());
     }
@@ -290,6 +294,19 @@ pub unsafe extern "C" fn nori_ios_sync_nearby_lost(service: *const c_char) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
             s.nearby_lost(c_text(service));
+        }
+    })
+}
+
+/// Takes the side of synced profile `id` that a conflict or a removal set aside.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8, or `NULL`.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_use_other(id: *const c_char) {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.use_other(c_text(id));
         }
     })
 }

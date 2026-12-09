@@ -655,7 +655,7 @@ impl Admitting {
         }
         let device = new_device_id();
         let mut book = Book::default();
-        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device, now_ms) };
+        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device) };
         let mut group = Group { key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
         let new = self.send(relay, &group, now_ms)?;
         group.saw(&new, &self.code.name, now_ms);

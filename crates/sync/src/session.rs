@@ -10,17 +10,19 @@ use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::book::{Changes, MergeOffer};
+use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
-use crate::keys::{GroupKey, RoomName, Sealed};
+use crate::keys::{sha256, GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
-use crate::room::{Direct, Heard, Member, Refusal, Relay, RoomKind, To, DIRECT};
+use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT};
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
 pub(crate) const VERSION: u32 = 1;
 /// The oldest version that reads what this one says.
 const READ_BY: u32 = 1;
+/// The largest kept copy the server takes: its 64 KiB frame less a swap's tag, secret and hash.
+pub(crate) const COPY_BYTES: usize = 65_536 - 66;
 
 /// Who a device is, as it tells the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +103,28 @@ pub enum SyncEvent {
     /// `name` runs a nori too old to read this one: it needs an update.
     UpdateOther { name: String },
     Refused { reason: Refusal },
+    /// Profile `profile` was changed on devices `kept` and `other` at once: `kept`'s change stays, and
+    /// [`crate::Syncing::use_other`] with `id` takes `other`'s instead.
+    Conflict { id: String, profile: String, kept: String, other: String },
+    /// Device `removed` removed profile `profile` while device `changed` changed it: it stays removed,
+    /// and [`crate::Syncing::use_other`] with `id` restores it as `changed` left it.
+    RemovedWhileChanged { id: String, profile: String, removed: String, changed: String },
+    /// Another device moved profile `profile` to another server: this device's client certificate for
+    /// it was dropped, and the client asks for one again.
+    CertificateDropped { profile: String },
+    /// The kept copy grew past what the server keeps: it is no longer saved.
+    CopyTooLarge,
+}
+
+/// The kept copy on the server, as this device last knew it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnServer {
+    /// Not read since this session started: read before a save.
+    Unknown,
+    /// What a save is to replace.
+    Known(Replaces),
+    /// The group turned it off: nothing saves until a device turns it on.
+    Off,
 }
 
 /// What remote control hears in the group room.
@@ -135,6 +159,9 @@ pub struct Session {
     new: bool,
     /// The profile open here for remote control, as the others are told.
     open: Option<Open>,
+    on_server: OnServer,
+    /// The kept copy was last too large to save.
+    too_large: bool,
 }
 
 impl Session {
@@ -144,7 +171,7 @@ impl Session {
     }
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
-        Session { kept, store, members: BTreeMap::new(), new, open: None }
+        Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false }
     }
 
     pub(crate) fn save(&self) {
@@ -306,42 +333,79 @@ impl Session {
         self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false });
     }
 
-    fn put_copy(&self, relay: &dyn Relay) {
+    /// Saves the kept copy in place of the one this device last knew; unread, it is read first, and the
+    /// answer's merge saves. Too large, it is not saved, and the event says so once.
+    fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
+        let replaces = match self.on_server {
+            OnServer::Off => return None,
+            OnServer::Unknown => {
+                relay.get_copy(&self.room());
+                return None;
+            }
+            OnServer::Known(replaces) => replaces,
+        };
         let copy = Copy { v: VERSION, read_by: READ_BY, changes: self.kept.book.state(), keep: self.group().keep.clone() };
-        let key = &self.group().key;
-        relay.put_copy(&self.room(), key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
+        let (key, room) = (&self.group().key, self.room());
+        let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
+        let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
+        if self.too_large {
+            return (!was).then_some(SyncEvent::CopyTooLarge);
+        }
+        self.on_server = OnServer::Known(Replaces::Copy(sha256(&blob)));
+        relay.swap_copy(&room, secret, replaces, blob);
+        None
     }
 
     /// After this device's own changes: tells the others and the kept copy.
-    fn spread(&mut self, relay: &dyn Relay, changes: &Changes) {
+    fn spread(&mut self, relay: &dyn Relay, changes: &Changes) -> Vec<SyncEvent> {
         if changes.is_empty() {
-            return;
+            return Vec::new();
         }
         self.tell(relay, changes);
-        if self.keeps_copy() {
-            self.put_copy(relay);
-        }
+        let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
+        events
     }
 
     /// The profiles in `servers` changed here (added, edited, removed): the group hears of it.
-    pub fn changed(&mut self, relay: &dyn Relay, servers: &[SavedServer], here: &Here, now_ms: i64) {
+    pub fn changed(&mut self, relay: &dyn Relay, servers: &[SavedServer], here: &Here, now_ms: i64) -> Vec<SyncEvent> {
         let by = self.group().device.clone();
         let changes = self.kept.book.notice(servers, here, &by, now_ms);
-        self.spread(relay, &changes);
+        self.spread(relay, &changes)
+    }
+
+    /// The name of device `device` of the group: this one's own, or as it last said.
+    fn device_name(&self, device: &str) -> String {
+        if device == self.group().device {
+            return self.group().name.clone();
+        }
+        self.group().seen.iter().find(|s| s.device == device).map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    fn notice_event(&self, notice: Notice) -> SyncEvent {
+        match notice {
+            Notice::Changed { id, name, kept, other } => SyncEvent::Conflict { id, profile: name, kept: self.device_name(&kept), other: self.device_name(&other) },
+            Notice::Removed { id, name, removed, changed } => SyncEvent::RemovedWhileChanged { id, profile: name, removed: self.device_name(&removed), changed: self.device_name(&changed) },
+            Notice::CertificateDropped { name } => SyncEvent::CertificateDropped { profile: name },
+        }
     }
 
     /// Takes `theirs` into `servers` and the group's choice; what changed for the client.
     fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: &[SavedServer], here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
-        self.changed(relay, servers, here, now_ms);
+        let mut events = self.changed(relay, servers, here, now_ms);
         let mut list = servers.to_vec();
-        let changed = self.kept.book.take(theirs, &mut list, here);
+        let (changed, notices) = self.kept.book.take(theirs, &mut list, here, now_ms);
+        events.extend(notices.into_iter().map(|c| self.notice_event(c)));
         self.kept.book.seen(&keep.stamp);
         if keep.stamp > self.group().keep.stamp {
+            // Turned on elsewhere: the copy that device saved is read before this one saves.
+            if keep.on && !self.keeps_copy() {
+                self.on_server = OnServer::Unknown;
+            }
             self.kept.group.keep = keep;
         }
         self.save();
-        Outcome { servers: changed.then_some(list), ..Outcome::default() }
+        Outcome { servers: changed.then_some(list), events, ..Outcome::default() }
     }
 
     /// Hands the session what the server said; what the client is to do follows.
@@ -363,6 +427,16 @@ impl Session {
             }
             Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
+            Heard::CopyChanged { room: r } if r == room => {
+                // Another device saved first: read its copy, and the merge saves over it.
+                self.on_server = OnServer::Unknown;
+                relay.get_copy(&room);
+                Outcome::default()
+            }
+            Heard::CopyOff { room: r } if r == room => {
+                self.on_server = OnServer::Off;
+                Outcome::default()
+            }
             Heard::Refused { room: r, reason, .. } if r == room => Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() },
             _ => Outcome::default(),
         }
@@ -405,7 +479,7 @@ impl Session {
                     self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false });
                 }
                 if out.servers.is_some() && self.keeps_copy() {
-                    self.put_copy(relay);
+                    out.events.extend(self.put_copy(relay));
                 }
             }
             Said::Bye => {
@@ -435,56 +509,73 @@ impl Session {
     /// The kept copy arrived: older than what is here, it changes nothing, and what is here newer goes
     /// back into it.
     fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
+        self.on_server = OnServer::Known(blob.as_deref().map_or(Replaces::Nothing, |b| Replaces::Copy(sha256(b))));
         let copy = blob.and_then(|b| self.group().key.open(Sealed::Copy, &b)).and_then(|p| serde_json::from_slice::<Copy>(&p).ok());
         let Some(copy) = copy else {
-            if self.keeps_copy() {
-                self.put_copy(relay);
-            }
-            return Outcome::default();
+            let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
+            return Outcome { events, ..Outcome::default() };
         };
         if copy.read_by > VERSION {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
         let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
-        let out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
+        let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if behind && self.keeps_copy() {
-            self.put_copy(relay);
+            out.events.extend(self.put_copy(relay));
         }
         out
     }
 
     /// Turns the kept copy on or off for the whole group; off deletes it from the server.
-    pub fn keep_copy(&mut self, relay: &dyn Relay, on: bool, now_ms: i64) {
+    /// Turns the kept copy on or off for the whole group; off deletes it from the server and leaves a
+    /// marker there that refuses saves from devices that have not heard.
+    pub fn keep_copy(&mut self, relay: &dyn Relay, on: bool) -> Vec<SyncEvent> {
         if on == self.keeps_copy() {
-            return;
+            return Vec::new();
         }
-        let stamp = self.kept.book.next(&self.group().device.clone(), now_ms);
+        let stamp = self.kept.book.next(&self.group().device.clone());
         self.kept.group.keep = KeepCopy { on, stamp };
         self.say(relay, To::Everyone, &Said::Profiles { changes: Changes::default(), keep: self.group().keep.clone(), whole: false });
+        let mut events = Vec::new();
         if on {
-            self.put_copy(relay);
+            (self.on_server, self.too_large) = (OnServer::Known(Replaces::Off), false);
+            events.extend(self.put_copy(relay));
         } else {
-            relay.delete_copy(&self.room(), self.group().key.copy_secret());
+            self.on_server = OnServer::Off;
+            relay.copy_off(&self.room(), self.group().key.copy_secret());
         }
         self.save();
+        events
     }
 
     /// Sync this profile off for `local`; with `elsewhere`, it is removed from the other devices too.
     /// The client then sets the profile's `sync_off`.
-    pub fn sync_off(&mut self, relay: &dyn Relay, local: &str, elsewhere: bool, now_ms: i64) {
+    pub fn sync_off(&mut self, relay: &dyn Relay, local: &str, elsewhere: bool, now_ms: i64) -> Vec<SyncEvent> {
         let by = self.group().device.clone();
         let changes = self.kept.book.sync_off(local, elsewhere, &by, now_ms);
-        self.spread(relay, &changes);
+        let events = self.spread(relay, &changes);
         self.save();
+        events
     }
 
     /// Merges profile `drop` into `keep` on every device; this device's profiles as they are after.
-    pub fn merge(&mut self, relay: &dyn Relay, keep: &str, drop: &str, servers: &[SavedServer], now_ms: i64) -> Vec<SavedServer> {
+    pub fn merge(&mut self, relay: &dyn Relay, keep: &str, drop: &str, servers: &[SavedServer], now_ms: i64) -> Outcome {
         let by = self.group().device.clone();
         let mut list = servers.to_vec();
         let changes = self.kept.book.merge(keep, drop, &mut list, &by, now_ms);
-        self.spread(relay, &changes);
-        list
+        let events = self.spread(relay, &changes);
+        Outcome { servers: Some(list), events, ..Outcome::default() }
+    }
+
+    /// Takes the side of profile `id` a conflict or a removal set aside, as this device's change.
+    pub fn use_other(&mut self, relay: &dyn Relay, id: &str, servers: &[SavedServer], here: &Here) -> Outcome {
+        let by = self.group().device.clone();
+        let mut list = servers.to_vec();
+        let (changes, notices) = self.kept.book.use_other(id, &mut list, here, &by);
+        let changed = !changes.is_empty();
+        let mut events: Vec<SyncEvent> = notices.into_iter().map(|n| self.notice_event(n)).collect();
+        events.extend(self.spread(relay, &changes));
+        Outcome { servers: changed.then_some(list), events, ..Outcome::default() }
     }
 
     /// Profiles `a` and `b` are not one: they are offered for merging no more.
@@ -495,11 +586,10 @@ impl Session {
 
     /// A sign-in on this device to `account` (the provider's stable identifier), called `name`, for
     /// profile `local`: accepted only for the account the profile syncs with.
-    pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>, now_ms: i64) -> SignInCheck {
+    pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>) -> (SignInCheck, Vec<SyncEvent>) {
         let by = self.group().device.clone();
-        let (check, changes) = self.kept.book.signed_in(local, account, name, &by, now_ms);
-        self.spread(relay, &changes);
-        check
+        let (check, changes) = self.kept.book.signed_in(local, account, name, &by);
+        (check, self.spread(relay, &changes))
     }
 
     /// Leaves the group, telling its devices.

@@ -1098,6 +1098,12 @@
     <string name="sync_device_left">%1$s dejó de sincronizarse con este dispositivo.</string>
     <string name="sync_update_this">Otro dispositivo usa una versión más reciente de nori. Actualiza nori para seguir sincronizando.</string>
     <string name="sync_update_other">%1$s necesita una versión más reciente de nori para seguir sincronizando.</string>
+    <string name="sync_conflict">“%1$s” se cambió en %2$s y en %3$s. Se conservó el de %3$s.</string>
+    <string name="sync_removed_while_changed">“%1$s” se eliminó en %2$s mientras %3$s lo cambiaba.</string>
+    <string name="sync_certificate_dropped">“%1$s” se movió a otro servidor. Vuelve a elegir su certificado.</string>
+    <string name="sync_copy_too_large">Tus perfiles son demasiado grandes para guardar una copia en el servidor de sincronización.</string>
+    <string name="sync_use_other">Usar la otra</string>
+    <string name="sync_restore">Restaurar</string>
     <string name="sync_paired">Vinculado</string>
     <string name="sync_section_code">El código de este dispositivo</string>
     <string name="sync_section_take">El código de otro dispositivo</string>

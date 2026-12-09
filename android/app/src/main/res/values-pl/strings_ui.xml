@@ -1124,6 +1124,12 @@
     <string name="sync_device_left">%1$s przestało synchronizować się z tym urządzeniem.</string>
     <string name="sync_update_this">Inne urządzenie ma nowszą wersję nori. Zaktualizuj nori, aby dalej synchronizować.</string>
     <string name="sync_update_other">%1$s potrzebuje nowszej wersji nori, aby dalej synchronizować.</string>
+    <string name="sync_conflict">„%1$s” zmieniono na %2$s i %3$s. Zachowano wersję z %3$s.</string>
+    <string name="sync_removed_while_changed">„%1$s” usunięto na %2$s, gdy %3$s go zmieniał.</string>
+    <string name="sync_certificate_dropped">„%1$s” przeniesiono na inny serwer. Wybierz jego certyfikat ponownie.</string>
+    <string name="sync_copy_too_large">Twoje profile są za duże, by trzymać ich kopię na serwerze synchronizacji.</string>
+    <string name="sync_use_other">Użyj drugiej</string>
+    <string name="sync_restore">Przywróć</string>
     <string name="sync_paired">Sparowano</string>
     <string name="sync_section_code">Kod tego urządzenia</string>
     <string name="sync_section_take">Kod innego urządzenia</string>

@@ -130,9 +130,16 @@ enum Say {
         case "UpdateThis": return L("Another device runs a newer nori. Update nori to keep syncing.")
         case "UpdateOther": return LF("%@ needs a newer nori to keep syncing.", name)
         case "Refused": return syncRefused(refused)
+        case "CopyTooLarge": return L("Your profiles are too large to keep a copy on the sync server.")
         default: return nil
         }
     }
+    static func syncConflict(_ profile: String, kept: String, other: String) -> String { LF("“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s.", profile, other, kept) }
+    static func syncRemovedWhileChanged(_ profile: String, removed: String, changed: String) -> String { LF("“%1$@” was removed on %2$@ while %3$@ changed it.", profile, removed, changed) }
+    static func syncCertificateDropped(_ profile: String) -> String { LF("“%@” moved to another server. Choose its certificate again.", profile) }
+    static var syncUseOther: String { L("Use the other") }
+    static var syncRestore: String { L("Restore") }
+    static var syncKeep: String { L("Keep") }
     static var mixing: String { L("Mixing") }
     static var jamNotPlayingHere: String { L("Not playing here") }
     static var syncPaired: String { L("Paired") }

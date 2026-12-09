@@ -164,6 +164,7 @@ void nori_ios_sync_code(void);
 char *nori_ios_sync_take(const char *link);
 /// Yes to joining the group whose device took this iPod's code.
 void nori_ios_sync_join(void);
+void nori_ios_sync_use_other(const char *id);
 /// Confirms the pairing asked; keep non-zero keeps a copy on the server at a group's first pairing.
 void nori_ios_sync_confirm(int32_t keep);
 void nori_ios_sync_cancel(void);

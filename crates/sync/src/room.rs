@@ -56,7 +56,7 @@ pub enum Asked {
     Time,
     PutCopy,
     GetCopy,
-    DeleteCopy,
+    CopyOff,
 }
 
 /// What the server said, handed back to the crate in the order it arrived.
@@ -75,6 +75,10 @@ pub enum Heard {
     Time { room: RoomName, ms: i64, rtt_us: i64 },
     /// The kept copy of `room`; None when it has none.
     Copy { room: RoomName, blob: Option<Vec<u8>> },
+    /// A save of `room`'s kept copy named another copy than the one stored: read it again and merge.
+    CopyChanged { room: RoomName },
+    /// The group turned `room`'s kept copy off: nothing saves until it is turned on.
+    CopyOff { room: RoomName },
     Refused { room: RoomName, asked: Asked, reason: Refusal },
 }
 
@@ -85,10 +89,24 @@ pub trait Relay {
     fn send(&self, room: &RoomName, to: To, payload: Vec<u8>);
     /// Asks the server's clock through the connection to `room`.
     fn ask_time(&self, room: &RoomName);
-    /// Replaces the kept copy of group room `room`; the first put sets `secret`, later ones present it.
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>);
+    /// Stores `blob` as the kept copy of group room `room`, only in place of what `replaces` names; the
+    /// first save sets `secret`, later ones present it.
+    fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>);
     fn get_copy(&self, room: &RoomName);
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]);
+    /// Deletes the kept copy and leaves the server's off marker, which refuses saves until one turns it
+    /// on again.
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32]);
+}
+
+/// What a save of the kept copy replaces on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaces {
+    /// Nothing is stored, and the copy was not turned off.
+    Nothing,
+    /// The copy with this SHA-256.
+    Copy([u8; 32]),
+    /// No copy: keeping one is turned on again, over the off marker if there is one.
+    Off,
 }
 
 /// The member a device reached directly, through its LAN door, stands for while its messages are
@@ -129,13 +147,13 @@ impl Relay for Direct<'_> {
     fn ask_time(&self, room: &RoomName) {
         self.server.inspect(|s| s.ask_time(room));
     }
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
-        self.server.inspect(|s| s.put_copy(room, secret, blob));
+    fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>) {
+        self.server.inspect(|s| s.swap_copy(room, secret, replaces, blob));
     }
     fn get_copy(&self, room: &RoomName) {
         self.server.inspect(|s| s.get_copy(room));
     }
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
-        self.server.inspect(|s| s.delete_copy(room, secret));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
+        self.server.inspect(|s| s.copy_off(room, secret));
     }
 }

@@ -228,6 +228,11 @@ impl Nori {
         self.sync.pair_join();
     }
 
+    /// Takes the side of synced profile `id` that a conflict or a removal set aside.
+    pub fn sync_use_other(&self, id: String) {
+        self.sync.use_other(id);
+    }
+
     pub fn sync_cancel(&self) {
         self.sync.pair_cancel();
     }

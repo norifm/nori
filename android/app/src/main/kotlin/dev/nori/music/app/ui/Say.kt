@@ -1492,6 +1492,17 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.sync.SyncEvent.UpdateThis -> r.getString(R.string.sync_update_this)
         is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name)
         is dev.nori.music.ffi.sync.SyncEvent.Refused -> syncRefusal(e.reason)
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_conflict, e.profile, e.other, e.kept)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_removed_while_changed, e.profile, e.removed, e.changed)
+        is dev.nori.music.ffi.sync.SyncEvent.CertificateDropped -> r.getString(R.string.sync_certificate_dropped, e.profile)
+        dev.nori.music.ffi.sync.SyncEvent.CopyTooLarge -> r.getString(R.string.sync_copy_too_large)
+    }
+
+    /** What a sync notice's button does: take the other side, or restore the profile removed. */
+    fun syncUseOther(e: dev.nori.music.ffi.sync.SyncEvent): String? = when (e) {
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_use_other)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_restore)
+        else -> null
     }
 
     /** A sign-in to another account than the one profile sync holds, which [name] is (null when unknown). */

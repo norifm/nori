@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::keys::{random, RoomName};
-use crate::room::{self, Heard, Member, Refusal, Relay, RoomKind, To};
+use crate::room::{self, Heard, Member, Refusal, Relay, Replaces, RoomKind, To};
 use crate::wire::{room_url, Asked, Code, Down, Up};
 
 /// A socket the link asked the platform to open; a room gets a new one each time it connects.
@@ -253,6 +253,8 @@ impl Link {
                 }
                 Down::Kept(blob) => Heard::Copy { room: name, blob },
                 Down::Done(_) => return,
+                Down::Refused { code: Code::Changed, .. } => Heard::CopyChanged { room: name },
+                Down::Refused { code: Code::KeptOff, .. } => Heard::CopyOff { room: name },
                 Down::Refused { asked, code, .. } => {
                     let Some(reason) = code.refusal() else { return };
                     Heard::Refused { room: name, asked: asked.into(), reason }
@@ -355,8 +357,8 @@ impl From<Asked> for room::Asked {
             Asked::SendAll | Asked::SendTo => room::Asked::Send,
             Asked::Time => room::Asked::Time,
             Asked::KeptGet => room::Asked::GetCopy,
-            Asked::KeptPut => room::Asked::PutCopy,
-            Asked::KeptDelete => room::Asked::DeleteCopy,
+            Asked::KeptSwap => room::Asked::PutCopy,
+            Asked::KeptOff => room::Asked::CopyOff,
         }
     }
 }
@@ -392,16 +394,16 @@ impl Relay for Link {
         self.queue(room, Queued::Time);
     }
 
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
-        self.queue(room, Queued::Frame(Up::KeptPut(&secret, &blob).encode()));
+    fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>) {
+        self.queue(room, Queued::Frame(Up::KeptSwap(&secret, replaces, &blob).encode()));
     }
 
     fn get_copy(&self, room: &RoomName) {
         self.queue(room, Queued::Frame(Up::KeptGet.encode()));
     }
 
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
-        self.queue(room, Queued::Frame(Up::KeptDelete(&secret).encode()));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
+        self.queue(room, Queued::Frame(Up::KeptOff(&secret).encode()));
     }
 }
 

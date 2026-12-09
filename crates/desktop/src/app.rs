@@ -1440,6 +1440,8 @@ enum Asked {
     Page(String),
     /// Opens Pair a device.
     Pair,
+    /// The side of this synced profile a conflict or a removal set aside.
+    UseOther(String),
 }
 
 /// The words of a kind of profile's page: `about`, the plugin's own, in place of the note. Which boxes it
@@ -2088,6 +2090,7 @@ impl App {
             Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
+            Some(Asked::UseOther(id)) => self.sync.use_other(id),
             None => {}
         }
         let ui = self.ui();
@@ -6212,8 +6215,12 @@ impl App {
                 self.settings_shown();
             }
             Msg::SyncEvent(e) => {
-                let trouble = !matches!(e, nori_core::sync::SyncEvent::NewDevice { .. } | nori_core::sync::SyncEvent::DeviceLeft { .. });
-                self.say(&words::sync_event(&e), trouble);
+                use nori_core::sync::SyncEvent as E;
+                match &e {
+                    E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::USE_OTHER, Asked::UseOther(id.clone())),
+                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::RESTORE, Asked::UseOther(id.clone())),
+                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
+                }
                 self.settings_shown();
             }
             Msg::OtherAccount(name) => {

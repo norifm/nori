@@ -296,6 +296,8 @@ pub enum SyncCmd {
     Server(String),
     /// The plugins synced profiles need, each from its repo.
     InstallNeeded,
+    /// The side of synced profile `.0` that a conflict or a removal set aside, in place of what is here.
+    UseOther(String),
 }
 
 /// What the runner does with the plugins (Settings › Plugins); each reads them again after.
@@ -1997,6 +1999,8 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// The synced profile whose set-aside side the last sync note offers: `O` takes it.
+    pub sync_other: Option<String>,
     /// `c` was pressed once on History: the next key clears it if it is `c` again.
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
@@ -4257,6 +4261,11 @@ impl App {
             Action::ClearHistory if self.view == View::History && self.pages.is_empty() => self.clear_history(),
             Action::Stats | Action::ClearHistory => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::UseOther => {
+                if let Some(id) = self.sync_other.take() {
+                    self.cmds.push(Cmd::Sync(SyncCmd::UseOther(id)));
+                }
+            }
             Action::Mouse => {
                 self.mouse = !self.mouse;
                 self.cmds.push(Cmd::Mouse(self.mouse));

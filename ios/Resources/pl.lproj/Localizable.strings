@@ -444,6 +444,7 @@
 "Reset" = "Resetuj";
 "Reset pairing" = "Zresetuj parowanie";
 "Reset pairing?" = "Zresetować parowanie?";
+"Restore" = "Przywróć";
 "Resume" = "Wznów";
 "Rewind" = "Przewiń wstecz";
 "Right only" = "Tylko prawy";
@@ -625,6 +626,7 @@
 "Unfavorite" = "Usuń z ulubionych";
 "Up next" = "Następne w kolejce";
 "Use a sync server" = "Użyj serwera synchronizacji";
+"Use the other" = "Użyj drugiej";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";
 "User (optional)" = "Nazwa użytkownika (opcjonalnie)";
@@ -662,6 +664,7 @@
 "Your other devices can keep it, or remove it too." = "Pozostałe urządzenia mogą go zachować albo też usunąć.";
 "Your other devices keep their data and stop syncing with this one." = "Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.";
 "Your picture" = "Twój obraz";
+"Your profiles are too large to keep a copy on the sync server." = "Twoje profile są za duże, by trzymać ich kopię na serwerze synchronizacji.";
 "Your server didn’t answer. Showing the plays fetched before." = "Serwer nie odpowiedział. Wyświetlono wcześniej pobrane odtworzenia.";
 "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login." = "Serwer nie udostępnia historii słuchania. Wymaga to Navidrome 0.59 lub nowszej wersji i logowania hasłem.";
 "about %lld h" = "około %lld h";
@@ -705,3 +708,6 @@
 "track %@ dB" = "utwór %@ dB";
 "track %lld" = "utwór %lld";
 "under a minute" = "mniej niż minutę";
+"“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s." = "„%1$@” zmieniono na %2$@ i %3$@. Zachowano wersję z %3$@.";
+"“%1$@” was removed on %2$@ while %3$@ changed it." = "„%1$@” usunięto na %2$@, gdy %3$@ go zmieniał.";
+"“%@” moved to another server. Choose its certificate again." = "„%@” przeniesiono na inny serwer. Wybierz jego certyfikat ponownie.";

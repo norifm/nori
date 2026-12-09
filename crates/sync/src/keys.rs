@@ -224,6 +224,12 @@ impl LockKey {
     }
 }
 
+/// SHA-256 of `bytes`, as the server names a kept copy.
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    Sha256::digest(bytes).into()
+}
+
 /// SHA-256 of `parts`, each after its length, so no two lists of parts hash alike.
 pub(crate) fn digest(parts: &[&[u8]]) -> [u8; 32] {
     use sha2::Digest;

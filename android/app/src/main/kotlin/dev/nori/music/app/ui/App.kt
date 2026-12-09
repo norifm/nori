@@ -403,6 +403,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 snackbar.showSnackbar(msg, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Short)
             }
         }
+        // Sync kept one side of a profile: the snackbar's button takes the other.
+        LaunchedEffect(Unit) {
+            actions.syncOffers.collect { o ->
+                val result = snackbar.showSnackbar(o.words, actionLabel = o.action, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) actions.useOther(o.id)
+            }
+        }
         // Headphones or a DAC connected with nothing chosen for them: the service decided (see DeviceSound);
         // this only says so - "use its AutoEQ curve?", or "using AutoEQ for X" with an undo.
         // Marked as seen only once it has been on screen; unplugging the device takes it away with it.

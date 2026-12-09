@@ -2205,8 +2205,17 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
         E::UpdateThis => "Another device runs a newer nori. Update nori to keep syncing.".into(),
         E::UpdateOther { name } => format!("{name} needs a newer nori to keep syncing."),
         E::Refused { reason } => refused(*reason),
+        E::Conflict { profile, kept, other, .. } => format!("“{profile}” was changed on {other} and {kept}. Kept {kept}’s."),
+        E::RemovedWhileChanged { profile, removed, changed, .. } => format!("“{profile}” was removed on {removed} while {changed} changed it."),
+        E::CertificateDropped { profile } => format!("“{profile}” moved to another server. Choose its certificate again."),
+        E::CopyTooLarge => "Your profiles are too large to keep a copy on the sync server.".into(),
     }
 }
+
+/// A sync conflict's button: the change not kept, in place of the one kept.
+pub const USE_OTHER: &str = "Use the other";
+/// A removal's button, when another device changed the profile meanwhile.
+pub const RESTORE: &str = "Restore";
 
 /// Reset pairing's confirmation: its title and what it says, with the profiles whose sign-ins the other
 /// devices hold.
