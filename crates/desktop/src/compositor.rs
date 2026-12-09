@@ -888,6 +888,22 @@ fn notch_step(height: f32) -> f32 {
     if cfg!(target_os = "linux") { height.max(1.0).powf(2.0 / 3.0) } else { 60.0 }
 }
 
+/// How far a touchpad's pixel of scroll moves a page on Linux: GTK's factor, so nori scrolls as fast as
+/// the desktop's other apps (Wayland's axis values are the touchpad's own motion). Elsewhere the system
+/// scales them already.
+const PIXEL_SCROLL: f32 = if cfg!(target_os = "linux") { 2.5 } else { 1.0 };
+
+/// A wheel's or touchpad's motion in logical pixels, in a window `height` logical pixels high at `scale`.
+fn scroll_distance(delta: MouseScrollDelta, height: f32, scale: f32) -> (f32, f32) {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => {
+            let step = notch_step(height);
+            (x * step, y * step)
+        }
+        MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale * PIXEL_SCROLL, p.y as f32 / scale * PIXEL_SCROLL),
+    }
+}
+
 /// The least time between frames on Linux. Wayland's frame callbacks pace drawing (winit waits for one
 /// before each redraw), so none is added there: an interval of its own drops every frame that comes a
 /// little early, and at startup the monitor is unknown and its refresh rate with it. On X11, the
@@ -1216,13 +1232,7 @@ impl ApplicationHandler<Wake> for Runner {
             }
             E::MouseWheel { delta, phase, .. } => {
                 let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor()) as f32;
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        let step = notch_step(self.shared.size.get().height as f32 / scale);
-                        (x * step, y * step)
-                    }
-                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
-                };
+                let (dx, dy) = scroll_distance(delta, self.shared.size.get().height as f32 / scale, scale);
                 for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
                     self.pointer(|position| wheel_event(position, dx, dy, phase));
                 }
@@ -1547,9 +1557,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_notch_scrolls_as_gtk_does() {
-        assert!((notch_step(1000.0) - 100.0).abs() < 0.01);
+    fn scrolls_go_as_far_as_gtks() {
+        let notch = scroll_distance(MouseScrollDelta::LineDelta(0.0, -1.0), 1000.0, 2.0);
+        assert!((notch.1 + 100.0).abs() < 0.01, "a notch is the page to the power 2/3: {notch:?}");
         assert!(notch_step(400.0) < notch_step(1000.0));
+        let pixels = winit::dpi::PhysicalPosition::new(4.0, -8.0);
+        assert_eq!(scroll_distance(MouseScrollDelta::PixelDelta(pixels), 1000.0, 2.0), (5.0, -10.0), "a touchpad's logical pixel scrolls 2.5");
     }
 
     #[test]
