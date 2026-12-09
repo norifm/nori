@@ -2,7 +2,7 @@
 //! time, so results do not depend on machine load and minutes of music run in moments. [`Stepper`]
 //! waits for the engine to sleep, then advances to the next engine timer or device pull. Time moves only
 //! once every thread the clock counts has done its work or said what it waits for: the engine its next
-//! timer, a loader this clock's time ([`Virtual::wait_until`], [`Clock::rest`]) or a server's hold
+//! timer, a loader this clock's time ([`Virtual::wait_until`], [`Clock::rest_until`]) or a server's hold
 //! ([`Virtual::hang_while`]), however slowly the machine runs them. The long bound ([`STUCK`]) is only a hang
 //! diagnostic.
 
@@ -35,7 +35,7 @@ struct State {
     /// stops at each until its server ran.
     time_waiters: u32,
     due_ns: Vec<i64>,
-    /// Loaders resting before a retry ([`Clock::rest`]): their times are in `due_ns`, and nothing comes of
+    /// Loaders resting before a retry ([`Clock::rest_until`]): their times are in `due_ns`, and nothing comes of
     /// them before the clock reaches it.
     resting: u32,
     /// Deliveries whose bytes are being taken ([`Delivery`]): the clock waits for them.
@@ -99,15 +99,15 @@ pub struct Virtual(Arc<Shared>);
 
 impl Clock for Virtual {
     /// A request stalls after ten minutes of this clock, longer than any test plays; a read waits for its
-    /// bytes however long the machine takes to bring them. Retries rest on this clock ([`Clock::rest`]), as
+    /// bytes however long the machine takes to bring them. Retries rest on this clock ([`Clock::rest_until`]), as
     /// long as on one.
     fn waits(&self) -> crate::Waits {
         crate::Waits { stall_ms: self.0.stall_ms.unwrap_or(600_000), read_ms: None, ..crate::Waits::default() }
     }
 
-    fn rest(&self, ms: u64) -> bool {
+    fn rest_until(&self, at_us: i64) -> bool {
         let mut s = self.0.s.lock();
-        let ns = s.now_ns.saturating_add(ms as i64 * 1_000_000);
+        let ns = at_us.saturating_mul(1_000);
         s.resting += 1;
         self.wait_for_time(s, ns, |s| s.resting -= 1);
         true
