@@ -40,5 +40,3 @@ these pages.
 | [Desktop profiling](desktop-performance.md) | Performance work | Profiling the desktop app on Linux and macOS |
 | [iPod internals](ipod-internals.md) | iPod work | The iPod app: its build, its audio, its limits |
 | [Supporting nori](support.md) | Support page work | The Support page and its payment service |
-
-`docs/research/` holds research and plans and is never published.

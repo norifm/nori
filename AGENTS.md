@@ -115,9 +115,6 @@ published at norifm.com/docs: when a change alters what users see, update the pa
 wanted, as a commit in that repository. Write and review every doc with the `writing-docs` skill
 in `norifm/norifm.com` (`.claude/skills/writing-docs/`).
 
-Besides the developer docs, this repository keeps what development needs, never published: decisions
-the owner asked to save, research and plans (`docs/research/plugins.md` is the plugin plan).
-
 ## Boundaries
 
 - Every decision lives once, in Rust, tested there; the clients (Kotlin, Swift, Slint, ratatui) are
@@ -243,7 +240,6 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
   that wakes the engine outside a command goes through `Virtual::woke_engine`.
 - Device scripts wait with `wait_for`/`wait_until` (tools/e2e-lib.sh), never fixed sleeps.
 - CLI screens: ratatui TestBackend (`cargo test -p nori-cli`; `NORI_TUI_DUMP=dir` dumps screens).
-- Unattended desktop checks run in Xvfb with a private audio sink, never on someone's screen or speakers.
 
 ## Performance
 
