@@ -276,7 +276,7 @@ impl Session {
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
             mpris,
-            kind: DeviceKind::Desktop,
+            device: nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: DeviceKind::Desktop },
             sync: Some(sync),
             out,
         };

@@ -1,12 +1,13 @@
-// Two browsers (two headless Chrome profiles, each owning its own databases, each a device of the
-// account) over a server with the relay: octo-fiesta in front of the local Navidrome
-// (tools/jam-server.sh, port 5274) through web/serve.py:
+// Two browsers (two headless Chrome profiles, each owning its own databases) over the local Navidrome
+// (tools/dev-server.sh) through web/serve.py, meeting on a sync server on this computer (the self-hosted
+// one of the neighbouring nori-sync checkout, as tools/sync-check.sh starts it):
 //
-//   python3 web/serve.py --port 8081 --server http://localhost:5274
-//   node web/check/jam.mjs http://localhost:8081/ [playon,jam]
+//   python3 web/serve.py --port 8081 --server http://localhost:4533
+//   node web/check/jam.mjs http://localhost:8081/ SYNC_SERVER_ADDRESS [playon,jam]
 //
-// Play On: the first browser plays and moves the music to the second from its devices pane; the second
-// plays it on from there and the first shows it playing there; then it is moved back.
+// Play On: the browsers pair into one group of devices; the first plays and moves the music to the second
+// from its devices pane; the second plays it on from there and the first shows it playing there; then it
+// is moved back.
 // A jam: the host starts one and plays; the guest joins with the invite link and sees the host's song;
 // the guest's pick arrives as a request, the host accepts it, and it lands in the host's queue; the
 // guest listens along and hears music; the host ends the jam and the guest is back on its own profile.
@@ -15,8 +16,12 @@ import { chrome } from "./chrome.mjs";
 import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
-const url = process.argv[2] ?? "http://localhost:8081/";
-const only = process.argv[3]?.split(",");
+const [url, server] = process.argv.slice(2);
+if (!url || !server) {
+  console.error("usage: node web/check/jam.mjs URL SYNC_SERVER_ADDRESS [playon,jam]");
+  process.exit(2);
+}
+const only = process.argv[4]?.split(",");
 const browser = await puppeteer.launch({
   executablePath: chrome(),
   headless: "new",
@@ -48,6 +53,7 @@ async function open(name, rate) {
   await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
   await signIn(page, 60000);
   await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
+  await page.evaluate((s) => window.ask("sync_server", s), server);
   return page;
 }
 
@@ -55,6 +61,20 @@ const ask = (page, call, ...args) => page.evaluate((c, a) => window.ask(c, ...a)
 const json = async (page, call, ...args) => JSON.parse(await ask(page, call, ...args));
 const until = (page, f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 250 }, arg);
 const heard = (page) => page.evaluate(async () => (await window.nori.heard?.())?.seconds ?? 0);
+
+const syncState = (page) => json(page, "sync_state");
+
+/** Pairs browser `b` into browser `a`'s group of devices: `a` shows its code, `b` takes it and confirms, `a` joins. */
+async function pair(a, b) {
+  await ask(a, "sync_code");
+  await until(a, async () => !!JSON.parse(await window.ask("sync_state")).code);
+  await ask(b, "sync_take", (await syncState(a)).code);
+  await until(b, async () => JSON.parse(await window.ask("sync_state")).pairing === "Confirm");
+  await ask(b, "sync_confirm", true);
+  await until(a, async () => JSON.parse(await window.ask("sync_state")).pairing === "Join");
+  await ask(a, "sync_join");
+  await until(b, async () => JSON.parse(await window.ask("sync_state")).paired, null, 60000);
+}
 
 /** Opens pane `name` in the side sheet from the player bar. */
 async function pane(page, name) {
@@ -82,8 +102,10 @@ await until(host, async () => ((await window.nori.heard?.())?.seconds ?? 0) > 1)
 });
 
 if (!only || only.includes("playon")) {
+  await pair(host, guest);
   // A browser opened while another device plays shows that playback, and its Pause reaches it.
   const late = await open("late");
+  await pair(host, late);
   await until(late, async () => !!JSON.parse(await window.ask("now"))?.device, null, 30000).catch(() => {});
   const follows = (await json(late, "now")).device;
   await ask(late, "toggle");
@@ -94,9 +116,9 @@ if (!only || only.includes("playon")) {
   report.lateBrowser = { follows, hostAfterPause: paused, hostAfterPlay: (await json(host, "now")).state };
   expect(!!follows && paused === "Paused" && report.lateBrowser.hostAfterPlay === "Playing", "a browser opened later shows the playing device and pauses and plays it");
   await late.browserContext().close();
-  // The other browser shows in the devices pane once the relay has it; a click moves the music there.
+  // The other browser shows in the devices pane once the group has it; a click moves the music there.
   await pane(host, "devices");
-  // The other browser by its id (the relay may still list browsers of earlier runs).
+  // The other browser by its id (the group also lists the late one, gone).
   const there = (await json(guest, "devices", "{}")).me;
   await host.waitForSelector(`#devices [data-device="${there}"]`, { timeout: 60000 });
   const song = (await json(host, "now")).song.title;
@@ -193,8 +215,7 @@ if (!only || only.includes("jam")) {
   expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
 }
 
-// Nothing left playing: the relay keeps a closed browser as a device of the account for a while, and a
-// browser opened meanwhile (shots.mjs) would follow its playback there.
+// Nothing left playing.
 for (const page of [host, guest]) {
   if ((await json(page, "now")).state === "Playing") await ask(page, "pause");
   await until(page, async () => JSON.parse(await window.ask("now")).state !== "Playing", null, 15000);

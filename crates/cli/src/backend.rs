@@ -343,6 +343,8 @@ pub struct Open<'a> {
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
     /// The client's sync, whose group room reaches my devices.
     pub sync: Option<Arc<nori_core::sync::Syncing>>,
+    /// This device's name, as my other devices and a jam list it.
+    pub name: String,
     pub tx: Sender<Msg>,
 }
 
@@ -379,7 +381,7 @@ impl Session {
             covers: o.images.then(|| nori_covers::Config { kept_dir: Some(o.root.data().join("download-covers")), ..nori_covers::Config::new(o.root.data().join("covers")) }),
             offline: o.offline,
             mpris: o.mpris,
-            kind: nori_core::remote::wire::DeviceKind::Terminal,
+            device: nori_core::remote::RemoteMe { name: o.name, kind: nori_core::remote::wire::DeviceKind::Terminal },
             sync: o.sync,
             out,
         })?;

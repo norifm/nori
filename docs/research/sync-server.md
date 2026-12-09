@@ -491,10 +491,11 @@ On the `sync-server` branch (PR #175), rebased onto `master` on 2026-12-09:
 
 | Built | Still to do |
 |---|---|
-| The server (norifm/nori-sync, live at `sync.norifm.com`): versioned kept copy, its off marker, App Links | Device checks moved off the relay (`tools/jam-*.py`, `web/check/jam.mjs`) |
-| Pairing confirmed on both devices, music words, the nearby list by name, pairing without the server | Swift build of the iPod client (Docker) |
-| Git-like merge, conflict notices, a removal's Restore | A native read of the Spanish and Polish words |
+| The server (norifm/nori-sync, live at `sync.norifm.com`): versioned kept copy, its off marker, App Links | Swift build of the iPod client (Docker) |
+| Pairing confirmed on both devices, music words, the nearby list by name, pairing without the server | A native read of the Spanish and Polish words |
+| Git-like merge, conflict notices, a removal's Restore | |
 | Jams over the sync server: the sealed room, the host's key and signatures, admins, Ask me first | |
+| Device checks on the sync server: `nori-cli --sync` jam peers, `web/check/jam.mjs` | |
 | The guest's music in order: host's door, own account, the Navidrome share, plugins, requests only | |
 | Start-a-jam sheet, Join a Jam, nearby jams, App Links, the notice for octo-fiesta's relay | |
 
