@@ -569,7 +569,17 @@ final class Core {
             NotificationCenter.default.post(name: .noriSync, object: nil)
         case NORI_REPORT_SYNC where flag == NORI_SYNC_EVENT:
             let e = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
-            if let words = Say.syncEvent(e["kind"] as? String ?? "", name: e["name"] as? String ?? "", refused: e["refused"] as? String ?? "") { Toast.show(words) }
+            let field = { (key: String) in e[key] as? String ?? "" }
+            switch field("kind") {
+            case "Conflict":
+                askUseOther(id: field("id"), title: Say.syncConflict(field("profile"), kept: field("kept"), other: field("other")), action: Say.syncUseOther)
+            case "RemovedWhileChanged":
+                askUseOther(id: field("id"), title: Say.syncRemovedWhileChanged(field("profile"), removed: field("removed"), changed: field("changed")), action: Say.syncRestore)
+            case "CertificateDropped":
+                Toast.show(Say.syncCertificateDropped(field("profile")))
+            default:
+                if let words = Say.syncEvent(field("kind"), name: field("name"), refused: field("refused")) { Toast.show(words) }
+            }
         case NORI_REPORT_SYNC:
             NotificationCenter.default.post(name: .noriSync, object: nil)
         case NORI_REPORT_SUPPORT:
@@ -607,6 +617,17 @@ final class Core {
         let ask = UIAlertController(title: offered ? Say.curveOffered : Say.curveApplied, message: curve, preferredStyle: .alert)
         ask.addAction(UIAlertAction(title: offered ? Say.curveApply : Say.curveUndo, style: .default) { _ in nori_ios_curve_answer() })
         ask.addAction(UIAlertAction(title: offered ? Say.curveNotNow : Say.curveKeep, style: .cancel))
+        shown.present(ask, animated: true)
+    }
+
+    /// Sync kept one side of synced profile `id`: `action` takes the other.
+    private func askUseOther(id: String, title: String, action: String) {
+        var top = UIApplication.shared.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let shown = top else { return }
+        let ask = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: Say.syncKeep, style: .cancel))
+        ask.addAction(UIAlertAction(title: action, style: .default) { _ in nori_ios_sync_use_other(id) })
         shown.present(ask, animated: true)
     }
 

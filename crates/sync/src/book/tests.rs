@@ -11,11 +11,13 @@ struct Device {
     servers: Vec<SavedServer>,
     book: Book,
     now_ms: i64,
+    /// What the merges here said, oldest first.
+    notices: Vec<Notice>,
 }
 
 impl Device {
     fn new(by: &'static str, servers: Vec<SavedServer>) -> Device {
-        Device { by, here: phone(), servers, book: Book::default(), now_ms: 1_000 }
+        Device { by, here: phone(), servers, book: Book::default(), now_ms: 1_000, notices: Vec::new() }
     }
 
     /// What this device tells the others after its user's edits.
@@ -25,8 +27,9 @@ impl Device {
 
     fn hear(&mut self, theirs: Changes) -> bool {
         self.say();
-        let theirs = theirs.fitted(self.here.plays);
-        self.book.take(theirs, &mut self.servers, &self.here)
+        let (changed, notices) = self.book.take(theirs, &mut self.servers, &self.here, self.now_ms);
+        self.notices.extend(notices);
+        changed
     }
 
     /// Both devices tell each other everything, as a meeting in the group room does.
@@ -80,37 +83,112 @@ fn profiles_added_on_two_devices_apart_are_both_kept() {
     assert_eq!(b.get("Home").password, "pw", "a server's sign-in is copied");
 }
 
-#[test]
-fn the_newer_change_wins_for_the_whole_profile() {
-    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
-    a.meet(&mut b);
-    a.edit("Home", |s| s.wifi_only = true);
-    a.now_ms += 10;
-    b.edit("Home", |s| (s.name, s.alt_max_bit_rate) = ("House".into(), 128));
-    let from_a = a.say();
-    b.now_ms += 20;
-    let from_b = b.say();
-    a.hear(from_b);
-    b.hear(from_a);
-    for d in [&a, &b] {
-        let s = d.get("House");
-        assert_eq!((s.alt_max_bit_rate, s.wifi_only), (128, false), "{}: b's change won, whole", d.by);
+impl Device {
+    fn sync_id(&self, name: &str) -> String {
+        self.book.sync_id(&self.get(name).id).unwrap().to_string()
+    }
+
+    fn use_other(&mut self, id: &str) -> Changes {
+        let (changes, notices) = self.book.use_other(id, &mut self.servers, &self.here, self.by);
+        self.notices.extend(notices);
+        changes
     }
 }
 
 #[test]
-fn the_counter_orders_changes_before_the_clock() {
+fn two_changes_over_one_version_keep_the_later_whole_and_set_the_other_aside() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    // a's clock runs far ahead: it decides nothing.
+    a.now_ms += 1_000_000;
+    a.edit("Home", |s| s.wifi_only = true);
+    b.edit("Home", |s| (s.name, s.alt_max_bit_rate) = ("House".into(), 128));
+    let (from_a, from_b) = (a.say(), b.say());
+    a.hear(from_b);
+    b.hear(from_a);
+    let id = a.sync_id("House");
+    for d in [&a, &b] {
+        let s = d.get("House");
+        assert_eq!((s.alt_max_bit_rate, s.wifi_only), (128, false), "{}: b's change stays, whole", d.by);
+        assert_eq!(d.notices, [Notice::Changed { id: id.clone(), name: "House".into(), kept: "b".into(), other: "a".into() }], "{}", d.by);
+    }
+    // Use the other, on b: a's change, made over b's now, lays over it everywhere.
+    let other = b.use_other(&id);
+    a.hear(other);
+    for d in [&a, &b] {
+        let s = d.get("Home");
+        assert_eq!((s.alt_max_bit_rate, s.wifi_only, d.notices.len()), (0, true, 1), "{}", d.by);
+    }
+}
+
+#[test]
+fn a_change_made_over_the_version_held_lays_over_it_whatever_the_clocks() {
     let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
     b.now_ms = -50_000;
     a.meet(&mut b);
     a.edit("Home", |s| s.name = "First".into());
     let first = a.say();
     b.hear(first);
-    // b's clock is far behind, but its change follows the one it took.
     b.edit("First", |s| s.name = "Second".into());
     let second = b.say();
     a.hear(second);
     assert_eq!((a.names(), b.names()), (vec!["Second"], vec!["Second"]));
+    assert!(a.notices.is_empty() && b.notices.is_empty());
+}
+
+#[test]
+fn a_removal_wins_over_a_change_made_without_knowing_it_which_can_be_restored() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let id = a.sync_id("Home");
+    a.servers.clear();
+    b.edit("Home", |s| s.name = "Changed".into());
+    let (removal, change) = (a.say(), b.say());
+    a.hear(change);
+    b.hear(removal);
+    let notice = Notice::Removed { id: id.clone(), name: "Changed".into(), removed: "a".into(), changed: "b".into() };
+    for d in [&a, &b] {
+        assert!(d.servers.is_empty(), "{}", d.by);
+        assert_eq!(d.notices, std::slice::from_ref(&notice), "{}", d.by);
+    }
+    // Restore, on a: b's change comes back everywhere.
+    let restored = a.use_other(&id);
+    b.hear(restored);
+    assert_eq!((a.names(), b.names()), (vec!["Changed"], vec!["Changed"]));
+    assert_eq!((a.notices.len(), b.notices.len()), (1, 1));
+}
+
+#[test]
+fn a_removal_marker_is_dropped_after_ninety_days() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    a.servers.clear();
+    let removal = a.say();
+    b.now_ms += MARKER_MS;
+    b.hear(removal);
+    assert_eq!(b.names(), ["Home"], "a marker that old arrives too late");
+    a.now_ms += MARKER_MS;
+    a.say();
+    a.meet(&mut b);
+    assert_eq!(a.names(), ["Home"], "a device away that long brings the profile back");
+}
+
+#[test]
+fn a_move_to_another_server_drops_this_device_s_certificate() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    b.edit("Home", |s| (s.client_cert, s.client_cert_password) = ("b.p12".into(), "pw".into()));
+    b.say();
+    a.edit("Home", |s| s.name = "House".into());
+    let renamed = a.say();
+    b.hear(renamed);
+    assert_eq!(b.get("House").client_cert, "b.p12", "the same server keeps it");
+    a.edit("House", |s| s.url = "https://new.example".into());
+    let moved = a.say();
+    b.hear(moved);
+    let s = b.get("House");
+    assert_eq!((s.client_cert.as_str(), s.client_cert_password.as_str()), ("", ""));
+    assert_eq!(b.notices, [Notice::CertificateDropped { name: "House".into() }]);
 }
 
 #[test]
@@ -130,7 +208,7 @@ fn a_removed_profile_does_not_come_back() {
 }
 
 #[test]
-fn removed_on_one_device_and_changed_later_on_another_the_later_wins() {
+fn a_removal_made_after_a_change_or_a_profile_added_after_a_removal_stands() {
     for change_later in [true, false] {
         let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
         a.meet(&mut b);
@@ -230,27 +308,27 @@ fn a_sign_in_that_is_not_copied_stays_on_its_device() {
 fn a_sign_in_on_another_device_is_accepted_only_for_the_same_account() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
     a.meet(&mut b);
-    let (check, said) = a.book.signed_in("yt", Some("UC1".into()), Some("Ann".into()), "a", 2_000);
+    let (check, said) = a.book.signed_in("yt", Some("UC1".into()), Some("Ann".into()), "a");
     assert_eq!(check, SignInCheck::Accepted);
     b.hear(said);
     let local = b.get("YT").id.clone();
-    assert_eq!(b.book.signed_in(&local, Some("UC2".into()), Some("Bob".into()), "b", 3_000).0, SignInCheck::OtherAccount { name: Some("Ann".into()) }, "named as the account's own device names it");
-    assert_eq!(b.book.signed_in(&local, Some("UC1".into()), Some("Ann".into()), "b", 3_000), (SignInCheck::Accepted, Changes::default()));
-    let (_, renamed) = b.book.signed_in(&local, Some("UC1".into()), Some("Ann B.".into()), "b", 4_000);
+    assert_eq!(b.book.signed_in(&local, Some("UC2".into()), Some("Bob".into()), "b").0, SignInCheck::OtherAccount { name: Some("Ann".into()) }, "named as the account's own device names it");
+    assert_eq!(b.book.signed_in(&local, Some("UC1".into()), Some("Ann".into()), "b"), (SignInCheck::Accepted, Changes::default()));
+    let (_, renamed) = b.book.signed_in(&local, Some("UC1".into()), Some("Ann B.".into()), "b");
     a.hear(renamed);
-    assert_eq!(a.book.signed_in("yt", Some("UC3".into()), None, "a", 5_000).0, SignInCheck::OtherAccount { name: Some("Ann B.".into()) }, "the account's new name travels");
+    assert_eq!(a.book.signed_in("yt", Some("UC3".into()), None, "a").0, SignInCheck::OtherAccount { name: Some("Ann B.".into()) }, "the account's new name travels");
 }
 
 #[test]
 fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
     a.meet(&mut b);
-    assert_eq!(a.book.signed_in("yt", None, None, "a", 2_000), (SignInCheck::Unchecked, Changes::default()));
+    assert_eq!(a.book.signed_in("yt", None, None, "a"), (SignInCheck::Unchecked, Changes::default()));
     let local = b.get("YT").id.clone();
-    let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b", 3_000);
+    let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
     assert_eq!(check, SignInCheck::Accepted, "no account was named before");
     a.hear(said);
-    assert_eq!(a.book.signed_in("yt", Some("UC1".into()), None, "a", 4_000).0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
+    assert_eq!(a.book.signed_in("yt", Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
 }
 
 #[test]
@@ -268,12 +346,12 @@ fn a_plugin_a_profile_needs_is_installed_where_plugins_run() {
 }
 
 #[test]
-fn a_device_that_cannot_play_a_profile_keeps_no_sign_in_for_it_and_takes_none_away() {
+fn a_device_that_cannot_play_a_profile_still_gets_its_sign_in_and_takes_none_away() {
     let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
     let mut a = Device { here: copied, ..Device::new("a", vec![youtube("yt")]) };
     let mut web = Device { here: browser(), ..Device::new("w", vec![]) };
     a.meet(&mut web);
-    assert_eq!(web.get("YT").api_key, "");
+    assert_eq!(web.get("YT").api_key, "cookie", "paired devices are trusted alike");
     assert_eq!(web.here.plays, Plays::Servers);
     web.edit("YT", |s| s.name = "Renamed on the web".into());
     let rename = web.say();

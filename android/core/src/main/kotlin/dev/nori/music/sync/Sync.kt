@@ -58,7 +58,9 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val status = response?.code?.takeIf { it != 101 }
-                ended(id, if (status != null) Ended.Status(status.toUShort()) else Ended.Dropped)
+                // The start of the body: the core reads Cloudflare's daily limit page from it.
+                val body = if (status != null) runCatching { response.peekBody(16L shl 10).string() }.getOrDefault("") else ""
+                ended(id, if (status != null) Ended.Status(status.toUShort(), body) else Ended.Dropped)
             }
         })
     }

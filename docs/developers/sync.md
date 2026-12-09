@@ -20,11 +20,12 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `hub.rs` | A sync server in memory, for tests (the `testing` feature) |
 | `keys.rs` | The group key, the room name, sealing, a new device's one-time lock |
 | `words.rs` | The three words both screens show while pairing |
+| `nearby.rs` | The announcement of a device waiting nearby, and the platform's mDNS and LAN door (`Nearby`) |
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
 | `profile.rs` | A profile as it travels, and whose sign-in goes where |
-| `book.rs` | The merge: sync identities, the order of changes, removal markers |
+| `book.rs` | The merge: sync identities, each profile's versions, conflicts, removal markers |
 
 The core re-exports the crate as `nori_core::sync`. `Kinds::sync_here` gives a client its `Here`: the
 profiles it plays, the kinds whose sign-in may be copied, and its installed plugins.
@@ -40,7 +41,11 @@ repository). `wire.rs` encodes it, and its tests pin the bytes.
 - A message goes to every other member or to one, and arrives unchanged with the sender's number. The
   server stores nothing and replays nothing.
 - A meeting room holds two members and closes after about five minutes. A group room may hold one kept
-  copy, with put, get and delete. The first put sets a write secret that later puts and deletes present.
+  copy. A save (`swap_copy`) names what it replaces: the copy by its SHA-256, nothing, or the off
+  marker. The server refuses a save naming another copy than the one stored (`Heard::CopyChanged`).
+  Turning the copy off (`copy_off`) deletes it and leaves the off marker, which refuses every save
+  (`Heard::CopyOff`) until one names the marker and turns the copy on again. The first save sets a write
+  secret that later requests present.
 - The server answers time requests, in the room they were asked in.
 - Any request can be refused (`Refusal`): a limit, the daily wall, the protocol version, a wrong write
   secret, a server down, a bug. A refusal is a normal state: the session reports it and goes
@@ -58,7 +63,9 @@ the terminal and the iPod `nori-http`'s `WebSockets`.
   fails, up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
 - A refusal waits with the time to try again, and a client shows it as `SyncState::Refused`. The daily
   wall waits until midnight UTC plus up to 30 minutes, too many rooms a minute, the rest the growing
-  wait. A drop shows as `SyncState::Offline`. A version the
+  wait. Cloudflare's own page for a Worker past its daily requests (error 1027) counts as the daily wall
+  too: `Ended::Status` carries the start of the refused upgrade's body. A browser cannot read that body,
+  so the web client waits it out as a drop. A drop shows as `SyncState::Offline`. A version the
   server does not speak, a frame this version cannot read, and `bad_request` stop the room until it is
   joined again.
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
@@ -95,39 +102,48 @@ wakes, which the audio already causes. It sends a ping only when one is due. A p
 | What the group's devices say, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
 | The kept copy's write secret | HKDF-SHA256 of the key | `hkdf` |
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
-| The three words | Argon2id of the lock, 19 MiB, 2 passes | `argon2` |
+| The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
+| The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
 
 Each use of the key gets its own derived key. A seal opens only as what it was sealed as: a message does
 not open as a kept copy. The HPKE context names the meeting room and the lock, so a sealed key opens
 only in the meeting it was sent to.
 
-The words come from the EFF's short word list 2.0 (`words.txt`, CC BY 3.0 US). No two of its 1,296 words
-are within two letters' change of each other. Three words are 31 bits. Argon2id makes each guess cost a
-fraction of a second, so nobody can search for a lock with the same words while a code lives. The words
-are English on every client, so two screens in different languages still compare.
+The words come from `words.txt`: 512 short music words (genres, instruments, tempo and dynamics terms).
+No two are within two letters' change of each other. Three words are 27 bits, made from both devices'
+one-time keys and names, the meeting and the new device's nonce. That needs no slow hash: the device
+with the profiles commits to its key before it hears the nonce, so neither device, nor a server in the
+middle, can search for keys that read as the same words. An attacker gets one guess. The words are
+English on every client, so two screens in different languages still compare.
 
 ## Pairing
 
 The code holds nothing secret: a photographed or forwarded code is useless.
 
 1. The new device starts `Joining`. It makes a one-time lock, joins a random meeting room and asks the
-   server's time. It then shows the code (`JoinStep::Code`) and its three words.
+   server's time. It then shows the code (`PairingView::Code`), without words.
 2. The device with the profiles reads the code with `Admitting::read`: scanned, pasted, or from a
-   nearby device's announcement (`Came`). It joins the meeting room and asks the server's time there.
-   It refuses a code past its expiry. It also refuses a code whose new device left the room (`Gone`):
-   the code was used, or its pairing stopped. Both come before any question. The device waits in the
-   room while the user decides, so it knows whether the new device is still there.
-3. It answers a `Confirmation` for the user. It names the new device, the profiles it receives, and the
-   group it leaves. It holds the words unless the code came by camera, and asks about a kept copy at the
-   first pairing.
-4. On a yes, `admit` seals the key to the lock and sends it into the meeting room. The key goes with
-   the group's devices it knows, itself among them, and the new device's id in the group. The device
-   lists the new device at once. Its client hears `SyncEvent::NewDevice`, the one notice of the pairing
-   there. It answers `Gone` when the new device left. At the first pairing, `admit_first` makes the
-   group first.
-5. The new device opens it (`JoinStep::Paired`). `Welcomed::join` says goodbye to its old group, if any.
+   nearby device (`Came`). It joins the meeting room and asks the server's time there. It refuses a
+   code past its expiry. It also refuses a code whose new device left the room (`Gone`): the code was
+   used, or its pairing stopped. Both come before any question.
+3. The two exchange one-time keys in the meeting room. The device with the profiles makes a lock of its
+   own and commits to its key and name (`Commit`). The new device answers with a random nonce
+   (`Nonce`). The device with the profiles then reveals its key and name, sealed to the new device's
+   lock (`Reveal`). Both now make the same three words.
+4. The device with the profiles answers a `Confirmation` for the user. It names the new device, the
+   profiles it receives and the group it leaves, shows the words, and asks about a kept copy at the
+   first pairing. The new device shows `PairingView::Join`: the other device's name and the same words.
+   Each user compares the words and says yes; a device that said yes waits for the other
+   (`PairingView::Waiting`).
+5. The new device's yes goes to the other sealed from its lock (`Accept`, `pair_join`). Only after both
+   yeses does `admit` seal the group key from the revealed key to the new device's lock and send it
+   (`Welcome`). The key goes with the group's devices it knows, itself among them, and the new device's
+   id in the group. The device lists the new device at once. Its client hears `SyncEvent::NewDevice`,
+   the one notice of the pairing there. It answers `Gone` when the new device left. At the first
+   pairing, `admit_first` makes the group first.
+6. The new device opens it (`JoinStep::Paired`). `Welcomed::join` says goodbye to its old group, if any.
    It keeps the device's profile sync and stores the new group.
-6. The new device joins the group room. Its hellos say that it is new while that session lasts. A
+7. The new device joins the group room. Its hellos say that it is new while that session lasts. A
    device reports `NewDevice` for a new device it has not seen yet. So a device that reaches the room
    late reports it too. The device that sent the key lists it already. The new device reports none of
    the devices the key came with.
@@ -163,18 +179,24 @@ server. Those pairings are forgotten when the settings open (`remotePaired` and 
 The third way a code travels is the local network (`nearby.rs`). It works only between pairing screens:
 
 - While the new device shows its code, it announces it as an mDNS service, `_nori-pair._tcp`. The TXT
-  record holds the code and a tag for each of the device's server accounts. A tag is a keyed hash of the
-  user under the account's password or key, so it tells nothing to a device without them.
-- While a pairing screen is open (`pair_look`), the device looks for such services. It lists those that
-  share one of its accounts' tags (`nearby`), by the name in their code.
-- The user picks one, and the screen takes its code with `pair_take(link, Came::Nearby)`. The words are
-  checked as for a pasted link.
+  record holds the code and nothing derived from an account or a password: a hash of one could be
+  tested against guesses by anyone on the network.
+- While a pairing screen is open (`pair_look`), the device looks for such services and lists every one
+  by the name in its code (`nearby`).
+- The user picks one, and the screen takes its code with `pair_take(link, Came::Nearby)`. Both devices
+  confirm the words, as for a pasted link.
 
-Nothing is announced or looked for outside a pairing screen, so no device is prompted by another. A
-device without a server account announces nothing, as no screen could list it. The client hands sync its
-mDNS as a `Nearby`. The desktop and the terminal use mdns-sd (`nori_host::sync::computer`), Android
-NsdManager (`sync/NsdPairing.kt`), and the iPod Bonjour (`Devices.swift`). A browser has no local
-network and lists nothing.
+The two meet on the server while sync is on. With sync off, or when the server refuses or cannot be
+reached before the meeting begins, they meet through the new device's LAN door instead:
+`Nearby::send` carries the messages to it, the new device answers with `Syncing::pair_direct`, and the
+answers come back through `nearby_answered` (`nearby_unreachable` ends the pairing). The device with the
+profiles asks the door again each second while the new device's user has not said yes.
+
+Nothing is announced or looked for outside a pairing screen, so no device is prompted by another. The
+client hands sync its mDNS and LAN door as a `Nearby`. The desktop and the terminal use mdns-sd
+(`nori_host::sync::computer`), Android NsdManager (`sync/NsdPairing.kt`), and the iPod Bonjour
+(`Devices.swift`). Their doors do not carry pairing yet: `send` answers `nearby_unreachable`, so a
+nearby pairing still needs the server. A browser has no local network and lists nothing.
 
 ## The group on a device
 
@@ -209,15 +231,25 @@ copied, it names the account it is signed in to: its stable identifier and its n
 A device keeps what a newer nori added, unchanged: unknown keys in the profile and beside it. Settings,
 local data and downloads never travel. Jam guests' profiles never sync.
 
-### Order and merge
+### Versions and merge
 
-Each change gets a `Stamp`. Its counter moves past the highest one the device has seen. The wall clock and
-the device's id only settle a tie. The rules:
+The merge is git's. Each version of a profile has a `Stamp`: a counter that moves past the highest one
+the device has seen, then the device's id to settle a tie. No wall clock orders anything. Each version
+names the versions it was made over (`Shared::base`, the latest 32). The rules:
 
 - A profile added on two devices while apart is kept on both.
-- The same profile changed on two devices: the newer change wins, for the whole profile.
-- A removed profile leaves a marker, so it does not come back from another device.
-- A removal and a change on another device: the later action wins.
+- A change made over the version a device holds lays over it.
+- Two changes made over one version are a conflict. The one with the higher stamp is kept, whole: a
+  profile is one value, never merged field by field. The other is set aside, and every device that sees
+  the conflict tells its user (`SyncEvent::Conflict`: "“Home” was changed on Pixel 8 and MacBook. Kept
+  MacBook’s."). Use the other (`Syncing::use_other`) lays the set-aside side over the kept one as a new
+  change, which every device then takes.
+- A removed profile leaves a marker, so it does not come back from another device. The marker names
+  the version removed. A change made without knowing the removal loses to it and is set aside
+  (`SyncEvent::RemovedWhileChanged`); Restore (`use_other` again) brings it back as a new change. A
+  change made after hearing of the removal, such as the profile added again, is a profile of its own.
+- A marker is dropped after 90 days, by the clock of the device that made it. A device away longer
+  may bring the profile back.
 - Two profiles are one when their kind, address and user match, or their account. Their sync identity
   becomes the lower of the two, on every device. So the first sync after pairing is a union.
 - Two profiles with one kind and user at two addresses may be one. That is when one address is reached
@@ -262,17 +294,29 @@ first when it is missing. Once a version was signed, it installs only a version 
 plugin installed from a file there has no repo, and Install passes it over. The list changes with the
 profiles (`SyncClient::profiles`) and the plugins installed here.
 
-### A device that cannot play a profile
+### Every paired device is trusted alike
 
-A browser and the iPod play servers only (`Plays::Servers`). They list a plugin's profile, which waits
-as `ProfileWait::NoPlugins`. Its sign-in is never sent to them, and they strip it from the kept copy.
+Every device of the group gets every profile with its copied sign-in, including a browser and the iPod,
+which play servers only (`Plays::Servers`). They list a plugin's profile, which waits as
+`ProfileWait::NoPlugins`. A sign-in that is not copied stays on its device, and the account check above
+holds everywhere.
+
+A client certificate is a file on its device. When another device moves a profile to another server,
+this device drops its certificate for the profile, which was made for the server before, and tells its
+user to choose one again (`SyncEvent::CertificateDropped`).
 
 ### The kept copy
 
 When the group chose to keep one, the copy is the group's whole state, sealed with the key. A device
-writes it after its own changes and reads it when it joins the room. A copy older than what the device
-holds changes nothing, and the device writes back what is newer. Turning the choice off deletes the copy.
-The choice syncs like a profile, and the newer choice wins.
+reads it when it joins the room, before it saves one. Each save names the copy it replaces, so a save
+made over a copy another device replaced meanwhile is refused; the device then reads the copy, merges
+it, and saves again. A copy older than what the device holds changes nothing, and the device writes
+back what is newer.
+
+Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
+heard yet cannot save one back. Turning it on again saves over the marker. The choice syncs like a
+profile, and the newer choice wins. A copy larger than the server takes (64 KiB less a save's head,
+`COPY_BYTES`) is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control
 
@@ -375,6 +419,8 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | Pairing on the new device | `pair_show`, then `pairing` shows the code |
 | A link opened from outside the app | `is_pairing_code`, then the pairing screen takes it |
 | Pairing on the other device | `pair_take`, then `pairing` asks to confirm, `pair_confirm` |
+| Pairing on the new device, once the other took its code | `pairing` shows `Join`, `pair_join` |
+| A conflict's or a removal's notice | Its button calls `use_other` |
 | Stopping a pairing | `pair_cancel` |
 | The device list | `devices` |
 | The kept copy switch | `keeps_copy`, `keep_copy` |

@@ -1166,12 +1166,17 @@
     <string name="sync_device_left">%1$s stopped syncing with this device.</string>
     <string name="sync_update_this">Another device runs a newer nori. Update nori to keep syncing.</string>
     <string name="sync_update_other">%1$s needs a newer nori to keep syncing.</string>
+    <string name="sync_conflict">“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.</string>
+    <string name="sync_removed_while_changed">“%1$s” was removed on %2$s while %3$s changed it.</string>
+    <string name="sync_certificate_dropped">“%1$s” moved to another server. Choose its certificate again.</string>
+    <string name="sync_copy_too_large">Your profiles are too large to keep a copy on the sync server.</string>
+    <string name="sync_use_other">Use the other</string>
+    <string name="sync_restore">Restore</string>
     <string name="sync_paired">Paired</string>
     <!-- Pair a device. -->
     <string name="sync_section_code">This device’s code</string>
     <string name="sync_section_take">Another device’s code</string>
     <string name="sync_code_lasts">The code works for five minutes.</string>
-    <string name="sync_code_words">Check that your other device shows these three words.</string>
     <string name="sync_code_ran_out">This code ran out.</string>
     <string name="sync_new_code">New code</string>
     <string name="sync_show_code">Show this device’s code</string>
@@ -1188,6 +1193,9 @@
         <item quantity="one">Give ‘%1$s’ your sign-ins for %2$d profile?</item>
         <item quantity="other">Give ‘%1$s’ your sign-ins for %2$d profiles?</item>
     </plurals>
+    <string name="sync_join_title">Join %1$s’s devices?</string>
+    <string name="sync_join_action">Join</string>
+    <string name="sync_waiting_for">Waiting for %1$s to confirm…</string>
     <string name="sync_confirm_words">Check that the other screen shows the same three words.</string>
     <plurals name="sync_confirm_leaves">
         <item quantity="one">%1$s will stop syncing with its %2$d other device.</item>

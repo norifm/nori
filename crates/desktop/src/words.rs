@@ -2081,7 +2081,7 @@ pub fn pair_words() -> crate::PairWords {
         done: "Done".into(),
         nearby: "Waiting nearby".into(),
         check: "Check that the other screen shows the same three words.".into(),
-        code_check: "Check that your other device shows these three words.".into(),
+        join: "Join".into(),
         keep_title: "Keep an encrypted copy on the sync server".into(),
         keep_line: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.".into(),
     }
@@ -2097,6 +2097,16 @@ pub fn give_sign_ins(name: &str, profiles: u32) -> String {
         1 => format!("Give ‘{name}’ your sign-ins for 1 profile?"),
         n => format!("Give ‘{name}’ your sign-ins for {n} profiles?"),
     }
+}
+
+/// The new device asks before it joins the devices of `name`, which took its code.
+pub fn join_devices(name: &str) -> String {
+    format!("Join {name}’s devices?")
+}
+
+/// This side said yes; `name` has yet to.
+pub fn waiting_for(name: &str) -> String {
+    format!("Waiting for {name} to confirm…")
 }
 
 /// The new device `name` leaves its group of `others` other devices.
@@ -2195,8 +2205,17 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
         E::UpdateThis => "Another device runs a newer nori. Update nori to keep syncing.".into(),
         E::UpdateOther { name } => format!("{name} needs a newer nori to keep syncing."),
         E::Refused { reason } => refused(*reason),
+        E::Conflict { profile, kept, other, .. } => format!("“{profile}” was changed on {other} and {kept}. Kept {kept}’s."),
+        E::RemovedWhileChanged { profile, removed, changed, .. } => format!("“{profile}” was removed on {removed} while {changed} changed it."),
+        E::CertificateDropped { profile } => format!("“{profile}” moved to another server. Choose its certificate again."),
+        E::CopyTooLarge => "Your profiles are too large to keep a copy on the sync server.".into(),
     }
 }
+
+/// A sync conflict's button: the change not kept, in place of the one kept.
+pub const USE_OTHER: &str = "Use the other";
+/// A removal's button, when another device changed the profile meanwhile.
+pub const RESTORE: &str = "Restore";
 
 /// Reset pairing's confirmation: its title and what it says, with the profiles whose sign-ins the other
 /// devices hold.

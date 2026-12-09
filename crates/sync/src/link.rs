@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::keys::{random, RoomName};
-use crate::room::{self, Heard, Member, Refusal, Relay, RoomKind, To};
+use crate::room::{self, Heard, Member, Refusal, Relay, Replaces, RoomKind, To};
 use crate::wire::{room_url, Asked, Code, Down, Up};
 
 /// A socket the link asked the platform to open; a room gets a new one each time it connects.
@@ -32,15 +32,16 @@ pub trait Sockets: Send + Sync {
 }
 
 /// How a socket ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Ended {
     /// The server closed it with this close code.
     Closed { code: u16 },
     /// The network dropped it or it never opened: no close frame came.
     Dropped,
-    /// The server answered the handshake with this HTTP status instead: it cannot run now.
-    Status { status: u16 },
+    /// The server answered the handshake with this HTTP status instead, and the start of its body: it
+    /// cannot run now.
+    Status { status: u16, body: String },
 }
 
 /// Where a room's connection stands.
@@ -68,6 +69,8 @@ const ROOMS_WAIT_US: i64 = 60 * 1_000_000;
 /// devices do not all come at once.
 const WALL_SPREAD_US: i64 = 30 * 60 * 1_000_000;
 const DAY_US: i64 = 24 * 60 * 60 * 1_000_000;
+/// The error number on the page Cloudflare answers with once a Worker's daily requests are spent.
+const CLOUDFLARE_DAILY_LIMIT: &str = "1027";
 
 struct Room {
     kind: RoomKind,
@@ -250,6 +253,8 @@ impl Link {
                 }
                 Down::Kept(blob) => Heard::Copy { room: name, blob },
                 Down::Done(_) => return,
+                Down::Refused { code: Code::Changed, .. } => Heard::CopyChanged { room: name },
+                Down::Refused { code: Code::KeptOff, .. } => Heard::CopyOff { room: name },
                 Down::Refused { asked, code, .. } => {
                     let Some(reason) = code.refusal() else { return };
                     Heard::Refused { room: name, asked: asked.into(), reason }
@@ -272,9 +277,11 @@ impl Link {
             let Some((name, r)) = s.rooms.iter_mut().find(|(_, r)| r.socket == id) else { return };
             let name = name.clone();
             let members = std::mem::take(&mut r.members);
-            let code = match how {
-                Ended::Closed { code } => Code::of(code),
+            let code = match &how {
+                Ended::Closed { code } => Code::of(*code),
                 Ended::Dropped => None,
+                // Cloudflare's own page when a Worker's daily requests are spent, before the server runs.
+                Ended::Status { body, .. } if body.contains(CLOUDFLARE_DAILY_LIMIT) => Some(Code::DailyLimit),
                 Ended::Status { .. } => Some(Code::Unavailable),
             };
             if code == Some(Code::RoomClosed) {
@@ -350,8 +357,8 @@ impl From<Asked> for room::Asked {
             Asked::SendAll | Asked::SendTo => room::Asked::Send,
             Asked::Time => room::Asked::Time,
             Asked::KeptGet => room::Asked::GetCopy,
-            Asked::KeptPut => room::Asked::PutCopy,
-            Asked::KeptDelete => room::Asked::DeleteCopy,
+            Asked::KeptSwap => room::Asked::PutCopy,
+            Asked::KeptOff => room::Asked::CopyOff,
         }
     }
 }
@@ -387,16 +394,16 @@ impl Relay for Link {
         self.queue(room, Queued::Time);
     }
 
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
-        self.queue(room, Queued::Frame(Up::KeptPut(&secret, &blob).encode()));
+    fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>) {
+        self.queue(room, Queued::Frame(Up::KeptSwap(&secret, replaces, &blob).encode()));
     }
 
     fn get_copy(&self, room: &RoomName) {
         self.queue(room, Queued::Frame(Up::KeptGet.encode()));
     }
 
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
-        self.queue(room, Queued::Frame(Up::KeptDelete(&secret).encode()));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
+        self.queue(room, Queued::Frame(Up::KeptOff(&secret).encode()));
     }
 }
 

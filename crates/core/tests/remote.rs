@@ -884,9 +884,11 @@ impl Relay {
         if let Some(old) = first.filter(|_| !nori_sync::paired(settings)) {
             syncing.pair_show(name.into());
             let link = self.sim.until("a code", || match syncing.pairing() { PairingView::Code { link, .. } => Some(link), _ => None });
-            assert_eq!(old.pair_take(link, Came::Camera), None);
+            assert_eq!(old.pair_take(link, Came::Camera, "First".into()), None);
             self.sim.until("what to confirm", || matches!(old.pairing(), PairingView::Confirm { .. }).then_some(()));
-            old.pair_confirm("First".into(), false);
+            self.sim.until("the new device asks", || matches!(syncing.pairing(), PairingView::Join { .. }).then_some(()));
+            old.pair_confirm(false);
+            syncing.pair_join();
             self.sim.until("paired", || (syncing.pairing() == PairingView::Paired).then_some(()));
             syncing.pair_cancel();
             old.pair_cancel();

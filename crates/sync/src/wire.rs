@@ -3,7 +3,7 @@
 //! since the Unix epoch on the server's clock.
 
 use crate::keys::RoomName;
-use crate::room::{Refusal, RoomKind};
+use crate::room::{Refusal, Replaces, RoomKind};
 
 /// The protocol version this nori speaks.
 pub const VERSION: u8 = 1;
@@ -18,8 +18,10 @@ pub enum Up<'a> {
     /// The member's own clock, µs, returned unchanged with the server's.
     Time(i64),
     KeptGet,
-    KeptPut(&'a [u8; 32], &'a [u8]),
-    KeptDelete(&'a [u8; 32]),
+    /// Stores the blob only in place of what the member last saw.
+    KeptSwap(&'a [u8; 32], Replaces, &'a [u8]),
+    /// Deletes the copy and leaves the off marker.
+    KeptOff(&'a [u8; 32]),
 }
 
 impl Up<'_> {
@@ -30,8 +32,8 @@ impl Up<'_> {
             Up::SendTo(..) => 0x02,
             Up::Time(_) => 0x03,
             Up::KeptGet => 0x04,
-            Up::KeptPut(..) => 0x05,
-            Up::KeptDelete(_) => 0x06,
+            Up::KeptSwap(..) => 0x07,
+            Up::KeptOff(_) => 0x08,
         }
     }
 
@@ -45,11 +47,19 @@ impl Up<'_> {
             }
             Up::Time(t1) => out.extend_from_slice(&t1.to_be_bytes()),
             Up::KeptGet => {}
-            Up::KeptPut(secret, blob) => {
+            Up::KeptSwap(secret, replaces, blob) => {
                 out.extend_from_slice(&secret[..]);
+                match replaces {
+                    Replaces::Nothing => out.push(0),
+                    Replaces::Copy(hash) => {
+                        out.push(1);
+                        out.extend_from_slice(hash);
+                    }
+                    Replaces::Off => out.push(2),
+                }
                 out.extend_from_slice(blob);
             }
-            Up::KeptDelete(secret) => out.extend_from_slice(&secret[..]),
+            Up::KeptOff(secret) => out.extend_from_slice(&secret[..]),
         }
         out
     }
@@ -79,7 +89,7 @@ pub enum Down {
     /// `t1` as sent, `t2` when the request arrived, `t3` when the answer left, µs.
     Time { t1: i64, t2: i64, t3: i64 },
     Kept(Option<Vec<u8>>),
-    /// A kept-copy put or delete went through.
+    /// A kept-copy swap or off went through.
     Done(Asked),
     Refused { asked: Asked, code: Code, retry_after_ms: u32 },
 }
@@ -91,8 +101,8 @@ pub enum Asked {
     SendTo,
     Time,
     KeptGet,
-    KeptPut,
-    KeptDelete,
+    KeptSwap,
+    KeptOff,
 }
 
 impl Asked {
@@ -102,8 +112,8 @@ impl Asked {
             0x02 => Asked::SendTo,
             0x03 => Asked::Time,
             0x04 => Asked::KeptGet,
-            0x05 => Asked::KeptPut,
-            0x06 => Asked::KeptDelete,
+            0x07 => Asked::KeptSwap,
+            0x08 => Asked::KeptOff,
             _ => return None,
         })
     }
@@ -215,6 +225,10 @@ pub enum Code {
     TooFast,
     WrongSecret,
     NoMember,
+    /// A kept-copy swap named another copy than the one stored.
+    Changed,
+    /// The group turned its kept copy off.
+    KeptOff,
 }
 
 impl Code {
@@ -232,6 +246,8 @@ impl Code {
             4009 => Code::TooFast,
             4010 => Code::WrongSecret,
             4011 => Code::NoMember,
+            4012 => Code::Changed,
+            4013 => Code::KeptOff,
             _ => return None,
         })
     }
@@ -245,7 +261,7 @@ impl Code {
             Code::DailyLimit => Refusal::DailyWall,
             Code::Unavailable => Refusal::Unavailable,
             Code::WrongSecret => Refusal::WrongSecret,
-            Code::RoomClosed | Code::NoMember => return None,
+            Code::RoomClosed | Code::NoMember | Code::Changed | Code::KeptOff => return None,
         })
     }
 }
@@ -275,8 +291,8 @@ impl Down {
             Asked::SendTo => 0x02,
             Asked::Time => 0x03,
             Asked::KeptGet => 0x04,
-            Asked::KeptPut => 0x05,
-            Asked::KeptDelete => 0x06,
+            Asked::KeptSwap => 0x07,
+            Asked::KeptOff => 0x08,
         };
         match self {
             Down::Welcome(w) => {
@@ -306,7 +322,7 @@ impl Down {
 #[cfg(any(test, feature = "testing"))]
 impl Code {
     pub(crate) fn number(self) -> u16 {
-        (4000..=4011).find(|&n| Code::of(n) == Some(self)).expect("every code has its number")
+        (4000..=4013).find(|&n| Code::of(n) == Some(self)).expect("every code has its number")
     }
 }
 
@@ -319,8 +335,15 @@ pub(crate) fn read_up(frame: &[u8]) -> Up<'_> {
         0x02 => Up::SendTo(u16::from_be_bytes([body[0], body[1]]), &body[2..]),
         0x03 => Up::Time(i64::from_be_bytes(body.try_into().expect("8 bytes"))),
         0x04 => Up::KeptGet,
-        0x05 => Up::KeptPut(body[..32].try_into().expect("a secret"), &body[32..]),
-        0x06 => Up::KeptDelete(body.try_into().expect("a secret")),
+        0x07 => {
+            let secret = body[..32].try_into().expect("a secret");
+            match body[32] {
+                0 => Up::KeptSwap(secret, Replaces::Nothing, &body[33..]),
+                1 => Up::KeptSwap(secret, Replaces::Copy(body[33..65].try_into().expect("a hash")), &body[65..]),
+                _ => Up::KeptSwap(secret, Replaces::Off, &body[33..]),
+            }
+        }
+        0x08 => Up::KeptOff(body.try_into().expect("a secret")),
         _ => panic!("no such frame"),
     }
 }
@@ -332,13 +355,16 @@ mod tests {
     #[test]
     fn what_a_member_sends_is_these_bytes() {
         let secret = [7; 32];
-        let cases: [(Up, Vec<u8>); 6] = [
+        let hash = [9; 32];
+        let cases: [(Up, Vec<u8>); 8] = [
             (Up::SendAll(b"hi"), vec![0x01, b'h', b'i']),
             (Up::SendTo(0x0102, b"x"), vec![0x02, 0x01, 0x02, b'x']),
             (Up::Time(-2), vec![0x03, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]),
             (Up::KeptGet, vec![0x04]),
-            (Up::KeptPut(&secret, b"b"), [&[0x05][..], &secret, b"b"].concat()),
-            (Up::KeptDelete(&secret), [&[0x06][..], &secret].concat()),
+            (Up::KeptSwap(&secret, Replaces::Nothing, b"b"), [&[0x07][..], &secret, &[0], b"b"].concat()),
+            (Up::KeptSwap(&secret, Replaces::Copy(hash), b"b"), [&[0x07][..], &secret, &[1], &hash, b"b"].concat()),
+            (Up::KeptSwap(&secret, Replaces::Off, b""), [&[0x07][..], &secret, &[2]].concat()),
+            (Up::KeptOff(&secret), [&[0x08][..], &secret].concat()),
         ];
         for (up, bytes) in cases {
             assert_eq!(up.encode(), bytes, "{up:?}");
@@ -367,7 +393,7 @@ mod tests {
             ([&[0x84][..], &1i64.to_be_bytes(), &2i64.to_be_bytes(), &3i64.to_be_bytes()].concat(), Down::Time { t1: 1, t2: 2, t3: 3 }),
             (vec![0x85, 0x00], Down::Kept(None)),
             (vec![0x85, 0x01, b'b'], Down::Kept(Some(b"b".to_vec()))),
-            (vec![0x86, 0x06], Down::Done(Asked::KeptDelete)),
+            (vec![0x86, 0x08], Down::Done(Asked::KeptOff)),
             (vec![0x87, 0x02, 0x0f, 0xa9, 0x00, 0x00, 0x03, 0xe8], Down::Refused { asked: Asked::SendTo, code: Code::TooFast, retry_after_ms: 1000 }),
         ];
         for (bytes, down) in cases {

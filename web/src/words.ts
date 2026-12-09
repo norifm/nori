@@ -4,6 +4,9 @@
 import { failure } from "./errors";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
+/** A `SyncEvent` as the worker says it: its `kind`, its fields beside it. */
+export type SyncEventSaid = { kind: string; name?: string; refused?: string; id?: string; profile?: string; kept?: string; other?: string; removed?: string; changed?: string };
+
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -886,26 +889,34 @@ export const W = localized({
     Invalid: "nori and the sync server don’t understand each other. Sync stops until nori starts again.",
   } as Record<string, string>,
   /** What happened in the group, by the core's `SyncEvent`. */
-  syncEvent: (e: { kind: string; name?: string; refused?: string }) => {
+  syncEvent: (e: SyncEventSaid) => {
     switch (e.kind) {
       case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
       case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
       case "UpdateThis": return t("Another device runs a newer nori. Update nori to keep syncing.");
       case "UpdateOther": return tf("%1$s needs a newer nori to keep syncing.", e.name ?? "");
       case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
+      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile ?? "", e.other ?? "", e.kept ?? "");
+      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile ?? "", e.removed ?? "", e.changed ?? "");
+      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile ?? "");
+      case "CopyTooLarge": return t("Your profiles are too large to keep a copy on the sync server.");
       default: return "";
     }
   },
+  syncUseOther: "Use the other",
+  syncRestore: "Restore",
   syncPaired: "Paired",
   syncShowCode: "Show this device’s code",
   syncPaste: "Paste a link",
   syncLink: "Pairing link",
   syncCodeLasts: "The code works for five minutes.",
-  syncCodeWords: "Check that your other device shows these three words.",
   syncNewCode: "New code",
   syncStarting: "Reaching the sync server…",
   syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give ‘%1$s’ your sign-ins for %2$d profile?", "Give ‘%1$s’ your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
   syncConfirmWords: "Check that the other screen shows the same three words.",
+  syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
+  syncJoinAction: "Join",
+  syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
   syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
   syncKeepCopyAsk: "Keep an encrypted copy on the sync server",
   syncKeepCopyAskDetail: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.",

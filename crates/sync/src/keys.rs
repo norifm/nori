@@ -1,6 +1,6 @@
-//! The group key and what it seals, and a new device's one-time lock. Every primitive is an audited
-//! crate's: XChaCha20-Poly1305 and HKDF-SHA256 (RustCrypto), HPKE (RFC 9180) over X25519
-//! (x25519-dalek), Argon2id for the words.
+//! The group key and what it seals, and the one-time locks two devices pair with. Every primitive is an
+//! audited crate's: XChaCha20-Poly1305, HKDF-SHA256 and SHA-256 (RustCrypto), HPKE (RFC 9180) over X25519
+//! (x25519-dalek).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -161,7 +161,7 @@ impl Sealed {
     }
 }
 
-/// A new device's one-time lock: anyone may seal to its [`LockKey`], only this opens.
+/// A one-time lock: anyone may seal to its [`LockKey`], only this opens. Each side of a pairing makes one.
 pub struct Lock {
     secret: <Kem as hpke::Kem>::PrivateKey,
     key: LockKey,
@@ -181,11 +181,16 @@ impl Lock {
         &self.key
     }
 
-    /// What [`LockKey::seal`] sealed to this lock for `meeting`; None for anything else.
-    pub(crate) fn open(&self, sealed: &[u8], meeting: &RoomName) -> Option<Vec<u8>> {
+    /// What [`LockKey::seal`] sealed to this lock with `info`, and from `from`'s lock when it is named;
+    /// None for anything else.
+    pub(crate) fn open(&self, sealed: &[u8], info: &[u8], from: Option<&LockKey>) -> Option<Vec<u8>> {
         let (encapped, body) = (sealed.get(..32)?, sealed.get(32..)?);
         let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).ok()?;
-        hpke::single_shot_open::<Aead1, Kdf, Kem>(&OpModeR::Base, &self.secret, &encapped, &self.key.info(meeting), body, &[]).ok()
+        let mode = match from {
+            Some(from) => OpModeR::Auth(from.public()?),
+            None => OpModeR::Base,
+        };
+        hpke::single_shot_open::<Aead1, Kdf, Kem>(&mode, &self.secret, &encapped, info, body, &[]).ok()
     }
 }
 
@@ -202,17 +207,38 @@ impl LockKey {
         &self.0
     }
 
-    /// The HPKE context: a seal opens only for the lock and meeting it was made for.
-    fn info(&self, meeting: &RoomName) -> Vec<u8> {
-        [b"nori pairing ".as_slice(), meeting.as_str().as_bytes(), b" ", &self.0].concat()
+    fn public(&self) -> Option<<Kem as hpke::Kem>::PublicKey> {
+        <Kem as hpke::Kem>::PublicKey::from_bytes(&self.0).ok()
     }
 
-    /// `plain` sealed to this lock for `meeting`: the encapsulated key, then the ciphertext.
-    pub(crate) fn seal(&self, plain: &[u8], meeting: &RoomName) -> Option<Vec<u8>> {
-        let public = <Kem as hpke::Kem>::PublicKey::from_bytes(&self.0).ok()?;
-        let (encapped, sealed) = hpke::single_shot_seal::<Aead1, Kdf, Kem, _>(&OpModeS::Base, &public, &self.info(meeting), plain, &[], &mut System).ok()?;
+    /// `plain` sealed to this lock with `info`, which it opens only with, and from `from` when named, so
+    /// that it opens only as from that lock: the encapsulated key, then the ciphertext. None for a lock
+    /// no key seals to (a low-order point).
+    pub(crate) fn seal(&self, plain: &[u8], info: &[u8], from: Option<&Lock>) -> Option<Vec<u8>> {
+        let mode = match from {
+            Some(from) => OpModeS::Auth((from.secret.clone(), from.key.public()?)),
+            None => OpModeS::Base,
+        };
+        let (encapped, sealed) = hpke::single_shot_seal::<Aead1, Kdf, Kem, _>(&mode, &self.public()?, info, plain, &[], &mut System).ok()?;
         Some([&encapped.to_bytes()[..], &sealed].concat())
     }
+}
+
+/// SHA-256 of `bytes`, as the server names a kept copy.
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    Sha256::digest(bytes).into()
+}
+
+/// SHA-256 of `parts`, each after its length, so no two lists of parts hash alike.
+pub(crate) fn digest(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u32).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
 }
 
 #[cfg(test)]
@@ -246,17 +272,26 @@ mod tests {
     }
 
     #[test]
-    fn a_seal_to_a_lock_opens_only_with_that_lock_for_that_meeting() {
-        let (lock, other) = (Lock::new(), Lock::new());
-        let (meeting, elsewhere) = (RoomName::random(), RoomName::random());
-        let sealed = lock.key().seal(b"key", &meeting).unwrap();
-        assert_eq!(lock.open(&sealed, &meeting).as_deref(), Some(&b"key"[..]));
-        assert_eq!(other.open(&sealed, &meeting), None, "another lock");
-        assert_eq!(lock.open(&sealed, &elsewhere), None, "another meeting");
+    fn a_seal_to_a_lock_opens_only_with_that_lock_for_its_context_and_sender() {
+        let (lock, other, sender) = (Lock::new(), Lock::new(), Lock::new());
+        let sealed = lock.key().seal(b"key", b"here", None).unwrap();
+        assert_eq!(lock.open(&sealed, b"here", None).as_deref(), Some(&b"key"[..]));
+        assert_eq!(other.open(&sealed, b"here", None), None, "another lock");
+        assert_eq!(lock.open(&sealed, b"there", None), None, "another context");
         let mut tampered = sealed.clone();
         tampered[40] ^= 1;
-        assert_eq!(lock.open(&tampered, &meeting), None, "tampered");
+        assert_eq!(lock.open(&tampered, b"here", None), None, "tampered");
         assert_eq!(LockKey::from_text(&lock.key().text()), Some(lock.key().clone()));
+        let from = lock.key().seal(b"key", b"here", Some(&sender)).unwrap();
+        assert_eq!(lock.open(&from, b"here", Some(sender.key())).as_deref(), Some(&b"key"[..]));
+        assert_eq!(lock.open(&from, b"here", Some(other.key())), None, "not from that lock");
+        assert_eq!(lock.open(&sealed, b"here", Some(sender.key())), None, "from no lock");
+    }
+
+    #[test]
+    fn a_digest_tells_where_its_parts_end() {
+        assert_ne!(digest(&[b"ab", b"c"]), digest(&[b"a", b"bc"]));
+        assert_eq!(digest(&[b"ab", b"c"]), digest(&[b"ab", b"c"]));
     }
 
     #[test]

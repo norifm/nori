@@ -120,4 +120,11 @@ impl nori_core::sync::Nearby for NearbyMdns {
             }
         });
     }
+
+    // No LAN door for pairing yet: the device waiting is out of reach, and the pairing goes through the server.
+    fn send(&self, service: String, _: Vec<Vec<u8>>) {
+        if let Some(sync) = self.sync.upgrade() {
+            sync.nearby_unreachable(service);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 package dev.nori.music.app.vm
 
 import dev.nori.music.ffi.sync.Confirmation
+import dev.nori.music.ffi.sync.PairSide
 import dev.nori.music.ffi.sync.PairingRefused
 import dev.nori.music.ffi.sync.PairingView
 import dev.nori.music.ffi.sync.Refusal
@@ -13,11 +14,11 @@ import org.junit.Test
 
 /** What the pairing and Your devices screens make of where the core's sync stands. */
 class SyncScreensTest {
-    private val code = PairingView.Code("nori://pair#v=1", listOf("acorn", "maple", "pine"))
+    private val code = PairingView.Code("nori://pair#v=1")
 
     @Test fun `the new device keeps its code after a key it waits on`() {
         for (reason in listOf(PairingRefused.Tampered, PairingRefused.Spent)) {
-            assertEquals(PairStep.Code(code.link, code.words, reason), pairStep(PairingView.Refused(reason), PairRole.SHOWS, code))
+            assertEquals(PairStep.Code(code.link, reason), pairStep(PairingView.Refused(reason), PairRole.SHOWS, code))
         }
     }
 
@@ -31,7 +32,9 @@ class SyncScreensTest {
         val table = listOf(
             PairingView.Idle to PairStep.Idle,
             PairingView.Starting to PairStep.Starting,
-            code to PairStep.Code(code.link, code.words),
+            code to PairStep.Code(code.link),
+            PairingView.Join("MacBook", listOf("a", "b", "c")) to PairStep.Join("MacBook", listOf("a", "b", "c")),
+            PairingView.Waiting("MacBook", PairSide.SHOW) to PairStep.Waiting("MacBook"),
             PairingView.Confirm(c) to PairStep.Confirm(c),
             PairingView.Paired to PairStep.Paired,
             PairingView.Sent to PairStep.Sent,
@@ -44,9 +47,12 @@ class SyncScreensTest {
     }
 
     @Test fun `a screen opened later takes up the pairing under way`() {
-        val c = Confirmation("MacBook", 3u, null, null, false)
+        val c = Confirmation("MacBook", 3u, null, listOf("a", "b", "c"), false)
         assertEquals(PairRole.SHOWS, pairRole(code))
         assertEquals(PairRole.TAKES, pairRole(PairingView.Confirm(c)))
+        assertEquals(PairRole.SHOWS, pairRole(PairingView.Join("MacBook", c.words)))
+        assertEquals(PairRole.SHOWS, pairRole(PairingView.Waiting("MacBook", PairSide.SHOW)))
+        assertEquals(PairRole.TAKES, pairRole(PairingView.Waiting("Pixel", PairSide.TAKE)))
         for (view in listOf(PairingView.Idle, PairingView.Starting, PairingView.Sent, PairingView.Paired, PairingView.Refused(PairingRefused.Gone))) {
             assertEquals(null, pairRole(view))
         }

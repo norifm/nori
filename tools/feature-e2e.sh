@@ -2042,6 +2042,8 @@ sync_checks() {
   peer "take $("$app" sync pairing | cut -d' ' -f3)" >/dev/null
   check "the Mac asks to confirm" wait_until 20 peer_says pairing Confirm
   peer "confirm" >/dev/null
+  check "the phone asks to join the Mac's devices" wait_until 20 on_screen 'Join Mac’s devices?'
+  tapnode text Join
   check "the phone is paired from the welcome" wait_until 30 app_has Welcome
   check "and opens the profile that came" wait_for loggedIn True 30
   peer_stop
@@ -2056,13 +2058,13 @@ sync_checks() {
   devices_page
   check "the sync server address is kept" wait_until 10 on_screen "text=\"$address\""
 
-  # The phone has the profiles: it takes the new device's pasted link and confirms with the three words.
+  # The phone has the profiles: it takes the new device's pasted link; both confirm with the same three words.
   peer_start iPad
   local shown link words w
   peer_code() { shown=$(peer pairing); [[ "$shown" == "pairing Code "* ]]; }
   peer code >/dev/null
   wait_until 20 peer_code
-  link=$(cut -d' ' -f3 <<< "$shown"); words=$(cut -d' ' -f4- <<< "$shown")
+  link=$(cut -d' ' -f3 <<< "$shown")
   check "the other device shows a code" test -n "$link" || return 1
   tapnode text "Pair a device"
   check "a device in no group shows its code at once" wait_until 15 on_screen 'The code works for five minutes.'
@@ -2070,9 +2072,14 @@ sync_checks() {
   # Done takes the link (Pair is under the keyboard).
   adb shell input keyevent KEYCODE_ENTER
   check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give ‘iPad’ your sign-ins for'
-  for w in $words; do check "and shows the word $w" on_screen "$w"; done
+  peer_join() { shown=$(peer pairing); [[ "$shown" == "pairing Join "* ]]; }
+  check "the new device asks to join" wait_until 20 peer_join
+  words=$(cut -d' ' -f3-5 <<< "$shown")
+  for w in $words; do check "both show the word $w" on_screen "$w"; done
   check "the first pairing asks about the encrypted copy" on_screen 'Keep an encrypted copy on the sync server'
   tapnode text Pair
+  check "the phone waits for the new device's yes" wait_until 10 on_screen 'Waiting for iPad to confirm'
+  peer join >/dev/null
   check "the phone says the new device was paired" wait_until 15 on_screen 'New device paired: iPad'
   check "the new device is paired" wait_until 20 peer_says pairing '^pairing Paired'
   check "it has this phone's profiles" wait_until 20 peer_says profiles '^profiles .+'
@@ -2086,11 +2093,12 @@ sync_checks() {
   tapnode text "Pair a device"
   tapnode text "Show this device’s code"
   check "the phone shows its code" wait_until 20 bash -c "'$app' sync pairing | grep -q 'pairing Code'"
-  check "with its three words" wait_until 10 on_screen 'Check that your other device shows these three words.'
   link=$("$app" sync pairing | cut -d' ' -f3)
   peer "take $link" >/dev/null
   check "the Mac asks to confirm" wait_until 20 peer_says pairing Confirm
   peer "confirm keep" >/dev/null
+  check "the phone asks to join the Mac's devices, with the words" wait_until 20 on_screen 'Join Mac’s devices?'
+  tapnode text Join
   check "the phone is paired" wait_until 20 on_screen 'text="Paired"'
   check "Your devices lists the Mac" wait_until 20 on_screen 'text="Mac"'
   # The code was used: taken again, it says so before asking anything.

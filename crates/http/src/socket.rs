@@ -124,7 +124,7 @@ impl Sockets for WebSockets {
 fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
     let (mut reader, writer, mut frames) = match connect(url) {
         Ok(c) => c,
-        Err(Failed::Status(status)) => return Ended::Status { status },
+        Err(Failed::Status(status, body)) => return Ended::Status { status, body },
         Err(Failed::Io(e)) => {
             nori_core::alog::info(&format!("sync socket: {url}: {e}"));
             return Ended::Dropped;
@@ -180,8 +180,8 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
 }
 
 enum Failed {
-    /// The server answered the handshake with this status.
-    Status(u16),
+    /// The server answered the handshake with this status, and the start of its body.
+    Status(u16, String),
     Io(io::Error),
 }
 
@@ -289,6 +289,13 @@ struct Head {
     rest: Vec<u8>,
 }
 
+/// The start of a refused handshake's body, after `rest`: what came before the server stopped or
+/// [`MAX_ANSWER`] bytes.
+fn body_start(mut rest: Vec<u8>, reader: &mut Reader) -> String {
+    while rest.len() < MAX_ANSWER && matches!(reader.read_into(&mut rest), Ok(true)) {}
+    String::from_utf8_lossy(&rest).into_owned()
+}
+
 /// An HTTP answer's head, read with `read`.
 fn head(read: &mut dyn FnMut(&mut Vec<u8>) -> io::Result<bool>) -> io::Result<Head> {
     let mut buf = Vec::new();
@@ -346,7 +353,7 @@ fn connect(url: &str) -> Result<(Reader, Writer, Frames), Failed> {
     writer.write(ask.as_bytes())?;
     let Head { status, headers, rest } = head(&mut |buf: &mut Vec<u8>| reader.read_into(buf))?;
     if status != 101 {
-        return Err(Failed::Status(status));
+        return Err(Failed::Status(status, body_start(rest, &mut reader)));
     }
     let accepted = headers.iter().any(|(n, v)| n == "sec-websocket-accept" && *v == accept_key(&key));
     if !accepted {

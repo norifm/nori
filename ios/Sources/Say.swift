@@ -130,9 +130,16 @@ enum Say {
         case "UpdateThis": return L("Another device runs a newer nori. Update nori to keep syncing.")
         case "UpdateOther": return LF("%@ needs a newer nori to keep syncing.", name)
         case "Refused": return syncRefused(refused)
+        case "CopyTooLarge": return L("Your profiles are too large to keep a copy on the sync server.")
         default: return nil
         }
     }
+    static func syncConflict(_ profile: String, kept: String, other: String) -> String { LF("“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s.", profile, other, kept) }
+    static func syncRemovedWhileChanged(_ profile: String, removed: String, changed: String) -> String { LF("“%1$@” was removed on %2$@ while %3$@ changed it.", profile, removed, changed) }
+    static func syncCertificateDropped(_ profile: String) -> String { LF("“%@” moved to another server. Choose its certificate again.", profile) }
+    static var syncUseOther: String { L("Use the other") }
+    static var syncRestore: String { L("Restore") }
+    static var syncKeep: String { L("Keep") }
     static var mixing: String { L("Mixing") }
     static var jamNotPlayingHere: String { L("Not playing here") }
     static var syncPaired: String { L("Paired") }
@@ -141,7 +148,6 @@ enum Say {
     static var syncLink: String { L("Pairing link") }
     static var syncCopyLink: String { L("Copy link") }
     static var syncCodeLasts: String { L("The code works for five minutes.") }
-    static var syncCodeWords: String { L("Check that your other device shows these three words.") }
     static var syncNewCode: String { L("New code") }
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
@@ -149,6 +155,9 @@ enum Say {
         profiles == 1 ? LF("Give ‘%@’ your sign-ins for 1 profile?", name) : LF("Give ‘%@’ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Check that the other screen shows the same three words.") }
+    static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
+    static var syncJoinAction: String { L("Join") }
+    static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name) }
     static func syncConfirmLeaves(_ name: String, _ others: Int) -> String {
         others == 1 ? LF("%@ will stop syncing with its 1 other device.", name) : LF("%@ will stop syncing with its %lld other devices.", name, others)
     }

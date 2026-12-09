@@ -215,12 +215,22 @@ impl Nori {
 
     /// Takes another device's code, pasted; why it was refused at once, if it was.
     pub fn sync_take(&self, link: String) -> Option<String> {
-        self.sync.pair_take(link, nori_core::sync::Came::Link).map(|r| format!("{r:?}"))
+        self.sync.pair_take(link, nori_core::sync::Came::Link, DEVICE_NAME.into()).map(|r| format!("{r:?}"))
     }
 
     /// The user confirmed the pairing `sync_state` asked about; `keep` keeps a copy at a first pairing.
     pub fn sync_confirm(&self, keep: bool) {
-        self.sync.pair_confirm(DEVICE_NAME.into(), keep);
+        self.sync.pair_confirm(keep);
+    }
+
+    /// The user said yes to joining the group whose device took this browser's code.
+    pub fn sync_join(&self) {
+        self.sync.pair_join();
+    }
+
+    /// Takes the side of synced profile `id` that a conflict or a removal set aside.
+    pub fn sync_use_other(&self, id: String) {
+        self.sync.use_other(id);
     }
 
     pub fn sync_cancel(&self) {

@@ -47,6 +47,10 @@ impl SyncClient for Told {
             SyncEvent::UpdateThis => json!({ "kind": "UpdateThis" }),
             SyncEvent::UpdateOther { name } => json!({ "kind": "UpdateOther", "name": name }),
             SyncEvent::Refused { reason } => json!({ "kind": "Refused", "refused": format!("{reason:?}") }),
+            SyncEvent::Conflict { id, profile, kept, other } => json!({ "kind": "Conflict", "id": id, "profile": profile, "kept": kept, "other": other }),
+            SyncEvent::RemovedWhileChanged { id, profile, removed, changed } => json!({ "kind": "RemovedWhileChanged", "id": id, "profile": profile, "removed": removed, "changed": changed }),
+            SyncEvent::CertificateDropped { profile } => json!({ "kind": "CertificateDropped", "profile": profile }),
+            SyncEvent::CopyTooLarge => json!({ "kind": "CopyTooLarge" }),
         };
         report(REPORT_SYNC, SYNC_EVENT, 0, &said.to_string());
     }
@@ -120,7 +124,9 @@ fn state(sync: &Syncing) -> String {
         "server": prefs.sync_server.unwrap_or_default(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
-        PairingView::Code { link, words } => v["pairing"] = json!({ "code": link, "words": words }),
+        PairingView::Code { link } => v["pairing"] = json!({ "code": link }),
+        PairingView::Join { name, words } => v["pairing"] = json!({ "join": { "name": name, "words": words } }),
+        PairingView::Waiting { name, .. } => v["pairing"] = json!({ "waiting": name }),
         PairingView::Confirm { confirmation: c } => v["pairing"] = json!({ "confirm": { "name": c.name, "profiles": c.profiles, "leaves": c.leaves, "words": c.words, "asksKeepCopy": c.asks_keep_copy } }),
         PairingView::Refused { reason: nori_core::sync::PairingRefused::Server { reason } } => v["pairing"] = json!({ "refused": "Server", "server": format!("{reason:?}") }),
         PairingView::Refused { reason } => v["pairing"] = json!({ "refused": format!("{reason:?}") }),
@@ -174,14 +180,14 @@ pub extern "C" fn nori_ios_sync_code() {
 pub unsafe extern "C" fn nori_ios_sync_take(link: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let Some(s) = SYNC.get() else { return c("sync is not open").into_raw() };
-        match s.pair_take(c_text(link), Came::Link) {
+        match s.pair_take(c_text(link), Came::Link, crate::session::DEVICE_NAME.into()) {
             None => std::ptr::null_mut(),
             Some(r) => c(&format!("{r:?}")).into_raw(),
         }
     })
 }
 
-/// Takes the code of a device the pairing screen lists as nearby; its words are checked as for a link.
+/// Takes the code of a device the pairing screen lists as nearby; the words are compared on both screens.
 ///
 /// # Safety
 /// `link` is NUL-terminated UTF-8, or `NULL`.
@@ -189,7 +195,7 @@ pub unsafe extern "C" fn nori_ios_sync_take(link: *const c_char) -> *mut c_char 
 pub unsafe extern "C" fn nori_ios_sync_take_nearby(link: *const c_char) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
-            s.pair_take(c_text(link), Came::Nearby);
+            s.pair_take(c_text(link), Came::Nearby, crate::session::DEVICE_NAME.into());
         }
     })
 }
@@ -254,6 +260,13 @@ impl Nearby for Bonjour {
             unsafe { browse(i32::from(on)) };
         }
     }
+
+    // No LAN door for pairing on the iPod: the device waiting is out of reach, and the pairing goes through the server.
+    fn send(&self, service: String, _: Vec<Vec<u8>>) {
+        if let Some(s) = SYNC.get() {
+            s.nearby_unreachable(service);
+        }
+    }
 }
 
 /// Bonjour resolved `service`, a device waiting to be paired, with its TXT record as a JSON object of
@@ -285,12 +298,35 @@ pub unsafe extern "C" fn nori_ios_sync_nearby_lost(service: *const c_char) {
     })
 }
 
+/// Takes the side of synced profile `id` that a conflict or a removal set aside.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8, or `NULL`.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_use_other(id: *const c_char) {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.use_other(c_text(id));
+        }
+    })
+}
+
+/// Yes to joining the group whose device took this iPod's code.
+#[no_mangle]
+pub extern "C" fn nori_ios_sync_join() {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.pair_join();
+        }
+    })
+}
+
 /// Confirms the pairing asked; `keep` 1 keeps a copy on the server at a group's first pairing.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_confirm(keep: i32) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
-            s.pair_confirm(crate::session::DEVICE_NAME.into(), keep != 0);
+            s.pair_confirm(keep != 0);
         }
     })
 }

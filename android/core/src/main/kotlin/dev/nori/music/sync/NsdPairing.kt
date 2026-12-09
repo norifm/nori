@@ -49,6 +49,9 @@ class NsdPairing(context: Context, private val sync: () -> Syncing) : Nearby {
         }, { name -> sync().nearbyLost(name) }) else null
     }
 
+    // No LAN door yet on Android: the device waiting is out of reach, and the pairing goes through the server.
+    override fun send(service: String, payloads: List<ByteArray>) = sync().nearbyUnreachable(service)
+
     private companion object {
         /** nori-sync's `nearby::SERVICE`, as NsdManager writes a type. */
         const val SERVICE = "_nori-pair._tcp"

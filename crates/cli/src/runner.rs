@@ -692,9 +692,10 @@ impl Runner {
         match c {
             C::Show => s.pair_show(nori_host::device_name()),
             C::Take { link, nearby } => {
-                s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link });
+                s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link }, nori_host::device_name());
             }
-            C::Confirm { keep } => s.pair_confirm(nori_host::device_name(), keep),
+            C::Confirm { keep } => s.pair_confirm(keep),
+            C::Join => s.pair_join(),
             C::Cancel => s.pair_cancel(),
             C::Look(on) => s.pair_look(on),
             C::AskReset => {
@@ -709,6 +710,7 @@ impl Runner {
             C::KeepCopy(on) => s.keep_copy(on),
             C::Merge(offer) => s.merge(offer),
             C::KeepApart(offer) => s.keep_apart(offer.a, offer.b),
+            C::UseOther(id) => s.use_other(id),
             C::Profile { id, on, elsewhere } => {
                 if !on {
                     s.sync_off(id.clone(), elsewhere);
@@ -793,7 +795,12 @@ impl Runner {
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
             Msg::SyncChanged => return self.sync_read(app),
             Msg::SyncEvent(e) => {
-                let trouble = !matches!(e, nori_core::sync::SyncEvent::NewDevice { .. } | nori_core::sync::SyncEvent::DeviceLeft { .. });
+                use nori_core::sync::SyncEvent as E;
+                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
+                app.sync_other = match &e {
+                    E::Conflict { id, .. } | E::RemovedWhileChanged { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
                 app.say(crate::text::sync_event(e), trouble);
                 return self.sync_read(app);
             }

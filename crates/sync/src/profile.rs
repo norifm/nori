@@ -68,14 +68,16 @@ impl Here {
     }
 }
 
-/// Where a change stands in a profile's order: a counter first, which every device moves past the
-/// highest it has seen, then the wall clock and the device, only to settle a tie.
+/// One version of a profile, or of the group's choice: a counter every device moves past the highest it
+/// has seen, then the device that made it, only to settle a tie. Never a wall clock.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub(crate) struct Stamp {
     pub n: u64,
-    pub ms: i64,
     pub by: String,
 }
+
+/// How many versions a profile remembers it was made over.
+const BASES: usize = 32;
 
 /// What stays on each device: its own id for the profile, its client certificate (a file there), and
 /// Sync this profile.
@@ -90,6 +92,10 @@ pub(crate) struct Shared {
     /// Its sync identity, the same on every device and apart from each device's own id for it.
     pub id: String,
     pub stamp: Stamp,
+    /// The versions this one was made over, the latest first: a change made over the version a device
+    /// holds lays over it; two made over one version are a conflict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base: Vec<Stamp>,
     /// The profile as the list stores it, without [`LOCAL`]; with its sign-in only where it may go. A
     /// newer nori's keys stay in it unchanged.
     pub profile: Map<String, Value>,
@@ -124,19 +130,24 @@ pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String
 }
 
 impl Shared {
+    /// Whether this version is `stamp` or was made over it.
+    pub(crate) fn knows(&self, stamp: &Stamp) -> bool {
+        self.stamp == *stamp || self.base.contains(stamp)
+    }
+
+    /// The base of a version made over this one.
+    pub(crate) fn as_base(&self) -> Vec<Stamp> {
+        bases([self.stamp.clone()].into_iter().chain(self.base.iter().cloned()))
+    }
+
+    /// The name the profile shows.
+    pub(crate) fn name(&self) -> String {
+        self.profile.get("name").and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
     /// What `kind` this profile is.
     pub(crate) fn kind(&self) -> ServerKind {
         self.profile.get("kind").and_then(Value::as_str).and_then(ServerKind::from_id).unwrap_or_default()
-    }
-
-    /// As sent to a device that plays `plays`: without a sign-in it could not use.
-    pub(crate) fn fitted(mut self, plays: Plays) -> Shared {
-        if !plays.plays(&self.kind()) {
-            for key in SIGN_IN {
-                self.profile.remove(key);
-            }
-        }
-        self
     }
 
     /// The profile it makes on this device: `local`'s own parts (its id, certificate, Sync this profile,
@@ -157,6 +168,19 @@ impl Shared {
         map.entry("id").or_insert_with(|| new_id.into());
         server_from(&Value::Object(map))
     }
+}
+
+/// `stamps` as a base: each once, the latest first, at most [`BASES`].
+pub(crate) fn bases(stamps: impl IntoIterator<Item = Stamp>) -> Vec<Stamp> {
+    let mut out: Vec<Stamp> = Vec::new();
+    for s in stamps {
+        if s != Stamp::default() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.truncate(BASES);
+    out
 }
 
 /// How a sign-in on this device stands against the account the profile is synced with.
@@ -210,7 +234,7 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
     }
 
     #[test]
@@ -224,17 +248,6 @@ pub(crate) mod tests {
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));
         let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
         assert_eq!(shared(&youtube("b2"), &copied).profile["apiKey"], "cookie", "a plugin that lets it go");
-    }
-
-    #[test]
-    fn a_device_that_cannot_play_a_profile_is_not_sent_its_sign_in() {
-        let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
-        let yt = shared(&youtube("b2"), &copied);
-        assert!(!yt.clone().fitted(Plays::Servers).profile.contains_key("apiKey"));
-        assert!(yt.fitted(Plays::ServersAndPlugins).profile.contains_key("apiKey"));
-        let nav = shared(&navidrome("a1", "https://m"), &phone());
-        assert!(nav.fitted(Plays::Servers).profile.contains_key("password"), "a browser plays a server");
-        assert!(!Plays::Servers.plays(&ServerKind::Plugin { id: PLUGIN.into() }));
     }
 
     #[test]
@@ -258,7 +271,7 @@ pub(crate) mod tests {
         before.insert("lyricsAccount".into(), "x".into());
         let after = body(&SavedServer { name: "New".into(), ..navidrome("a", "https://m") }, &phone(), Some(&before));
         assert_eq!((after["lyricsAccount"].as_str(), after["name"].as_str()), (Some("x"), Some("New")));
-        let read: Shared = serde_json::from_value(serde_json::json!({"id": "s", "stamp": {"n": 1, "ms": 0, "by": "d"}, "profile": {}, "mood": [1]})).unwrap();
+        let read: Shared = serde_json::from_value(serde_json::json!({"id": "s", "stamp": {"n": 1, "by": "d"}, "profile": {}, "mood": [1]})).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap()["mood"], serde_json::json!([1]), "beside the profile too");
     }
 

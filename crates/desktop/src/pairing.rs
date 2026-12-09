@@ -15,6 +15,7 @@ const TAKING: i32 = 2;
 const CONFIRM: i32 = 3;
 const DONE: i32 = 4;
 const STOPPED: i32 = 5;
+const JOIN: i32 = 6;
 
 /// What sync tells the desktop, as the window's messages.
 pub struct Told {
@@ -88,14 +89,16 @@ impl Sheet {
                     stage: CONFIRM,
                     question: words::give_sign_ins(&c.name, c.profiles),
                     leaves: c.leaves.map(|n| words::leaves_group(&c.name, n)).unwrap_or_default(),
-                    code_words: c.words.as_ref().map(|w| w.join(" ")).unwrap_or_default(),
+                    code_words: c.words.join(" "),
                     asks_keep: c.asks_keep_copy,
                     ..Shown::default()
                 }
             }
             // The sheet closes: the core's notice says the new device was paired, and this one says Paired.
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
-            (Role::Show, PairingView::Code { link, words }) => Shown { stage: CODE, link: link.clone(), code_words: words.join(" "), ..Shown::default() },
+            (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
+            (_, PairingView::Waiting { name, .. }) => waiting(&words::waiting_for(name)),
+            (Role::Show, PairingView::Code { link }) => Shown { stage: CODE, link: link.clone(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
             (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(*reason, true), again: words::NEW_CODE.into(), ..Shown::default() },
             (Role::Take, PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
@@ -139,30 +142,33 @@ mod tests {
     use super::*;
     use nori_core::sync::{Confirmation, PairingRefused};
 
-    fn confirmation(words: Option<Vec<&str>>, leaves: Option<u32>, asks_keep_copy: bool) -> PairingView {
-        let words = words.map(|w| w.into_iter().map(String::from).collect());
+    fn confirmation(leaves: Option<u32>, asks_keep_copy: bool) -> PairingView {
+        let words = ["acorn", "bison", "cedar"].map(String::from).to_vec();
         PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words, asks_keep_copy } }
     }
 
     #[test]
     fn the_confirmation_says_the_cores_data() {
         let mut sheet = Sheet::new(Role::Take);
-        let asked = sheet.shown(&confirmation(Some(vec!["acorn", "bison", "cedar"]), Some(1), true));
+        let asked = sheet.shown(&confirmation(Some(1), true));
         assert_eq!(asked.stage, CONFIRM);
         assert_eq!(asked.question, "Give ‘Pixel 8’ your sign-ins for 3 profiles?");
-        assert_eq!(asked.code_words, "acorn bison cedar", "a link's or a nearby device's code shows the words");
+        assert_eq!(asked.code_words, "acorn bison cedar");
         assert_eq!(asked.leaves, "Pixel 8 will stop syncing with its 1 other device.");
         assert!(asked.asks_keep);
-        let by_camera = sheet.shown(&confirmation(None, None, false));
-        assert_eq!((by_camera.code_words.as_str(), by_camera.leaves.as_str(), by_camera.asks_keep), ("", "", false), "a scanned code needs no words, and a device in no group leaves none");
+        let alone = sheet.shown(&confirmation(None, false));
+        assert_eq!((alone.leaves.as_str(), alone.asks_keep), ("", false), "a device in no group leaves none");
     }
 
     #[test]
     fn each_role_shows_its_side_of_the_pairing() {
         let mut show = Sheet::default();
-        let code = PairingView::Code { link: "nori://pair#v=1".into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] };
+        let code = PairingView::Code { link: "nori://pair#v=1".into() };
         assert_eq!((show.shown(&PairingView::Starting).stage, show.shown(&code).stage), (WAITING, CODE));
-        assert_eq!(show.shown(&code).code_words, "acorn bison cedar", "the new device shows the words while it waits");
+        let join = show.shown(&PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        assert_eq!((join.stage, join.question.as_str(), join.code_words.as_str()), (JOIN, "Join MacBook’s devices?", "acorn bison cedar"));
+        let waiting = show.shown(&PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show });
+        assert_eq!((waiting.stage, waiting.line.as_str()), (WAITING, "Waiting for MacBook to confirm…"));
         let ran_out = show.shown(&PairingView::Refused { reason: PairingRefused::Expired });
         assert_eq!((ran_out.stage, ran_out.line.as_str(), ran_out.again.as_str()), (STOPPED, "This code ran out.", "New code"));
         let mut take = Sheet::new(Role::Take);

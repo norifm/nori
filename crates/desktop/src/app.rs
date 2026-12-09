@@ -1440,6 +1440,8 @@ enum Asked {
     Page(String),
     /// Opens Pair a device.
     Pair,
+    /// The side of this synced profile a conflict or a removal set aside.
+    UseOther(String),
 }
 
 /// The words of a kind of profile's page: `about`, the plugin's own, in place of the note. Which boxes it
@@ -1710,7 +1712,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(sheet.on_confirm, h, |a, keep| {
-        a.sync.pair_confirm(nori_host::device_name(), keep);
+        a.sync.pair_confirm(keep);
+        a.pair_shown();
+    });
+    on!(sheet.on_join, h, |a| {
+        a.sync.pair_join();
         a.pair_shown();
     });
     on!(sheet.on_restart, h, |a| {
@@ -2084,6 +2090,7 @@ impl App {
             Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
+            Some(Asked::UseOther(id)) => self.sync.use_other(id),
             None => {}
         }
         let ui = self.ui();
@@ -6208,8 +6215,12 @@ impl App {
                 self.settings_shown();
             }
             Msg::SyncEvent(e) => {
-                let trouble = !matches!(e, nori_core::sync::SyncEvent::NewDevice { .. } | nori_core::sync::SyncEvent::DeviceLeft { .. });
-                self.say(&words::sync_event(&e), trouble);
+                use nori_core::sync::SyncEvent as E;
+                match &e {
+                    E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::USE_OTHER, Asked::UseOther(id.clone())),
+                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::RESTORE, Asked::UseOther(id.clone())),
+                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
+                }
                 self.settings_shown();
             }
             Msg::OtherAccount(name) => {
@@ -6971,7 +6982,7 @@ impl App {
         if link.trim().is_empty() {
             return;
         }
-        self.sync.pair_take(link.trim().to_string(), came);
+        self.sync.pair_take(link.trim().to_string(), came, nori_host::device_name());
         self.pair_shown();
     }
 
@@ -12210,6 +12221,8 @@ pub(crate) mod tests {
         let h = heard.clone();
         sheet.on_confirm(move |keep| h.borrow_mut().push(format!("confirm {keep}")));
         let h = heard.clone();
+        sheet.on_join(move || h.borrow_mut().push("join".to_string()));
+        let h = heard.clone();
         sheet.on_close(move || h.borrow_mut().push("close".into()));
         let h = heard.clone();
         sheet.on_role_chosen(move |i| h.borrow_mut().push(format!("role {i}")));
@@ -12241,8 +12254,8 @@ pub(crate) mod tests {
         assert_eq!(*heard.borrow(), ["take nori://pair#v=1", "role 0"]);
         pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::NotACode });
         assert!(shown(&ui, "This isn’t a nori pairing code."));
-        let ask = |words: Option<Vec<String>>, leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words, asks_keep_copy } };
-        pair.fill(&ui, &ask(Some(["acorn", "bison", "cedar"].map(String::from).to_vec()), Some(1), true));
+        let ask = |leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), asks_keep_copy } };
+        pair.fill(&ui, &ask(Some(1), true));
         shot(&ui, "pair-confirm");
         for line in ["Give ‘Pixel 8’ your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy on the sync server"] {
             assert!(shown(&ui, line), "{line}");
@@ -12256,8 +12269,8 @@ pub(crate) mod tests {
         assert_eq!(*heard.borrow(), ["confirm true", "confirm false", "close"], "keeping a copy is chosen first, and can be turned off");
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
-        pair.fill(&ui, &ask(None, None, false));
-        assert!(!shown(&ui, "Check that the other screen shows the same three words.") && !shown(&ui, "Keep an encrypted copy on the sync server"), "a scanned code shows no words, a later pairing asks nothing of a copy");
+        pair.fill(&ui, &ask(None, false));
+        assert!(!shown(&ui, "Keep an encrypted copy on the sync server"), "a later pairing asks nothing of a copy");
         assert!(sheet.get_keep(), "the next confirmation asks to keep one again");
     }
 
@@ -12274,17 +12287,25 @@ pub(crate) mod tests {
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
-        pair.fill(&ui, &PairingView::Code { link: link.into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        pair.fill(&ui, &PairingView::Code { link: link.into() });
         shot(&ui, "pair-code");
         assert!(ui.global::<crate::PairSheet>().get_qr().size().width > 0, "the QR code is drawn");
-        for line in ["acorn bison cedar", "Check that your other device shows these three words.", "The code works for five minutes.", "Copy link"] {
+        for line in ["The code works for five minutes.", "Copy link"] {
             assert!(shown(&ui, line), "{line}");
         }
         click(&ui, "Copy link");
+        pair.fill(&ui, &PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        shot(&ui, "pair-join");
+        for line in ["Join MacBook’s devices?", "acorn bison cedar", "Check that the other screen shows the same three words."] {
+            assert!(shown(&ui, line), "{line}");
+        }
+        click(&ui, "Join");
+        pair.fill(&ui, &PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show });
+        assert!(shown(&ui, "Waiting for MacBook to confirm…"));
         pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::Expired });
         assert!(shown(&ui, "This code ran out.") && !shown(&ui, "Copy link"));
         click(&ui, "New code");
-        assert_eq!(*heard.borrow(), ["copy", "restart"]);
+        assert_eq!(*heard.borrow(), ["copy", "join", "restart"]);
     }
 
     /// Sync this profile off on a profile the other devices have: the ask sheet's second answer keeps it
@@ -12439,7 +12460,7 @@ pub(crate) mod tests {
         let plate = (row.absolute_position().x - 8.0, row.absolute_position().y + 2.0);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
-        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] });
+        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into() });
         ui.global::<crate::PairSheet>().set_open(true);
         settle(&ui);
         let pane = ui.global::<crate::DialogPane>().get_at();

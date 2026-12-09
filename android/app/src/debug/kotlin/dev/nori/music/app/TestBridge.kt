@@ -162,7 +162,7 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
     val sync = nori.sync.syncing
     val name = dev.nori.music.remote.Remotes.deviceName(context)
     fun pairing() = when (val p = sync.pairing()) {
-        is dev.nori.music.ffi.sync.PairingView.Code -> "pairing Code ${p.link} ${p.words.joinToString(" ")}"
+        is dev.nori.music.ffi.sync.PairingView.Code -> "pairing Code ${p.link}"
         else -> "pairing $p"
     }
     return when (arg) {
@@ -173,8 +173,9 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
         }
         "code" -> { sync.pairShow(name); pairing() }
         "pairing" -> pairing()
-        "take" -> "take ${sync.pairTake(value, dev.nori.music.ffi.sync.Came.LINK)}"
-        "confirm" -> { sync.pairConfirm(name, value == "keep"); pairing() }
+        "take" -> "take ${sync.pairTake(value, dev.nori.music.ffi.sync.Came.LINK, name)}"
+        "confirm" -> { sync.pairConfirm(value == "keep"); pairing() }
+        "join" -> { sync.pairJoin(); pairing() }
         "state" -> "state ${sync.state()}"
         "devices" -> "devices " + sync.devices().joinToString(",") { "${it.name}:${if (it.online) "online" else "offline"}" }
         "profiles" -> "profiles " + nori.settings.value.servers.joinToString(",") { it.name }

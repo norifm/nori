@@ -17,9 +17,9 @@ bare = ("state", "profiles", "setup_back", "welcome_continue", "devices_page", "
 # Those answered yes or no.
 flags = ("pair_confirm", "ask_answer")
 if args.command == "sync":
-    # sync state|code|take <link>|confirm [keep]|cancel|reset
-    if not args.arg or args.arg[0] not in ("state", "code", "take", "confirm", "cancel", "reset"):
-        parser.error("sync takes state, code, take <link>, confirm [keep], cancel or reset")
+    # sync state|code|take <link>|confirm [keep]|join|cancel|reset
+    if not args.arg or args.arg[0] not in ("state", "code", "take", "confirm", "join", "cancel", "reset"):
+        parser.error("sync takes state, code, take <link>, confirm [keep], join, cancel or reset")
     do, rest = args.arg[0], args.arg[1:]
     ask = {"do": do}
     if do == "take":

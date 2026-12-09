@@ -90,35 +90,39 @@ impl Default for SyncShown {
 pub enum Stage {
     /// Reaching the server.
     Waiting,
-    /// This computer's code: its link (the QR code's text), its words, and a refusal it goes on waiting
-    /// after.
-    Code { link: String, words: String, note: Option<String> },
+    /// This computer's code: its link (the QR code's text), and a refusal it goes on waiting after.
+    Code { link: String, note: Option<String> },
     /// The code shown here stopped working: why, with New code.
     Stopped(String),
     /// Taking the other device's code, under why the last one was refused.
     Taking(Option<String>),
     /// The question on the device with the profiles.
-    Confirm { question: String, words: Option<String>, leaves: Option<String>, asks_keep: bool },
+    Confirm { question: String, words: String, leaves: Option<String>, asks_keep: bool },
+    /// The question on the new device: whether to join the other device's group.
+    Join { question: String, words: String },
+    /// This side said yes: waiting for the other device's user, whose question this is.
+    Asked(String),
     /// Over: the sheet closes.
     Done,
 }
 
 /// What the sheet shows of `view` in `role`; `shown` is the code shown last, which stays while the new
 /// device waits on after a refusal.
-pub fn stage(role: Role, view: &PairingView, shown: Option<&(String, Vec<String>)>) -> Stage {
+pub fn stage(role: Role, view: &PairingView, shown: Option<&String>) -> Stage {
     use nori_core::sync::PairingRefused as R;
     match (role, view) {
         (_, PairingView::Confirm { confirmation: c }) => Stage::Confirm {
             question: crate::text::give_sign_ins(&c.name, c.profiles),
-            words: c.words.as_ref().map(|w| w.join(" ")),
+            words: c.words.join(" "),
             leaves: c.leaves.map(|n| crate::text::leaves_group(&c.name, n)),
             asks_keep: c.asks_keep_copy,
         },
+        (_, PairingView::Join { name, words }) => Stage::Join { question: crate::text::join_devices(name), words: words.join(" ") },
+        (_, PairingView::Waiting { name, .. }) => Stage::Asked(crate::text::waiting_for(name)),
         (_, PairingView::Sent | PairingView::Paired) => Stage::Done,
-        (Role::Show, PairingView::Code { link, words }) => Stage::Code { link: link.clone(), words: words.join(" "), note: None },
+        (Role::Show, PairingView::Code { link }) => Stage::Code { link: link.clone(), note: None },
         (Role::Show, PairingView::Refused { reason: reason @ (R::Tampered | R::Spent) }) if shown.is_some() => {
-            let (link, words) = shown.expect("checked");
-            Stage::Code { link: link.clone(), words: words.join(" "), note: Some(crate::text::pairing_refused(*reason, true)) }
+            Stage::Code { link: shown.expect("checked").clone(), note: Some(crate::text::pairing_refused(*reason, true)) }
         }
         (Role::Show, PairingView::Refused { reason }) => Stage::Stopped(crate::text::pairing_refused(*reason, true)),
         (Role::Show, PairingView::Idle | PairingView::Starting) | (Role::Take, PairingView::Starting) => Stage::Waiting,
@@ -132,36 +136,39 @@ mod tests {
     use super::*;
     use nori_core::sync::{Confirmation, PairingRefused};
 
-    fn confirmation(words: Option<Vec<&str>>, leaves: Option<u32>, asks_keep_copy: bool) -> PairingView {
-        let words = words.map(|w| w.into_iter().map(String::from).collect());
+    fn confirmation(words: Vec<&str>, leaves: Option<u32>, asks_keep_copy: bool) -> PairingView {
+        let words = words.into_iter().map(String::from).collect();
         PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words, asks_keep_copy } }
     }
 
     #[test]
     fn the_confirmation_says_the_cores_data() {
-        let asked = stage(Role::Take, &confirmation(Some(vec!["acorn", "bison", "cedar"]), Some(1), true), None);
+        let asked = stage(Role::Take, &confirmation(vec!["jazz", "cello", "tempo"], Some(1), true), None);
         assert_eq!(
             asked,
             Stage::Confirm {
                 question: "Give ‘Pixel 8’ your sign-ins for 3 profiles?".into(),
-                words: Some("acorn bison cedar".into()),
+                words: "jazz cello tempo".into(),
                 leaves: Some("Pixel 8 will stop syncing with its 1 other device.".into()),
                 asks_keep: true
             }
         );
-        let Stage::Confirm { words, leaves, asks_keep, .. } = stage(Role::Take, &confirmation(None, None, false), None) else { panic!("a question") };
-        assert_eq!((words, leaves, asks_keep), (None, None, false), "a scanned code needs no words, and a device in no group leaves none");
+        let Stage::Confirm { leaves, asks_keep, .. } = stage(Role::Take, &confirmation(vec!["jazz", "cello", "tempo"], None, false), None) else { panic!("a question") };
+        assert_eq!((leaves, asks_keep), (None, false), "a device in no group leaves none");
+        let join = PairingView::Join { name: "Pixel 8".into(), words: vec!["jazz".into(), "cello".into(), "tempo".into()] };
+        assert_eq!(stage(Role::Show, &join, None), Stage::Join { question: "Join Pixel 8’s devices?".into(), words: "jazz cello tempo".into() });
+        let waiting = PairingView::Waiting { name: "Pixel 8".into(), side: Role::Take };
+        assert_eq!(stage(Role::Take, &waiting, None), Stage::Asked("Waiting for Pixel 8 to confirm…".into()));
     }
 
     #[test]
     fn each_role_shows_its_side_of_the_pairing() {
-        let words = vec!["acorn".to_string(), "bison".into(), "cedar".into()];
-        let code = PairingView::Code { link: "nori://pair#v=1".into(), words: words.clone() };
+        let code = PairingView::Code { link: "nori://pair#v=1".into() };
         assert_eq!(stage(Role::Show, &PairingView::Starting, None), Stage::Waiting);
-        assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), words: "acorn bison cedar".into(), note: None });
-        let shown = ("nori://pair#v=1".to_string(), words);
+        assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), note: None });
+        let shown = "nori://pair#v=1".to_string();
         let tampered = stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Tampered }, Some(&shown));
-        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), words: "acorn bison cedar".into(), note: Some("A key came that doesn't fit this code. Still waiting.".into()) }, "the code stays while it waits on");
+        assert_eq!(tampered, Stage::Code { link: shown.clone(), note: Some("A key came that doesn't fit this code. Still waiting.".into()) }, "the code stays while it waits on");
         assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code ran out.".into()));
         assert_eq!(stage(Role::Take, &PairingView::Idle, None), Stage::Taking(None));
         assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn't a nori pairing code.".into())), "the link stays to fix, under its refusal");

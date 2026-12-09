@@ -125,7 +125,7 @@ impl SyncClient for Told {
         self.say(json!({ "kind": "sync", "profiles": format!("{:?}", synced.active) }));
     }
 
-    /// `event`: `{ kind, name?, refused? }`, `kind` the `SyncEvent` by name.
+    /// `event`: `{ kind, ... }`, `kind` the `SyncEvent` by name and its fields beside it.
     fn event(&self, event: SyncEvent) {
         let said = match &event {
             SyncEvent::NewDevice { name } => json!({ "kind": "NewDevice", "name": name }),
@@ -133,6 +133,10 @@ impl SyncClient for Told {
             SyncEvent::UpdateThis => json!({ "kind": "UpdateThis" }),
             SyncEvent::UpdateOther { name } => json!({ "kind": "UpdateOther", "name": name }),
             SyncEvent::Refused { reason } => json!({ "kind": "Refused", "refused": format!("{reason:?}") }),
+            SyncEvent::Conflict { id, profile, kept, other } => json!({ "kind": "Conflict", "id": id, "profile": profile, "kept": kept, "other": other }),
+            SyncEvent::RemovedWhileChanged { id, profile, removed, changed } => json!({ "kind": "RemovedWhileChanged", "id": id, "profile": profile, "removed": removed, "changed": changed }),
+            SyncEvent::CertificateDropped { profile } => json!({ "kind": "CertificateDropped", "profile": profile }),
+            SyncEvent::CopyTooLarge => json!({ "kind": "CopyTooLarge" }),
         };
         self.say(json!({ "kind": "sync", "event": said }));
     }
@@ -186,10 +190,17 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
         other => v["state"] = format!("{other:?}").into(),
     }
     match pairing {
-        PairingView::Code { link, words } => {
+        PairingView::Code { link } => {
             v["pairing"] = "Code".into();
             v["code"] = link.into();
-            v["words"] = words.into();
+        }
+        PairingView::Join { name, words } => {
+            v["pairing"] = "Join".into();
+            v["join"] = json!({ "name": name, "words": words });
+        }
+        PairingView::Waiting { name, .. } => {
+            v["pairing"] = "Waiting".into();
+            v["waiting"] = name.into();
         }
         PairingView::Confirm { confirmation: c } => {
             v["pairing"] = "Confirm".into();

@@ -166,6 +166,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         }
     }
     (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm::confirm, vm::cancelPairing) }
+    (step as? PairStep.Join)?.let { j -> JoinQuestion(j, vm::join, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
@@ -194,6 +195,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
                 }
             }
             if (step == PairStep.Starting && role == PairRole.TAKES) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            (step as? PairStep.Waiting)?.takeIf { role == PairRole.TAKES }?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         refused?.let { r ->
             Text(say.pairingRefused(r), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-refused"), color = MaterialTheme.colorScheme.error)
@@ -202,7 +204,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     }
 }
 
-/** This device's code: the QR code on white, its three words, how long it works and Copy link; ran out, a new one. */
+/** This device's code: the QR code on white, how long it works and Copy link; ran out, a new one. */
 @Composable
 private fun CodeCard(step: PairStep, onNew: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -210,8 +212,6 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
         when (step) {
             is PairStep.Code -> {
                 QrPicture(step.link, 220.dp, Modifier.testTag("pair-code"))
-                Words(step.words, Modifier.padding(top = 16.dp))
-                Text(say.syncCodeWords, Modifier.padding(top = 6.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 step.note?.let { Text(say.pairingRefused(it), Modifier.padding(top = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
                 Text(say.syncCodeLasts, Modifier.padding(top = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 CopyLink(step.link, Modifier.padding(top = 14.dp))
@@ -224,8 +224,28 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
                 Text(say.pairingRefused(step.reason), Modifier.padding(vertical = 12.dp).testTag("pair-refused"), color = scheme.error, textAlign = TextAlign.Center)
                 PillButton(say.syncNewCode, Iconoir.Refresh, onNew, Modifier.fillMaxWidth().testTag("new-code"), prominent = true)
             }
+            is PairStep.Waiting -> Text(say.syncWaitingFor(step.name), Modifier.padding(vertical = 24.dp).testTag("pair-waiting"), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            is PairStep.Join -> Spacer(Modifier.height(24.dp))
             else -> Text(say.syncStarting, Modifier.padding(vertical = 24.dp), color = scheme.onSurfaceVariant)
         }
+    }
+}
+
+/** On the new device, once the other took its code: join that device's group, the same three words on both screens. */
+@Composable
+private fun JoinQuestion(j: PairStep.Join, onJoin: () -> Unit, onCancel: () -> Unit) {
+    NoriDialog(j, onCancel) {
+        AlertCard(
+            title = { Text(say.syncJoinTitle(j.name), Modifier.testTag("pair-join-title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Words(j.words, Modifier.fillMaxWidth())
+                    Text(say.syncConfirmWords, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextAction(say.syncJoinAction, onJoin, Modifier.testTag("pair-join")) },
+            dismissButton = { TextAction(say.cancel, onCancel) },
+        )
     }
 }
 
@@ -300,7 +320,7 @@ internal fun Paste(w: ScanWords, prefill: String = "", takes: (String) -> Boolea
 
 /**
  * On the device with the profiles: who the new device is and how many profiles' sign-ins it gets, the three
- * words to compare when the code came by link or from nearby, the group it leaves, and at the first pairing
+ * words to compare, the group it leaves, and at the first pairing
  * whether to keep an encrypted copy (kept, unless switched off here).
  */
 @Composable
@@ -312,10 +332,8 @@ private fun PairConfirmation(c: Confirmation, onPair: (Boolean) -> Unit, onCance
             title = { Text(say.syncConfirmTitle(c.name, c.profiles.toInt()), Modifier.testTag("pair-confirm-title")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    c.words?.let { w ->
-                        Words(w, Modifier.fillMaxWidth())
-                        Text(say.syncConfirmWords, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    }
+                    Words(c.words, Modifier.fillMaxWidth())
+                    Text(say.syncConfirmWords, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     c.leaves?.let { n -> Text(say.syncConfirmLeaves(c.name, n.toInt()), style = MaterialTheme.typography.bodyMedium) }
                     if (c.asksKeepCopy) Row(Modifier.fillMaxWidth().testTag("keep-copy"), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {

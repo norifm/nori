@@ -1403,7 +1403,6 @@ class Say(private val r: Resources) {
     val syncSectionCode: String get() = r.getString(R.string.sync_section_code)
     val syncSectionTake: String get() = r.getString(R.string.sync_section_take)
     val syncCodeLasts: String get() = r.getString(R.string.sync_code_lasts)
-    val syncCodeWords: String get() = r.getString(R.string.sync_code_words)
     val syncCodeRanOut: String get() = r.getString(R.string.sync_code_ran_out)
     val syncNewCode: String get() = r.getString(R.string.sync_new_code)
     val syncShowCode: String get() = r.getString(R.string.sync_show_code)
@@ -1417,6 +1416,9 @@ class Say(private val r: Resources) {
     val syncSectionNearby: String get() = r.getString(R.string.sync_section_nearby)
     val syncStarting: String get() = r.getString(R.string.sync_starting)
     val syncConfirmWords: String get() = r.getString(R.string.sync_confirm_words)
+    fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
+    val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
+    fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)
     val syncKeepCopyAsk: String get() = r.getString(R.string.sync_keep_copy_ask)
     val syncKeepCopyAskDetail: String get() = r.getString(R.string.sync_keep_copy_ask_detail)
     val syncPairAction: String get() = r.getString(R.string.sync_pair_action)
@@ -1490,6 +1492,17 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.sync.SyncEvent.UpdateThis -> r.getString(R.string.sync_update_this)
         is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name)
         is dev.nori.music.ffi.sync.SyncEvent.Refused -> syncRefusal(e.reason)
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_conflict, e.profile, e.other, e.kept)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_removed_while_changed, e.profile, e.removed, e.changed)
+        is dev.nori.music.ffi.sync.SyncEvent.CertificateDropped -> r.getString(R.string.sync_certificate_dropped, e.profile)
+        dev.nori.music.ffi.sync.SyncEvent.CopyTooLarge -> r.getString(R.string.sync_copy_too_large)
+    }
+
+    /** What a sync notice's button does: take the other side, or restore the profile removed. */
+    fun syncUseOther(e: dev.nori.music.ffi.sync.SyncEvent): String? = when (e) {
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_use_other)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_restore)
+        else -> null
     }
 
     /** A sign-in to another account than the one profile sync holds, which [name] is (null when unknown). */

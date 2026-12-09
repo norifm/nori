@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use nori_tasks::Tasks;
 
-use crate::keys::RoomName;
+use crate::keys::{sha256, RoomName};
 use crate::link::{Ended, SocketId, Sockets};
-use crate::room::{Asked, Heard, Member, Refusal, Relay, RoomKind, To};
+use crate::room::{Asked, Heard, Member, Refusal, Relay, Replaces, RoomKind, To};
 use crate::wire::{read_up, Code, Down, Up, Welcome};
 use crate::Syncing;
 
@@ -48,7 +48,8 @@ struct State {
     rooms: BTreeMap<RoomName, Room>,
     /// Meeting rooms whose time ran out, and when.
     closed: BTreeMap<RoomName, i64>,
-    copies: BTreeMap<RoomName, ([u8; 32], Vec<u8>)>,
+    /// Each group room's write secret and copy; None once the group turned it off.
+    copies: BTreeMap<RoomName, ([u8; 32], Option<Vec<u8>>)>,
     inboxes: Vec<VecDeque<Heard>>,
     next_member: u32,
     wall: bool,
@@ -150,7 +151,7 @@ impl Hub {
 
     /// The kept copy of `room`, as stored.
     pub fn copy(&self, room: &RoomName) -> Option<Vec<u8>> {
-        self.0.lock().unwrap().copies.get(room).map(|(_, blob)| blob.clone())
+        self.0.lock().unwrap().copies.get(room).and_then(|(_, blob)| blob.clone())
     }
 
     /// How many members `room` has.
@@ -229,29 +230,39 @@ impl Relay for HubLink {
         s.tell(self.link, Heard::Time { room: room.clone(), ms, rtt_us: 0 });
     }
 
-    fn put_copy(&self, room: &RoomName, secret: [u8; 32], blob: Vec<u8>) {
+    fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>) {
         let Some(mut s) = self.open(room, Asked::PutCopy) else { return };
         if s.rooms.get(room).is_some_and(|r| r.kind != RoomKind::Group) || blob.len() > MESSAGE_BYTES {
             return s.refuse(self.link, room, Asked::PutCopy, Refusal::Limit);
         }
-        if s.copies.get(room).is_some_and(|(set, _)| *set != secret) {
+        let stored = s.copies.get(room).cloned();
+        if stored.as_ref().is_some_and(|(set, _)| *set != secret) {
             return s.refuse(self.link, room, Asked::PutCopy, Refusal::WrongSecret);
         }
-        s.copies.insert(room.clone(), (secret, blob));
+        let fits = match (replaces, stored.map(|(_, copy)| copy)) {
+            (Replaces::Off, None | Some(None)) | (Replaces::Nothing, None) => true,
+            (_, Some(None)) => return s.tell(self.link, Heard::CopyOff { room: room.clone() }),
+            (Replaces::Copy(hash), Some(Some(copy))) => hash == sha256(&copy),
+            _ => false,
+        };
+        if !fits {
+            return s.tell(self.link, Heard::CopyChanged { room: room.clone() });
+        }
+        s.copies.insert(room.clone(), (secret, Some(blob)));
     }
 
     fn get_copy(&self, room: &RoomName) {
         let Some(mut s) = self.open(room, Asked::GetCopy) else { return };
-        let blob = s.copies.get(room).map(|(_, blob)| blob.clone());
+        let blob = s.copies.get(room).and_then(|(_, blob)| blob.clone());
         s.tell(self.link, Heard::Copy { room: room.clone(), blob });
     }
 
-    fn delete_copy(&self, room: &RoomName, secret: [u8; 32]) {
-        let Some(mut s) = self.open(room, Asked::DeleteCopy) else { return };
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
+        let Some(mut s) = self.open(room, Asked::CopyOff) else { return };
         match s.copies.get(room) {
-            Some((set, _)) if *set != secret => s.refuse(self.link, room, Asked::DeleteCopy, Refusal::WrongSecret),
+            Some((set, _)) if *set != secret => s.refuse(self.link, room, Asked::CopyOff, Refusal::WrongSecret),
             _ => {
-                s.copies.remove(room);
+                s.copies.insert(room.clone(), (secret, None));
             }
         }
     }
@@ -357,9 +368,11 @@ impl HubSockets {
                     Heard::Message { from, payload, .. } => Ok(Down::Message { from: from.0 as u16, alone: false, payload }),
                     Heard::Time { ms, .. } => Ok(Down::Time { t1: s.times.pop_front().expect("asked"), t2: ms * 1000, t3: ms * 1000 }),
                     Heard::Copy { blob, .. } => Ok(Down::Kept(blob)),
+                    Heard::CopyChanged { .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::Changed, retry_after_ms: 0 }),
+                    Heard::CopyOff { .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::KeptOff, retry_after_ms: 0 }),
                     Heard::Closed { .. } => Err(Ended::Closed { code: Code::RoomClosed.number() }),
                     Heard::Refused { asked: crate::room::Asked::Join, reason, .. } => Err(Ended::Closed { code: refused(reason).number() }),
-                    Heard::Refused { reason, .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptPut, code: refused(reason), retry_after_ms: 0 }),
+                    Heard::Refused { reason, .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: refused(reason), retry_after_ms: 0 }),
                 };
                 if said.is_err() {
                     closed.push(id);
@@ -417,8 +430,8 @@ impl Sockets for HubSockets {
                 s.link.ask_time(&s.room);
             }
             Up::KeptGet => s.link.get_copy(&s.room),
-            Up::KeptPut(secret, blob) => s.link.put_copy(&s.room, *secret, blob.to_vec()),
-            Up::KeptDelete(secret) => s.link.delete_copy(&s.room, *secret),
+            Up::KeptSwap(secret, replaces, blob) => s.link.swap_copy(&s.room, *secret, replaces, blob.to_vec()),
+            Up::KeptOff(secret) => s.link.copy_off(&s.room, *secret),
         }
         drop(sockets);
         self.hub.stir();
@@ -462,10 +475,12 @@ pub fn grouped(hub: &Hub, sim: &Arc<nori_tasks::Native>, devices: &[&Arc<nori_se
     }).collect();
     for new in &syncs[1..] {
         new.pair_show("New".into());
-        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link, .. } => Some(link), _ => None });
-        assert_eq!(syncs[0].pair_take(link, crate::Came::Camera), None);
+        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link } => Some(link), _ => None });
+        assert_eq!(syncs[0].pair_take(link, crate::Came::Camera, "First".into()), None);
         sim.until("what to confirm", || matches!(syncs[0].pairing(), crate::PairingView::Confirm { .. }).then_some(()));
-        syncs[0].pair_confirm("First".into(), false);
+        sim.until("the new device asks", || matches!(new.pairing(), crate::PairingView::Join { .. }).then_some(()));
+        syncs[0].pair_confirm(false);
+        new.pair_join();
         sim.until("paired", || (new.pairing() == crate::PairingView::Paired).then_some(()));
         new.pair_cancel();
         syncs[0].pair_cancel();
@@ -509,14 +524,14 @@ mod tests {
         let a = hub.link();
         let room = RoomName::random();
         a.join(&room, RoomKind::Group);
-        a.put_copy(&room, [1; 32], b"one".to_vec());
-        a.put_copy(&room, [2; 32], b"two".to_vec());
-        a.delete_copy(&room, [2; 32]);
+        a.swap_copy(&room, [1; 32], Replaces::Nothing, b"one".to_vec());
+        a.swap_copy(&room, [2; 32], Replaces::Copy(sha256(b"one")), b"two".to_vec());
+        a.copy_off(&room, [2; 32]);
         a.get_copy(&room);
         let heard = a.heard();
         assert_eq!(heard[1..], [
             Heard::Refused { room: room.clone(), asked: Asked::PutCopy, reason: Refusal::WrongSecret },
-            Heard::Refused { room: room.clone(), asked: Asked::DeleteCopy, reason: Refusal::WrongSecret },
+            Heard::Refused { room: room.clone(), asked: Asked::CopyOff, reason: Refusal::WrongSecret },
             Heard::Copy { room: room.clone(), blob: Some(b"one".to_vec()) },
         ]);
         hub.wall(true);
@@ -524,8 +539,14 @@ mod tests {
         assert_eq!(a.heard(), [Heard::Refused { room: room.clone(), asked: Asked::Time, reason: Refusal::DailyWall }]);
         hub.wall(false);
         a.ask_time(&room);
-        a.delete_copy(&room, [1; 32]);
+        a.copy_off(&room, [1; 32]);
         a.get_copy(&room);
-        assert_eq!(a.heard(), [Heard::Time { room: room.clone(), ms: 7, rtt_us: 0 }, Heard::Copy { room, blob: None }]);
+        assert_eq!(a.heard(), [Heard::Time { room: room.clone(), ms: 7, rtt_us: 0 }, Heard::Copy { room: room.clone(), blob: None }]);
+        // Off, a save that did not hear refuses; one turning it on goes.
+        a.swap_copy(&room, [1; 32], Replaces::Nothing, b"late".to_vec());
+        a.swap_copy(&room, [1; 32], Replaces::Off, b"on".to_vec());
+        a.swap_copy(&room, [1; 32], Replaces::Copy(sha256(b"late")), b"stale".to_vec());
+        assert_eq!(a.heard(), [Heard::CopyOff { room: room.clone() }, Heard::CopyChanged { room: room.clone() }]);
+        assert_eq!(hub.copy(&room), Some(b"on".to_vec()));
     }
 }
