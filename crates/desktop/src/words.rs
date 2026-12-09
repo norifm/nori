@@ -1222,22 +1222,37 @@ pub fn playlist_holds(holds: u32, asked: u32, count: u32) -> String {
     }
 }
 
-/// What became of a playlist link's import (`Client::playlist_link_import`).
-pub fn link_imported(i: &nori_core::m3u::LinkImport) -> String {
-    use nori_core::m3u::LinkImport;
-    match i {
-        LinkImport::NotAList => tr("Not a Spotify playlist or album link").into(),
-        LinkImport::Unreadable => tr("Spotify doesn’t show this. A playlist may be private.").into(),
-        LinkImport::Imported { songs, found: 0, .. } => tr("None of the {songs} songs were found").replace("{songs}", &songs.to_string()),
-        LinkImport::Imported { name, found, songs, cut } => {
-            let text = if *cut { tr("Imported {found} of the first {songs} songs into {name}") } else { tr("Imported {found} of {songs} songs into {name}") };
-            text.replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string()).replace("{name}", name)
-        }
+/// Why a link gave no list to import (`Client::playlist_link_read`).
+pub fn link_unread(read: &nori_core::m3u::LinkRead) -> &'static str {
+    match read {
+        nori_core::m3u::LinkRead::Unreadable => tr("Spotify doesn’t show this. A playlist may be private."),
+        _ => tr("Not a Spotify playlist or album link"),
     }
 }
 
-pub fn importing() -> &'static str {
-    tr("Importing…")
+/// An import list's name: a Spotify export's liked songs have none.
+pub fn import_name(list: &nori_core::m3u::ImportList) -> String {
+    list.name.clone().unwrap_or_else(|| tr("Liked Songs").into())
+}
+
+pub fn import_found(found: usize, songs: usize) -> String {
+    tr("{found} of {songs} found").replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string())
+}
+
+pub fn import_cut(songs: usize) -> String {
+    tr("Spotify gave only the first {songs} songs.").replace("{songs}", &songs.to_string())
+}
+
+pub fn import_file_empty() -> &'static str {
+    tr("No playlists in this file")
+}
+
+pub fn not_found() -> &'static str {
+    tr("Not found")
+}
+
+pub fn left_out() -> &'static str {
+    tr("Left out")
 }
 
 pub fn playlist_created(name: &str) -> String {

@@ -48,6 +48,14 @@ pub enum Msg {
     Search(SearchView),
     /// A status bar message.
     Note { text: String, error: bool },
+    /// What a link named, read for import `.0`.
+    ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
+    /// The songs found for the page of import `.0` from `.1` on.
+    ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, String>),
+    /// The lists of a picked file.
+    ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
+    /// What may stand in for row `.1` of import `.0`.
+    StandIns(u32, usize, Result<Vec<nori_core::Song>, String>),
     /// The offline index was filled (said in these words): every page read from it is read again.
     Indexed(String),
     /// A plugin's cast started, changed or ended (None).
@@ -151,6 +159,10 @@ impl Msg {
             Msg::Lyrics(now) => format!("lyrics for {:?}", now.song()),
             Msg::Search(v) => format!("search results for {:?}", v.query),
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
+            Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
+            Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
+            Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
+            Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::Indexed(text) => format!("indexed: {text}"),
             Msg::Cast(c) => format!("cast {c:?}"),
             Msg::Offer(o) => format!("queue offered: {}", o.is_some()),

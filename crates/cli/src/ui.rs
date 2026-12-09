@@ -1120,7 +1120,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let reading = match p {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
         Page::Artist { .. } | Page::DownloadedArtist { .. } => Reading::Artist,
-        Page::Playlist { .. } | Page::DownloadedPlaylist { .. } => Reading::Playlist,
+        Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Import { .. } => Reading::Playlist,
         Page::Genre { .. } | Page::Decade { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
@@ -1133,6 +1133,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Row { title, items, .. } => (title.clone(), String::new(), crate::text::count(items.len() as u64, "entry", "entries"), None),
         Page::Mix { detail: Load::Ready(m), .. } => (crate::text::mix_name(m.name).to_string(), String::new(), crate::text::songs_caption(m.songs.len() as u32, m.seconds), None),
         Page::Mix { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
+        Page::Import { review: Load::Ready(r), .. } => (crate::text::import_name(&r.list), String::new(), crate::text::import_caption(r), None),
+        Page::Import { review: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Genre { name, songs: Load::Ready(v), .. } => (name.clone(), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Decade { start, songs: Load::Ready(v), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } => return failed(f, area, t, e),
@@ -1164,7 +1166,11 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         buttons(f, hits, Rect { x: r.x + r.width.saturating_sub(w + 1), width: w, ..r }, &words);
     };
     let mut plays: Vec<(Span<'static>, Button)> = Vec::new();
-    if !matches!(p, Page::Row { .. }) {
+    if let Page::Import { review: Load::Ready(r), .. } = p {
+        if r.ready() {
+            plays.push((Span::styled(crate::text::create_playlist(), bold().fg(t.ink)), Button::CreateImport));
+        }
+    } else if !matches!(p, Page::Row { .. }) {
         plays.push((Span::styled(crate::text::play(), bold().fg(t.ink)), Button::PlayAll));
         plays.push((Span::styled(crate::text::shuffle(), Style::default().fg(t.ink)), Button::ShuffleAll));
     }
@@ -1248,6 +1254,20 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         }
         Page::Row { items, sel, .. } => {
             list(f, body, sel, items.len(), ListRef::Page, hits, t, focused, &|i, w| item_line(&items[i], w, t, starred(&items[i], seals, stars), is_playing(&items[i], playing.as_ref()), tags));
+        }
+        Page::Import { review: Load::Ready(r), sel, .. } => {
+            list(f, body, sel, r.picks.len(), ListRef::Page, hits, t, focused, &|i, w| {
+                use nori_core::m3u::ImportPick;
+                let e = &r.list.songs[i];
+                let why = match &r.picks[i] {
+                    ImportPick::Found(s) => return song_line(s, &marks, i + 1, w, t, false, true),
+                    ImportPick::Looking => "…",
+                    ImportPick::Missing => crate::text::not_found(),
+                    ImportPick::LeftOut => crate::text::left_out(),
+                };
+                let by = if e.artist.is_empty() { e.title.clone() } else { format!("{} · {}", e.title, e.artist) };
+                spread(vec![Span::styled(format!("{:>3}  ", i + 1), t.dim()), Span::styled(by, t.dim())], Span::styled(format!("{why} "), t.dim()), w)
+            });
         }
         _ => sketch(f, body, t, shown, reading, true),
     }

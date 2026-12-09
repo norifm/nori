@@ -114,14 +114,6 @@ pub fn test_ref(text: String) -> TestRef {
     }
 }
 
-/// An M3U file matched against the index: found song ids in file order, and the file's entry count.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct M3uImport {
-    pub song_ids: Vec<String>,
-    pub entries: u32,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -127,7 +127,7 @@
     <string name="downloads">Descargas</string>
     <string name="filter_artists">Filtrar artistas</string>
     <string name="new_playlist">Nueva lista</string>
-    <string name="import_playlist_file">Importar M3U…</string>
+    <string name="import_playlist_file">Importar archivo de lista…</string>
     <string name="import_from_spotify">Importar de Spotify</string>
     <string name="spotify_link">Enlace de la lista o del álbum</string>
     <string name="favourite_songs">Canciones favoritas</string>
@@ -550,13 +550,17 @@
         <item quantity="other">Se quitaron %d descargas</item>
     </plurals>
     <string name="said_playing_through">Sonando por %1$s</string>
-    <string name="m3u_none_found">Ninguna de las entradas de %1$d están en este dispositivo todavía. Actualice la búsqueda offline primero.</string>
-    <string name="m3u_imported">Importado %1$d de %2$d pistas en %3$s</string>
-    <string name="link_importing">Importando…</string>
     <string name="link_not_a_list">No es un enlace a una lista o un álbum de Spotify</string>
     <string name="link_unreadable">Spotify no lo muestra. Puede que la lista sea privada.</string>
-    <string name="link_none_found">No se encontró ninguna de las %1$d canciones</string>
-    <string name="link_imported_cut">Importado %1$d de las primeras %2$d canciones en %3$s</string>
+    <string name="import_file_empty">No hay listas en este archivo</string>
+    <string name="import_found">%1$d de %2$d encontradas</string>
+    <string name="import_cut">Spotify solo dio las primeras %1$d canciones.</string>
+    <string name="import_not_found">No se encontró</string>
+    <string name="import_left_out">Fuera</string>
+    <string name="leave_out">Dejar fuera</string>
+    <string name="create_playlist">Crear lista</string>
+    <string name="liked_songs">Canciones que te gustan</string>
+    <string name="playlists_in_file">Listas en este archivo</string>
     <string name="autoeq_applied">Aplicado %1$s. La pantalla de ecualizadora ahora sostiene esa curva.</string>
     <plurals name="songs">
         <item quantity="one">%d canción</item>

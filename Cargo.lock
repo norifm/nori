@@ -5239,6 +5239,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+ "zip",
 ]
 
 [[package]]

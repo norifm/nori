@@ -228,5 +228,9 @@ export type ScrobblerKindForm = {
 /** A scrobbling account of a profile: `host` is empty for the kind's own service. */
 export type Scrobbler = { id: string; kind: ScrobblerKind; user: string; host: string; on: boolean };
 
-/** What became of a playlist link's import (the worker's `playlist_link_import`). */
-export type LinkImport = { kind: "notAList" } | { kind: "unreadable" } | { kind: "imported"; name: string; found: number; songs: number; cut: boolean };
+/** A song of a list to import, as the list names it (the core's `M3uEntry`). */
+export type ImportEntry = { durationS: number | null; artist: string; title: string; path: string };
+/** A list to import: `name` null for a Spotify export's liked songs (the core's `ImportList`). */
+export type ImportList = { name: string | null; songs: ImportEntry[] };
+/** What a link names, read (the worker's `playlist_link_read`). */
+export type LinkRead = { kind: "notAList" } | { kind: "unreadable" } | { kind: "list"; list: ImportList; cut: boolean };

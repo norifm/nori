@@ -131,7 +131,7 @@
     <string name="downloads">Pobrane</string>
     <string name="filter_artists">Filtruj wykonawców</string>
     <string name="new_playlist">Nowa playlista</string>
-    <string name="import_playlist_file">Importuj M3U…</string>
+    <string name="import_playlist_file">Importuj plik playlisty…</string>
     <string name="import_from_spotify">Importuj ze Spotify</string>
     <string name="spotify_link">Link do playlisty lub albumu</string>
     <string name="favourite_songs">Ulubione utwory</string>
@@ -562,13 +562,17 @@
         <item quantity="other">Usunięto %d pobranych utworów</item>
     </plurals>
     <string name="said_playing_through">Odtwarzanie przez %1$s</string>
-    <string name="m3u_none_found">Żadna z %1$d pozycji nie jest dostępna na urządzeniu. Najpierw zaktualizuj indeks offline.</string>
-    <string name="m3u_imported">Zaimportowano %1$d z %2$d utworów do %3$s</string>
-    <string name="link_importing">Importowanie…</string>
     <string name="link_not_a_list">To nie jest link do playlisty ani albumu Spotify</string>
     <string name="link_unreadable">Spotify tego nie pokazuje. Playlista może być prywatna.</string>
-    <string name="link_none_found">Nie znaleziono żadnego z %1$d utworów</string>
-    <string name="link_imported_cut">Zaimportowano %1$d z pierwszych %2$d utworów do %3$s</string>
+    <string name="import_file_empty">Brak playlist w tym pliku</string>
+    <string name="import_found">Znaleziono %1$d z %2$d</string>
+    <string name="import_cut">Spotify podał tylko pierwsze %1$d utworów.</string>
+    <string name="import_not_found">Nie znaleziono</string>
+    <string name="import_left_out">Pominięto</string>
+    <string name="leave_out">Pomiń</string>
+    <string name="create_playlist">Utwórz playlistę</string>
+    <string name="liked_songs">Polubione utwory</string>
+    <string name="playlists_in_file">Playlisty w tym pliku</string>
     <string name="autoeq_applied">Zastosowano %1$s. Krzywą widać teraz na ekranie korektora.</string>
     <plurals name="songs">
         <item quantity="one">%d utwór</item>

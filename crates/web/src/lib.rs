@@ -736,18 +736,46 @@ impl Nori {
         pages::change(&client, change).await
     }
 
-    /// Makes a playlist of what this profile has of the public Spotify playlist or album `link` names
-    /// (`Client::playlist_link_import`): `{ kind: "notAList" | "unreadable" }`, or
-    /// `{ kind: "imported", name, found, songs, cut }`.
-    pub async fn playlist_link_import(&self, link: String) -> Result<String, JsValue> {
-        use nori_core::m3u::LinkImport;
+    /// The public Spotify playlist or album `link` names, read whole (`Client::playlist_link_read`):
+    /// `{ kind: "notAList" | "unreadable" }`, or `{ kind: "list", list: { name, songs }, cut }`.
+    pub async fn playlist_link_read(&self, link: String) -> Result<String, JsValue> {
+        use nori_core::m3u::LinkRead;
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        Ok(match client.playlist_link_import(link).await.map_err(net_error)? {
-            LinkImport::NotAList => json!({ "kind": "notAList" }),
-            LinkImport::Unreadable => json!({ "kind": "unreadable" }),
-            LinkImport::Imported { name, found, songs, cut } => json!({ "kind": "imported", "name": name, "found": found, "songs": songs, "cut": cut }),
+        Ok(match client.playlist_link_read(link).await.map_err(net_error)? {
+            LinkRead::NotAList => json!({ "kind": "notAList" }),
+            LinkRead::Unreadable => json!({ "kind": "unreadable" }),
+            LinkRead::List { list, cut } => json!({ "kind": "list", "list": list, "cut": cut }),
         }
         .to_string())
+    }
+
+    /// The songs of this profile a page of `songs` (JSON entries, as a read gave them) from `from` on
+    /// name (`Client::playlist_link_match`): `{ found: [song | null], next }`.
+    pub async fn playlist_link_match(&self, songs: String, from: u32) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let songs = serde_json::from_str(&songs).map_err(error)?;
+        let page = client.clone().playlist_link_match(songs, from).await.map_err(net_error)?;
+        let found: Vec<Value> = page.found.iter().map(|s| s.as_ref().map_or(Value::Null, |s| pages::song(client.core(), s))).collect();
+        Ok(json!({ "found": found, "next": page.next }).to_string())
+    }
+
+    /// What may stand in for `entry`'s song (JSON), searched by `query`
+    /// (`Client::playlist_import_candidates`): its songs.
+    pub async fn playlist_import_candidates(&self, entry: String, query: String) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let entry = serde_json::from_str(&entry).map_err(error)?;
+        let songs = client.clone().playlist_import_candidates(entry, query).await.map_err(net_error)?;
+        Ok(Value::Array(songs.iter().map(|s| pages::song(client.core(), s)).collect()).to_string())
+    }
+
+    /// The lists in a picked file `name` (`m3u::playlist_file_read`): `[{ name, songs }]`.
+    pub fn playlist_file_read(&self, name: Option<String>, bytes: Vec<u8>) -> String {
+        serde_json::to_string(&nori_core::m3u::playlist_file_read(name, bytes)).unwrap_or_default()
+    }
+
+    /// What to search for `entry`'s song (JSON; `m3u::import_query`).
+    pub fn import_query(&self, entry: String) -> Result<String, JsValue> {
+        Ok(nori_core::m3u::import_query(serde_json::from_str(&entry).map_err(error)?))
     }
 
     /// Reads a page (`{ kind, ... }`, see `pages::Ask`): its JSON.

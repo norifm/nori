@@ -977,8 +977,9 @@ pub struct SmartPlaylist {
     pub builtin: Option<SmartBuiltin>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
 pub struct M3uEntry {
     /// None when the playlist does not say.
     pub duration_s: Option<u32>,

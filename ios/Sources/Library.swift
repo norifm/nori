@@ -106,8 +106,8 @@ final class LibraryPage: UIViewController {
         return column
     }
 
-    /// The first things under Playlists: the smart playlists, where the profile has them, and the import
-    /// of a Spotify playlist or album, whose songs are found in any profile.
+    /// The first things under Playlists: the smart playlists, where the profile has them, and the imports
+    /// of a Spotify playlist or album and of a playlist file, whose songs are found in any profile.
     private func playlistTools(_ page: PageController) -> UIView {
         var rows: [UIView] = []
         if Core.shared.rules.sections.contains(5) {
@@ -116,14 +116,20 @@ final class LibraryPage: UIViewController {
             })
         }
         rows.append(GroupRow(Say.importFromSpotify, icon: Glyph.draw(Iconoir.globe, 20)) { [weak self, weak page] in
-            guard let self, let page else { return }
-            self.importLink(into: page)
+            self?.importLink(into: page)
+        })
+        rows.append(GroupRow(Say.importPlaylistFile, icon: Glyph.draw(Iconoir.download, 20)) { [weak self, weak page] in
+            guard let self else { return }
+            ImportFilePicker.pick(from: self) { [weak self, weak page] in
+                self?.navigationController?.pushViewController(ImportPage(playlists: page), animated: true)
+            }
         })
         return GroupCard(rows)
     }
 
-    /// Asks for a Spotify playlist's or album's link and imports it; `page`, the playlists, reads again once one is made.
-    private func importLink(into page: PageController) {
+    /// Asks for a Spotify playlist's or album's link and reviews what it holds; `page`, the playlists, reads
+    /// again once one is made.
+    private func importLink(into page: PageController?) {
         let ask = UIAlertController(title: Say.importFromSpotify, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
@@ -134,15 +140,14 @@ final class LibraryPage: UIViewController {
             field.returnKeyType = .done
         }
         ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
-        ask.addAction(UIAlertAction(title: Say.importIt, style: .default) { [weak page] _ in
+        ask.addAction(UIAlertAction(title: Say.importIt, style: .default) { [weak self, weak page] _ in
             let link = ask.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !link.isEmpty else { return }
-            Toast.show(Say.importing)
-            off({ link.withCString { takeAction(nori_ios_import_playlist_link($0)) } }) { (result: Result<[String: Any], BridgeFailure>) in
+            off({ link.withCString { takeAction(nori_ios_import_link($0)) } }) { [weak self, weak page] (result: Result<[String: Any], BridgeFailure>) in
                 switch result {
-                case .success(let d):
-                    Toast.show(Say.linkImported(d))
-                    if d["kind"] as? String == "imported", d["found"] as? Int ?? 0 > 0 { page?.reload() }
+                case .success(let d) where d["kind"] as? String == "list":
+                    self?.navigationController?.pushViewController(ImportPage(playlists: page), animated: true)
+                case .success(let d): Toast.show(Say.linkUnread(d["kind"] as? String))
                 case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotCreatePlaylist))
                 }
             }

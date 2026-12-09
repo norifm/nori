@@ -149,8 +149,14 @@ pub enum Cmd {
     /// Adds songs to `playlist`, or makes one called `name` of them.
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
-    /// Makes a playlist of what this profile has of the public Spotify playlist or album a link names.
-    ImportLink(String),
+    /// Reads the public Spotify playlist or album a link names, for import `serial`.
+    ImportLink { serial: u32, link: String },
+    /// Reads the lists of the playlist file at a path.
+    ImportFile(String),
+    /// Matches the page of import `serial`'s songs from `from` on.
+    ImportMatch { serial: u32, songs: Vec<nori_core::M3uEntry>, from: u32 },
+    /// Searches what may stand in for row `row` of import `serial`.
+    StandIns { serial: u32, row: usize, entry: nori_core::M3uEntry, query: String },
     /// A change of `playlist` (renamed, a song moved or taken out), and what is said once it is made.
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
     /// Reads which of these songs are downloaded.
@@ -523,6 +529,8 @@ pub enum Page {
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
     /// you's as Home has them.
     Row { title: String, items: Vec<Item>, row: Option<HomeRow>, pages: Paged<u32>, sel: Sel },
+    /// An import under review, its songs matched a page at a time; `serial` tells its answers apart.
+    Import { serial: u32, review: Load<Box<nori_core::m3u::ImportReview>>, sel: Sel },
 }
 
 impl Page {
@@ -539,12 +547,13 @@ impl Page {
             Page::Genre { name, .. } => Req::Genre(name.clone()),
             Page::Decade { start, .. } => Req::Decade(*start),
             Page::Row { row, .. } => Req::Row { row: (*row)?, offset: 0 },
+            Page::Import { .. } => return None,
         })
     }
 
     fn sel(&mut self) -> &mut Sel {
         match self {
-            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Row { sel, .. } => sel,
+            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Row { sel, .. } | Page::Import { sel, .. } => sel,
         }
     }
 
@@ -558,6 +567,7 @@ impl Page {
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map_or(0, Vec::len),
             Page::Row { items, .. } => items.len(),
+            Page::Import { review, .. } => review.ready().map_or(0, |r| r.picks.len()),
         }
     }
 
@@ -570,7 +580,7 @@ impl Page {
             Page::Mix { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(Vec::as_slice),
             Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
-            Page::Row { .. } => None,
+            Page::Row { .. } | Page::Import { .. } => None,
         }
     }
 }
@@ -1550,6 +1560,12 @@ fn link_import(text: String) -> Overlay {
     Overlay::Input { title: tr("Import from Spotify").into(), text, secret: false, target: Target::PlaylistLink }
 }
 
+/// Where an import comes from: a playlist file, or a Spotify link (Android's two rows under Playlists).
+fn import_from() -> Overlay {
+    let options = vec![(tr("Import playlist file…").to_string(), "file".to_string()), (tr("Import from Spotify").to_string(), "link".to_string())];
+    Overlay::Picker { title: tr("Playlists").into(), options, sel: Sel::default(), target: Target::ImportFrom }
+}
+
 /// What a picker sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -1558,6 +1574,16 @@ pub enum Target {
     GroupName,
     /// A Spotify playlist's or album's link, to import.
     PlaylistLink,
+    /// Where an import comes from: "file" or "link".
+    ImportFrom,
+    /// A playlist file's path, to import.
+    ImportFile,
+    /// One of a picked file's lists, by its place, to review.
+    ImportList(Vec<nori_core::m3u::ImportList>),
+    /// What stands for row `row` of the import shown: one of `songs` by its place, "search" or "leave".
+    StandIn { row: usize, songs: Vec<Song> },
+    /// The words row `row`'s stand-ins are searched by.
+    StandInSearch(usize),
     /// The name of a new group of saved profiles `onto` and then `id`.
     GroupWith { onto: String, id: String },
     Device,
@@ -1710,7 +1736,9 @@ impl Target {
             }
             Target::Install => Some(Cmd::Plugin(PluginCmd::Install(value.trim().to_string()))),
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
-            Target::PlaylistLink => Some(value.trim().to_string()).filter(|l| !l.is_empty()).map(Cmd::ImportLink),
+            Target::ImportFile => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(Cmd::ImportFile),
+            // The app keeps these itself.
+            Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) => None,
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
@@ -1805,6 +1833,8 @@ pub enum Button {
     Page(PageAction),
     /// The mix shown, kept as a playlist.
     SaveMix,
+    /// The import reviewed, made a playlist.
+    CreateImport,
     /// The artist's biography whole, or four lines again.
     Biography,
     /// One of the pages the artist's about part links to, by its place in `about_links`.
@@ -1894,6 +1924,8 @@ pub struct App {
     pub view: View,
     /// Pages opened over the view, topmost last.
     pub pages: Vec<Page>,
+    /// Counts the imports opened: an answer for one no longer shown is dropped.
+    import_serial: u32,
     pub focus: Focus,
     pub home: Home,
     pub library: Library,
@@ -2351,6 +2383,132 @@ impl App {
         self.dirty = true;
     }
 
+    /// An import under review on its own page: `list` given (a file's), or read from `link` first. Its
+    /// songs are matched a page at a time while it stays open.
+    pub(crate) fn open_import(&mut self, list: Load<nori_core::m3u::ImportList>, link: Option<String>) {
+        self.import_serial += 1;
+        let serial = self.import_serial;
+        let review = match list {
+            Load::Ready(list) => {
+                self.cmds.push(Cmd::ImportMatch { serial, songs: list.songs.clone(), from: 0 });
+                Load::Ready(Box::new(nori_core::m3u::ImportReview::new(list, false)))
+            }
+            _ => Load::Loading,
+        };
+        self.cmds.extend(link.map(|link| Cmd::ImportLink { serial, link }));
+        self.open_page(Page::Import { serial, review, sel: Sel::default() });
+    }
+
+    /// The import page `serial`, while it is the one shown.
+    fn import_page(&mut self, serial: u32) -> Option<&mut Load<Box<nori_core::m3u::ImportReview>>> {
+        match self.pages.last_mut() {
+            Some(Page::Import { serial: s, review, .. }) if *s == serial => Some(review),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn import_read(&mut self, serial: u32, read: Result<nori_core::m3u::LinkRead, String>) {
+        if self.import_page(serial).is_none() {
+            return;
+        }
+        let shown = match read {
+            Ok(nori_core::m3u::LinkRead::List { list, cut }) => {
+                self.cmds.push(Cmd::ImportMatch { serial, songs: list.songs.clone(), from: 0 });
+                Load::Ready(Box::new(nori_core::m3u::ImportReview::new(list, cut)))
+            }
+            Ok(other) => Load::Failed(crate::text::link_unread(&other).into()),
+            Err(e) => Load::Failed(e),
+        };
+        if let Some(review) = self.import_page(serial) {
+            *review = shown;
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, String>) {
+        let Some(review) = self.import_page(serial) else { return };
+        let next = match (page, review) {
+            (Ok(page), Load::Ready(r)) => {
+                r.matched(from, page.found);
+                page.next.map(|next| Cmd::ImportMatch { serial, songs: r.list.songs.clone(), from: next })
+            }
+            (Err(e), review) => {
+                *review = Load::Failed(e);
+                None
+            }
+            _ => None,
+        };
+        self.cmds.extend(next);
+        self.dirty = true;
+    }
+
+    /// A picked file's lists: none is said, one is reviewed, several are offered to choose from.
+    pub(crate) fn import_file_read(&mut self, lists: Result<Vec<nori_core::m3u::ImportList>, String>) {
+        match lists {
+            Err(e) => self.say(e, true),
+            Ok(lists) if lists.is_empty() => self.say(crate::text::import_file_empty(), true),
+            Ok(mut lists) if lists.len() == 1 => self.open_import(Load::Ready(lists.remove(0)), None),
+            Ok(lists) => {
+                let options = lists.iter().enumerate().map(|(i, l)| (crate::text::import_list_line(l), i.to_string())).collect();
+                self.overlay = Some(Overlay::Picker { title: tr("Playlists in this file").into(), options, sel: Sel::default(), target: Target::ImportList(lists) });
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Row `row`'s stand-ins: the profile's search for its words.
+    fn stand_ins_open(&mut self, row: usize) {
+        let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
+        if r.picks.get(row) == Some(&nori_core::m3u::ImportPick::Looking) {
+            return;
+        }
+        let Some(entry) = r.list.songs.get(row).cloned() else { return };
+        self.stand_ins(row, nori_core::m3u::import_query(entry));
+    }
+
+    fn stand_ins(&mut self, row: usize, query: String) {
+        let Some(Page::Import { serial, review: Load::Ready(r), .. }) = self.pages.last() else { return };
+        let Some(entry) = r.list.songs.get(row).cloned() else { return };
+        self.cmds.push(Cmd::StandIns { serial: *serial, row, entry, query });
+    }
+
+    /// What may stand in for row `row` of import `serial`, offered with searching again and leaving it out.
+    pub(crate) fn stand_ins_found(&mut self, serial: u32, row: usize, found: Result<Vec<Song>, String>) {
+        let Some(Load::Ready(r)) = self.import_page(serial) else { return };
+        let title = r.list.songs.get(row).map(|e| e.title.clone()).unwrap_or_default();
+        let songs = found.unwrap_or_default();
+        let mut options: Vec<(String, String)> = songs.iter().enumerate().map(|(i, s)| (format!("{} · {}", s.title, s.artist), i.to_string())).collect();
+        options.push((format!("{}…", tr("Search")), "search".into()));
+        options.push((tr("Leave out").into(), "leave".into()));
+        self.overlay = Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::StandIn { row, songs } });
+        self.dirty = true;
+    }
+
+    /// Stand-in `value` picked for row `row`: one of `songs` by its place, or searching again, or none.
+    fn stand_in_picked(&mut self, row: usize, songs: Vec<Song>, value: &str) -> Option<Overlay> {
+        if value == "search" {
+            let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return None };
+            let text = r.list.songs.get(row).cloned().map(nori_core::m3u::import_query).unwrap_or_default();
+            return Some(Overlay::Input { title: tr("Search").into(), text, secret: false, target: Target::StandInSearch(row) });
+        }
+        let song = value.parse::<usize>().ok().and_then(|i| songs.into_iter().nth(i));
+        if let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last_mut() {
+            r.choose(row, song);
+        }
+        None
+    }
+
+    /// The import made a playlist of the songs chosen, once every song was looked for.
+    fn import_create(&mut self) {
+        let Some(Page::Import { review: Load::Ready(r), .. }) = self.pages.last() else { return };
+        if !r.ready() {
+            return;
+        }
+        let (name, songs) = (crate::text::import_name(&r.list), r.chosen());
+        self.cmds.push(Cmd::NewPlaylist { name, songs });
+        self.back();
+    }
+
     /// Album `id` of `source` (None: the profile's own).
     pub fn open_album(&mut self, id: String, source: Option<String>) {
         self.open_page(Page::Album { id, source, known: None, detail: Load::Loading, sel: Sel::default() });
@@ -2528,6 +2686,10 @@ impl App {
                 self.say(text, false);
                 self.library_changed();
             }
+            Msg::ImportRead(serial, read) => self.import_read(serial, read),
+            Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportFile(lists) => self.import_file_read(lists),
+            Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
             Msg::Cast(c) => self.devices.cast = c,
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => self.cmds.push(Cmd::Load(Req::Work)),
@@ -3932,6 +4094,15 @@ impl App {
                                 }
                                 Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
                                 Target::ProfilePlace(id) => self.profile_moving(id, &value),
+                                Target::ImportFrom if value == "file" => Some(Overlay::Input { title: tr("Import playlist file…").into(), text: String::new(), secret: false, target: Target::ImportFile }),
+                                Target::ImportFrom => Some(link_import(String::new())),
+                                Target::ImportList(mut lists) => {
+                                    if let Some(i) = value.parse::<usize>().ok().filter(|&i| i < lists.len()) {
+                                        self.open_import(Load::Ready(lists.swap_remove(i)), None);
+                                    }
+                                    None
+                                }
+                                Target::StandIn { row, songs } => self.stand_in_picked(row, songs, &value),
                                 Target::ScrobblerKind(profile) => {
                                     let kind = nori_core::settings::ScrobblerKind::from_id(&value);
                                     kind.map(|kind| crate::text::scrobbler_field(profile, Box::new(nori_core::scrobblers::ScrobblerForm { kind, ..Default::default() }), 0))
@@ -4178,6 +4349,8 @@ impl App {
                                 self.go(View::Settings);
                             }
                         }
+                        Target::PlaylistLink if !typed.trim().is_empty() => self.open_import(Load::Loading, Some(typed.trim().to_string())),
+                        Target::StandInSearch(row) => self.stand_ins(row, typed.trim().to_string()),
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });
@@ -4241,8 +4414,8 @@ impl App {
             Action::Stats if self.view == View::History && self.pages.is_empty() => self.go(View::Stats),
             Action::ClearHistory if self.view == View::History && self.pages.is_empty() => self.clear_history(),
             Action::Stats | Action::ClearHistory => self.dirty = false,
-            Action::ImportLink if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(link_import(String::new())),
-            Action::ImportLink => self.dirty = false,
+            Action::Import if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(import_from()),
+            Action::Import => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
             Action::Mouse => {
                 self.mouse = !self.mouse;
@@ -4802,6 +4975,7 @@ impl App {
                     ArtistLine::Shelf(_) | ArtistLine::Similar => None,
                 },
                 Page::Row { items, sel, .. } => items.get(sel.at).cloned(),
+                Page::Import { .. } => None,
             };
         }
         let l = &self.library;
@@ -4898,6 +5072,10 @@ impl App {
                 return;
             }
             _ => {}
+        }
+        if let (Action::Open, Some(Page::Import { sel, .. })) = (a, self.page().filter(|_| self.focus == Focus::Main)) {
+            let row = sel.at;
+            return self.stand_ins_open(row);
         }
         if matches!(a, Action::PlayAll | Action::ShuffleAll) {
             return self.play_all(a == Action::ShuffleAll);
@@ -5249,7 +5427,7 @@ impl App {
                 Page::Mix { id, .. } => PageOrigin::new(OriginKind::Mix, id.as_str()),
                 Page::Genre { name, .. } => PageOrigin::new(OriginKind::Genre, name.as_str()),
                 Page::Decade { .. } => PageOrigin::new(OriginKind::Songs, ""),
-                Page::Row { .. } => return None,
+                Page::Row { .. } | Page::Import { .. } => return None,
             });
         }
         match self.view {
@@ -5311,6 +5489,8 @@ impl App {
             match self.page() {
                 Some(Page::Artist { id, source, .. }) => self.cmds.push(Cmd::PlayFetch(Fetch::Artist(id.clone(), source.clone()), shuffle)),
                 Some(Page::DownloadedArtist { id, name, source, .. }) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, shuffle)),
+                Some(Page::Import { .. }) if !shuffle => self.import_create(),
+                Some(Page::Import { .. }) => self.dirty = false,
                 Some(p) => {
                     if let Some(songs) = p.songs() {
                         let from = self.origin_here();
@@ -5374,7 +5554,7 @@ impl App {
             Page::Artist { .. } | Page::DownloadedArtist { .. } => PageKind::Artist,
             Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
-            Page::Row { .. } => return Vec::new(),
+            Page::Row { .. } | Page::Import { .. } => return Vec::new(),
         };
         if matches!(page, Page::Artist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. } | Page::DownloadedArtist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. }) {
             return Vec::new();
@@ -5405,7 +5585,7 @@ impl App {
             Page::Mix { id, .. } => Some(Fetch::Mix(id.clone())),
             Page::Genre { name, .. } => Some(Fetch::Genre(name.clone())),
             Page::Decade { start, .. } => Some(Fetch::Decade(*start)),
-            Page::Row { .. } => None,
+            Page::Row { .. } | Page::Import { .. } => None,
         };
         match a {
             PageAction::Download { act: DownloadAct::Remove } => {
@@ -6065,6 +6245,7 @@ impl App {
             Button::Star => self.star_page(),
             Button::Page(a) => self.page_act(a),
             Button::SaveMix => self.save_mix(),
+            Button::CreateImport => self.import_create(),
             Button::Stats => self.do_action(Action::Stats),
             Button::ClearHistory => self.do_action(Action::ClearHistory),
             Button::StatsSource(i) => self.stats_choose(self.stats.period, nori_core::browse::StatsSource::ALL[i as usize]),

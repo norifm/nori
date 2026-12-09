@@ -5346,3 +5346,38 @@ fn an_artists_page_offers_its_instant_mix() {
     click(&mut a, mix.x, mix.y);
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::ArtistRadio(id, None), false)) if id == "ar-1"), "{:?}", a.cmds);
 }
+
+/// An import is reviewed on its page: matched a page at a time, a missing song given a stand-in from its
+/// search, and Create playlist offered only once every song was looked for.
+#[test]
+fn an_import_is_reviewed_before_its_playlist_is_made() {
+    use nori_core::m3u::{ImportList, LinkMatches};
+    let mut a = app();
+    a.focus = Focus::Main;
+    let entry = |title: &str| nori_core::M3uEntry { duration_s: None, artist: "Band".into(), title: title.into(), path: String::new() };
+    let list = ImportList { name: Some("Road trip".into()), songs: vec![entry("One"), entry("Two")] };
+    a.open_import(crate::app::Load::Ready(list.clone()), None);
+    let Some(Cmd::ImportMatch { serial, songs, from: 0 }) = a.cmds.pop() else { panic!("matched first: {:?}", a.cmds) };
+    assert_eq!(songs, list.songs);
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Road trip") && s.contains("0 of 2 found") && !s.contains("Create playlist"), "{s}");
+
+    let one = song("1", "One", 200);
+    a.handle(Msg::ImportMatched(serial, 0, Ok(LinkMatches { found: vec![Some(one.clone()), None], next: None })));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("1 of 2 found") && s.contains("Two · Band") && s.contains("Not found") && s.contains("Create playlist"), "{s}");
+
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let Some(Cmd::StandIns { row: 1, query, .. }) = a.cmds.pop() else { panic!("the stand-ins searched: {:?}", a.cmds) };
+    assert!(query.contains("Two"), "{query}");
+    let two = song("2", "Two (live)", 210);
+    a.handle(Msg::StandIns(serial, 1, Ok(vec![two.clone()])));
+    key(&mut a, KeyCode::Enter);
+    assert!(draw(&mut a, 120, 30).contains("2 of 2 found"));
+
+    let create = hit_rect(&a, Hit::Button(Button::CreateImport));
+    click(&mut a, create.x, create.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::NewPlaylist { name: "Road trip".into(), songs: vec![one, two] }));
+    assert!(a.page().is_none(), "back where the import began");
+}

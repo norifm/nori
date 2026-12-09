@@ -133,7 +133,7 @@
     <string name="downloads">Downloads</string>
     <string name="filter_artists">Filter artists</string>
     <string name="new_playlist">New playlist</string>
-    <string name="import_playlist_file">Import M3U…</string>
+    <string name="import_playlist_file">Import playlist file…</string>
     <string name="import_from_spotify">Import from Spotify</string>
     <string name="spotify_link">Playlist or album link</string>
     <string name="favourite_songs">Favorite songs</string>
@@ -563,13 +563,17 @@
         <item quantity="other">Removed %d downloads</item>
     </plurals>
     <string name="said_playing_through">Playing through %1$s</string>
-    <string name="m3u_none_found">None of the %1$d entries are on this device yet. Update the offline search first.</string>
-    <string name="m3u_imported">Imported %1$d of %2$d tracks into %3$s</string>
-    <string name="link_importing">Importing…</string>
     <string name="link_not_a_list">Not a Spotify playlist or album link</string>
     <string name="link_unreadable">Spotify doesn’t show this. A playlist may be private.</string>
-    <string name="link_none_found">None of the %1$d songs were found</string>
-    <string name="link_imported_cut">Imported %1$d of the first %2$d songs into %3$s</string>
+    <string name="import_file_empty">No playlists in this file</string>
+    <string name="import_found">%1$d of %2$d found</string>
+    <string name="import_cut">Spotify gave only the first %1$d songs.</string>
+    <string name="import_not_found">Not found</string>
+    <string name="import_left_out">Left out</string>
+    <string name="leave_out">Leave out</string>
+    <string name="create_playlist">Create playlist</string>
+    <string name="liked_songs">Liked Songs</string>
+    <string name="playlists_in_file">Playlists in this file</string>
     <string name="autoeq_applied">Applied %1$s. The equalizer screen now holds that curve.</string>
 
     <!-- Counts. -->

@@ -1266,10 +1266,22 @@ impl Handle {
         block_on(self.client.clone().playlist_create(name, songs))
     }
 
-    /// The public Spotify playlist or album `link` names, made a playlist of the songs this profile has
-    /// (`Client::playlist_link_import`). Waits for it; not on a UI thread.
-    pub fn playlist_link_import(&self, link: String) -> Result<nori_core::m3u::LinkImport, NetError> {
-        block_on(self.client.clone().playlist_link_import(link))
+    /// The public Spotify playlist or album `link` names, read whole (`Client::playlist_link_read`).
+    /// Waits for it; not on a UI thread.
+    pub fn playlist_link_read(&self, link: String) -> Result<nori_core::m3u::LinkRead, NetError> {
+        block_on(self.client.clone().playlist_link_read(link))
+    }
+
+    /// The songs of this profile a page of `songs` from `from` on name (`Client::playlist_link_match`).
+    /// Waits for it; not on a UI thread.
+    pub fn playlist_link_match(&self, songs: Vec<nori_core::M3uEntry>, from: u32) -> Result<nori_core::m3u::LinkMatches, NetError> {
+        block_on(self.client.clone().playlist_link_match(songs, from))
+    }
+
+    /// What may stand in for `entry`'s song, searched by `query` (`Client::playlist_import_candidates`).
+    /// Waits for it; not on a UI thread.
+    pub fn playlist_import_candidates(&self, entry: nori_core::M3uEntry, query: String) -> Result<Vec<Song>, NetError> {
+        block_on(self.client.clone().playlist_import_candidates(entry, query))
     }
 
     /// Does what keeping playlists downloaded changed: the songs queued download, covers too, and those

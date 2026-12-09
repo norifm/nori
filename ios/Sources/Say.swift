@@ -811,18 +811,21 @@ enum Say {
     static var importFromSpotify: String { L("Import from Spotify") }
     static var playlistLink: String { L("Playlist or album link") }
     static var importIt: String { L("Import") }
-    static var importing: String { L("Importing…") }
-    /// What became of a playlist link's import (`nori_ios_import_playlist_link`).
-    static func linkImported(_ d: [String: Any]) -> String {
-        switch d["kind"] as? String {
-        case "notAList": return L("Not a Spotify playlist or album link")
-        case "unreadable": return L("Spotify doesn’t show this. A playlist may be private.")
-        default:
-            let found = d["found"] as? Int ?? 0, songs = d["songs"] as? Int ?? 0, name = d["name"] as? String ?? ""
-            if found == 0 { return LF("None of the %lld songs were found", songs) }
-            return d["cut"] as? Bool == true ? LF("Imported %lld of the first %lld songs into %@", found, songs, name) : LF("Imported %lld of %lld songs into %@", found, songs, name)
-        }
+    static var importPlaylistFile: String { L("Import playlist file…") }
+    /// Why a link gave no list (`nori_ios_import_link`'s `kind`).
+    static func linkUnread(_ kind: String?) -> String {
+        kind == "notAList" ? L("Not a Spotify playlist or album link") : L("Spotify doesn’t show this. A playlist may be private.")
     }
+    /// An import's name: its list's, or Liked Songs for a data export's liked songs.
+    static func importName(_ name: String?) -> String { name ?? L("Liked Songs") }
+    static func importFound(_ found: Int, of songs: Int) -> String { LF("%lld of %lld found", found, songs) }
+    static func importCut(_ songs: Int) -> String { LF("Spotify gave only the first %lld songs.", songs) }
+    static var importNotFound: String { L("Not found") }
+    static var importLeftOut: String { L("Left out") }
+    static var leaveOut: String { L("Leave out") }
+    static var createPlaylist: String { L("Create playlist") }
+    static var playlistsInFile: String { L("Playlists in this file") }
+    static var importFileEmpty: String { L("No playlists in this file") }
     static func deleteNamed(_ name: String) -> String { LF("Delete %@", name) }
 
     /// A song menu line by its code (`nori_ios_song_menu`'s `a`), with the fields it carries.

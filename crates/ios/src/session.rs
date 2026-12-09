@@ -657,6 +657,7 @@ fn reopen(
     let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
     closing(|s| s.close_for(next.as_ref()));
     crate::pages::forget_lists();
+    crate::import::forget();
     open_saved(dir, "", start)
 }
 

@@ -659,10 +659,19 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     var link by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
     val sortNames = remember { sorts.map(say::playlistSort) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val pickM3u = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull()?.let { text ->
-            actions.importM3u(dev.nori.music.ffi.library.m3uPlaylistName(uri.lastPathSegment), text)
+    // A file holding several playlists (a Spotify data export) asks which one first.
+    var fileLists by remember { mutableStateOf<List<dev.nori.music.ffi.library.ImportList>?>(null) }
+    val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) actions.readImportFile(uri) { lists ->
+            if (lists.size == 1) nav.playlistImport(dev.nori.music.app.vm.ImportSource.Of(lists[0])) else fileLists = lists
+        }
+    }
+    NoriSheet(fileLists != null, { fileLists = null }) {
+        SheetTitle(say.playlistsInFile)
+        androidx.compose.foundation.lazy.LazyColumn {
+            items(fileLists.orEmpty()) { list ->
+                NavRow(remember(list) { say.importName(list) }, { fileLists = null; nav.playlistImport(dev.nori.music.app.vm.ImportSource.Of(list)) }, subtitle = say.songs(list.songs.size), chevron = true)
+            }
         }
     }
     NoriDialog(creating, { creating = false }) {
@@ -674,7 +683,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         )
     }
     NoriDialog(linking, { linking = false }) {
-        val start = { actions.importPlaylistLink(link.trim()); linking = false }
+        val start = { linking = false; nav.playlistImport(dev.nori.music.app.vm.ImportSource.Link(link.trim())) }
         AlertCard(
             title = { Text(say.importFromSpotify) },
             text = { FormField(link, { link = it }, label = { Text(say.spotifyLink) }, singleLine = true, autofocus = true, onDone = { if (link.isNotBlank()) start() }) },
@@ -687,11 +696,9 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     val tools: @Composable () -> Unit = {
         GroupCard(Modifier.padding(bottom = LIST_GAP)) {
             if (smart) GroupRow(say.smartPlaylists, { nav.librarySection(LibrarySection.SMART) }, icon = Iconoir.MagicWand, chevron = true)
-            // A playlist file's songs are looked up in the index, which only a server's library has.
-            val imports = LocalRules.current.indexed
             GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus)
-            if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download)
-            // A link's songs are found in the index or by the profile's search, which every profile has.
+            // An import's songs are found in the index or by the profile's search, which every profile has.
+            GroupRow(say.importPlaylistFile, { pickFile.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download)
             GroupRow(say.importFromSpotify, { link = ""; linking = true }, icon = Iconoir.Globe, divider = false)
         }
     }

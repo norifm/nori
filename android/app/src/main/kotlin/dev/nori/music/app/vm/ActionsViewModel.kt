@@ -252,17 +252,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     fun excludeFromMixes(song: Song, on: Boolean) = attempt(if (on) say.excludedFromMixes else say.backInMixes) { nori.library.excludeFromMixes(song.key, on) }
 
-    /** Creates a server playlist from an M3U file; tracks that are not in the index are reported, not guessed. */
-    fun importM3u(name: String, text: String) = attempt(null) {
-        val imported = withContext(Dispatchers.IO) { nori.core.m3uImport(text) }
-        if (imported.songIds.isNotEmpty()) nori.library.createPlaylistOfIds(name, imported.songIds)
-        _messages.send(say.m3uImported(imported.songIds.size, imported.entries.toInt(), name))
+    /** The lists in the picked file [uri] (`m3u::playlist_file_read`), handed to [read]; said when it holds none. */
+    fun readImportFile(uri: android.net.Uri, read: (List<dev.nori.music.ffi.library.ImportList>) -> Unit) = attempt(null) {
+        val lists = withContext(Dispatchers.IO) {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            dev.nori.music.ffi.library.playlistFileRead(uri.lastPathSegment, bytes)
+        }
+        if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)
     }
-    /** Makes a playlist of a public Spotify playlist's or album's songs this profile has, as the core finds them. */
-    fun importPlaylistLink(link: String) = attempt(null) {
-        _messages.send(say.linkImporting)
-        _messages.send(say.linkImported(nori.library.importPlaylistLink(link)))
-    }
+    /** A reviewed import's [songs], made the playlist [name]. */
+    fun saveImported(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
     /** [songs] added by hand. */
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)

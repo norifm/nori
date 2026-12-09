@@ -1281,7 +1281,17 @@ impl Runner {
                 self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
-            Cmd::ImportLink(link) => self.link_imported(s, link),
+            Cmd::ImportLink { serial, link } => self.on_thread(s, "nori-link-read", move |h| Msg::ImportRead(serial, h.playlist_link_read(link).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::ImportMatch { serial, songs, from } => self.on_thread(s, "nori-import-match", move |h| Msg::ImportMatched(serial, from, h.playlist_link_match(songs, from).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::StandIns { serial, row, entry, query } => self.on_thread(s, "nori-stand-ins", move |h| Msg::StandIns(serial, row, h.playlist_import_candidates(entry, query).map_err(|e| crate::text::net_error(&e)))),
+            Cmd::ImportFile(path) => {
+                let tx = self.tx.clone();
+                nori_host::spawn("nori-import-file", move || {
+                    let path = std::path::PathBuf::from(path);
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                });
+            }
             Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
@@ -1499,24 +1509,11 @@ impl Runner {
         });
     }
 
-    /// A playlist made of what this profile has of the public Spotify playlist or album `link` names.
-    fn link_imported(&self, s: &Session, link: String) {
+    /// `ask` on its own thread with the session's handle, its answer sent back as from that session.
+    fn on_thread(&self, s: &Session, name: &str, ask: impl FnOnce(&nori_host::session::Handle) -> Msg + Send + 'static) {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-        let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::importing().into(), error: false })));
-        nori_host::spawn("nori-link-import", move || {
-            use nori_core::m3u::LinkImport;
-            let send = |m: Msg| {
-                let _ = tx.send(Msg::From(id, Box::new(m)));
-            };
-            match handle.playlist_link_import(link) {
-                Ok(i) => {
-                    send(Msg::Note { text: crate::text::link_imported(&i), error: !matches!(i, LinkImport::Imported { .. }) });
-                    if matches!(i, LinkImport::Imported { found: 1.., .. }) {
-                        send(Msg::Reload(crate::backend::Req::Playlists));
-                    }
-                }
-                Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
-            }
+        nori_host::spawn(name, move || {
+            let _ = tx.send(Msg::From(id, Box::new(ask(&handle))));
         });
     }
 

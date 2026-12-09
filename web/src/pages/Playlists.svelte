@@ -2,10 +2,12 @@
   // Every playlist, and a new one.
   import { ui } from "../state/ui.svelte";
   import { ask, read } from "../rpc";
-  import { library, reading } from "../state/library.svelte";
+  import { reading } from "../state/library.svelte";
   import { newPlaylist } from "../state/menus";
   import { proxyAnswers } from "../plugins/host.svelte";
-  import type { LinkImport, Playlist } from "../state/types";
+  import { imports } from "../state/imports.svelte";
+  import { go } from "../state/route.svelte";
+  import type { ImportList, Playlist } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -32,16 +34,31 @@
   let linkable = $state(false);
   void proxyAnswers().then((p) => (linkable = p));
   async function importLink() {
-    const link = await ui.ask(W.importFromSpotify);
+    const link = (await ui.ask(W.importFromSpotify))?.trim();
     if (!link) return;
-    ui.say(W.importing);
-    try {
-      const got = JSON.parse(await ask<string>("playlist_link_import", link)) as LinkImport;
-      ui.say(W.linkImported(got));
-      if (got.kind === "imported" && got.found > 0) library.changed();
-    } catch (e) {
-      ui.say(W.playlistChangeFailed(e));
-    }
+    imports.asked = { link };
+    go("import");
+  }
+  /** A picked file's lists (the core's `playlist_file_read`): one is reviewed, several are offered first. */
+  let fileLists = $state.raw<ImportList[] | null>(null);
+  let filePicker = $state<HTMLInputElement>();
+  let listsDialog = $state<HTMLDialogElement>();
+  $effect(() => {
+    if (fileLists) listsDialog?.showModal();
+  });
+  async function fileChosen() {
+    const file = filePicker?.files?.[0];
+    if (!file) return;
+    filePicker!.value = "";
+    const lists = JSON.parse(await ask<string>("playlist_file_read", file.name, new Uint8Array(await file.arrayBuffer()))) as ImportList[];
+    if (lists.length === 0) ui.say(W.importFileEmpty);
+    else if (lists.length === 1) review(lists[0]);
+    else fileLists = lists;
+  }
+  function review(list: ImportList) {
+    fileLists = null;
+    imports.asked = { list };
+    go("import");
   }
 
   const mine = $derived((page.data ?? []).filter((p) => !p.shared));
@@ -51,7 +68,9 @@
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
-    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="cloud-download" />{W.importFromSpotify}</button>{/if}
+    <button class="pill small quiet" id="import-file" onclick={() => filePicker?.click()}><Icon name="download" />{W.importPlaylistFile}</button>
+    <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
+    {#if linkable}<button class="pill small quiet" id="import-link" onclick={() => void importLink()}><Icon name="globe" />{W.importFromSpotify}</button>{/if}
   {/snippet}
   {#if sort}
     <div class="bar">
@@ -80,7 +99,27 @@
   {/if}
 </Page>
 
+{#if fileLists}
+  <dialog class="card" id="file-lists" bind:this={listsDialog} onclose={() => (fileLists = null)}>
+    <h2>{W.playlistsInFile}</h2>
+    <div class="group lists">
+      {#each fileLists as list, i (i)}
+        <button class="group-row" onclick={() => review(list)}>
+          <span class="words"><span>{W.importName(list.name)}</span><span class="sub">{W.songCount(list.songs.length)}</span></span>
+          <Icon name="nav-arrow-right" />
+        </button>
+      {/each}
+    </div>
+    <div class="end"><button type="button" class="text-action" onclick={() => (fileLists = null)}>{W.cancel}</button></div>
+  </dialog>
+{/if}
+
 <style>
+  .lists {
+    overflow-y: auto;
+    min-height: 0;
+    flex-shrink: 1;
+  }
   .bar {
     display: flex;
     flex-wrap: wrap;

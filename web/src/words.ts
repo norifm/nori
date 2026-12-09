@@ -2,7 +2,6 @@
 // what happened; the words are the client's.
 
 import { failure } from "./errors";
-import type { LinkImport } from "./state/types";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
 /** A length: "3:07", or "1:02:03" from an hour. */
@@ -291,18 +290,21 @@ export const W = localized({
   playlistLoadFailed: (e: unknown) => serverProblem(e) || t("Could not load playlists"),
   newPlaylist: "New playlist",
   importFromSpotify: "Import from Spotify",
-  importing: "Importing…",
-  /** What became of a playlist link's import (`Client::playlist_link_import`). */
-  linkImported: (i: LinkImport) =>
-    i.kind === "notAList"
-      ? t("Not a Spotify playlist or album link")
-      : i.kind === "unreadable"
-        ? t("Spotify doesn’t show this. A playlist may be private.")
-        : i.found === 0
-          ? tf("None of the %1$d songs were found", i.songs)
-          : i.cut
-            ? tf("Imported %1$d of the first %2$d songs into %3$s", i.found, i.songs, i.name)
-            : tf("Imported %1$d of %2$d tracks into %3$s", i.found, i.songs, i.name),
+  importPlaylistFile: "Import playlist file…",
+  importFileEmpty: "No playlists in this file",
+  playlistsInFile: "Playlists in this file",
+  /** Why a link gave no list to import (the worker's `playlist_link_read`). */
+  linkUnread: (kind: "notAList" | "unreadable") => (kind === "unreadable" ? t("Spotify doesn’t show this. A playlist may be private.") : t("Not a Spotify playlist or album link")),
+  /** An import list's name: a Spotify export's liked songs have none. */
+  importName: (name: string | null) => name ?? t("Liked Songs"),
+  importFound: (found: number, songs: number) => tf("%1$d of %2$d found", found, songs),
+  importCut: (songs: number) => tf("Spotify gave only the first %1$d songs.", songs),
+  notFound: "Not found",
+  leftOut: "Left out",
+  leaveOut: "Leave out",
+  createPlaylist: "Create playlist",
+  searching: "Searching…",
+  playlistCreated: (name: string) => tf("Created %1$s", name),
   newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
   findOrName: "Find a playlist or name a new one",
   addedTo: (name: string) => tf("Added to %1$s", name),

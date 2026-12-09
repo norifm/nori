@@ -7,11 +7,87 @@ use rusqlite::{params, Connection};
 
 /// The name an imported file's playlist gets: the file's own name without its folders or extension,
 /// "Imported" when the picker said nothing about it.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn m3u_playlist_name(file: Option<String>) -> String {
+fn m3u_playlist_name(file: Option<String>) -> String {
     let Some(f) = file else { return "Imported".into() };
     let base = f.rsplit('/').next().unwrap_or(&f);
     base.rsplit_once('.').map_or(base, |(stem, _)| stem).to_string()
+}
+
+/// A list of songs to import, as a file or link names them.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ImportList {
+    /// None: the account's liked songs, in a Spotify data export.
+    pub name: Option<String>,
+    pub songs: Vec<M3uEntry>,
+}
+
+/// What one song of a list under review became.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportPick {
+    /// Still looked for.
+    Looking,
+    /// The song of the profile's standing for it: found, or chosen.
+    Found(Box<Song>),
+    Missing,
+    LeftOut,
+}
+
+/// A list under review before it is made a playlist: what each of its songs became.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportReview {
+    pub list: ImportList,
+    pub picks: Vec<ImportPick>,
+    /// Spotify gave only part of the list.
+    pub cut: bool,
+}
+
+impl ImportReview {
+    pub fn new(list: ImportList, cut: bool) -> Self {
+        ImportReview { picks: vec![ImportPick::Looking; list.songs.len()], list, cut }
+    }
+
+    /// The songs found for the page of the list from `from` on.
+    pub fn matched(&mut self, from: u32, found: Vec<Option<Song>>) {
+        for (pick, song) in self.picks.iter_mut().skip(from as usize).zip(found) {
+            *pick = song.map_or(ImportPick::Missing, |s| ImportPick::Found(Box::new(s)));
+        }
+    }
+
+    /// Song `i` takes `song`, or is left out.
+    pub fn choose(&mut self, i: usize, song: Option<Song>) {
+        if let Some(pick) = self.picks.get_mut(i) {
+            *pick = song.map_or(ImportPick::LeftOut, |s| ImportPick::Found(Box::new(s)));
+        }
+    }
+
+    pub fn chosen(&self) -> Vec<Song> {
+        self.picks.iter().filter_map(|p| if let ImportPick::Found(s) = p { Some(s.as_ref().clone()) } else { None }).collect()
+    }
+
+    pub fn found(&self) -> usize {
+        self.picks.iter().filter(|p| matches!(p, ImportPick::Found(_))).count()
+    }
+
+    /// Every song was looked for and one stands: it may be made a playlist.
+    pub fn ready(&self) -> bool {
+        !self.picks.contains(&ImportPick::Looking) && self.found() > 0
+    }
+}
+
+/// The lists in a picked file `file`: an M3U's one, or a Spotify data export's (zip or JSON). Empty
+/// when it holds none.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_file_read(file: Option<String>, bytes: Vec<u8>) -> Vec<ImportList> {
+    if let Some(lists) = crate::spotify::export_lists(&bytes) {
+        return lists;
+    }
+    let Ok(text) = String::from_utf8(bytes) else { return Vec::new() };
+    let songs = m3u_parse(text);
+    if songs.is_empty() {
+        return Vec::new();
+    }
+    vec![ImportList { name: Some(m3u_playlist_name(file)), songs }]
 }
 
 /// "Artist - Title" when there is a separator, else a title only.
@@ -138,16 +214,30 @@ pub fn plain_title(title: &str) -> &str {
     title
 }
 
-/// Of a search's songs, the one an entry names: its title or plain title with its artist among the
-/// song's, the library's own before a provider's, then the closest length. None when none is.
-pub fn pick(found: Vec<Song>, e: &M3uEntry) -> Option<Song> {
-    let plain = plain_title(&e.title).to_lowercase();
+/// What to search for an entry's song: its plain title and artist.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn import_query(entry: M3uEntry) -> String {
+    format!("{} {}", plain_title(&entry.title), entry.artist).trim().to_string()
+}
+
+/// Whether a song is the one an entry names: its title or plain title, with its artist among the song's.
+fn names(s: &Song, e: &M3uEntry) -> bool {
     let artist = e.artist.trim().to_lowercase();
-    let names = |s: &Song| same(&s.title, &e.title) || plain_title(&s.title).to_lowercase() == plain;
-    let by = |s: &Song| artist.is_empty() || s.artist.to_lowercase().contains(&artist) || s.artists.iter().any(|a| same(&a.name, &artist));
-    let mut l: Vec<Song> = found.into_iter().filter(|s| names(s) && by(s)).collect();
-    l.sort_by_key(|s| (s.is_external, e.duration_s.map_or(0, |d| (s.duration as i64 - d as i64).abs())));
-    l.into_iter().next()
+    let titled = same(&s.title, &e.title) || plain_title(&s.title).to_lowercase() == plain_title(&e.title).to_lowercase();
+    titled && (artist.is_empty() || s.artist.to_lowercase().contains(&artist) || s.artists.iter().any(|a| same(&a.name, &artist)))
+}
+
+/// A search's songs for an entry, best first: those it names, the library's own before a provider's,
+/// then the closest length; the others after them in the search's order.
+pub fn ranked(found: Vec<Song>, e: &M3uEntry) -> Vec<Song> {
+    let mut l: Vec<(bool, Song)> = found.into_iter().map(|s| (names(&s, e), s)).collect();
+    l.sort_by_key(|(named, s)| (!named, named.then(|| (s.is_external, e.duration_s.map_or(0, |d| (s.duration as i64 - d as i64).abs())))));
+    l.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Of a search's songs, the one an entry names ([`ranked`] first); None when none is.
+pub fn pick(found: Vec<Song>, e: &M3uEntry) -> Option<Song> {
+    ranked(found, e).into_iter().next().filter(|s| names(s, e))
 }
 
 #[cfg(test)]
@@ -221,5 +311,34 @@ mod tests {
         assert_eq!(pick(ext_only, &entry("Rio", "Duran Duran", None)).map(|s| s.id).as_deref(), Some("ext"), "a provider's when the library has none");
         let joint = Song { artists: vec![ArtistRef { id: "a".into(), name: "Annie Lennox".into() }], ..song("joint", "Why", "Eurythmics & Annie Lennox", 290, false) };
         assert_eq!(pick(vec![joint], &entry("Why", "Annie Lennox", None)).map(|s| s.id).as_deref(), Some("joint"), "one artist of several");
+        let order: Vec<String> = ranked(found.clone(), &entry("Rio - 2009 Remaster", "Duran Duran", Some(333))).into_iter().map(|s| s.id).collect();
+        assert_eq!(order, ["lib", "long", "ext", "live", "other"], "named ones best first, then the rest as searched");
+        assert_eq!(import_query(entry("Rio - 2009 Remaster", "Duran Duran", None)), "Rio Duran Duran");
+    }
+
+    #[test]
+    fn a_picked_file_is_an_m3u_or_a_spotify_export() {
+        let m3u = playlist_file_read(Some("/x/Mix.m3u".into()), b"#EXTM3U\n#EXTINF:1,Duran Duran - Rio\nrio.mp3\n".to_vec());
+        assert_eq!(m3u.iter().map(|l| (l.name.clone(), l.songs.len())).collect::<Vec<_>>(), [(Some("Mix".into()), 1)]);
+        let export = playlist_file_read(None, br#"{"tracks":[{"artist":"Duran Duran","track":"Rio"}]}"#.to_vec());
+        assert_eq!(export.iter().map(|l| (l.name.clone(), l.songs.len())).collect::<Vec<_>>(), [(None, 1)]);
+        assert!(playlist_file_read(None, vec![0xff, 0xd8, 0xff, 0x00, b'\n', b'x']).is_empty(), "a picture");
+        assert!(playlist_file_read(None, br#"{"settings":true}"#.to_vec()).is_empty(), "some other JSON");
+    }
+
+    #[test]
+    fn a_review_is_ready_once_every_song_was_looked_for_and_one_stands() {
+        let entry = |title: &str| M3uEntry { title: title.into(), ..Default::default() };
+        let rio = Song { id: "rio".into(), ..Default::default() };
+        let mut r = ImportReview::new(ImportList { name: None, songs: vec![entry("Rio"), entry("Nowhere"), entry("Late")] }, false);
+        r.matched(0, vec![Some(rio.clone()), None]);
+        assert!(!r.ready(), "one still looked for");
+        r.matched(2, vec![None]);
+        assert_eq!((r.ready(), r.found()), (true, 1));
+        assert_eq!(r.picks, [ImportPick::Found(Box::new(rio.clone())), ImportPick::Missing, ImportPick::Missing]);
+        r.choose(0, None);
+        assert!(!r.ready(), "none stands");
+        r.choose(1, Some(rio.clone()));
+        assert_eq!(r.chosen(), [rio]);
     }
 }

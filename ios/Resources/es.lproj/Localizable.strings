@@ -25,6 +25,7 @@
 "%lld min" = "%lld min";
 "%lld minutes" = "%lld minutos";
 "%lld of %lld" = "%lld de %lld";
+"%lld of %lld found" = "%lld de %lld encontradas";
 "%lld s left" = "%lld s izquierda";
 "%lld to analyze" = "%lld para analizar";
 "%lld%%" = "%lld%%";
@@ -140,6 +141,7 @@
 "Could not set up the local jam connection." = "No se pudo conectar con la Jam en la red local.";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace para abrirlo tú mismo.";
 "Create" = "Crear";
+"Create playlist" = "Crear lista";
 "Created %@" = "Creado %@";
 "Crossfade (seconds)" = "Fundido entre canciones (segundos)";
 "Crossfade, AutoMix, queue" = "Fundido, AutoMix, cola";
@@ -230,10 +232,8 @@
 "Idle" = "En espera";
 "Import" = "Importar";
 "Import from Spotify" = "Importar de Spotify";
+"Import playlist file…" = "Importar archivo de lista…";
 "Imported" = "Importados";
-"Imported %lld of %lld songs into %@" = "Importado %lld de %lld canciones en %@";
-"Imported %lld of the first %lld songs into %@" = "Importado %lld de las primeras %lld canciones en %@";
-"Importing…" = "Importando…";
 "Include in mixes" = "Incluye mezclas";
 "Include remote songs" = "Incluir canciones remotas";
 "Instant mix" = "Mezcla instantánea";
@@ -258,13 +258,16 @@
 "Last played" = "Última reproducción";
 "Leave" = "Salir";
 "Leave as is" = "Dejar como es";
+"Leave out" = "Dejar fuera";
 "Left only" = "Sólo izquierda";
+"Left out" = "Fuera";
 "Legacy authentication" = "autenticación de Legacy";
 "Less" = "Menos";
 "Letter" = "Letra";
 "Level" = "Nivel";
 "Library" = "Biblioteca";
 "Licenses" = "Licencias";
+"Liked Songs" = "Canciones que te gustan";
 "Limiter" = "Limitador";
 "Link copied" = "Enlace copiado";
 "Listen Here" = "Escuchar aquí";
@@ -325,14 +328,15 @@
 "No license text to reproduce." = "No hay texto de licencia para reproducirse.";
 "No lyrics for this song" = "No hay letras para esta canción";
 "No mixing" = "Sin mezclar";
+"No playlists in this file" = "No hay listas en este archivo";
 "No processing" = "Sin procesamiento";
 "No profile yet" = "Todavía no hay perfil";
 "No profiles yet" = "Aún sin perfiles";
 "None" = "Ninguno";
-"None of the %lld songs were found" = "No se encontró ninguna de las %lld canciones";
 "Norwegian Krone" = "Corona noruega";
 "Not Now" = "Ahora no";
 "Not a Spotify playlist or album link" = "No es un enlace a una lista o un álbum de Spotify";
+"Not found" = "No se encontró";
 "Not playing here" = "No se reproduce aquí";
 "Notch" = "Filtro de rechazo";
 "Nothing" = "Nada";
@@ -384,6 +388,7 @@
 "Playing on %@" = "Sonando en %@";
 "Playlist or album link" = "Enlace de la lista o del álbum";
 "Playlists" = "Listas";
+"Playlists in this file" = "Listas en este archivo";
 "Plays (server)" = "Reproducciones (servidor)";
 "Plays from a plugin, which can’t run here" = "Reproduce de un complemento, que no puede ejecutar aquí";
 "Plays go to each one that’s on, whatever this profile plays from." = "Se envían las reproducciones a todos los servicios activos, sea cual sea la fuente de este perfil.";
@@ -480,6 +485,7 @@
 "Soundtracks" = "Bandas sonoras";
 "Speaker" = "Altavoz";
 "Spotify doesn’t show this. A playlist may be private." = "Spotify no lo muestra. Puede que la lista sea privada.";
+"Spotify gave only the first %lld songs." = "Spotify solo dio las primeras %lld canciones.";
 "Spring" = "Primavera";
 "Start listening" = "Empieza a escuchar";
 "Stop" = "Detener";

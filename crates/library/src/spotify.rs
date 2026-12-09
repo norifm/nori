@@ -1,9 +1,11 @@
 //! A public Spotify playlist or album, read without an account: its link (a short `spotify.link` one is
 //! followed to the page it lands on), its embed page (the player other sites embed: the name, the first
 //! [`EMBED_SONGS`] songs and an anonymous token), then the rest a page at a time through the queries
-//! Spotify's own web player sends with that token.
+//! Spotify's own web player sends with that token. And the lists of the account's data export.
 
 use nori_model::model::M3uEntry;
+
+use crate::m3u::ImportList;
 use serde_json::{json, Value};
 
 /// How many songs an embed page lists; a longer list's rest is read in pages ([`page_ask`]).
@@ -226,6 +228,51 @@ pub fn hash_in(script: &str, kind: ListKind) -> Option<String> {
     hash.bytes().all(|b| b.is_ascii_hexdigit()).then(|| hash.to_string())
 }
 
+/// The lists of a Spotify data export (Account → Privacy → Download your data): its zip, or one of
+/// its JSON files. Each `Playlist*.json` playlist by its name, and `YourLibrary.json`'s liked songs
+/// with no name; none in any other zip or JSON. None when `bytes` are neither.
+pub fn export_lists(bytes: &[u8]) -> Option<Vec<ImportList>> {
+    if !bytes.starts_with(b"PK") {
+        return Some(export_file(&serde_json::from_slice(bytes).ok()?).unwrap_or_default());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut names: Vec<String> = zip.file_names().filter(|n| export_part(n)).map(str::to_string).collect();
+    names.sort();
+    let mut lists = Vec::new();
+    for name in names {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(&name).ok()?, &mut text).ok()?;
+        lists.extend(serde_json::from_slice(&text).ok().and_then(|v| export_file(&v)).unwrap_or_default());
+    }
+    // Liked songs first, as Spotify lists them.
+    lists.sort_by_key(|l| l.name.is_some());
+    Some(lists)
+}
+
+/// Whether a file of the export's zip holds lists: `Playlist1.json` and on, `YourLibrary.json`.
+fn export_part(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file == "YourLibrary.json" || (file.starts_with("Playlist") && file.ends_with(".json"))
+}
+
+/// The lists of one export file: a `playlists` array, or a library's `tracks`.
+fn export_file(v: &Value) -> Option<Vec<ImportList>> {
+    let text = |o: &Value, keys: &[&str]| keys.iter().find_map(|k| o.get(*k)?.as_str()).unwrap_or_default().trim().to_string();
+    let entry = |t: &Value| {
+        let title = text(t, &["trackName", "track"]);
+        (!title.is_empty()).then(|| M3uEntry { duration_s: None, artist: text(t, &["artistName", "artist"]), title, path: String::new() })
+    };
+    if let Some(playlists) = v.get("playlists").and_then(Value::as_array) {
+        let lists = playlists.iter().filter_map(|p| {
+            let songs = p.get("items")?.as_array()?.iter().filter_map(|i| entry(i.get("track")?)).collect();
+            Some(ImportList { name: Some(text(p, &["name"])), songs })
+        });
+        return Some(lists.collect());
+    }
+    let liked: Vec<M3uEntry> = v.get("tracks")?.as_array()?.iter().filter_map(entry).collect();
+    Some(if liked.is_empty() { Vec::new() } else { vec![ImportList { name: None, songs: liked }] })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +403,31 @@ mod tests {
         assert_eq!(hash_in(&script, ListKind::Playlist), Some(hash));
         assert_eq!(hash_in(&script, ListKind::Album), None);
         assert_eq!(hash_in("nothing here", ListKind::Playlist), None);
+    }
+
+    #[test]
+    fn reads_a_data_exports_playlists_and_liked_songs() {
+        let playlists = r#"{"playlists":[{"name":"Road trip","lastModifiedDate":"2024-05-01","items":[
+            {"track":{"trackName":"Rio","artistName":"Duran Duran","albumName":"Rio","trackUri":"spotify:track:1"},"episode":null},
+            {"track":null,"episode":{"episodeName":"A show"}},
+            {"track":{"trackName":"Jóga","artistName":"Björk","albumName":"Homogenic"}}]}]}"#;
+        let library = r#"{"tracks":[{"artist":"Eurythmics","album":"Touch","track":"Here Comes the Rain Again","uri":"spotify:track:2"}],"albums":[]}"#;
+        let zip = {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, text) in [("Spotify Account Data/Playlist1.json", playlists), ("Spotify Account Data/YourLibrary.json", library), ("Spotify Account Data/Userdata.json", r#"{"tracks":[{"track":"Not a song"}]}"#)] {
+                w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, text.as_bytes()).unwrap();
+            }
+            w.finish().unwrap().into_inner()
+        };
+        let song = |artist: &str, title: &str| M3uEntry { duration_s: None, artist: artist.into(), title: title.into(), path: String::new() };
+        let liked = ImportList { name: None, songs: vec![song("Eurythmics", "Here Comes the Rain Again")] };
+        let road = ImportList { name: Some("Road trip".into()), songs: vec![song("Duran Duran", "Rio"), song("Björk", "Jóga")] };
+
+        assert_eq!(export_lists(&zip), Some(vec![liked.clone(), road.clone()]));
+        assert_eq!(export_lists(playlists.as_bytes()), Some(vec![road]));
+        assert_eq!(export_lists(library.as_bytes()), Some(vec![liked]));
+        assert_eq!(export_lists(br#"{"other":1}"#), Some(vec![]));
+        assert_eq!(export_lists(b"#EXTM3U\nrio.mp3"), None);
     }
 }

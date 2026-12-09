@@ -363,23 +363,6 @@ class Library(
     private val _playlistsVersion = MutableStateFlow(0)
     val playlistsVersion: StateFlow<Int> = _playlistsVersion.asStateFlow()
 
-    /** A playlist write; a kept playlist it changed follows at once (the core's `kept_playlist_written`). */
-    private suspend fun writePlaylist(w: Write) {
-        write(w)
-        _playlistsVersion.update { it + 1 }
-        runCatching { withContext(Dispatchers.IO) { lifted { client.keptPlaylistWritten(w) } } }.onSuccess(keptChanged)
-    }
-
-    /** A new playlist of the profile's own source of the songs [songIds] (an M3U file's, from its index). */
-    suspend fun createPlaylistOfIds(name: String, songIds: List<String>) = writePlaylist(Write.CreatePlaylist(name, songIds))
-
-    /** The public Spotify playlist or album [link] names, made a playlist of the songs this profile has (`Client::playlist_link_import`). */
-    suspend fun importPlaylistLink(link: String): dev.nori.music.ffi.LinkImport {
-        val imported = withContext(Dispatchers.IO) { lifted { client.playlistLinkImport(link) } }
-        if (imported is dev.nori.music.ffi.LinkImport.Imported && imported.found > 0u) _playlistsVersion.update { it + 1 }
-        return imported
-    }
-
     /** A new playlist named [name] of [songs], kept where the core says (`Client::new_playlist_in`). */
     suspend fun createPlaylist(name: String, songs: List<Song>) {
         withContext(Dispatchers.IO) { lifted { client.playlistCreate(name, songs) } }

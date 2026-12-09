@@ -1728,25 +1728,47 @@ pub fn playlist_renamed(name: &str) -> String {
     tr("Renamed to {name}").replace("{name}", name)
 }
 
-/// A playlist made: "Created nori discover".
-/// What became of a playlist link's import (`Client::playlist_link_import`).
-pub fn link_imported(i: &nori_core::m3u::LinkImport) -> String {
-    use nori_core::m3u::LinkImport;
-    match i {
-        LinkImport::NotAList => tr("Not a Spotify playlist or album link").into(),
-        LinkImport::Unreadable => tr("Spotify doesn’t show this. A playlist may be private.").into(),
-        LinkImport::Imported { songs, found: 0, .. } => tr("None of the {songs} songs were found").replace("{songs}", &songs.to_string()),
-        LinkImport::Imported { name, found, songs, cut } => {
-            let text = if *cut { tr("Imported {found} of the first {songs} songs into {name}") } else { tr("Imported {found} of {songs} songs into {name}") };
-            text.replace("{found}", &found.to_string()).replace("{songs}", &songs.to_string()).replace("{name}", name)
-        }
+/// Why a link gave no list to import (`Client::playlist_link_read`).
+pub fn link_unread(read: &nori_core::m3u::LinkRead) -> &'static str {
+    match read {
+        nori_core::m3u::LinkRead::Unreadable => tr("Spotify doesn’t show this. A playlist may be private."),
+        _ => tr("Not a Spotify playlist or album link"),
     }
 }
 
-pub fn importing() -> &'static str {
-    tr("Importing…")
+/// An import list's name: a Spotify export's liked songs have none.
+pub fn import_name(list: &nori_core::m3u::ImportList) -> String {
+    list.name.clone().unwrap_or_else(|| tr("Liked Songs").into())
 }
 
+/// A picked file's list, to choose: its name and how many songs it has.
+pub fn import_list_line(list: &nori_core::m3u::ImportList) -> String {
+    format!("{} · {}", import_name(list), count(list.songs.len() as u64, "song", "songs"))
+}
+
+/// How many of an import's songs were found, and that Spotify gave only part of the list.
+pub fn import_caption(r: &nori_core::m3u::ImportReview) -> String {
+    let found = tr("{found} of {songs} found").replace("{found}", &r.found().to_string()).replace("{songs}", &r.picks.len().to_string());
+    if r.cut { format!("{found} · {}", tr("Spotify gave only the first {songs} songs.").replace("{songs}", &r.picks.len().to_string())) } else { found }
+}
+
+pub fn import_file_empty() -> &'static str {
+    tr("No playlists in this file")
+}
+
+pub fn not_found() -> &'static str {
+    tr("Not found")
+}
+
+pub fn left_out() -> &'static str {
+    tr("Left out")
+}
+
+pub fn create_playlist() -> &'static str {
+    tr("Create playlist")
+}
+
+/// A playlist made: "Created nori discover".
 pub fn created(name: &str) -> String {
     tr("Created {name}").replace("{name}", name)
 }

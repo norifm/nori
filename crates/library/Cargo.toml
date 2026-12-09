@@ -29,5 +29,7 @@ nori-db = { path = "../db" }
 nori-net = { path = "../net" }
 # The "For you" tiles take their colours from the look crate's colour maths.
 nori-look = { path = "../look" }
+# Spotify's data export, a zip of JSON files.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 # What a row swipe set in the settings does.
 nori-settings = { path = "../settings" }

@@ -9,47 +9,55 @@ use nori_library::spotify::{self, ListKind};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::transport::{Exchange, NetError};
-use crate::{model::*, Core, Result};
+use crate::model::*;
 
 pub use nori_library::m3u::*;
 
 /// Searches a link import runs at once.
 const SEARCHES_AT_ONCE: usize = 4;
 
-/// What became of a link's import ([`Client::playlist_link_import`]).
+/// Songs offered to stand in for an entry's ([`Client::playlist_import_candidates`]).
+const CANDIDATES: i32 = 20;
+
+/// Songs of a read list matched in one call ([`Client::playlist_link_match`]).
+const MATCH_PAGE: usize = 24;
+
+/// What a link names, as read ([`Client::playlist_link_read`]).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum LinkImport {
+pub enum LinkRead {
     /// The link names no Spotify playlist or album.
     NotAList,
     /// Spotify shows no list there: a private or gone playlist, or a page Spotify changed.
     Unreadable,
-    /// `found` of the `songs` read are now the playlist `name`, which is made only when some were
-    /// found; `cut`: Spotify stopped giving the list's pages, so it may have more songs than were read.
-    Imported { name: String, found: u32, songs: u32, cut: bool },
+    /// The list, named; `cut`: Spotify stopped giving its pages, so it may have more songs than were read.
+    List { list: ImportList, cut: bool },
 }
 
-impl Core {
-    /// The indexed song for each entry (exact artist and title first, then full text); None if unmatched.
-    pub(crate) fn m3u_match(&self, entries: Vec<M3uEntry>) -> Result<Vec<Option<Song>>> {
-        Ok(entries.iter().map(|e| resolve(&self.db.lock(), e)).collect::<rusqlite::Result<_>>()?)
-    }
+/// A page of a read list's songs matched in this profile ([`Client::playlist_link_match`]).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct LinkMatches {
+    /// The song found for each entry of the page, in order; None where none was.
+    pub found: Vec<Option<Song>>,
+    /// Where the next page starts; None after the last.
+    pub next: Option<u32>,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Reads the public Spotify playlist or album `link` names, whole, and makes a playlist of its songs
-    /// this profile has ([`Client::playlist_create`]), each found in the index, else by the profile's search.
-    pub async fn playlist_link_import(self: Arc<Self>, link: String) -> NetResult<LinkImport> {
+    /// The public Spotify playlist or album `link` names, read whole: a short link followed, past the
+    /// embed page's first songs a page at a time.
+    pub async fn playlist_link_read(self: Arc<Self>, link: String) -> NetResult<LinkRead> {
         let (kind, id) = match spotify::link(&link) {
-            None => return Ok(LinkImport::NotAList),
+            None => return Ok(LinkRead::NotAList),
             Some(spotify::Link::List(kind, id)) => (kind, id),
             Some(spotify::Link::Short(url)) => match spotify::landed(&self.text_at(url).await?) {
                 Some(list) => list,
-                None => return Ok(LinkImport::NotAList),
+                None => return Ok(LinkRead::NotAList),
             },
         };
-        let Some(list) = spotify::embed_list(&self.text_at(spotify::embed_url(kind, &id)).await?) else { return Ok(LinkImport::Unreadable) };
+        let Some(list) = spotify::embed_list(&self.text_at(spotify::embed_url(kind, &id)).await?) else { return Ok(LinkRead::Unreadable) };
         let goes_on = list.may_go_on();
         let (mut songs, mut whole) = (list.songs, true);
         if goes_on {
@@ -57,14 +65,23 @@ impl Client {
             songs.extend(rest);
             whole = read;
         }
-        let count = songs.len() as u32;
-        let found: Vec<Option<Song>> = futures_util::stream::iter(songs).map(|e| self.find_imported(e)).buffered(SEARCHES_AT_ONCE).try_collect().await?;
-        let found: Vec<Song> = found.into_iter().flatten().collect();
-        let found_count = found.len() as u32;
-        if !found.is_empty() {
-            self.clone().playlist_create(list.name.clone(), found).await?;
-        }
-        Ok(LinkImport::Imported { name: list.name, found: found_count, songs: count, cut: !whole })
+        Ok(LinkRead::List { list: ImportList { name: Some(list.name), songs }, cut: !whole })
+    }
+
+    /// The songs of this profile that `songs` name, a page from `from` on: each found in the index,
+    /// else the pick of the profile's search.
+    pub async fn playlist_link_match(self: Arc<Self>, songs: Vec<M3uEntry>, from: u32) -> NetResult<LinkMatches> {
+        let from = (from as usize).min(songs.len());
+        let to = (from + MATCH_PAGE).min(songs.len());
+        let page = songs[from..to].iter().cloned();
+        let found = futures_util::stream::iter(page).map(|e| self.find_imported(e)).buffered(SEARCHES_AT_ONCE).try_collect().await?;
+        Ok(LinkMatches { found, next: (to < songs.len()).then_some(to as u32) })
+    }
+
+    /// The profile's songs for `query`, the ones `entry` names first ([`ranked`]): what may stand in
+    /// for an entry's song.
+    pub async fn playlist_import_candidates(self: Arc<Self>, entry: M3uEntry, query: String) -> NetResult<Vec<Song>> {
+        Ok(ranked(self.searched(query, CANDIDATES).await?, &entry))
     }
 }
 
@@ -130,11 +147,14 @@ impl Client {
         if indexed.is_some() {
             return Ok(indexed);
         }
-        let query = format!("{} {}", plain_title(&e.title), e.artist);
-        let page = self.read_now(Read::Search { query: query.trim().to_string(), songs: 10, albums: 0, artists: 0 }).await?;
-        Ok(match page {
-            Page::Found { v } => pick(v.songs, &e),
-            _ => None,
+        Ok(pick(self.searched(import_query(e.clone()), 10).await?, &e))
+    }
+
+    /// The first `songs` the profile's search finds for `query`.
+    async fn searched(&self, query: String, songs: i32) -> NetResult<Vec<Song>> {
+        Ok(match self.read_now(Read::Search { query, songs, albums: 0, artists: 0 }).await? {
+            Page::Found { v } => v.songs,
+            _ => Vec::new(),
         })
     }
 }
@@ -144,7 +164,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::client::tests::{block, client};
     use crate::client::NetProfile;
-    use crate::db;
+    use crate::{db, Core};
     use crate::history::tests::song;
 
     fn entry(duration_s: Option<u32>, artist: &str, title: &str) -> M3uEntry {
@@ -166,7 +186,7 @@ pub(crate) mod tests {
             song("remaster", "So What (2009 Remaster)", "Miles Davis", "Kind of Blue", "", 1959),
         ];
         db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
-        let ids = |entries: Vec<M3uEntry>| -> Vec<Option<String>> { core.m3u_match(entries).unwrap().into_iter().map(|s| s.map(|s| s.id)).collect() };
+        let ids = |entries: Vec<M3uEntry>| -> Vec<Option<String>> { entries.iter().map(|e| resolve(&core.db.lock(), e).unwrap().map(|s| s.id)).collect() };
         let some = |id: &str| Some(id.to_string());
 
         assert_eq!(
@@ -185,7 +205,6 @@ pub(crate) mod tests {
             ]),
             [some("studio"), some("live"), some("joga"), some("joga"), some("remaster"), some("studio"), some("live"), some("remaster"), None, None, None]
         );
-        assert!(core.m3u_match(vec![]).unwrap().is_empty());
     }
 
     fn embed(tracks: &str) -> String {
@@ -219,18 +238,27 @@ pub(crate) mod tests {
         ask["extensions"]["persistedQuery"]["sha256Hash"].as_str().unwrap().to_string()
     }
 
+    fn read(c: &Arc<Client>, link: &str) -> LinkRead {
+        block(c.clone().playlist_link_read(link.into())).unwrap()
+    }
+
+    fn titles(r: &LinkRead) -> (String, Vec<String>, bool) {
+        match r {
+            LinkRead::List { list, cut } => (list.name.clone().unwrap(), list.songs.iter().map(|e| e.title.clone()).collect(), *cut),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_long_playlist_is_read_whole_in_pages() {
         let (c, fake) = indexed_rio();
         fake.answer(&long_embed());
         fake.answer(&playlist_page(102, &[("Rio", "Duran Duran")]));
         fake.answer(&playlist_page(102, &[("Nowhere", "Nobody")]));
-        fake.answer(NO_SONGS);
-        fake.answer(crate::client::tests::OK);
 
-        let got = block(c.clone().playlist_link_import("https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe".into())).unwrap();
+        let (name, songs, cut) = titles(&read(&c, "https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe"));
 
-        assert_eq!(got, LinkImport::Imported { name: "Eighties".into(), found: 101, songs: 102, cut: false });
+        assert_eq!((name.as_str(), songs.len(), songs[101].as_str(), cut), ("Eighties", 102, "Nowhere", false));
         let sent = fake.sent.lock().clone();
         let pages: Vec<&Exchange> = sent.iter().filter(|x| x.url == spotify::PAGES_URL).collect();
         assert_eq!(pages.len(), 2);
@@ -250,27 +278,25 @@ pub(crate) mod tests {
         fake.answer("no queries here");
         fake.answer(&format!(r#"x=new r1.l("queryPlaylist","query","{today}",null)"#));
         fake.answer(&playlist_page(101, &[("Rio", "Duran Duran")]));
-        fake.answer(crate::client::tests::OK);
 
-        let got = block(c.clone().playlist_link_import("spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe".into())).unwrap();
+        let (_, songs, cut) = titles(&read(&c, "spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"));
 
-        assert_eq!(got, LinkImport::Imported { name: "Eighties".into(), found: 101, songs: 101, cut: false });
+        assert_eq!((songs.len(), cut), (101, false));
         assert!(fake.asked().contains(&"https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe".to_string()));
         let sent = fake.sent.lock().clone();
         assert_eq!(sent.iter().filter(|x| x.url == spotify::PAGES_URL).map(asked_hash).collect::<Vec<_>>(), [ListKind::Playlist.known_hash().to_string(), today]);
     }
 
     #[test]
-    fn a_list_spotify_wont_page_is_imported_as_far_as_it_was_read() {
+    fn a_list_spotify_wont_page_is_read_as_far_as_it_goes() {
         let (c, fake) = indexed_rio();
         fake.answer(&long_embed());
         fake.answer(r#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#);
         fake.answer("<html>no scripts</html>");
-        fake.answer(crate::client::tests::OK);
 
-        let got = block(c.clone().playlist_link_import("spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe".into())).unwrap();
+        let (_, songs, cut) = titles(&read(&c, "spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"));
 
-        assert_eq!(got, LinkImport::Imported { name: "Eighties".into(), found: 100, songs: 100, cut: true });
+        assert_eq!((songs.len(), cut), (100, true));
     }
 
     #[test]
@@ -278,62 +304,62 @@ pub(crate) mod tests {
         let (c, fake) = indexed_rio();
         fake.answer(r#"<meta property="og:url" content="https://open.spotify.com/album/1B4oPgG5ljWTRxsKcTHAYn?si=x"/>"#);
         fake.answer(&embed(r#"{"title":"Rio","subtitle":"Duran Duran","duration":335000,"entityType":"track"}"#));
-        fake.answer(crate::client::tests::OK);
 
-        let got = block(c.clone().playlist_link_import("https://spotify.link/zLIDHxA0bKb".into())).unwrap();
-
-        assert_eq!(got, LinkImport::Imported { name: "Eighties".into(), found: 1, songs: 1, cut: false });
-        assert_eq!(fake.asked()[..2], ["https://spotify.link/zLIDHxA0bKb".to_string(), "https://open.spotify.com/embed/album/1B4oPgG5ljWTRxsKcTHAYn".to_string()]);
+        assert_eq!(titles(&read(&c, "https://spotify.link/zLIDHxA0bKb")), ("Eighties".into(), vec!["Rio".into()], false));
+        assert_eq!(fake.asked(), ["https://spotify.link/zLIDHxA0bKb".to_string(), "https://open.spotify.com/embed/album/1B4oPgG5ljWTRxsKcTHAYn".to_string()]);
     }
 
     #[test]
-    fn a_link_import_finds_songs_in_the_index_then_by_search() {
-        let (c, fake) = indexed_rio();
-        fake.answer(&embed(
-            r#"{"title":"Rio - 2009 Remaster","subtitle":"Duran Duran","duration":335000,"entityType":"track"},
-               {"title":"Planet Earth","subtitle":"Duran Duran","duration":240000,"entityType":"track"},
-               {"title":"Nowhere","subtitle":"Nobody","duration":100000,"entityType":"track"}"#,
-        ));
-        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"cover","title":"Planet Earth","artist":"A Tribute","isDir":false},{"id":"srv","title":"Planet Earth","artist":"Duran Duran","isDir":false}]}}}"#);
-        fake.answer(NO_SONGS);
-        fake.answer(crate::client::tests::OK);
-
-        let got = block(c.clone().playlist_link_import("https://open.spotify.com/playlist/37i9dQZF1DX4UtSsGT1Sbe?si=x".into())).unwrap();
-
-        assert_eq!(got, LinkImport::Imported { name: "Eighties".into(), found: 2, songs: 3, cut: false });
-        let asked = fake.asked();
-        assert_eq!(asked[0], "https://open.spotify.com/embed/playlist/37i9dQZF1DX4UtSsGT1Sbe");
-        assert!(asked[1].contains("search3") && asked[1].contains("query=Planet%20Earth%20Duran%20Duran"), "{}", asked[1]);
-        assert!(asked[2].contains("search3") && asked[2].contains("query=Nowhere%20Nobody"), "{}", asked[2]);
-        assert!(asked[3].contains("createPlaylist") && asked[3].contains("name=Eighties") && asked[3].contains("songId=lib") && asked[3].contains("songId=srv"), "{}", asked[3]);
-        assert_eq!(asked.len(), 4);
-    }
-
-    #[test]
-    fn a_link_import_makes_nothing_without_a_list_or_a_song() {
+    fn a_link_to_no_list_reads_as_none() {
         let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
-        let import = |link: &str| block(c.clone().playlist_link_import(link.into())).unwrap();
-        assert_eq!(import("https://open.spotify.com/track/37i9dQZF1DX4UtSsGT1Sbe"), LinkImport::NotAList);
+        assert_eq!(read(&c, "https://open.spotify.com/track/37i9dQZF1DX4UtSsGT1Sbe"), LinkRead::NotAList);
         assert!(fake.asked().is_empty());
 
         fake.answer(r#"<meta property="og:url" content="https://open.spotify.com/track/1B4oPgG5ljWTRxsKcTHAYn"/>"#);
-        assert_eq!(import("https://spotify.link/zLIDHxA0bKb"), LinkImport::NotAList);
+        assert_eq!(read(&c, "https://spotify.link/zLIDHxA0bKb"), LinkRead::NotAList);
 
         fake.answer("<html>Page not found</html>");
-        assert_eq!(import("spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"), LinkImport::Unreadable);
-
-        fake.answer(&embed(r#"{"title":"Nowhere","subtitle":"Nobody","duration":1000,"entityType":"track"}"#));
-        fake.answer(NO_SONGS);
-        assert_eq!(import("spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"), LinkImport::Imported { name: "Eighties".into(), found: 0, songs: 1, cut: false });
-        assert!(!fake.asked().iter().any(|u| u.contains("createPlaylist")));
+        assert_eq!(read(&c, "spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe"), LinkRead::Unreadable);
     }
 
     #[test]
-    fn a_link_import_fails_when_a_search_does() {
+    fn songs_are_matched_in_the_index_then_by_search_a_page_at_a_time() {
+        let (c, fake) = indexed_rio();
+        let mut songs = vec![entry(Some(335), "Duran Duran", "Rio - 2009 Remaster"), entry(Some(240), "Duran Duran", "Planet Earth"), entry(Some(100), "Nobody", "Nowhere")];
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"cover","title":"Planet Earth","artist":"A Tribute","isDir":false},{"id":"srv","title":"Planet Earth","artist":"Duran Duran","isDir":false}]}}}"#);
+        fake.answer(NO_SONGS);
+
+        let got = block(c.clone().playlist_link_match(songs.clone(), 0)).unwrap();
+
+        let ids: Vec<Option<String>> = got.found.into_iter().map(|s| s.map(|s| s.id)).collect();
+        assert_eq!((ids, got.next), (vec![Some("lib".into()), Some("srv".into()), None], None));
+        let asked = fake.asked();
+        assert!(asked[0].contains("search3") && asked[0].contains("query=Planet%20Earth%20Duran%20Duran"), "{}", asked[0]);
+        assert!(asked[1].contains("query=Nowhere%20Nobody"), "{}", asked[1]);
+        assert_eq!(asked.len(), 2);
+
+        songs = vec![entry(None, "Duran Duran", "Rio"); MATCH_PAGE + 1];
+        let first = block(c.clone().playlist_link_match(songs.clone(), 0)).unwrap();
+        assert_eq!((first.found.len(), first.next), (MATCH_PAGE, Some(MATCH_PAGE as u32)));
+        let last = block(c.clone().playlist_link_match(songs, MATCH_PAGE as u32)).unwrap();
+        assert_eq!((last.found.len(), last.next), (1, None));
+    }
+
+    #[test]
+    fn matching_fails_when_a_search_does() {
         let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
-        fake.answer(&embed(r#"{"title":"Nowhere","subtitle":"Nobody","duration":1000,"entityType":"track"}"#));
         fake.fail(crate::transport::FailureKind::Connect);
-        assert!(block(c.clone().playlist_link_import("spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe".into())).is_err());
-        assert!(!fake.asked().iter().any(|u| u.contains("createPlaylist")));
+        assert!(block(c.clone().playlist_link_match(vec![entry(None, "Nobody", "Nowhere")], 0)).is_err());
+    }
+
+    #[test]
+    fn candidates_put_the_songs_an_entry_names_first() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"cover","title":"Planet Earth","artist":"A Tribute","isDir":false},{"id":"srv","title":"Planet Earth","artist":"Duran Duran","isDir":false}]}}}"#);
+
+        let got = block(c.clone().playlist_import_candidates(entry(None, "Duran Duran", "Planet Earth"), "planet earth".into())).unwrap();
+
+        assert_eq!(got.into_iter().map(|s| s.id).collect::<Vec<_>>(), ["srv", "cover"]);
+        assert!(fake.asked()[0].contains("query=planet%20earth") && fake.asked()[0].contains("songCount=20"), "{}", fake.asked()[0]);
     }
 }
