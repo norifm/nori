@@ -178,10 +178,13 @@ pub(crate) mod tests {
 
     type Answer = Result<(u16, Vec<u8>), FailureKind>;
 
-    /// A scripted transport: answers in order, records every request.
+    /// A scripted transport: answers a request by its route if one matches, else in order; records every
+    /// request.
     #[derive(Default)]
     pub struct Fake {
         pub answers: Mutex<VecDeque<Answer>>,
+        /// A part of a URL, and the answer to every request whose URL has it.
+        routes: Mutex<Vec<(String, String)>>,
         pub asked: Mutex<Vec<(String, u32)>>,
         pub sent: Mutex<Vec<Exchange>>,
         pub switched: Mutex<u32>,
@@ -196,6 +199,10 @@ pub(crate) mod tests {
     impl Fake {
         pub fn answer(&self, body: &str) {
             self.answers.lock().push_back(Ok((200, body.as_bytes().to_vec())));
+        }
+        /// Answers every request whose URL contains `part` with `body`, before the ordered answers.
+        pub fn route(&self, part: &str, body: &str) {
+            self.routes.lock().push((part.into(), body.into()));
         }
         pub fn fail(&self, kind: FailureKind) {
             self.answers.lock().push_back(Err(kind));
@@ -212,7 +219,7 @@ pub(crate) mod tests {
     #[async_trait::async_trait]
     impl Transport for Fake {
         async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
-            self.asked.lock().push((url, timeout_ms));
+            self.asked.lock().push((url.clone(), timeout_ms));
             self.released.until(|| !*self.held.lock()).await;
             if *self.pends.lock() {
                 let mut pended = false;
@@ -225,7 +232,8 @@ pub(crate) mod tests {
                 })
                 .await;
             }
-            match self.answers.lock().pop_front().unwrap_or(Err(FailureKind::Connect)) {
+            let routed = self.routes.lock().iter().find(|(part, _)| url.contains(part.as_str())).map(|(_, body)| Ok((200, body.as_bytes().to_vec())));
+            match routed.unwrap_or_else(|| self.answers.lock().pop_front().unwrap_or(Err(FailureKind::Connect))) {
                 Ok((status, body)) => Ok(TransportResponse { status, body, headers: Vec::new() }),
                 Err(kind) => Err(TransportError::Failed { kind, detail: Some(format!("{kind:?}")) }),
             }

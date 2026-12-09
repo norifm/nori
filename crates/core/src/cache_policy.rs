@@ -50,6 +50,9 @@ pub enum Read {
     AlbumById { id: String },
     ArtistById { id: String },
     ArtistAbout { id: String },
+    /// The library's artists most like artist `id`, most alike first: its about page's similar artists,
+    /// as many as the source has.
+    SimilarArtists { id: String },
     /// An artist's top songs: a server reads them by the artist's `name`, a provider by its `id`.
     TopSongs { name: String, id: Option<String> },
     PlaylistList,
@@ -171,6 +174,7 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::AlbumById { id } => (format!("page:album/{id}"), BROWSE),
         Read::ArtistById { id } => (format!("page:artist/{id}"), BROWSE),
         Read::ArtistAbout { id } => (format!("page:about/{id}"), DAY),
+        Read::SimilarArtists { id } => (format!("page:similar/{id}"), DAY),
         Read::TopSongs { name, id } => (format!("page:top/{}/{name}", id.as_deref().unwrap_or_default()), DAY),
         Read::PlaylistList => ("page:playlists".into(), BROWSE),
         Read::PlaylistById { id } => (format!("page:playlist/{id}"), BROWSE),
@@ -221,7 +225,7 @@ impl SavedPage {
         Some(match (read, page) {
             (Read::AlbumById { .. }, Page::AlbumPage { v }) => SavedPage::Album { album: Box::new(v.album.clone()), songs: v.songs.clone(), disc_titles: v.disc_titles.clone() },
             (Read::ArtistById { .. }, Page::ArtistPage { v }) => SavedPage::Artist { artist: v.artist.clone(), albums: v.albums.clone(), songs: v.songs.clone() },
-            (Read::ArtistAbout { .. }, Page::About { v }) => SavedPage::About(v.clone()),
+            (Read::ArtistAbout { .. } | Read::SimilarArtists { .. }, Page::About { v }) => SavedPage::About(v.clone()),
             (Read::PlaylistById { .. }, Page::PlaylistPage { v }) => SavedPage::Playlist { playlist: v.playlist.clone(), songs: v.songs.clone() },
             _ => return None,
         })
@@ -258,7 +262,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::ArtistIndex | Read::FolderIndex => Page::Artists { v: Vec::new() },
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
-        Read::ArtistAbout { .. } => Page::About { v: ArtistInfo::default() },
+        Read::ArtistAbout { .. } | Read::SimilarArtists { .. } => Page::About { v: ArtistInfo::default() },
         Read::TopSongs { .. } | Read::RandomSongs { .. } | Read::SongsByGenre { .. } | Read::SimilarSongs { .. } | Read::SimilarToArtist { .. } | Read::AlbumSongs { .. } | Read::PlaylistSongs { .. } => {
             Page::Songs { v: Vec::new() }
         }

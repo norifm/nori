@@ -14,6 +14,8 @@ use crate::history;
 
 /// The "For you" row built on these draws.
 pub mod board;
+/// What a radio and autofill play: artists near the seeds.
+pub mod radio;
 
 
 /// splitmix64: tiny, no state to warm up, good enough to shuffle music.
@@ -64,6 +66,8 @@ struct Cand {
     plays: u32,
     skips: u32,
     taste: f64,
+    /// 0 for never.
+    last_played_ms: i64,
 }
 
 enum Order {
@@ -86,7 +90,7 @@ fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, ord
     };
     args.push(Value::Integer(n as i64));
     let sql = format!(
-        "SELECT coalesce(s.plays,0), coalesce(s.skips,0), coalesce(s.taste,0), {} FROM {from}
+        "SELECT coalesce(s.plays,0), coalesce(s.skips,0), coalesce(s.taste,0), coalesce(s.last_played_ms,0), {} FROM {from}
          WHERE {SONGS} AND {cond} AND NOT EXISTS(SELECT 1 FROM mix_excluded e WHERE e.server=i.server AND e.song_id=i.id) ORDER BY {order} LIMIT ?{}",
         db::items::SONG,
         args.len()
@@ -97,9 +101,9 @@ fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, ord
     let mut left = db::Undecodable::new("mix candidates");
     while let Some(r) = rows.next()? {
         let read = || -> rusqlite::Result<Cand> {
-            let song = db::items::song(r, 3)?;
+            let song = db::items::song(r, 4)?;
             let taste = history::taste(&song, r.get(2)?, now_ms);
-            Ok(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste })
+            Ok(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste, last_played_ms: r.get(3)? })
         };
         out.extend(left.kept(read())?);
     }

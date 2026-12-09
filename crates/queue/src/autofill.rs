@@ -19,6 +19,11 @@ use crate::{queue, Session};
 pub const SONGS: usize = 15;
 /// Candidate albums tried before settling for a short one.
 pub const ALBUM_TRIES: usize = 6;
+/// The chosen songs a refill follows on from ([`Session::autofill_seeds`]).
+pub const SEEDS: usize = 3;
+/// The queue's last songs a refill looks back on: their artists are not wanted again so soon, and a
+/// plugin deciding autofill is shown them.
+pub const TAIL: usize = 10;
 /// Albums shorter than this are singles, taken only as a last resort.
 pub const ALBUM_MIN: usize = 3;
 /// Whole albums one "shuffle albums" refill adds.
@@ -61,6 +66,28 @@ impl Session {
     /// The refill seed: the queue's last song in play order.
     pub fn autofill_seed(&self) -> Option<nori_model::ItemKey> {
         self.playlist(|p| end_of(p).map(|i| p.ids()[i].clone()))
+    }
+
+    /// The songs a refill follows on from, latest first: the queue's last [`SEEDS`] chosen ones (played
+    /// from a page or added by hand, not autofill's own), so that refills stay near them rather than
+    /// drifting from refill to refill; the queue's last song when it has none chosen.
+    pub fn autofill_seeds(&self) -> Vec<nori_model::ItemKey> {
+        self.playlist(|p| {
+            let order: Vec<usize> = p.shuffle_order().map_or_else(|| (0..p.len()).collect(), <[usize]>::to_vec);
+            let mut seeds: Vec<nori_model::ItemKey> = Vec::new();
+            for &i in order.iter().rev().filter(|&&i| p.hand(i).chosen()) {
+                if seeds.len() == SEEDS {
+                    break;
+                }
+                if !seeds.contains(&p.ids()[i]) {
+                    seeds.push(p.ids()[i].clone());
+                }
+            }
+            if seeds.is_empty() {
+                seeds.extend(end_of(p).map(|i| p.ids()[i].clone()));
+            }
+            seeds
+        })
     }
 
     /// The queue's last entry in play order, as [`nori_player::queue::Refill`] follows it: the entry a
@@ -327,6 +354,18 @@ mod tests {
         let left: Vec<String> = c.prepare("SELECT id FROM autofill_picks WHERE server='t'").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         assert_eq!(left, ids(&["new"]));
         assert!(!album_use(&c, NOW).unwrap().contains_key("theirs"));
+    }
+
+    #[test]
+    fn seeds_are_the_last_chosen_songs() {
+        use nori_player::playlist::Hand;
+        let s = crate::playlist::tests::session(&["sd1", "sd2", "sd3", "sd4"], 0);
+        let keys = |v: Vec<ItemKey>| v.into_iter().map(|k| k.id).collect::<Vec<_>>();
+        assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd3", "sd2"]);
+        s.take(4, vec![ItemKey::own("sd-auto1"), ItemKey::own("sd-auto2")], vec![Hand::Auto; 2]);
+        assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd3", "sd2"], "never autofill's own");
+        s.take(6, vec![ItemKey::own("sd-mine")], vec![Hand::Last]);
+        assert_eq!(keys(s.autofill_seeds()), ["sd-mine", "sd4", "sd3"], "added by hand");
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod cache_policy;
 pub mod race;
 pub mod stream;
 pub mod autofill;
+mod similar;
 pub mod car;
 pub mod playlist;
 pub mod library;

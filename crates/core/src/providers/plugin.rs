@@ -217,7 +217,7 @@ fn request(read: &Read) -> Option<w::Request> {
         Read::Search { query, songs, albums, artists } => w::Request::Search((query.clone(), n(*songs), n(*albums), n(*artists))),
         Read::AlbumById { id } | Read::AlbumSongs { id } => w::Request::Album(id.clone()),
         Read::ArtistById { id } | Read::TopSongs { id: Some(id), .. } => w::Request::Artist(id.clone()),
-        Read::ArtistAbout { id } => w::Request::ArtistAbout(id.clone()),
+        Read::ArtistAbout { id } | Read::SimilarArtists { id } => w::Request::ArtistAbout(id.clone()),
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => w::Request::Playlist(id.clone()),
         Read::PlaylistList => w::Request::Playlists,
         Read::AlbumList { kind, size, offset, .. } => w::Request::Albums((sort(*kind), n(*size), n(*offset))),
