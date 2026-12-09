@@ -253,12 +253,16 @@ INDEX
 }
 plugin_is() { "$app" plugin cards | grep -q "$1"; }
 # $1 on screen, scrolling down to it (back up with $2 = up): a page's rows past the fold aren't in the tree.
-scrolled_to() {
-  local size w h low high
-  size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${size%x*}; h=${size#*x}
+# One swipe that scrolls the page down (`up`: back up), in the screen's turn as it is now.
+swiped() {
+  local w h low high
+  read -r w h < <(ui | grep -oE 'bounds="\[0,0\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+' | tail -2 | tr '\n' ' ')
   low=$((h * 3 / 4)); high=$((h / 3))
-  [ "${2:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
-  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300; done
+  [ "${1:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
+  adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300
+}
+scrolled_to() {
+  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; swiped "${2:-}"; done
   on_screen "$1"
 }
 # Installs and turns on plugin $1's newest package, pushed into the app's cache: the id.
@@ -2427,6 +2431,9 @@ jam_checks() {
   "$app" sync server "$sync_address" >/dev/null
   start_jam() {
     tapnode text "Start a jam" || return 1
+    wait_until 10 on_screen 'text="Who can join"' || return 1
+    # The button that starts it, under the choices: the second "Start a jam", after the sheet's title.
+    for _ in 1 2 3 4; do tapnode_now text "Start a jam" 2 && break; swiped; done
     wait_until 10 on_screen 'text="Your jam"'
   }
   lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
