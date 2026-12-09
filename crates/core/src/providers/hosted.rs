@@ -241,7 +241,6 @@ pub(crate) fn host_song(s: Song) -> Song {
 
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
     let n = |v: u32| v.min(i32::MAX as u32) as i32;
     let of = |id: String, read: fn(String) -> Read| {

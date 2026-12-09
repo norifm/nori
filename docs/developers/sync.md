@@ -466,6 +466,7 @@ which answers each. Roles are the remote's: the host promotes and sends out; an 
 and refuses requests. With Ask me first on, a guest waits outside until the host or an admin lets it in
 (`Op::Admit`). Only the host enforces it: a guest waiting is told, alone, only that it waits and who
 decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
+A host on the web answers its guests' reads as a native host does.
 
 ### Presence
 

@@ -699,15 +699,8 @@ impl Remote {
     fn tell_door_key(&self, _: u32, _: String) {}
 
     /// The page a guest's read asks for, as the host's provider gives it.
-    #[cfg(not(target_arch = "wasm32"))]
     async fn answer_read(&self, read: HostRead) -> Option<HostPage> {
         crate::providers::hosted::answer_read(&self.client, read).await.inspect_err(|e| crate::alog::info(&format!("remote: a guest's read failed: {e}"))).ok()
-    }
-
-    /// A browser answers no guest's read.
-    #[cfg(target_arch = "wasm32")]
-    async fn answer_read(&self, _: HostRead) -> Option<HostPage> {
-        None
     }
 
     /// The host's word, to this guest.
