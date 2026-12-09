@@ -143,6 +143,14 @@ impl Gpu {
         // wgpu's own handler panics: a command the GPU refuses costs a frame, not the app.
         device.on_uncaptured_error(std::sync::Arc::new(|e| alog::info(&format!("the GPU refused a command: {e}"))));
         let step = step.filter(|_| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
+        // nori never destroys its device: a loss is the GPU's (a driver reset, the GPU removed, its memory
+        // gone), and nothing drawn on it shows again. The app ends as a crash in this GPU's step, so its
+        // watcher starts it again drawing another way.
+        device.set_device_lost_callback(move |_, why| {
+            failed("the GPU was lost", &why);
+            let _running = step.and_then(recovery::step);
+            nori_host::desktop::watch::end_gpu_lost();
+        });
         Ok(Gpu { instance, adapter, device, queue, step, glass: Cell::new(None) })
     }
 
@@ -761,6 +769,29 @@ mod tests {
         };
         recovery::start(std::path::Path::new(&left), "1");
         println!("drawn on {:?}", Gpu::on_a_gpu().map(|g| g.step().expect("a GPU, not the CPU")));
+    }
+
+    /// A GPU lost under the app ends it as a crash in that GPU's step, which the next run passes over,
+    /// not a window that never draws again. In a process of its own, which it ends.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_lost_gpu_ends_the_app_as_a_crash_in_its_step() {
+        const LOST: &str = "NORI_LOST_GPU";
+        let Some(dir) = std::env::var_os(LOST) else {
+            let dir = nori_testdir::TempDir::new("desktop-lost-gpu");
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "compositor::wgpu_draw::tests::a_lost_gpu_ends_the_app_as_a_crash_in_its_step", "--nocapture"])
+                .env(LOST, dir.path())
+                .output()
+                .unwrap();
+            let marks = std::fs::read_to_string(dir.path().join("recovery")).unwrap();
+            assert!(!run.status.success() && marks.contains("running wgpu"), "{:?}: {marks}", run.status);
+            return;
+        };
+        recovery::start(std::path::Path::new(&dir), "1");
+        let gpu = Gpu::with(wgpu::PowerPreference::LowPower, false, Some(Step::Wgpu)).unwrap();
+        gpu.device.destroy();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     /// A sub-pixel step of the seek bar draws the player once, not again on the next animation tick.

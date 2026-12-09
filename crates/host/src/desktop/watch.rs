@@ -161,6 +161,9 @@ const HANG_DUMP: &str = "nori-hang.dmp";
 /// Exit code of an app ended hung: Windows' `STATUS_POSSIBLE_DEADLOCK`, a crash to [`crashed`].
 #[cfg(windows)]
 const ENDED_HUNG: u32 = 0xC000_0194;
+/// Exit code of an app ended with its GPU lost: Windows' `STATUS_DEVICE_REMOVED`, a crash to [`crashed`].
+#[cfg(windows)]
+const ENDED_GPU_LOST: u32 = 0xC000_02B6;
 
 /// Ends the app when a drawing step hangs ([`nori_core::recovery::watch_hangs`]), as a crash, so its
 /// watcher starts it again and the next run draws another way. On Windows the hang's threads are dumped
@@ -280,16 +283,37 @@ fn wait_within(child: &std::process::Child, wait: Duration) -> bool {
     unsafe { WaitForSingleObject(child.as_raw_handle(), wait.as_millis().min(u32::MAX as u128 - 1) as u32) == WAIT_OBJECT_0 }
 }
 
-/// Ends this process at once, as a crash its watcher starts again after. No exit handlers or library
-/// unloading run: those would wait on the hung thread's locks.
+/// Ends the app, hung in a drawing step, as a crash its watcher starts again after.
 fn end_hung() -> ! {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        // SAFETY: this process's own pseudo handle.
-        unsafe { TerminateProcess(GetCurrentProcess(), ENDED_HUNG) };
-    }
-    // A signal the watcher (Linux) or the in-place restart (macOS) takes for a crash.
+    end_crashed(ENDED_HUNG);
+    #[cfg(not(windows))]
+    end_crashed()
+}
+
+/// Ends the app as a crash, which its watcher starts again after: its GPU was lost (a driver reset, the
+/// GPU removed), and nothing drawn on it shows again.
+pub fn end_gpu_lost() -> ! {
+    #[cfg(windows)]
+    end_crashed(ENDED_GPU_LOST);
+    #[cfg(not(windows))]
+    end_crashed()
+}
+
+/// Ends this process at once with `code`, as a crash its watcher starts again after. No exit handlers or
+/// library unloading run: those would wait on a stuck thread's locks.
+#[cfg(windows)]
+fn end_crashed(code: u32) -> ! {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: this process's own pseudo handle.
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    std::process::abort()
+}
+
+/// Ends this process at once with a signal the watcher (Linux) or the in-place restart (macOS) takes for
+/// a crash.
+#[cfg(not(windows))]
+fn end_crashed() -> ! {
     std::process::abort()
 }
 
