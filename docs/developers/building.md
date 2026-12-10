@@ -359,6 +359,9 @@ with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxyin
   `NORI_DANGEROUS_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
   credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
   LAN, or SSO.
+- `NORI_SKIP_WELCOME=true`: a browser's first visit opens the server's sign-in without asking where the
+  music is, for a page that only plays from one Subsonic server: its own (`NORI_NAVIDROME_URL`, or a
+  proxy passing `/rest/` on), with no address to fill in, or else the one a person types in.
 - `NORI_SKIP_SETUP=true`: a browser's first sign-in skips the first-run questions (AutoMix, appearance),
   leaving those settings at their defaults. Each can still be changed in Settings.
 - `NORI_SETTINGS` (for example `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`): settings a browser

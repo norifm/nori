@@ -4,6 +4,7 @@
   // elsewhere asks for the server's address. An install with no profile yet welcomes first (the core's
   // `WelcomeFlow`): one source picked signs in on its own page, several are listed, each with its own (a
   // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
+  // A host that only plays from a server has the welcome pick it (`NORI_SKIP_WELCOME`).
   import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -316,6 +317,11 @@
         }
       }
       if (first) await welcomeOn({ kind: "read" });
+      // A host that only plays from a server (`NORI_SKIP_WELCOME`) has it picked, on to its sign-in.
+      if (first && hostConfig.skipWelcome) {
+        await welcomeOn({ kind: "toggled", source: "subsonic" });
+        await welcomeOn({ kind: "continue" });
+      }
       phase = "login";
     }
   }
@@ -401,7 +407,7 @@
     <input class="field" type="password" bind:value={password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" />
     <button class="pill" disabled={busy}>{busy ? W.signingIn : W.signIn}</button>
     {#if failed}<p class="error">{failed}</p>{/if}
-    {#if first}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
+    {#if first && !hostConfig.skipWelcome}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </form>
 {:else if phase === "elsewhere"}
   <div class="gate">

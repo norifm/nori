@@ -83,6 +83,7 @@ if [ "$AUTO_LOGIN" = "true" ]; then
 fi
 
 SKIP_SETUP="$(parse_bool NORI_SKIP_SETUP "${NORI_SKIP_SETUP:-false}")"
+SKIP_WELCOME="$(parse_bool NORI_SKIP_WELCOME "${NORI_SKIP_WELCOME:-false}")"
 SETTINGS="${NORI_SETTINGS:-}"
 if [ -n "$SETTINGS" ] && ! printf '%s' "$SETTINGS" | grep -Eq '^[A-Za-z0-9_]+=[^,=]+(,[A-Za-z0-9_]+=[^,=]+)*$'; then
   fail "NORI_SETTINGS must be name=value pairs separated by commas (for example autoMix=DJ,theme=DARK)"
@@ -110,6 +111,9 @@ if [ "$AUTO_LOGIN" = "true" ]; then
 fi
 if [ "$SKIP_SETUP" = "true" ]; then
   config_parts="${config_parts:+$config_parts,}\"skipSetup\":true"
+fi
+if [ "$SKIP_WELCOME" = "true" ]; then
+  config_parts="${config_parts:+$config_parts,}\"skipWelcome\":true"
 fi
 if [ -n "$SETTINGS" ]; then
   config_parts="${config_parts:+$config_parts,}\"settings\":$(json_quote "$SETTINGS")"
