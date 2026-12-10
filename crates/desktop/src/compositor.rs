@@ -154,6 +154,8 @@ const PYRAMID_LEVELS: u32 = 7;
 /// State shared by the platform, the event loop and [`Compositor`] handles (main thread only).
 struct Shared {
     gpu: Rc<Gpu>,
+    /// The time animations are drawn for: Slint's and the compositor's own.
+    clock: FrameClock,
     layers: Layers,
     window: RefCell<Option<Arc<WinitWindow>>>,
     size: Cell<PhysicalSize>,
@@ -319,6 +321,42 @@ impl SystemClipboard {
 
 type FocusSource = Box<dyn Fn() -> Option<Focus>>;
 
+/// The time a frame shows, for its animations: the display's next refresh, on a grid of its period from
+/// when nori started. A frame starts when the last one is done, which is anywhere within a refresh, so an
+/// animation read at the frame's start would move unevenly from one refresh to the next (a long step,
+/// then a short one) though the frames themselves come evenly; read on the grid, each moves the same.
+struct FrameClock {
+    origin: Instant,
+    /// The display's refresh period; zero (before the window knows its monitor): the time as it is.
+    period: Cell<Duration>,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        Self { origin: Instant::now(), period: Cell::new(Duration::ZERO) }
+    }
+
+    fn now(&self) -> Instant {
+        self.at(Instant::now())
+    }
+
+    fn at(&self, now: Instant) -> Instant {
+        let period = self.period.get().as_nanos();
+        if period == 0 {
+            return now;
+        }
+        let since = now.saturating_duration_since(self.origin).as_nanos();
+        let ticks = since / period + 1;
+        self.origin + Duration::from_nanos((ticks * period) as u64)
+    }
+
+    /// The display's refresh rate in millihertz (none known: 60 Hz).
+    fn set_refresh(&self, millihertz: Option<u32>) {
+        let rate = millihertz.filter(|r| *r > 0).unwrap_or(60_000);
+        self.period.set(Duration::from_secs_f64(1000.0 / rate as f64));
+    }
+}
+
 struct FrameSchedule {
     next: Instant,
     interval: Duration,
@@ -334,10 +372,13 @@ impl FrameSchedule {
         !self.in_flight && now >= self.next
     }
 
-    fn begin(&mut self, now: Instant) -> bool {
+    /// Starts a frame now, which shows at `shows` (the display's next refresh): the next starts no sooner than
+    /// that, so a frame quickly drawn is not followed by another for the same refresh, which would show no
+    /// change and fill the display's queue, leaving the frame after waiting for a refresh to free it.
+    fn begin(&mut self, now: Instant, shows: Instant) -> bool {
         if !self.request(now) { return false; }
         self.pending = false;
-        self.next = now + self.interval;
+        self.next = (now + self.interval).max(shows);
         true
     }
 
@@ -395,7 +436,7 @@ impl Shared {
 
     /// How much of `role` is drawn now (0 to 1): a pill fades in and out.
     fn seen(&self, role: Role) -> f32 {
-        let now = Instant::now();
+        let now = self.clock.now();
         match role {
             Role::Top => self.top_seen.get().at(now),
             Role::Player => self.player_seen.get().at(now),
@@ -405,7 +446,7 @@ impl Shared {
 
     /// A pill is fading in or out.
     fn fading(&self) -> bool {
-        let now = Instant::now();
+        let now = self.clock.now();
         self.top_seen.get().moving(now) || self.player_seen.get().moving(now)
     }
 
@@ -419,7 +460,7 @@ impl Shared {
 
     /// The sidebar's width now, as it slides.
     fn sidebar(&self) -> f32 {
-        self.sidebar.get().at(Instant::now())
+        self.sidebar.get().at(self.clock.now())
     }
 
     /// The lyrics focus blur to draw this frame, with the page's open menus raised over it.
@@ -463,6 +504,12 @@ impl slint::platform::Platform for Platform {
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
+    // Slint's animations and timers run on the frame clock, so each frame's animations are where they will be
+    // when it shows.
+    fn duration_since_start(&self) -> Duration {
+        self.shared.clock.now().saturating_duration_since(self.shared.clock.origin)
+    }
+
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
         Some(Box::new(Proxy(self.shared.proxy.clone())))
     }
@@ -504,6 +551,7 @@ pub fn install() -> Result<Compositor, String> {
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
     let shared = Rc::new(Shared {
         gpu: Rc::new(gpu),
+        clock: FrameClock::new(),
         layers: RefCell::new(Vec::new()),
         window: RefCell::new(None),
         size: Cell::new(PhysicalSize::new(1280, 820)),
@@ -632,7 +680,7 @@ impl Compositor {
     /// the page beside it, and follow it as it slides.
     pub fn set_sidebar(&self, width: f32, smooth: bool) {
         let s = &self.0;
-        let now = Instant::now();
+        let now = s.clock.now();
         let old = s.sidebar.get();
         if old.to == width {
             return;
@@ -645,7 +693,7 @@ impl Compositor {
     pub fn show_pills(&self, top: bool, player: bool, smooth: bool) {
         let s = &self.0;
         if s.top_shown.get() != top || s.player_shown.get() != player {
-            let now = Instant::now();
+            let now = s.clock.now();
             s.top_shown.set(top);
             s.player_shown.set(player);
             s.top_seen.set(s.top_seen.get().toward(top as u8 as f32, smooth, now));
@@ -1004,7 +1052,7 @@ impl Runner {
     }
 
     fn animating(&self) -> bool {
-        self.shared.sidebar.get().moving(Instant::now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
+        self.shared.sidebar.get().moving(self.shared.clock.now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
     }
 }
 
@@ -1202,6 +1250,7 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
         }
+        self.shared.clock.set_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -1372,7 +1421,8 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::RedrawRequested => {
-                if !self.shared.frames.borrow_mut().begin(Instant::now()) { return; }
+                let now = Instant::now();
+                if !self.shared.frames.borrow_mut().begin(now, self.shared.clock.at(now)) { return; }
                 slint::platform::update_timers_and_animations();
                 if self.shared.occluded.get() {
                     self.first_frame = None;
@@ -1605,17 +1655,17 @@ mod tests {
         let now = Instant::now();
         let interval = Duration::from_millis(16);
         let mut frames = FrameSchedule { next: now, interval, pending: false, in_flight: false };
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         assert_eq!(frames.deadline(), None);
         for ms in [1, 4, 8, 15] {
             assert!(!frames.request(now + Duration::from_millis(ms)));
-            assert!(!frames.begin(now + Duration::from_millis(ms)));
+            assert!(!frames.begin(now + Duration::from_millis(ms), now + Duration::from_millis(ms)));
             assert_eq!(frames.deadline(), Some(now + interval));
         }
-        assert!(frames.begin(now + interval));
+        assert!(frames.begin(now + interval, now + interval));
         assert_eq!(frames.deadline(), None);
         assert!(frames.request(now + interval * 10));
-        assert!(frames.begin(now + interval * 10));
+        assert!(frames.begin(now + interval * 10, now + interval * 10));
         assert_eq!(frames.deadline(), None);
     }
 
@@ -1624,15 +1674,40 @@ mod tests {
     fn a_frame_waits_until_the_gpu_drew_the_last() {
         let now = Instant::now();
         let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.request(now), "no frame while the last is drawn");
-        assert!(!frames.begin(now));
+        assert!(!frames.begin(now, now));
         assert_eq!(frames.deadline(), None, "nothing to wake for until the GPU is done");
         assert!(frames.drawn(), "the frame asked for meanwhile follows");
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.drawn(), "none asked for, none drawn");
+    }
+
+    #[test]
+    fn animations_are_read_at_the_refresh_a_frame_shows() {
+        let clock = FrameClock::new();
+        let at = |us: u64| clock.origin + Duration::from_micros(us);
+        assert_eq!(clock.at(at(5_000)), at(5_000), "no monitor known yet: the time as it is");
+        clock.set_refresh(Some(50_000));
+        for us in [0, 1, 7_000, 19_999] {
+            assert_eq!(clock.at(at(us)), at(20_000), "a frame started within a refresh shows at its end");
+        }
+        assert_eq!(clock.at(at(20_000)), at(40_000));
+        clock.set_refresh(None);
+        assert_eq!(clock.period.get(), Duration::from_secs_f64(1.0 / 60.0));
+    }
+
+    #[test]
+    fn one_frame_is_drawn_for_each_refresh() {
+        let now = Instant::now();
+        let refresh = now + Duration::from_millis(16);
+        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
+        assert!(frames.begin(now, refresh));
+        assert!(!frames.begin(now + Duration::from_millis(3), refresh), "drawn quickly, the next waits for the refresh");
+        assert_eq!(frames.deadline(), Some(refresh));
+        assert!(frames.begin(refresh, refresh + Duration::from_millis(16)));
     }
 
     slint::slint! {

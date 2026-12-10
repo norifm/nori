@@ -657,6 +657,10 @@ export global Frame {
     public pure function columns(room: length, least: length) -> int {
         return max(2, floor((room + root.gap) / (least + root.gap)));
     }
+    // A card's side across `room`: as many at least `least` wide as fit, grown to reach both edges.
+    public pure function side(room: length, least: length) -> length {
+        return (room - (root.columns(room, least) - 1) * root.gap) / root.columns(room, least);
+    }
 }
 
 // The search field's preview hangs from the field, as wide as it: the field widens to this while it shows,
@@ -9893,6 +9897,11 @@ export component AppWindow inherits Window {
     // lays out for the room between the gutters it goes to and comes from.
     property <length> inner-lag: self.page-lag - 2 * (self.page-gutter - self.gutter-to);
     property <length> inner-swing: self.slide-swing - 2 * (self.gutter-from - self.gutter-to);
+    // A page-wide shelf's card side, between the gutters: while the sidebar slides, from the one of the width
+    // the page comes from to the one it goes to, bound to the slide, never one of a width in between.
+    property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
+    property <length> shelf-side-from: Frame.side(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from, Frame.least);
+    out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
     // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
     // decades', or the gutter.
     property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import ? Frame.column-x(self.page-w) : root.page-gutter;
@@ -10997,12 +11006,10 @@ export component AppWindow inherits Window {
                                 padding-right: home.gutter;
                                 padding-bottom: 36px;
                                 alignment: start;
-                                // Three of the shelves' columns wide, on their grid.
+                                // Three of the shelves' columns wide, on their grid, and as they are while the sidebar slides.
                                 property <length> room: parent.width - 2 * home.gutter;
-                                property <int> columns: Frame.columns(self.room, Frame.least);
-                                property <length> side: (self.room - (self.columns - 1) * Frame.gap) / self.columns;
                                 Rectangle {
-                                    width: min(3 * parent.side + 2 * Frame.gap, parent.room);
+                                    width: min(3 * root.shelf-side + 2 * Frame.gap, parent.room);
                                     height: 160px;
                                     border-radius: 18px;
                                     clip: true;
