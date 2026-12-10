@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "nori-android"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "jni 0.21.1",
@@ -4928,7 +4928,7 @@ dependencies = [
 
 [[package]]
 name = "nori-automix"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-db",
  "nori-model",
@@ -4942,7 +4942,7 @@ dependencies = [
 
 [[package]]
 name = "nori-backup"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "argon2",
  "async-trait",
@@ -4966,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "nori-cert"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "aes",
  "cbc",
@@ -4981,7 +4981,7 @@ dependencies = [
 
 [[package]]
 name = "nori-cli"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "crossterm",
@@ -5011,7 +5011,7 @@ dependencies = [
 
 [[package]]
 name = "nori-core"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "futures-channel",
@@ -5048,7 +5048,7 @@ dependencies = [
 
 [[package]]
 name = "nori-covers"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "gif",
@@ -5067,7 +5067,7 @@ dependencies = [
 
 [[package]]
 name = "nori-db"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-model",
  "nori-testdir",
@@ -5081,7 +5081,7 @@ dependencies = [
 
 [[package]]
 name = "nori-desktop"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "arboard",
  "glow 0.18.0",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "nori-desktop-ui"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "slint",
  "slint-build",
@@ -5136,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "nori-devices"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "nori-db",
@@ -5152,7 +5152,7 @@ dependencies = [
 
 [[package]]
 name = "nori-engine"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "libc",
@@ -5173,7 +5173,7 @@ dependencies = [
 
 [[package]]
 name = "nori-host"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-io",
  "async-trait",
@@ -5211,7 +5211,7 @@ dependencies = [
 
 [[package]]
 name = "nori-http"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5227,7 +5227,7 @@ dependencies = [
 
 [[package]]
 name = "nori-ios"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-core",
  "nori-covers",
@@ -5244,7 +5244,7 @@ dependencies = [
 
 [[package]]
 name = "nori-library"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "libc",
  "nori-db",
@@ -5263,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "nori-local"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-local",
  "nori-model",
@@ -5277,7 +5277,7 @@ dependencies = [
 
 [[package]]
 name = "nori-look"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-testdir",
  "uniffi",
@@ -5285,7 +5285,7 @@ dependencies = [
 
 [[package]]
 name = "nori-lyrics"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5306,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "nori-model"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-player",
  "nori-testdir",
@@ -5320,7 +5320,7 @@ dependencies = [
 
 [[package]]
 name = "nori-mpris"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -5339,7 +5339,7 @@ dependencies = [
 
 [[package]]
 name = "nori-net"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "md-5",
@@ -5353,7 +5353,7 @@ dependencies = [
 
 [[package]]
 name = "nori-output-cpal"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "cpal",
  "nori-engine",
@@ -5364,7 +5364,7 @@ dependencies = [
 
 [[package]]
 name = "nori-perf"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-devices",
  "nori-library",
@@ -5380,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "nori-player"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ebur128",
  "libc",
@@ -5400,7 +5400,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugin-index"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ed25519-dalek",
  "pulldown-cmark",
@@ -5412,7 +5412,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugin-sdk"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -5422,7 +5422,7 @@ dependencies = [
 
 [[package]]
 name = "nori-plugins"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5460,7 +5460,7 @@ dependencies = [
 
 [[package]]
 name = "nori-queue"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-automix",
  "nori-db",
@@ -5479,7 +5479,7 @@ dependencies = [
 
 [[package]]
 name = "nori-remote"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -5499,7 +5499,7 @@ dependencies = [
 
 [[package]]
 name = "nori-settings"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-automix",
  "nori-db",
@@ -5518,7 +5518,7 @@ dependencies = [
 
 [[package]]
 name = "nori-settings-derive"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5527,7 +5527,7 @@ dependencies = [
 
 [[package]]
 name = "nori-sign-in-window"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "gio",
  "nori-core",
@@ -5537,11 +5537,11 @@ dependencies = [
 
 [[package]]
 name = "nori-sink-protocol"
-version = "1.3.2"
+version = "1.3.3"
 
 [[package]]
 name = "nori-stretch"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-testdir",
  "rustfft",
@@ -5550,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "nori-tasks"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "js-sys",
  "nori-testdir",
@@ -5561,11 +5561,11 @@ dependencies = [
 
 [[package]]
 name = "nori-testdir"
-version = "1.3.2"
+version = "1.3.3"
 
 [[package]]
 name = "nori-time"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "libc",
  "web-time",
@@ -5573,7 +5573,7 @@ dependencies = [
 
 [[package]]
 name = "nori-transfers"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "nori-db",
  "nori-model",
@@ -5596,7 +5596,7 @@ dependencies = [
 
 [[package]]
 name = "nori-web"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "async-trait",
  "js-sys",
@@ -5620,7 +5620,7 @@ dependencies = [
 
 [[package]]
 name = "nori-windows-res"
-version = "1.3.2"
+version = "1.3.3"
 
 [[package]]
 name = "num-bigint"
@@ -9296,7 +9296,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "uniffi-bindgen-kotlin-jni",
 ]

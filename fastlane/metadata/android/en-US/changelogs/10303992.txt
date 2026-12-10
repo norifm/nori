@@ -1,0 +1,7 @@
+- Android TV gets tabs along the top and a player made for the remote
+- Import playlists from Spotify or a file, reviewed before they are made
+- An All list of everything kept, with pins and favorites in the filter
+- After a crash nori offers a bug report filled in on GitHub
+- Builds from a store ask before they update plugins
+- The Windows desktop no longer hangs or freezes Explorer
+- The Windows apps start on a fresh Windows, without the Visual C++ runtime installed

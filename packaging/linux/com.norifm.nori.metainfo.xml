@@ -70,6 +70,21 @@
   </screenshots>
 
   <releases>
+    <release version="1.3.3" date="2026-12-10">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.3</url>
+      <description>
+        <ul>
+          <li>Android TV gets tabs along the top and a player made for the remote (#251)</li>
+          <li>Import playlists from Spotify or a file, reviewed before they are made (#235)</li>
+          <li>An All list of everything kept, with pins and favorites in the filter (#239)</li>
+          <li>After a crash nori offers a bug report filled in on GitHub (#241)</li>
+          <li>Builds from a store ask before they update plugins</li>
+          <li>The Windows desktop no longer hangs or freezes Explorer (#243)</li>
+          <li>The Windows apps start on a fresh Windows, without the Visual C++ runtime installed</li>
+          <li>Plugins update and uninstall on Windows while they run</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.2" date="2026-12-08">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.2</url>
       <description>
@@ -198,21 +213,6 @@
           <li>Plugins reach headphones from the terminal client on macOS</li>
           <li>A plugin of rows alone shows them on the devices sheet</li>
           <li>Headphones the phone renamed show their battery and controls</li>
-        </ul>
-      </description>
-    </release>
-    <release version="0.9.4" date="2026-11-16">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.4</url>
-      <description>
-        <ul>
-          <li>Plugins' overrides reach everything nori does, remote control too</li>
-          <li>Plugins can tune AutoMix's longest transition, tempo and mix parts</li>
-          <li>Your playlists can be renamed and their songs moved or removed everywhere</li>
-          <li>The desktop and terminal can play when Bluetooth connects</li>
-          <li>A downloaded playlist stays downloaded as it changes</li>
-          <li>A paused phone on mobile data stays listed and answers at once</li>
-          <li>Lyrics follow the music through a pause instead of jumping back</li>
-          <li>A song started part way no longer reads its cover first</li>
         </ul>
       </description>
     </release>

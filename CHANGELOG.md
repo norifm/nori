@@ -6,6 +6,30 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-10
+
+### Added
+
+- Android TV gets tabs along the top and a player made for the remote (#251)
+- Import playlists from Spotify or a file, reviewed before they are made (#235)
+- An All list of everything kept, with pins and favorites in the filter (#239)
+- After a crash nori offers a bug report filled in on GitHub (#241)
+- Builds from a store ask before they update plugins
+
+### Fixed
+
+- The Windows desktop no longer hangs or freezes Explorer (#243)
+- The Windows apps start on a fresh Windows, without the Visual C++ runtime installed
+- Plugins update and uninstall on Windows while they run
+- The Windows cover cache remembers which covers were used across restarts
+- Smoother, faster touchpad scrolling on the Linux desktop (#245)
+- Android Auto opens on now playing and keeps it while paused (#242)
+- Add to playlist offers gonic's playlists (#240)
+- A cast's volume slider sets the volume, not one step toward it
+- Renaming a playlist or a plugin repo opens centered, not under the clock
+- The web shows the nori logo centered while it starts (#244)
+- The web links to Navidrome only for the server's own items
+
 ## [1.3.2] - 2026-12-08
 
 ### Added

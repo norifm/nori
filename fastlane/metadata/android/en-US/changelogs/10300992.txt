@@ -1,5 +1,0 @@
-- Profiles join into groups with their own name and icon; a 1.2 merged profile becomes a group and keeps its queue, pins, playlists and downloads
-- Radio from a song is called Instant mix, and plays the server's similar songs first
-- Playlists split into mine and shared, and filter values can be searched
-- The AutoMix transition shows on the seek bar
-- Sign-in accepts a whole request copied as cURL from the browser, with steps showing how to copy it
