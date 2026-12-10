@@ -33,6 +33,13 @@ runs:
           ARM*) archive=http://ports.ubuntu.com/ubuntu-ports/ offsite=http://mirrors.ocf.berkeley.edu/ubuntu-ports/ ;;
           *) archive=http://archive.ubuntu.com/ubuntu/ offsite=http://mirrors.edge.kernel.org/ubuntu/ ;;
         esac
+        # Some runners of an image start with no Ubuntu source at all (apt reads only Microsoft's): give it one.
+        if ! grep -rqE 'ubuntu\.com|mirror\+file:' "${sources[@]}"; then
+          . /etc/os-release
+          printf '%s\tpriority:1\n' "$archive" | sudo tee /etc/apt/mirrors.txt >/dev/null
+          printf 'Types: deb\nURIs: mirror+file:/etc/apt/mirrors.txt\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources >/dev/null
+        fi
         lists=$(grep -rhoE 'mirror\+file:[^ ]+' "${sources[@]}" | sed 's/^mirror+file://' | sort -u || true)
         mirror=$(grep -rhoE 'https?://[a-z0-9.-]*archive\.ubuntu\.com/ubuntu/?|https?://ports\.ubuntu\.com/ubuntu-ports/?' "${sources[@]}" | head -1 || true)
         if [ -z "$lists" ] && [ -n "$mirror" ]; then
