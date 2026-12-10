@@ -200,7 +200,7 @@ fun ProfileButton(vm: SettingsViewModel, onManage: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = profileLabel(vm, profile)
     Box(
-        Modifier.padding(end = 8.dp).size(40.dp).clip(CircleShape).clickable { open = true }.testTag("profile-button")
+        Modifier.padding(end = 8.dp).size(40.dp).remoteRing(CircleShape).clip(CircleShape).clickable { open = true }.testTag("profile-button")
             .clearAndSetSemantics { contentDescription = say.profiles; role = androidx.compose.ui.semantics.Role.Button },
         Alignment.Center,
     ) {

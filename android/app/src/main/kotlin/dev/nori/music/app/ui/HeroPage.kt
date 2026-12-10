@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.focus.focusRequester
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.clickable
@@ -272,7 +273,8 @@ fun HeroPage(
                 )
                 PillButton(
                     if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
-                    { press(buttons.playPress, onPlay) }, Modifier.weight(1f),
+                    { press(buttons.playPress, onPlay) },
+                    Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
                     prominent = true, enabled = buttons.playEnabled,
                 )
                 // The seal's place is kept on a page without one, so the pill stays in the middle.

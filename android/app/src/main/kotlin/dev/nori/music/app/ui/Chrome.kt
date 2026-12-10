@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import dev.nori.music.data.key
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.add
@@ -209,9 +210,11 @@ private fun ChromeDock(
     }
     Pill(RoundedCornerShape(CHROME_CORNER + DOCK_INSET), chrome, Modifier.widthIn(max = DOCK_WIDTH).fillMaxWidth()) {
         Row(Modifier.padding(DOCK_INSET), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(CHROME_CORNER))) { MiniPlayer(player, actions, onOpenPlayer, look) }
+            // On a TV left off the first tab goes to the mini player's last control, its nearest, not past it to the song.
+            val miniEnd = remember { androidx.compose.ui.focus.FocusRequester() }
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(CHROME_CORNER))) { MiniPlayer(player, actions, onOpenPlayer, look, end = miniEnd) }
             Box(Modifier.padding(horizontal = DOCK_SPLIT).width(1.dp).height(DOCK_LINE).background(chrome.divider))
-            TabRow(route, tabs, onTab, chrome, Modifier.width(tabsWidth))
+            TabRow(route, tabs, onTab, chrome, Modifier.width(tabsWidth), before = miniEnd)
         }
     }
 }
@@ -276,14 +279,18 @@ fun Modifier.drawsBackdrop(backdrop: Backdrop?): Modifier = if (backdrop == null
 
 /** The tabs, side by side, each an equal share of the bar, so none moves when another is chosen. */
 @Composable
-private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chrome: ChromeColours, modifier: Modifier) {
+private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chrome: ChromeColours, modifier: Modifier, before: androidx.compose.ui.focus.FocusRequester? = null) {
     // On a TV the tab it is on takes the remote coming up from the page (Pages), not whichever tab was nearest
     // where it left the page (the profile button at the page's right took it to Search).
     val current = LocalTabFocus.current.takeIf { LocalTv.current }
     Row(modifier.height(BAR_THICK).padding(horizontal = BAR_INSET), verticalAlignment = Alignment.CenterVertically) {
         tabs.forEach { t ->
             val selected = route == t.route
-            TabButton(t, selected, chrome, Modifier.weight(1f).fillMaxHeight().then(if (current != null && selected) Modifier.focusRequester(current) else Modifier)) { onTab(t.route) }
+            TabButton(
+                t, selected, chrome,
+                Modifier.weight(1f).fillMaxHeight().then(if (current != null && selected) Modifier.focusRequester(current) else Modifier)
+                    .then(if (current != null && before != null && t == tabs.first()) Modifier.focusProperties { left = before } else Modifier),
+            ) { onTab(t.route) }
         }
     }
 }
@@ -435,7 +442,7 @@ private fun TabButton(tab: Tab, selected: Boolean, chrome: ChromeColours, modifi
  * No progress bar on purpose: it would tick for as long as the app is open.
  */
 @Composable
-fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Unit, look: Look) {
+fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Unit, look: Look, end: androidx.compose.ui.focus.FocusRequester? = null) {
     val content = look.color(CoverLook.CHROME_CONTENT)
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
@@ -483,7 +490,20 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
     ) {
         // The tap has to be a child of the drag detectors, not a sibling behind them: a pointerInput
         // waiting for drag slop swallows a tap offered to a clickable further up the same chain.
-        Surface(onClick = onOpen, color = Color.Transparent, contentColor = content) {
+        // On a TV the remote goes along the bar: the song, its seal, play. They are inside the bar's own tap,
+        // and a remote's search never goes from the bar into what it holds, so the seal and play were out of reach.
+        val links = if (LocalTv.current) remember { MiniLinks() } else null
+        val sealShown = LocalRules.current.stars && state.current != null && !state.jamGuest
+        val toSeal = if (sealShown) links?.seal else null
+        val toPlay = if (state.offersPlayPause) links?.play else null
+        // [end] (the first tab's left) on the last of them there is.
+        val endOn = { which: androidx.compose.ui.focus.FocusRequester? ->
+            if (links != null && end != null && which == (toPlay ?: toSeal ?: links.song)) Modifier.focusRequester(end) else Modifier
+        }
+        Surface(
+            onClick = onOpen, color = Color.Transparent, contentColor = content,
+            modifier = if (links != null) Modifier.focusRequester(links.song).then(endOn(links.song)).focusProperties { (toSeal ?: toPlay)?.let { right = it } } else Modifier,
+        ) {
         Column {
         // The jam this phone hosts or is a guest in.
         val jam by vm.jamStrip.collectAsStateWithLifecycle()
@@ -561,15 +581,22 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 val tap = LocalSealTap.current
                 if (LocalRules.current.stars) song?.let { s ->
                     val starred = seal.of(s)
-                    Box(standing) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
+                    Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
                 }
             }
-            if (state.offersPlayPause) IconButton(vm::toggle, standing) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            if (state.offersPlayPause) IconButton(vm::toggle, standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
             }
         }
         }
         }
     }
+}
+
+/** On a TV, the mini player's song, seal and play, for the remote to go along ([MiniPlayer]). */
+private class MiniLinks {
+    val song = androidx.compose.ui.focus.FocusRequester()
+    val seal = androidx.compose.ui.focus.FocusRequester()
+    val play = androidx.compose.ui.focus.FocusRequester()
 }
 
 private val pagePalette = androidx.compose.runtime.mutableStateOf<PagePalette?>(null)

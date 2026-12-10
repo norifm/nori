@@ -724,7 +724,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
             NoriSlider(value, min..max, { v ->
                 val snapped = step?.let { s -> (min + kotlin.math.round((v - min) / s) * s).coerceIn(min, max) } ?: v
                 if (snapped != value) vm.set(card.id, r.id, Value.Level(snapped.toDouble()))
-            }, Modifier.padding(horizontal = GROUP_INSET).testTag("level-${r.id}"), enabled = enabled)
+            }, Modifier.padding(horizontal = GROUP_INSET).testTag("level-${r.id}"), enabled = enabled, step = step)
             if (divider) Hairline(startIndent = GROUP_INSET)
         }
         RowKind.TEXT, RowKind.SECRET -> {

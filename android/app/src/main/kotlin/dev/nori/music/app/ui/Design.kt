@@ -17,6 +17,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.composed
 import androidx.compose.foundation.background
@@ -33,6 +34,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -539,8 +544,26 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable androidx.compo
     ) { Column(content = content) }
 }
 
-/** The ring a TV draws round the pill the remote is on. */
-internal val REMOTE_RING = 2.dp
+private val REMOTE_RING = 2.dp
+private val REMOTE_RING_GAP = 3.dp
+
+/**
+ * On a TV, a ring in [color] just outside [shape] round what the remote is on: a focused control's faint
+ * wash does not say across a room which one it is, and outside the shape it shows on a plate of any color.
+ */
+@Composable
+fun Modifier.remoteRing(shape: androidx.compose.ui.graphics.Shape, color: Color = MaterialTheme.colorScheme.onSurface): Modifier {
+    if (!LocalTv.current) return this
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.hasFocus }.drawWithContent {
+        drawContent()
+        if (!focused) return@drawWithContent
+        val width = REMOTE_RING.toPx()
+        val out = REMOTE_RING_GAP.toPx() + width / 2
+        val outline = shape.createOutline(androidx.compose.ui.geometry.Size(size.width + 2 * out, size.height + 2 * out), layoutDirection, this)
+        translate(-out, -out) { drawOutline(outline, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width)) }
+    }
+}
 /** How far a [GroupCard] stands in from the page's sides. */
 internal val GROUP_MARGIN = 16.dp
 /** How far a [GroupRow]'s content stands in from the card's sides, and the gap after its icon. */
@@ -568,9 +591,10 @@ fun GroupRow(
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val links = if (onClick != null && trailing != null) rememberRowLinks() else null
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = minHeight)
+            Modifier.fillMaxWidth().heightIn(min = minHeight).remoteRow(links)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -587,7 +611,7 @@ fun GroupRow(
                 value, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                 color = scheme.onSurfaceVariant, maxLines = 1,
             )
-            trailing?.invoke(this)
+            if (trailing != null) RowControls(links, trailing)
             if (chevron) Icon(
                 Iconoir.NavArrowRight, null, Modifier.padding(start = 4.dp).size(20.dp), tint = scheme.onSurfaceVariant,
             )
@@ -762,15 +786,9 @@ fun PillButton(
     val content = tint ?: look.color(if (prominent) CoverLook.PILL_INK else CoverLook.TINT_INK)
     // Not offered now (nothing to give, busy): the plate fades back, as the tap that changed it asked.
     val shown by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else DISABLED_PILL, AppMotion.settle(), label = "pill")
-    // On a TV the one the remote is on wears a ring in the page's ink: the press state's faint wash alone
-    // did not say across a room which pill was focused.
-    val tv = LocalTv.current
-    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick, enabled = enabled, shape = PillShape, color = container, contentColor = content,
-        border = if (tv && focused) androidx.compose.foundation.BorderStroke(REMOTE_RING, MaterialTheme.colorScheme.onSurface) else null,
-        modifier = modifier.heightIn(min = ACTION_SIDE).graphicsLayer { alpha = shown }
-            .then(if (tv) Modifier.onFocusChanged { focused = it.hasFocus } else Modifier),
+        modifier = modifier.heightIn(min = ACTION_SIDE).remoteRing(PillShape).graphicsLayer { alpha = shown },
     ) {
         Row(Modifier.padding(horizontal = 16.dp), Arrangement.Center, Alignment.CenterVertically) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp))
@@ -922,6 +940,7 @@ fun SearchField(
     val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val input = androidx.compose.ui.platform.LocalInputModeManager.current
+    val tv = LocalTv.current
     LaunchedEffect(typing) { if (!typing && focused && input.inputMode == androidx.compose.ui.input.InputMode.Touch) focusManager.clearFocus() }
     Surface(
         shape = PillShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, modifier = modifier.fillMaxWidth(),
@@ -938,7 +957,9 @@ fun SearchField(
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
                     keyboardOptions = if (onSearch != null) androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search) else androidx.compose.foundation.text.KeyboardOptions.Default,
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = onSearch?.let { { it(); focusManager.clearFocus() } }),
+                    // On a TV the remote goes on down to what was found: let go, its next press landed at the
+                    // screen's top left (the mini player), and down from there back in the field, keyboard and all.
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = onSearch?.let { { it(); if (!tv || !focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focusManager.clearFocus() } }),
                     modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
                         .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                         // Asked for by hand: opening search focuses the field so the keyboard is already there.
@@ -987,6 +1008,8 @@ fun NoriSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     centred: Boolean = false,
+    /** How far a remote's left or right moves it; a twentieth of the range when not given. */
+    step: Float? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val track = scheme.onSurface.copy(alpha = if (enabled) 0.16f else 0.07f)
@@ -995,8 +1018,21 @@ fun NoriSlider(
     val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
     val pick: (Float, Float) -> Unit = { x, w -> onChange(range.start + (x / w).coerceIn(0f, 1f) * span) }
+    // On a TV the remote stops on it and moves it with left and right, its knob ringed; nothing else could reach it.
+    val tv = LocalTv.current
+    var focused by remember { mutableStateOf(false) }
+    val ring = scheme.onSurface
     Box(
         modifier.fillMaxWidth().height(40.dp)
+            .then(if (tv) Modifier.onFocusChanged { focused = it.isFocused }.onKeyEvent { e ->
+                val by = when (e.key) {
+                    androidx.compose.ui.input.key.Key.DirectionLeft -> -(step ?: (span / 20f))
+                    androidx.compose.ui.input.key.Key.DirectionRight -> step ?: (span / 20f)
+                    else -> return@onKeyEvent false
+                }
+                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) onChange((value + by).coerceIn(range.start, range.endInclusive))
+                true
+            }.focusable(enabled) else Modifier)
             .pointerInput(enabled, range) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
@@ -1024,8 +1060,41 @@ fun NoriSlider(
                 val cx = to.coerceIn(r, size.width - r)
                 drawCircle(Color.Black.copy(alpha = if (enabled) 0.18f else 0.08f), r + 1.dp.toPx(), androidx.compose.ui.geometry.Offset(cx, size.height / 2f + 1.5f.dp.toPx()))
                 drawCircle(knob, r, androidx.compose.ui.geometry.Offset(cx, size.height / 2f))
+                if (focused) drawCircle(
+                    ring, r + REMOTE_RING_GAP.toPx() + REMOTE_RING.toPx() / 2, androidx.compose.ui.geometry.Offset(cx, size.height / 2f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(REMOTE_RING.toPx()),
+                )
             },
     )
+}
+
+/** On a TV, a clickable row and the controls it holds ([remoteRow]). */
+class RowLinks {
+    internal val row = FocusRequester()
+    internal val inside = FocusRequester()
+}
+
+/** On a TV, the links for a clickable row holding controls of its own (a ⋯, a ×); null elsewhere. */
+@Composable
+fun rememberRowLinks(): RowLinks? = if (LocalTv.current) remember { RowLinks() } else null
+
+/**
+ * On a TV right from the row goes into its controls ([remoteRowControls]) and left off them back to the row: a
+ * remote's search never goes from a row into what it holds, so they were out of reach. On the row before its click;
+ * [into] false while it shows none.
+ */
+fun Modifier.remoteRow(links: RowLinks?, into: Boolean = true): Modifier =
+    if (links == null) this else focusRequester(links.row).focusProperties { if (into) right = links.inside }
+
+/** Round the controls inside a [remoteRow]. */
+fun Modifier.remoteRowControls(links: RowLinks?): Modifier = if (links == null) this else focusRequester(links.inside).focusProperties {
+    onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left && runCatching { links.row.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+}.focusGroup()
+
+/** A row's own controls, kept together for the remote on a TV ([remoteRowControls]); elsewhere just [content]. */
+@Composable
+fun RowScope.RowControls(links: RowLinks?, content: @Composable RowScope.() -> Unit) {
+    if (links == null) content() else Row(Modifier.remoteRowControls(links), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 /**
@@ -1161,9 +1230,10 @@ fun NavRow(
     onLongClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val links = if (onClick != null && action != null) rememberRowLinks() else null
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().then(if (onClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier)
+            Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier)
                 .padding(start = Space.gutter, end = if (action != null) 4.dp else Space.gutter, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1183,7 +1253,7 @@ fun NavRow(
                 trailing, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
-            action?.invoke(this)
+            if (action != null) RowControls(links, action)
             if (chevron) Icon(
                 Iconoir.NavArrowRight, null,
                 Modifier.padding(start = 6.dp).size(19.dp), tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),

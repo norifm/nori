@@ -3341,9 +3341,11 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     val taken = if (i in kept || !edits) null else take
                     SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize(), swipeColours, reveal = true, inset = 12.dp)
                     val seen = remember { RowPlace() }
+                    val links = if (edits) rememberRowLinks() else null
                     Row(
                         Modifier.fillMaxWidth()
                             .touchedInSight(seen, null)
+                            .remoteRow(links, into = i !in kept)
                             .then(if (played) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
                             .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered).clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } } else Modifier)
                             .padding(vertical = 6.dp),
@@ -3372,7 +3374,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         }
                         // The rows a swipe leaves (the song playing) have no × either; its room stays, so the × line up.
                         if (edits && i in kept) Spacer(Modifier.size(38.dp))
-                        else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp)) {
+                        else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp).remoteRowControls(links)) {
                             LookIcon(Iconoir.Xmark, say.remove, Modifier.size(19.dp), quiet)
                         }
                         // The handle's room is kept on every row while the list can be reordered, so every ×

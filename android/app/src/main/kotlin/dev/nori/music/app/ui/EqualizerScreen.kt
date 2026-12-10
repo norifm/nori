@@ -191,7 +191,9 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
     }
     val points = remember(bands, sliders) { sliders.mapIndexed { i, v -> CurvePoint(bands.getOrNull(i)?.let { EqBands.position(it.freq) } ?: 0f, v) } }
     val gain = ranges.gain
-    var chosen by androidx.compose.runtime.saveable.rememberSaveable(count) { mutableStateOf(-1) }
+    // On a TV the first band is chosen from the start: a remote can't tap the curve, and the chosen band's card is its way in.
+    val tv = LocalTv.current
+    var chosen by androidx.compose.runtime.saveable.rememberSaveable(count) { mutableStateOf(if (tv) 0 else -1) }
     val label = { i: Int -> bands.getOrNull(i)?.let { dev.nori.music.text.Fmt.isoBand(it.labelHz) }.orEmpty() }
     val set = { i: Int, db: Float -> vm.setGraphic(i, ((db * 2f).roundToInt() / 2f).coerceIn(gain.min, gain.max)) }
     CurveCard(
@@ -207,7 +209,7 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
             BandHeader(remember(chosen, count) { label(chosen) }, chosen, count, { chosen = it }) {}
             Row(Modifier.padding(start = 4.dp, end = GROUP_INSET, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ set(chosen, v - 0.5f) }, enabled = enabled && v > gain.min) { Icon(Iconoir.MinusCircle, say.eqLower, Modifier.size(22.dp)) }
-                NoriSlider(v, gain.min..gain.max, { x -> set(chosen, x) }, Modifier.weight(1f), enabled = enabled, centred = true)
+                NoriSlider(v, gain.min..gain.max, { x -> set(chosen, x) }, Modifier.weight(1f), enabled = enabled, centred = true, step = 0.5f)
                 IconButton({ set(chosen, v + 0.5f) }, enabled = enabled && v < gain.max) { Icon(Iconoir.PlusCircle, say.eqRaise, Modifier.size(22.dp)) }
                 ValueField(remember(v) { dev.nori.music.text.Fmt.signedDb(v) }, enabled, Modifier.width(NUMBER_W)) { typed ->
                     dev.nori.music.ffi.settings.bandTyped(BandField.GAIN, typed)?.let { set(chosen, it) }
@@ -237,7 +239,8 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
  */
 @Composable
 private fun ParametricBands(vm: SettingsViewModel, bands: List<SoundBand>, enabled: Boolean) {
-    var chosen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(-1) }
+    val tv = LocalTv.current
+    var chosen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (tv) 0 else -1) }
     val response = remember(bands) { dev.nori.music.ffi.settings.bandsResponse(bands, CURVE_FREQS) }
     val points = remember(bands) { bands.map { CurvePoint(EqBands.position(it.freq), if (it.kind.usesGain) it.gainDb else 0f) } }
     val gain = ranges.gain

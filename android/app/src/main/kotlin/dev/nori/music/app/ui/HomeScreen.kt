@@ -423,7 +423,9 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
     val ink = look?.let { androidx.compose.ui.graphics.Color(it[dev.nori.music.look.CoverLook.ON]) } ?: scheme.onSurface
     Box(
         Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 16.dp).height(CONTINUE_HEIGHT)
-            .clip(TileShape).background(page).clickable(onClick = onPlay),
+            .clip(TileShape).background(page)
+            // On a TV the card's own tap would hide Resume and dismiss inside it from the remote; Resume does the same.
+            .then(if (LocalTv.current) Modifier else Modifier.clickable(onClick = onPlay)),
     ) {
         Row {
             Box(Modifier.size(CONTINUE_HEIGHT)) {
@@ -448,7 +450,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
                     )
                 }
                 Row(
-                    Modifier.height(38.dp).clip(PillShape).background(ink).clickable(onClick = onPlay).padding(horizontal = 14.dp),
+                    Modifier.height(38.dp).remoteRing(PillShape, ink).clip(PillShape).background(ink).clickable(onClick = onPlay).padding(horizontal = 14.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
                     Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
@@ -456,7 +458,11 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
                 }
             }
         }
-        Box(Modifier.align(androidx.compose.ui.Alignment.TopEnd).size(40.dp).clickable(onClick = onDismiss), androidx.compose.ui.Alignment.Center) {
+        Box(
+            Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(if (LocalTv.current) 6.dp else 2.dp).size(36.dp).remoteRing(androidx.compose.foundation.shape.CircleShape, ink)
+                .clip(androidx.compose.foundation.shape.CircleShape).clickable(onClick = onDismiss),
+            androidx.compose.ui.Alignment.Center,
+        ) {
             Icon(Iconoir.Xmark, say.close, Modifier.size(18.dp), tint = ink.copy(alpha = 0.6f))
         }
     }

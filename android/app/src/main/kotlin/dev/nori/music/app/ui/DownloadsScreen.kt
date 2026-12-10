@@ -371,9 +371,10 @@ private fun DownloadRow(
     val scheme = MaterialTheme.colorScheme
     val failure = if (phase == DownloadPhase.FAILED) LocalDownloadMarks.current?.marks?.value?.get(song.key)?.failure else null
     val couldNot = say.downloadFailure(failure)
+    val links = if (onClick != null) rememberRowLinks() else null
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(start = Space.gutter, end = 6.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -396,7 +397,7 @@ private fun DownloadRow(
                     )
                 }
             }
-            trailing()
+            RowControls(links, trailing)
         }
         if (divider) Hairline(startIndent = Space.gutter + 58.dp, endIndent = Space.gutter)
     }

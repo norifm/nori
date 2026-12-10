@@ -476,12 +476,14 @@ fun SongRow(
     val swipe = if (swipeRight != null || swipeLeft != null) remember { SwipeState() } else null
     val place = remember { RowPlace() }
     val head = LocalPinnedHead.current
+    val links = rememberRowLinks()
     Column(modifier.fillMaxWidth().background(if (selected) scheme.secondaryContainer else Color.Transparent).touchedInSight(place, head)) {
       Box(Modifier.fillMaxWidth()) {
         if (swipe != null) SwipeBackdrop(swipe, swipeRight, swipeLeft, Modifier.matchParentSize())
         Row(
             Modifier.fillMaxWidth()
                 .then(if (swipe != null) Modifier.swipeable(swipe, swipeRight, swipeLeft, if (selected) scheme.secondaryContainer else scheme.background, shown = { place.inSight(head) }) else Modifier)
+                .remoteRow(links)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(start = Space.gutter, end = MENU_INSET, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -520,7 +522,7 @@ fun SongRow(
                 words(R.string.jam_asked_mark), Modifier.padding(start = MARK_GAP),
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurface, maxLines = 1, softWrap = false,
             )
-            IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
+            IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp).remoteRowControls(links)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
         }
       }
     }

@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -312,7 +314,9 @@ fun <T : Any> NoriSheet(
                 dragHandle = { SheetHandle(state, scheme.outlineVariant) },
             ) {
                 AppStatusBar()
-                androidx.compose.foundation.layout.Column(Modifier.nestedScroll(remember(state) { StaysDown(state) })) {
+                // On a TV the remote starts on the sheet's first control and stays among them: above them were only
+                // Material's handle and scrim, focused with nothing to show for it.
+                androidx.compose.foundation.layout.Column(Modifier.nestedScroll(remember(state) { StaysDown(state) }).sheetHoldsRemote()) {
                     content(shown)
                     // Every sheet ends the same room under its last line.
                     Spacer(Modifier.height(SHEET_FOOT))
@@ -320,6 +324,15 @@ fun <T : Any> NoriSheet(
             }
         }
     }
+}
+
+/** On a TV, a sheet's controls take the remote as it opens and keep it: up off the first goes nowhere. */
+@Composable
+private fun Modifier.sheetHoldsRemote(): Modifier {
+    if (!LocalTv.current) return this
+    return focusProperties {
+        onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up) cancelFocusChange() }
+    }.focusGroup().takesRemote()
 }
 
 /**

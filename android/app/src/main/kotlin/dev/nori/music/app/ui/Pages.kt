@@ -293,6 +293,9 @@ val LocalPages = androidx.compose.runtime.staticCompositionLocalOf<Pages?> { nul
  */
 val LocalPageFront = androidx.compose.runtime.compositionLocalOf { true }
 
+/** On a TV, what a remote coming into the page lands on: the page's Play, on the pages that have one (see [Pages]). */
+val LocalPageFocusStart = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.focus.FocusRequester?> { null }
+
 /**
  * Whether this page is on top at rest. Only that page puts up its dialogs and sheets ([NoriDialog], [NoriSheet]):
  * the page under it is kept composed but stopped, its state as it was, and a window of its came up over the page
@@ -395,13 +398,23 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
             .swipeBack(pages, enabled = swipes),
     ) {
         val tv = LocalTv.current
-        CompositionLocalProvider(LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP)) {
+        val start = remember { androidx.compose.ui.focus.FocusRequester() }
+        CompositionLocalProvider(LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP), LocalPageFocusStart provides start) {
             Box(
                 Modifier.fillMaxSize().padding(start = outStart, end = outEnd)
                     .then(if (front) Modifier.focusRequester(pages.focus) else Modifier)
-                    // On a TV up off the page lands on its tab along the top, when it is a tab's page.
+                    // On a TV the remote comes into the page on where the page starts it (its Play), when it says,
+                    // rather than on whatever is at its top left (the first song beside the cover); up off the
+                    // page lands on its tab along the top, when it is a tab's page; left and right stop at its sides
+                    // (left off a song row went up to the mini player, the nearest thing that way).
                     .then(if (tv) Modifier.focusProperties {
-                        onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up && runCatching { pages.tab.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+                        onEnter = { if (runCatching { start.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+                        onExit = {
+                            when (requestedFocusDirection) {
+                                androidx.compose.ui.focus.FocusDirection.Up -> if (runCatching { pages.tab.requestFocus() }.getOrDefault(false)) cancelFocusChange()
+                                androidx.compose.ui.focus.FocusDirection.Left, androidx.compose.ui.focus.FocusDirection.Right -> cancelFocusChange()
+                            }
+                        }
                     } else Modifier)
                     .focusGroup(),
             ) { content() }
