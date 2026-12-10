@@ -100,12 +100,49 @@ data class PlayerState(
  * State is pushed on change; the playhead is pulled ([positionMs]) so that a
  * hidden player screen costs nothing.
  */
+/**
+ * How long a controller connected while the app is hidden is held after its last call: long enough for the
+ * service to take a play into the foreground (which then keeps it up without a controller), short enough
+ * that a pause or another device's command leaves nothing bound.
+ */
+private const val HIDDEN_HOLD_MS = 5_000L
+
 @UnstableApi
 class PlayerConnection(private val context: Context, private val nori: Nori) {
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state
     /** The controller to the service, or the connection under way and what waits for it. */
     private var link: Link = Link.Disconnected
+
+    /**
+     * The app is on screen ([shown]): only then is a controller held. A call made while it is hidden (a
+     * widget, another device's command through remote control, a plugin) connects for that call and lets go
+     * [HIDDEN_HOLD_MS] later: a held controller keeps the service bound, so without a card it would stay up,
+     * its engine and remote control's poll with it, until Android killed the process.
+     */
+    private var appShown = false
+    private val letGo = Runnable {
+        when {
+            appShown -> {}
+            // Still connecting: its calls are run first, and the hold starts again from them.
+            link is Link.Connecting -> holdWhileHidden()
+            else -> disconnect()
+        }
+    }
+
+    /** The app came on screen or left it; leaving lets the controller go ([disconnect]). Main thread. */
+    fun shown(on: Boolean) {
+        appShown = on
+        main.removeCallbacks(letGo)
+        if (!on) disconnect()
+    }
+
+    /** A call made while hidden: the controller goes [HIDDEN_HOLD_MS] after the last one. */
+    private fun holdWhileHidden() {
+        if (appShown) return
+        main.removeCallbacks(letGo)
+        main.postDelayed(letGo, HIDDEN_HOLD_MS)
+    }
     private val controller: MediaController? get() = (link as? Link.Connected)?.controller
 
     private sealed interface Link {
@@ -366,6 +403,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             PlaybackService.onLanded = { followSeek() }
             publish(c, queueChanged = true)
             runPending(connecting, c)
+            holdWhileHidden()
         }, MoreExecutors.directExecutor())
     }
 
@@ -404,6 +442,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             return
         }
         if (link == Link.Disconnected) connect()
+        holdWhileHidden()
         when (val l = link) {
             is Link.Connected -> action(l.controller)
             is Link.Connecting -> l.pending += action

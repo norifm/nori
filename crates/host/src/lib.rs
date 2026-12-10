@@ -29,8 +29,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use nori_time::Duration;
-#[cfg(feature = "desktop")]
-use nori_time::Instant;
 
 use nori_core::client::Client;
 pub use nori_core::sources::PlaylistAt;
@@ -540,7 +538,7 @@ struct Seen {
     index: usize,
     id: Option<nori_core::ItemKey>,
     ms: i64,
-    at: Instant,
+    at: nori_time::Moment,
     pace: f32,
     playing: bool,
     buffering: bool,
@@ -810,7 +808,7 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[test]
     fn a_place_jumps_only_off_its_run() {
-        let start = Instant::now();
+        let start = nori_time::Moment::now();
         let mut seen = PlaceSeen::default();
         // (seconds since start, index, id, ms, playing, buffering, pace, jumped)
         let looks = [

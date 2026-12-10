@@ -12,7 +12,7 @@ use crate::queue::{measure_ahead, ErrorRun, OnError, PlaybackError};
 use crate::stage::{no_facts, Preparing, SongFacts, SongStages, StageSpec, Tap};
 use std::sync::Arc;
 use crate::transitions::WindowSong;
-use nori_time::Instant;
+use nori_time::Moment;
 
 pub use crate::sink::{blended, ChainSettings, Remake, Sink, Sound, Track, BLEND_US};
 
@@ -438,7 +438,7 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     /// Renderer position: from a seek or start, then from the engine once the output has a clock.
     position_us: Option<i64>,
     /// When `position_us` was read or set: a turn reads it before it renders, which takes a while.
-    placed_at: Instant,
+    placed_at: Moment,
     current: Option<usize>,
     /// Song changes with their time; the platform drains them.
     pub changes: Vec<(i64, usize)>,
@@ -491,7 +491,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             periods: Vec::new(),
             mode: Mode::Paused,
             position_us: None,
-            placed_at: Instant::now(),
+            placed_at: Moment::now(),
             current: None,
             changes: Vec::new(),
             failures: Vec::new(),
@@ -1323,13 +1323,13 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// When the position was read from the output's clock (or set by a start or seek).
-    pub fn placed_at(&self) -> Instant {
+    pub fn placed_at(&self) -> Moment {
         self.placed_at
     }
 
     fn place(&mut self, us: i64) {
         self.position_us = Some(us);
-        self.placed_at = Instant::now();
+        self.placed_at = Moment::now();
     }
 
     /// Position in the current song, µs.

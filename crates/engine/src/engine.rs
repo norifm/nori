@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use nori_time::{Duration, Instant};
+use nori_time::{Duration, Moment};
 
 use nori_player::pcm::Encoding;
 use nori_player::pipeline::{App, ChainSettings, Halt, Known, Patience, Player, Queue, Reading, Songs, Sound};
@@ -226,9 +226,10 @@ pub struct Status {
     pub index: Option<usize>,
     pub id: Option<ItemKey>,
     pub position_ms: i64,
-    pub at: Instant,
+    /// On the clock music plays by: the place runs on through the device's sleep, as the music does.
+    pub at: Moment,
     /// Paused while the music heard fades out: the place runs on until then ([`run_ms`]).
-    pub fading_until: Option<Instant>,
+    pub fading_until: Option<Moment>,
     pub speed: f32,
     /// How fast the position moves: speed times the tempo a mix plays the song at.
     pub pace: f32,
@@ -269,7 +270,7 @@ impl Default for Status {
             index: None,
             id: None,
             position_ms: 0,
-            at: Instant::now(),
+            at: Moment::now(),
             fading_until: None,
             speed: 1.0,
             pace: 1.0,
@@ -333,11 +334,11 @@ impl Status {
 
     /// The position now: the last reading moved on at its pace while playing and heard.
     pub fn position_now(&self) -> i64 {
-        self.positions_at(Instant::now(), self.buffering).0
+        self.positions_at(Moment::now(), self.buffering).0
     }
 
     /// The displayed and outgoing transition positions at one moment, held while waiting for audio.
-    pub fn positions_at(&self, now: Instant, buffering: bool) -> (i64, i64) {
+    pub fn positions_at(&self, now: Moment, buffering: bool) -> (i64, i64) {
         let elapsed = run_ms(self.state, buffering, self.at, self.fading_until, now);
         (
             self.position_ms + (elapsed * self.pace as f64) as i64,
@@ -348,7 +349,7 @@ impl Status {
     /// Paused where it is now, until the engine says where the music it fades out stops.
     fn paused(&mut self) {
         if self.state == State::Playing {
-            let now = Instant::now();
+            let now = Moment::now();
             self.position_ms = self.positions_at(now, self.buffering).0;
             self.at = now;
             self.state = State::Paused;
@@ -358,18 +359,18 @@ impl Status {
     /// The position for a seek bar, and whether the reading is old enough to [`Engine::look`] again.
     pub fn screen_now(&self) -> (i64, bool) {
         let fading = self.state == State::Paused && self.fading_until.is_some();
-        let age = if fading { run_ms(self.state, false, self.at, self.fading_until, Instant::now()) } else { self.at.elapsed().as_secs_f64() * 1000.0 };
+        let age = if fading { run_ms(self.state, false, self.at, self.fading_until, Moment::now()) } else { self.at.elapsed().as_secs_f64() * 1000.0 };
         nori_player::heard::screen_place(self.position_ms, age as i64, self.pace, self.state == State::Playing || fading)
     }
 
     /// The place runs on now ([`runs`]): a screen drawing it keeps drawing.
     pub fn runs_now(&self) -> bool {
-        runs(self.state, self.buffering, self.fading_until, Instant::now())
+        runs(self.state, self.buffering, self.fading_until, Moment::now())
     }
 
     /// Playing again from where the place has run on to by now.
     fn played(&mut self) {
-        let now = Instant::now();
+        let now = Moment::now();
         self.position_ms = self.positions_at(now, self.buffering).0;
         self.at = now;
         self.fading_until = None;
@@ -378,7 +379,7 @@ impl Status {
 }
 
 /// Whether the place runs on at `now`: playing and heard, or paused while the fade is still heard.
-pub fn runs(state: State, buffering: bool, fading_until: Option<Instant>, now: Instant) -> bool {
+pub fn runs(state: State, buffering: bool, fading_until: Option<Moment>, now: Moment) -> bool {
     match state {
         State::Playing => !buffering,
         State::Paused => fading_until.is_some_and(|u| now < u),
@@ -388,7 +389,7 @@ pub fn runs(state: State, buffering: bool, fading_until: Option<Instant>, now: I
 
 /// How long a place read at `at` has run on by `now`, ms (times its pace): while playing and heard, and
 /// while paused until the fade still heard ends (`fading_until`).
-pub fn run_ms(state: State, buffering: bool, at: Instant, fading_until: Option<Instant>, now: Instant) -> f64 {
+pub fn run_ms(state: State, buffering: bool, at: Moment, fading_until: Option<Moment>, now: Moment) -> f64 {
     let to = match (state, fading_until) {
         (State::Playing, _) if !buffering => now,
         (State::Paused, Some(until)) => until.min(now),
@@ -611,7 +612,7 @@ impl Engine {
             }
             s.index = Some(index);
             s.position_ms = ms.max(0);
-            s.at = Instant::now();
+            s.at = Moment::now();
             // Where it lands stands: a pause's fade still heard is of the music before it.
             s.fading_until = None;
             if play {
@@ -733,7 +734,7 @@ impl Engine {
         self.press(Command::Seek(ms), |s| {
             if s.index.is_some() {
                 s.position_ms = ms.max(0);
-                s.at = Instant::now();
+                s.at = Moment::now();
                 // Where it lands stands: a pause's fade still heard is of the music before it.
                 s.fading_until = None;
             }
@@ -3120,7 +3121,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.heard = Some((i, id));
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
-            self.write_status(i, there.map_or(ms, |t| t.1), Instant::now(), |s| {
+            self.write_status(i, there.map_or(ms, |t| t.1), Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
                 // The place chosen stands: a pause's fade still heard is of the music before it.
@@ -3272,7 +3273,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         } else if other {
             self.told.quality_for = None;
         }
-        let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Instant::now(), |s| {
+        let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Moment::now(), |s| {
             if let Some(fq) = file_quality {
                 if s.index == Some(i) {
                     s.file_quality = Some(fq);
@@ -3303,7 +3304,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Writes the song, place (as of `at`), state and releases into the status, then `more`; returns
     /// whether a mix was audible before.
-    fn write_status(&mut self, i: usize, ms: i64, at: Instant, more: impl FnOnce(&mut Status)) -> bool {
+    fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> bool {
         let id = self.told.heard.as_ref().map(|h| &h.1);
         let mut s = self.status.lock();
         let was = s.mixing;
@@ -3319,7 +3320,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             s.at = at;
             // A fade over music not heard yet is not heard either: the place stays.
             s.fading_until = match self.playback {
-                Playback::Pausing { until } if !self.p.unheard() => Some(Instant::now() + Duration::from_millis((until - self.now()).max(0) as u64)),
+                Playback::Pausing { until } if !self.p.unheard() => Some(Moment::now() + Duration::from_millis((until - self.now()).max(0) as u64)),
                 _ => None,
             };
         }

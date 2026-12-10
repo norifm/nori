@@ -1,9 +1,9 @@
 //! The engine thread's clock. Clients use [`Monotonic`] ([`crate::Engine::start`]); tests pass a clock
-//! they move by hand ([`crate::Engine::start_on`]). Generic, so the real one is just `Instant` and
+//! they move by hand ([`crate::Engine::start_on`]). Generic, so the real one is just the machine's clock and
 //! `park_timeout`.
 
 use std::thread::Thread;
-use nori_time::{Duration, Instant};
+use nori_time::Duration;
 
 /// Time as the engine's thread sees it. Every call but [`Clock::wake`], [`Clock::now_us`] and
 /// [`Clock::loading`] is made on that thread.
@@ -40,13 +40,15 @@ pub trait Clock: Clone + Send + 'static {
     }
 }
 
-/// The machine's monotonic clock and thread parking.
+/// The clock music plays by ([`nori_time::music_us`]) and thread parking. On Android it runs on while
+/// the device sleeps: an offloaded track plays on through the sleep, and its count is held to this
+/// clock; on `Instant`, which stops there, a count that played on read as ahead of the clock.
 #[derive(Clone, Copy)]
-pub struct Monotonic(Instant);
+pub struct Monotonic(i64);
 
 impl Monotonic {
     pub fn new() -> Monotonic {
-        Monotonic(Instant::now())
+        Monotonic(nori_time::music_us())
     }
 }
 
@@ -59,11 +61,11 @@ impl Default for Monotonic {
 impl Clock for Monotonic {
     #[inline]
     fn now_ms(&self) -> i64 {
-        self.0.elapsed().as_millis() as i64
+        self.now_us() / 1000
     }
 
     fn now_us(&self) -> i64 {
-        self.0.elapsed().as_micros() as i64
+        nori_time::music_us() - self.0
     }
 
     #[inline]

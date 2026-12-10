@@ -364,6 +364,9 @@ struct Chip {
     /// Where its count started from nought again: at each end of stream, on a track that restarts it at
     /// gapless joins as Android's offloaded AudioTrack does (None: one count from the open).
     joins: Option<Vec<u64>>,
+    /// A timestamp the platform stopped giving, run on by the clock from (count, head) as the app's
+    /// offload output runs its last one on (crates/android/src/player.rs): past a join, as it restarts.
+    stale_stamp: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Default)]
@@ -703,6 +706,9 @@ impl OffloadOutput for Fake {
         c.sync_now();
         if let Some(f) = c.frozen_stamp {
             return Some(f);
+        }
+        if let Some((v, h0)) = c.stale_stamp {
+            return Some(v + (c.head - h0));
         }
         if c.jittery {
             return Some(c.jittery_stamp());
@@ -3874,4 +3880,89 @@ fn timestamped_containers_seek_to_their_place() {
         assert!(placed.iter().skip_while(|&&ms| ms < 20_000).all(|&ms| ms >= 20_000), "never placed back before the seek: {placed:?}");
         rig.engine.stop();
     }
+}
+
+/// Around a gapless join Android's offloaded track may give no new timestamp for seconds, and the app runs
+/// the last one on by the clock past the join while the platform's count restarts there. The first new
+/// reading after it is the next song's count, though the count run on is past that song's start already:
+/// the song starts at its join, not where the count was last read (the bar then lagged the music by the
+/// time run on, song after song), and the reading is not ahead of the clock (offload was given up).
+#[test]
+fn a_timestamp_run_on_past_a_join_restarts_at_it() {
+    if !ffmpeg() {
+        return;
+    }
+    let (secs, n) = (20u32, 4usize);
+    let song_ms = secs as i64 * 1000;
+    // Screen on, the engine read every 100 ms; off, every 2 s past the stale stretch.
+    for (screen_on, before_ms, after_ms) in [(true, 3_000, 4_000), (false, 3_000, 4_000), (false, 500, 6_000)] {
+        let what = format!("screen on {screen_on}, stale {before_ms} ms before each join to {after_ms} ms after");
+        let d = dir();
+        let server = Arc::new(Server::default());
+        let names: Vec<String> = (0..n).map(|i| format!("s{i}")).collect();
+        let files: Vec<Vec<u8>> = (0..n).map(|i| mp3(&d, &names[i], secs, 300 + 50 * i as u32)).collect();
+        serve(&server, &names.iter().zip(&files).map(|(a, b)| (a.as_str(), b.as_slice())).collect::<Vec<_>>());
+        let fake = Fake::new(MP3_ONLY);
+        fake.phone(true, false);
+        fake.0.lock().grant = None;
+        fake.restart_counts_at_joins();
+        let songs = names.iter().map(|s| (s.clone(), "mp3".to_string(), song_ms)).collect();
+        let rig = Rig::new(server, songs, app(), Some(fake.clone()), offload());
+        rig.engine.play_at(0, 0);
+        let step = 100;
+        for _ in 0..(n as i64 * song_ms / step - 30) {
+            rig.run(step as u64);
+            let (head, joins) = {
+                let c = fake.0.lock();
+                (c.head, c.joins.clone().unwrap_or_default())
+            };
+            let in_song = (head * 1000 / 44_100) as i64 % song_ms;
+            let stale = (in_song >= song_ms - before_ms || in_song < after_ms) && head > 2 * 44_100;
+            {
+                let mut c = fake.0.lock();
+                if !stale {
+                    c.stale_stamp = None;
+                } else if c.stale_stamp.is_none() {
+                    c.stale_stamp = Some((c.counted(), c.head));
+                }
+            }
+            let looks = screen_on || (!stale && in_song % 2_000 < step);
+            if looks {
+                rig.engine.look();
+                rig.run(5);
+            }
+            if stale || !looks {
+                continue;
+            }
+            let song = joins.iter().filter(|&&j| j <= head).count();
+            let heard_ms = (fake.0.lock().counted() * 1000 / 44_100) as i64;
+            let s = rig.engine.status();
+            assert!(s.offloaded(), "{what}: still offloaded: {s:?} {:?}", fake.notes());
+            assert!(s.index == Some(song) && (s.position_ms - heard_ms).abs() <= 50, "{what}: song {song} at {heard_ms} ms: {s:?} {:?}", fake.notes());
+        }
+        rig.engine.stop();
+    }
+}
+
+#[test]
+fn a_play_head_standing_ahead_after_a_seek_keeps_offload() {
+    // A Pixel 8 after a seek to a song's start: the offloaded track's play head read 1965 ms, the same
+    // at every look, before the chip played a frame. Three looks within 20 ms struck it out, and the CPU
+    // took the song over.
+    let d = dir();
+    let Some((rig, fake)) = two_on_the_chip(&d, 20) else { return };
+    rig.engine.go_to(0, 0);
+    let tracks = || fake.notes().iter().filter(|n| n.contains("granted a track")).count();
+    assert!(rig.time.until(Duration::from_secs(5), || tracks() == 2), "a track again for the seek: {:?}", fake.notes());
+    fake.read_as(&[Some(4 * 44_100); 8]);
+    rig.run(600);
+    fake.advance(44_100);
+    assert!(rig.wait(5, |r| r.engine.status().position_ms >= 990), "{:?} {:?}", rig.engine.status(), fake.notes());
+    let s = rig.engine.status();
+    assert!(s.offloaded() && s.index == Some(0), "a, still on the chip: {s:?} {:?}", fake.notes());
+    assert!((990..=1_100).contains(&s.position_ms), "a second into a, not where the stale head said: {s:?}");
+    let notes = fake.notes();
+    assert!(!notes.iter().any(|n| n.contains("given up")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("the same since playing began")), "{notes:?}");
+    rig.engine.stop();
 }

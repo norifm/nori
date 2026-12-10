@@ -399,6 +399,8 @@ struct Run {
     alive: Alive,
     /// When the count last moved (or playing began); None until the next turn.
     moved_ms: Option<i64>,
+    /// The count moved since playing last began.
+    moved: bool,
     /// Platform asks since the count last moved, and when it last asked (and last asked while playing).
     asks: u32,
     asked_ms: Option<i64>,
@@ -656,6 +658,7 @@ impl Offload {
     pub(crate) fn play(&mut self) {
         self.playing = true;
         self.t.moved_ms = None;
+        self.t.moved = false;
         self.t.last_ask_ms = None;
         self.t.play_clock = None;
         if self.open.is_some() && !self.t.placed.is_empty() {
@@ -756,6 +759,7 @@ impl Offload {
                 }
             },
         };
+        let again = self.t.by == by && self.t.raw == Some(raw);
         self.t.by = by;
         self.t.raw = Some(raw);
         let most = self.most();
@@ -763,10 +767,12 @@ impl Offload {
         let jitter = (JITTER_MS * rate / 1000) as u64;
         let mut count = if by == Count::Stamp { self.t.stamp } else { self.t.head };
         let counted = count.base + count.last;
-        // A join the clock says may have been reached; of several, the one a count restarted there puts
-        // nearest the clock.
+        // A join the clock says may have been reached and the count has not restarted at yet; of several,
+        // the one a count restarted there puts nearest the clock. Past the count too: a timestamp the
+        // platform stopped giving is run on by the clock across the join, and the count's restart comes
+        // after it.
         let by_clock = self.by_clock();
-        let join = self.t.placed.iter().map(|p| p.start).filter(|&s| s > counted && s <= most).min_by_key(|&s| (s + raw).abs_diff(by_clock));
+        let join = self.t.placed.iter().map(|p| p.start).filter(|&s| s > count.base && s <= most).min_by_key(|&s| (s + raw).abs_diff(by_clock));
         let clock = self.out.restarts_at_joins().then_some(by_clock);
         // Away from a join, a restart is plausible only after an end of stream or a pause.
         let restart = self.t.eos_at.is_some() || self.t.resumed;
@@ -805,6 +811,7 @@ impl Offload {
                         self.quiet_ms = self.quiet_ms.max(self.now_ms - m);
                     }
                     self.t.moved_ms = Some(self.now_ms);
+                    self.t.moved = true;
                     self.t.asks = 0;
                     self.t.asked_ms = None;
                     if seen == Seen::Fine {
@@ -814,7 +821,15 @@ impl Offload {
             }
             Err(at) => {
                 let ms = |f: u64| f as i64 * 1000 / rate;
-                self.strike(format!("the {what} read {raw} frames, {} ms in, ahead of the clock's {} ms", ms(at), ms(most)));
+                let why = format!("the {what} read {raw} frames, {} ms in, ahead of the clock's {} ms", ms(at), ms(most));
+                if again && !self.t.moved {
+                    // The same reading again, nothing moved since playing began: the platform's count
+                    // from before a flush or a start (a Pixel's play head after a seek), not the chip
+                    // running away. No strike: a count that never moves is the watchdog's.
+                    self.note_now_and_then(|| format!("{why}, the same since playing began: looked at again"));
+                } else {
+                    self.strike(why);
+                }
             }
         }
         self.t.heard_at

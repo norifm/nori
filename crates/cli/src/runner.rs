@@ -930,7 +930,8 @@ impl Runner {
             r.watch(devices_open);
         }
         let now = s.now();
-        app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: now.at, fading_until: now.fading_until, speed: now.pace, mixing: now.mixing, mix_out: now.mix_out, buffering: now.buffering });
+        let on = crate::app::MusicClock::read();
+        app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: on.instant(now.at), fading_until: now.fading_until.map(|u| on.instant(u)), speed: now.pace, mixing: now.mixing, mix_out: now.mix_out, buffering: now.buffering });
         let id = now.song.as_ref().map(nori_core::Keyed::key);
         let stale = s.queue_stale(self.queue.as_ref());
         if id != self.heard {

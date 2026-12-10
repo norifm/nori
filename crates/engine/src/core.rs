@@ -1589,7 +1589,7 @@ pub fn follow(engine: &crate::Engine, session: &Session, lead: Option<nori_core:
 /// The playback the account's other devices see, from the engine's status `s` run on to now (held while
 /// it waits for audio), at `volume` (0 to 100) where it can be set.
 pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Playing {
-    let (position_ms, mix_position_ms) = s.positions_at(nori_time::Instant::now(), s.buffering);
+    let (position_ms, mix_position_ms) = s.positions_at(nori_time::Moment::now(), s.buffering);
     nori_core::remote::Playing {
         playing: s.state == crate::State::Playing,
         buffering: s.buffering,

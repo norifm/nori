@@ -10,7 +10,7 @@ use nori_core::playlist::PlaylistView;
 use nori_core::stage::QueueRows;
 use nori_core::Song;
 use nori_engine::{MixSpan, State};
-use nori_time::Instant;
+use nori_time::Moment;
 
 use crate::remote::Elsewhere;
 use crate::session::Handle;
@@ -58,8 +58,8 @@ pub struct Now {
     /// Where the song was at `at`; it runs on at `pace` while playing and not buffering, and while a
     /// pause's fade is still heard (`fading_until`).
     pub position_ms: i64,
-    pub at: Instant,
-    pub fading_until: Option<Instant>,
+    pub at: Moment,
+    pub fading_until: Option<Moment>,
     pub pace: f32,
     pub mixing: bool,
     /// The mix planned out of this device's song, for its seek bar.
@@ -80,13 +80,13 @@ pub struct Now {
 impl Now {
     /// Where the song is now.
     pub fn position_now(&self) -> i64 {
-        let ran = nori_engine::run_ms(self.state, self.buffering, self.at, self.fading_until, Instant::now());
+        let ran = nori_engine::run_ms(self.state, self.buffering, self.at, self.fading_until, Moment::now());
         nori_remote::run_on(self.position_ms, ran, self.pace as f64, self.song.as_ref().map_or(0, |s| s.duration))
     }
 
     /// Paused while the fade is still heard: how much longer the place runs on from now, ms.
     pub fn fading_ms(&self) -> i64 {
-        self.fading_until.map_or(0, |u| u.saturating_duration_since(Instant::now()).as_millis() as i64)
+        self.fading_until.map_or(0, |u| u.saturating_duration_since(Moment::now()).as_millis() as i64)
     }
 
     /// Where the mix out sits on the song's seek bar: its start and end, 0 to 1.
@@ -108,7 +108,7 @@ impl Now {
             song: row.map(|r| r.song.clone()),
             index: row.and(m.at).map(|a| a as usize),
             position_ms: e.position_ms(),
-            at: Instant::now(),
+            at: Moment::now(),
             fading_until: None,
             pace: m.rate as f32,
             mixing: m.playing && m.mixing,
@@ -131,7 +131,7 @@ impl Now {
             song: None,
             index: None,
             position_ms: 0,
-            at: Instant::now(),
+            at: Moment::now(),
             fading_until: None,
             pace: 1.0,
             mixing: false,

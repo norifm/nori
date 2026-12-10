@@ -47,3 +47,68 @@ pub fn device_us() -> i64 {
 pub fn device_us() -> i64 {
     monotonic().as_micros() as i64
 }
+
+/// The clock music plays by, µs since the process first asked: on Android it runs on while the device
+/// sleeps (CLOCK_BOOTTIME), as an offloaded track plays on through the sleep with the CPU off; `Instant`
+/// (CLOCK_MONOTONIC) stops there. Elsewhere [`monotonic`]: a computer that sleeps stops its music too.
+pub fn music_us() -> i64 {
+    #[cfg(target_os = "android")]
+    {
+        static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(device_us);
+        device_us() - start
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        monotonic().as_micros() as i64
+    }
+}
+
+/// A moment on [`music_us`]: an `Instant` for a place in the music run on by the time since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Moment(i64);
+
+impl Moment {
+    pub fn now() -> Moment {
+        Moment(music_us())
+    }
+
+    /// The time since, none when it is later.
+    pub fn elapsed(self) -> Duration {
+        Moment::now().saturating_duration_since(self)
+    }
+
+    /// The time from `earlier` to this, none when `earlier` is later.
+    pub fn saturating_duration_since(self, earlier: Moment) -> Duration {
+        Duration::from_micros(self.0.saturating_sub(earlier.0).max(0) as u64)
+    }
+}
+
+impl std::ops::Add<Duration> for Moment {
+    type Output = Moment;
+    fn add(self, d: Duration) -> Moment {
+        Moment(self.0.saturating_add(i64::try_from(d.as_micros()).unwrap_or(i64::MAX)))
+    }
+}
+
+impl std::ops::Sub<Duration> for Moment {
+    type Output = Moment;
+    fn sub(self, d: Duration) -> Moment {
+        Moment(self.0.saturating_sub(i64::try_from(d.as_micros()).unwrap_or(i64::MAX)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moment_runs_on_and_steps_by_durations() {
+        let a = Moment::now();
+        let b = a + Duration::from_millis(1500);
+        assert_eq!(b.saturating_duration_since(a), Duration::from_millis(1500));
+        assert_eq!(a.saturating_duration_since(b), Duration::ZERO, "none when the other is later");
+        assert_eq!(b - Duration::from_millis(1500), a);
+        assert!(Moment::now() >= a);
+    }
+}

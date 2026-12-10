@@ -165,6 +165,8 @@ class MainActivity : ComponentActivity() {
     private val inFront = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {}
 
     override fun onStart() {
+        // On screen: the controller the page connects is held until it leaves (onStop).
+        Nori.get(this).player.shown(true)
         // Before the screen draws again: the song may have changed while it was away (see catchUp), and the
         // first frame is to show the song playing now. Until that frame is out, Android shows the last one
         // drawn before the app went; from it, the page cross-fades to the new song as it would on screen.
@@ -229,8 +231,9 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).remotes.appShown(false)
         Nori.get(this).http.watch.leave(inFront)
         lifecycleScope.launch { dev.nori.music.logged("plugins: app hidden") { Nori.get(this@MainActivity).plugins.appShown(false) } }
-        // The service keeps playing on its own; holding a controller while hidden would only keep callbacks flowing.
-        Nori.get(this).player.disconnect()
+        // The service keeps playing on its own; a controller held while hidden would keep it bound, up
+        // with no card once the music stops.
+        Nori.get(this).player.shown(false)
         // Leaving the app is going to the home screen: its "For you" widget shows the mixes as they are now.
         dev.nori.music.app.widget.MixesWidget.refresh(this)
         // What was written goes into the database's file (on the core's write thread).

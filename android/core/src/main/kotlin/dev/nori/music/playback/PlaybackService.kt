@@ -403,10 +403,15 @@ class PlaybackService : MediaLibraryService() {
     private fun closable(): Boolean =
         shown === controls && (sounded || player.following) && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
 
-    /** The place is saved and the session stops: idle, it shows no card (setShowNotificationForIdlePlayer), and media3 takes the service out of the foreground. */
+    /**
+     * The place is saved and the session stops: idle, it shows no card (setShowNotificationForIdlePlayer), and media3 takes the service out of the foreground.
+     * Then it ends: media3 stops the service it started for the music only from onTaskRemoved, so after the card's Close it stayed up in the background
+     * (and remote control's poll with it). A controller still bound (the app on screen, a car) keeps it up until it lets go.
+     */
     private fun close() {
         persistQueue(push = false)
         controls.stop()
+        stopSelf()
     }
 
     /**

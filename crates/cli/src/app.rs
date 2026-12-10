@@ -1243,11 +1243,42 @@ impl Default for Now {
 
 impl Now {
     pub fn position(&self, now: Instant) -> i64 {
-        self.position_ms + (nori_engine::run_ms(self.state, self.buffering, self.at, self.fading_until, now) * self.speed as f64) as i64
+        let on = MusicClock::read();
+        self.position_ms + (nori_engine::run_ms(self.state, self.buffering, on.moment(self.at), self.fading_until.map(|u| on.moment(u)), on.moment(now)) * self.speed as f64) as i64
     }
 
     pub fn runs(&self, now: Instant) -> bool {
-        nori_engine::runs(self.state, self.buffering, self.fading_until, now)
+        let on = MusicClock::read();
+        nori_engine::runs(self.state, self.buffering, self.fading_until.map(|u| on.moment(u)), on.moment(now))
+    }
+}
+
+/// The engine's music clock ([`nori_engine::Moment`]) and this app's `Instant`s, read at one moment: off
+/// Android, where this runs, both are the machine's monotonic clock.
+#[derive(Clone, Copy)]
+pub struct MusicClock {
+    instant: Instant,
+    moment: nori_engine::Moment,
+}
+
+impl MusicClock {
+    pub fn read() -> MusicClock {
+        MusicClock { instant: Instant::now(), moment: nori_engine::Moment::now() }
+    }
+
+    pub fn moment(self, i: Instant) -> nori_engine::Moment {
+        match i.checked_duration_since(self.instant) {
+            Some(ahead) => self.moment + ahead,
+            None => self.moment - self.instant.duration_since(i),
+        }
+    }
+
+    pub fn instant(self, m: nori_engine::Moment) -> Instant {
+        if m >= self.moment {
+            self.instant + m.saturating_duration_since(self.moment)
+        } else {
+            self.instant.checked_sub(self.moment.saturating_duration_since(m)).unwrap_or(self.instant)
+        }
     }
 }
 

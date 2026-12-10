@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
-use std::time::Instant;
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JFieldID, JLongArray, JMethodID, JObject, JObjectArray, JStaticMethodID, JString, JValue, JValueOwned};
 use jni::signature::{Primitive, ReturnType};
@@ -593,25 +592,37 @@ struct OpenTrack {
 #[derive(Clone, Copy)]
 struct Stamp {
     frames: u64,
+    /// When, as the platform gives it (CLOCK_MONOTONIC): which reading is newer.
     ns: i64,
+    /// When, on the clock music plays by ([`nori_engine::music_us`]): run on from here. CLOCK_MONOTONIC
+    /// stops while the device sleeps, and an offloaded track plays on through the sleep.
+    at_us: i64,
     /// Given by the platform since playback last started: only a fresh one is extrapolated by the clock.
     fresh: bool,
+}
+
+impl Stamp {
+    /// The platform's reading of `frames` at `ns` (CLOCK_MONOTONIC), placed on the music clock as read now.
+    fn given(frames: u64, ns: i64) -> Stamp {
+        let at_us = nori_engine::music_us() - (mono_ns() - ns).max(0) / 1_000;
+        Stamp { frames, ns, at_us, fresh: true }
+    }
 }
 
 impl OpenTrack {
     /// The last timestamp, extrapolated by the clock while playing and fresh.
     fn stamped_now(&self) -> Option<u64> {
-        let Stamp { frames, ns, fresh } = self.stamp?;
+        let Stamp { frames, at_us, fresh, .. } = self.stamp?;
         if !self.playing || !fresh {
             return Some(frames);
         }
-        let run = (mono_ns() - ns).max(0) as u128 * self.rate as u128 / 1_000_000_000;
+        let run = (nori_engine::music_us() - at_us).max(0) as u128 * self.rate as u128 / 1_000_000;
         Some(frames + run as u64)
     }
 
     /// Holds the position now until the platform gives a timestamp again.
     fn hold(&mut self) {
-        self.stamp = self.stamped_now().map(|frames| Stamp { frames, ns: mono_ns(), fresh: false });
+        self.stamp = self.stamped_now().map(|frames| Stamp { frames, ns: mono_ns(), at_us: nori_engine::music_us(), fresh: false });
     }
 }
 
@@ -813,7 +824,7 @@ impl OffloadOutput for JavaOffload {
                 // (the platform may return a stale one after a flush).
                 if let Some((frames, ns)) = read_timestamp(&mut env, java, &open.track, stamp).filter(|&(_, ns)| ns > open.since_ns && ns <= mono_ns()) {
                     if open.stamp.is_none_or(|last| !last.fresh || ns > last.ns) {
-                        open.stamp = Some(Stamp { frames: open.stamps.read(frames), ns, fresh: true });
+                        open.stamp = Some(Stamp::given(open.stamps.read(frames), ns));
                     }
                 }
             }
@@ -1496,7 +1507,7 @@ struct Player {
     stations: Arc<Mutex<Vec<(ItemKey, String)>>>,
     /// The last seek target and when it was asked: shown as the position until the engine has taken it,
     /// since media3 reads the position right after a seek returns.
-    jumped: Mutex<Option<(i64, Instant)>>,
+    jumped: Mutex<Option<(i64, nori_engine::Moment)>>,
     /// Last [`look_now`], monotonic ms.
     looked_ms: AtomicI64,
     /// Its outputs' volume factor ([`set_quiet`]).
@@ -1514,7 +1525,7 @@ struct Player {
 
 impl Player {
     /// The position to show: the pending jump's target, or the engine's `now`.
-    fn shown_place(&self, at: Instant, switching: bool, now: i64) -> i64 {
+    fn shown_place(&self, at: nori_engine::Moment, switching: bool, now: i64) -> i64 {
         let jumped = *self.jumped.lock();
         let jump = jumped.map(|(ms, when)| (ms, when.elapsed().as_millis() as i64));
         nori_player::transport::shown_place(jump, jumped.is_none_or(|(_, when)| at >= when), switching, now)
@@ -1583,7 +1594,7 @@ extern "system" fn go_to(h: jlong, index: jint, ms: jlong, skip: jboolean) -> jl
     nori_core::door::door_or(0, || {
         let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
         log(&format!("to song {i} at {} ms, playing or not as it was", ms.max(0)));
-        *p.jumped.lock() = Some((ms.max(0), Instant::now()));
+        *p.jumped.lock() = Some((ms.max(0), nori_engine::Moment::now()));
         let jump = if skip != 0 { p.engine.skip_to(i, ms.max(0)) } else { p.engine.go_to(i, ms.max(0)) };
         jump as jlong
     })

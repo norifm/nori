@@ -1062,7 +1062,7 @@ fn place_follows_the_new_song() {
         let mut compared = 0;
         // The status's reading and the rig's clock when it was first seen: `Status::position_now` runs
         // on the real clock, the rig on its own, so the place a screen runs on to is reckoned here.
-        let mut read: Option<(nori_time::Instant, i64)> = None;
+        let mut read: Option<(nori_time::Moment, i64)> = None;
         for _ in 0..240 {
             rig.run(50);
             let s = rig.engine.status();
@@ -3805,7 +3805,7 @@ fn status_current_on_events() {
     assert!(time.until(Duration::from_secs(10), || engine.status().index == Some(0) && card.secs() > 1.0));
     engine.pause();
     assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Paused));
-    let resumed = std::time::Instant::now();
+    let resumed = nori_time::Moment::now();
     engine.play();
     assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Playing));
     engine.seek(2_000);

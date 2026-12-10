@@ -36,6 +36,8 @@ mod no_alloc;
 pub mod testing;
 
 pub use clock::{Clock, Monotonic};
+/// The clock music plays by, which a [`Status`] place runs on by (its `at`) and the engine's own clock reads.
+pub use nori_time::{music_us, Moment};
 pub use engine::{run_ms, runs, Config, Driven, Engine, Event, Followed, FocusRequest, Lead, OutputFacts, Path, Settings, State, Status, REMAKE_LEAD_MS};
 pub use offload::{Coded, Coding, OffloadOutput, OnCpu, Support};
 pub use library::{FromSecond, Library, Located, Source, Sources};

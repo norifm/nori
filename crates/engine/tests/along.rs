@@ -1358,7 +1358,7 @@ fn a_pause_cancels_a_guest_starting_a_mix() {
 
 #[test]
 fn mix_clocks_advance_at_their_own_rates() {
-    let at = std::time::Instant::now();
+    let at = nori_time::Moment::now();
     let status = nori_engine::Status {
         state: nori_engine::State::Playing,
         at,
@@ -1382,7 +1382,7 @@ fn mix_clocks_advance_at_their_own_rates() {
 fn the_position_holds_while_a_start_is_not_heard() {
     let status = nori_engine::Status {
         state: nori_engine::State::Playing,
-        at: std::time::Instant::now() - Duration::from_secs(1),
+        at: nori_time::Moment::now() - Duration::from_secs(1),
         position_ms: 0,
         buffering: true,
         ..Default::default()

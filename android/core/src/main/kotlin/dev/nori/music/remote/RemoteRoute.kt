@@ -32,6 +32,11 @@ object RemoteRoute {
     /** The provider while the system has it bound: it is the system's to make, so it is reached through here. */
     private var provider: Provider? = null
     private var scan: MediaRouter2.RouteCallback? = null
+    /**
+     * The provider's enabled state was set this process: Android keeps it across the process's death, so one
+     * left on by a process that died mirroring is turned off the first time nothing is shown.
+     */
+    private var settled = false
 
     private const val FEATURE = "dev.nori.music.REMOTE"
     private const val HERE = "here"
@@ -45,7 +50,8 @@ object RemoteRoute {
     fun show(context: Context, device: Mirror?, devices: List<RemoteDevice> = emptyList()) {
         if (Build.VERSION.SDK_INT < 30) return
         val next = device?.let { Shown(it.id, it.name, mirrorVolumeStep(it)?.toInt(), it.refused, devices.map { d -> d.id to d.name }) }
-        if (next == shown) return
+        if (next == shown && settled) return
+        settled = true
         shown = next
         provider?.show(next)
         if (next != null) {
@@ -57,11 +63,12 @@ object RemoteRoute {
         }
     }
 
-    private fun enable(context: Context, on: Boolean) = context.packageManager.setComponentEnabledSetting(
-        ComponentName(context, Provider::class.java),
-        if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-        PackageManager.DONT_KILL_APP,
-    )
+    /** Turns the provider on or off; nothing is written when it already is. */
+    private fun enable(context: Context, on: Boolean) {
+        val me = ComponentName(context, Provider::class.java)
+        val want = if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        if (context.packageManager.getComponentEnabledSetting(me) != want) context.packageManager.setComponentEnabledSetting(me, want, PackageManager.DONT_KILL_APP)
+    }
 
     /** A scan for this app's own route only: a self-scan-only provider is bound for no other app's. */
     @RequiresApi(30)
