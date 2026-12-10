@@ -161,6 +161,9 @@ struct Shared {
     proxy: EventLoopProxy<Wake>,
     top_shown: Cell<bool>,
     player_shown: Cell<bool>,
+    /// How much of each pill shows (0 to 1), fading as it is shown or hidden.
+    top_seen: Cell<PillShown>,
+    player_seen: Cell<PillShown>,
     /// nori draws the title bar: the caption buttons show, and the window's edges resize it.
     own_title_bar: Cell<bool>,
     /// The window is maximized, as `on_maximized` was last told.
@@ -220,6 +223,42 @@ impl Sidebar {
 
     fn moving(self, now: Instant) -> bool {
         self.since.is_some_and(|since| now.saturating_duration_since(since) < SLIDE)
+    }
+}
+
+/// How long a pill fades in or out, and its curve: as Now Playing's own fade over the page (`ease-out`).
+const FADE: Duration = Duration::from_millis(300);
+const FADE_CURVE: [f32; 4] = [0.0, 0.0, 0.58, 1.0];
+
+/// How much of a pill shows: `to`, reached from `from` over [`FADE`] since `since` (at once without it).
+#[derive(Clone, Copy, Default)]
+struct PillShown {
+    from: f32,
+    to: f32,
+    since: Option<Instant>,
+}
+
+impl PillShown {
+    fn still(to: f32) -> Self {
+        PillShown { from: to, to, since: None }
+    }
+
+    fn at(self, now: Instant) -> f32 {
+        let Some(since) = self.since else { return self.to };
+        let t = now.saturating_duration_since(since).as_secs_f32() / FADE.as_secs_f32();
+        self.from + (self.to - self.from) * bezier(FADE_CURVE, t)
+    }
+
+    fn moving(self, now: Instant) -> bool {
+        self.since.is_some_and(|since| now.saturating_duration_since(since) < FADE)
+    }
+
+    /// Fading to `to` from where it is now, over [`FADE`] when `smooth`.
+    fn toward(self, to: f32, smooth: bool, now: Instant) -> Self {
+        if self.to == to {
+            return self;
+        }
+        PillShown { from: self.at(now), to, since: smooth.then_some(now) }
     }
 }
 
@@ -344,6 +383,7 @@ impl Shared {
         f(clipboard)
     }
 
+    /// Whether `role` is shown, as the pointer and the keys find it: a pill fading out takes neither.
     fn shown(&self, role: Role) -> bool {
         match role {
             Role::Page => true,
@@ -351,6 +391,22 @@ impl Shared {
             Role::Player => self.player_shown.get(),
             Role::Caption => self.own_title_bar.get(),
         }
+    }
+
+    /// How much of `role` is drawn now (0 to 1): a pill fades in and out.
+    fn seen(&self, role: Role) -> f32 {
+        let now = Instant::now();
+        match role {
+            Role::Top => self.top_seen.get().at(now),
+            Role::Player => self.player_seen.get().at(now),
+            _ => self.shown(role) as u8 as f32,
+        }
+    }
+
+    /// A pill is fading in or out.
+    fn fading(&self) -> bool {
+        let now = Instant::now();
+        self.top_seen.get().moving(now) || self.player_seen.get().moving(now)
     }
 
     /// What the window's top corners keep clear of the top pill on each side.
@@ -455,6 +511,8 @@ pub fn install() -> Result<Compositor, String> {
         proxy: event_loop.create_proxy(),
         top_shown: Cell::new(false),
         player_shown: Cell::new(false),
+        top_seen: Cell::new(PillShown::default()),
+        player_seen: Cell::new(PillShown::default()),
         own_title_bar: Cell::new(false),
         maximized: Cell::new(false),
         on_maximized: RefCell::new(None),
@@ -540,6 +598,8 @@ impl Compositor {
         }
         s.top_shown.set(true);
         s.player_shown.set(true);
+        s.top_seen.set(PillShown::still(1.0));
+        s.player_seen.set(PillShown::still(1.0));
         relayout(s);
     }
 
@@ -581,12 +641,15 @@ impl Compositor {
         relayout(s);
     }
 
-    /// Shows or hides the two pills over the page.
-    pub fn show_pills(&self, top: bool, player: bool) {
+    /// Shows or hides the two pills over the page, fading them in or out when `smooth`.
+    pub fn show_pills(&self, top: bool, player: bool, smooth: bool) {
         let s = &self.0;
         if s.top_shown.get() != top || s.player_shown.get() != player {
+            let now = Instant::now();
             s.top_shown.set(top);
             s.player_shown.set(player);
+            s.top_seen.set(s.top_seen.get().toward(top as u8 as f32, smooth, now));
+            s.player_seen.set(s.player_seen.get().toward(player as u8 as f32, smooth, now));
             redraw(s);
         }
     }
@@ -941,7 +1004,7 @@ impl Runner {
     }
 
     fn animating(&self) -> bool {
-        self.shared.sidebar.get().moving(Instant::now()) || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.shown(r)) && (l.window.has_active_animations() || l.dirty.get()))
+        self.shared.sidebar.get().moving(Instant::now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
     }
 }
 

@@ -375,7 +375,7 @@ impl Draw {
         };
         self.stage(GpuStage::FrameAcquired);
         for (layer, role) in s.layers.borrow().iter() {
-            let Some(role) = role.get().filter(|r| s.shown(*r)) else { continue };
+            let Some(role) = role.get().filter(|r| s.seen(*r) > 0.0) else { continue };
             let size = layer.size.get();
             let own = own(layer);
             let fresh = own.texture.borrow().as_ref().is_none_or(|(t, _)| t.width() != size.width || t.height() != size.height);
@@ -413,7 +413,7 @@ impl Draw {
         self.stage(GpuStage::FrameRendered);
         let (w, h) = (self.config.width as f32, self.config.height as f32);
         let focus = s.focus().filter(|_| !self.software);
-        let glass_needed = !self.software && (s.top_shown.get() || s.player_shown.get() || focus.is_some());
+        let glass_needed = !self.software && (s.seen(Role::Top) > 0.0 || s.seen(Role::Player) > 0.0 || focus.is_some());
         if glass_needed {
             self.glass.blur_page(&mut enc, &page, self.size(), focus.as_ref().map_or(&[], |f| &f.raised), scale);
         }
@@ -427,19 +427,22 @@ impl Draw {
         let [red, green, blue] = s.page_colour.get();
         let (corner, sidebar) = (s.corner(), s.sidebar());
         for role in [Role::Top, Role::Player] {
-            let (Some(view), true) = (find(role), s.shown(role)) else { continue };
+            let seen = s.seen(role);
+            let (Some(view), true) = (find(role), seen > 0.0) else { continue };
+            // How much of the pill, its glass and its fade is left out as it fades.
+            let gone = [0.0, 0.0, 0.0, 1.0 - seen];
             let py = pyramid.as_ref().unwrap_or(&page);
             let f = fade_of(role, win, corner, sidebar);
-            let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [red, green, blue, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], [0.0; 4]);
+            let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [red, green, blue, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], gone);
             draws.push((&g.fade, g.group(&u, &page, py)));
             let (rect, radius) = (pill_rect(role, win, corner, sidebar).scaled(scale), pill_radius(role) * scale);
             if self.software {
-                draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h]));
+                draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h], gone));
             } else {
-                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, blur_level(scale)], [0.0; 4], [0.0; 4]);
+                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, blur_level(scale)], [0.0; 4], gone);
                 draws.push((&g.pill, g.group(&u, &page, py)));
             }
-            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
             draws.push((&g.over, g.group(&u, &view, &view)));
         }
         // The caption buttons lie over the top fade, on no glass of their own.
@@ -569,8 +572,8 @@ impl Glass {
     }
 
     /// A pill's paper where no blur is drawn: `paper` inside the rounded `rect`, on a `view` sized target.
-    fn plate_draw(&self, rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], page: &wgpu::TextureView, [w, h]: [f32; 2]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
-        let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], [0.0; 4]);
+    fn plate_draw(&self, rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], page: &wgpu::TextureView, [w, h]: [f32; 2], gone: [f32; 4]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
+        let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], gone);
         (&self.plate, self.group(&u, page, page))
     }
 
@@ -1151,7 +1154,7 @@ mod tests {
         let target = made("target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let glass = Glass::new(&d, &q);
         let size = [w as f32, h as f32];
-        let draws = [glass.copy_draw(&page, &page, size), glass.plate_draw([8.0, 8.0, 48.0, 16.0], 8.0, [1.0; 3], &page, size)];
+        let draws = [glass.copy_draw(&page, &page, size), glass.plate_draw([8.0, 8.0, 48.0, 16.0], 8.0, [1.0; 3], &page, size, [0.0; 4])];
         let mut enc = d.create_command_encoder(&Default::default());
         pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {

@@ -14,7 +14,7 @@ struct U {
     shape: vec4<f32>,     // pill: corner radius (pixels)
     face: vec4<f32>,      // pill: blur level in w; fade: the page's colour in rgb
     light: vec4<f32>,     // fade: where its ramp meets the pill, edge at the top; focus: band top, height, pixels per blur step, scale
-    gather: vec4<f32>,    // pyramid levels in z
+    gather: vec4<f32>,    // pyramid levels in z; w how much of a pill (its layer, glass and fade) is left out as it fades
     raised: array<vec4<f32>, 4>, // focus and the pyramid's first level: rounded rects over the page (x, y, w, h), target pixels; none where w is 0
     radii: vec4<f32>,     // their corner radii
 };
@@ -41,7 +41,7 @@ fn vs(@builtin(vertex_index) i: u32) -> V {
 
 @fragment
 fn fs_copy(v: V) -> @location(0) vec4<f32> {
-    return textureSampleLevel(src, smp, v.uv, 0.0);
+    return textureSampleLevel(src, smp, v.uv, 0.0) * (1.0 - u.gather.w);
 }
 
 // The native window is opaque; layer copies keep their own alpha for blending.
@@ -178,7 +178,7 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
         discard;
     }
     let c = blurred(clamp(p / u.view.xy, vec2<f32>(0.0), vec2<f32>(1.0)), u.face.w).rgb;
-    return vec4<f32>((c + dither(p)) * cover, cover);
+    return vec4<f32>((c + dither(p)) * cover, cover) * (1.0 - u.gather.w);
 }
 
 // A pill where no blur is affordable (drawn on the CPU): the page's paper (`face.rgb`) inside the rounded rect.
@@ -186,7 +186,7 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
 fn fs_plate(v: V) -> @location(0) vec4<f32> {
     let p = u.rect.xy + v.uv * u.rect.zw;
     let cover = clamp(0.5 - field(p), 0.0, 1.0);
-    return vec4<f32>(u.face.rgb * cover, cover);
+    return vec4<f32>(u.face.rgb * cover, cover) * (1.0 - u.gather.w);
 }
 
 // The page's colour over what runs out under a pill (Android's `edgeFade`): along the strip, 0 at its far
@@ -208,7 +208,7 @@ fn fade_alpha(t: f32, at: f32) -> f32 {
 fn fs_fade(v: V) -> @location(0) vec4<f32> {
     let t = select(v.uv.y, 1.0 - v.uv.y, u.light.y > 0.5);
     let a = fade_alpha(t, u.light.x);
-    return vec4<f32>(u.face.rgb * a, a);
+    return vec4<f32>(u.face.rgb * a, a) * (1.0 - u.gather.w);
 }
 
 // Focus: the lyrics beside the artwork in Now Playing. Within `rect`, the page sharp in a band around the line

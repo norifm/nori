@@ -696,6 +696,28 @@ export global Motion {
     in property <length> page-shift;
 }
 
+// The sidebar's slide: how long it takes and its curve, which what moves with it (the page's grids and shelves,
+// the pills' contents) share. While it slides, the window passes `sliding` and `lag` (how much wider the page
+// is now than it will be once the sidebar is in or out) down to the grids and shelves as bindings.
+global Sidebar {
+    out property <duration> slide: 240ms;
+    out property <easing> curve: cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+// Something the room for comes and goes with (the window's width, the sidebar): it widens in and narrows out
+// on the sidebar's curve, fading as it goes, rather than popping in or out.
+component Reveal inherits Rectangle {
+    in property <bool> shown;
+    // Its width while shown.
+    in property <length> full;
+    out property <float> amount: root.shown ? 1 : 0;
+    animate amount { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
+    width: root.full * root.amount;
+    opacity: root.amount;
+    visible: root.amount > 0;
+    clip: true;
+}
+
 // The core's curves (`stage`). Slint gives Rust no way to set an easing, so they are written here, and the
 // desktop's `the_curves_are_the_cores` holds them to the core's. `fade-in` is Android's (LinearOutSlowIn).
 global Curves {
@@ -1175,10 +1197,15 @@ component TabButton inherits Rectangle {
     width: row.preferred-width;
     border-radius: 18px;
     background: touch.has-hover ? Theme.hover : transparent;
+    // How far its name is shown, and its rim: both slide as the room for them comes and goes.
+    property <float> naming: root.named || (root.current && !root.tight) ? 1 : 0;
+    animate naming { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
+    property <length> rim: root.tight ? 8px : 12px;
+    animate rim { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
     row := HorizontalLayout {
-        padding-left: root.tight ? 8px : 12px;
-        padding-right: root.tight ? 8px : 12px;
-        spacing: 7px;
+        padding-left: root.rim;
+        padding-right: root.rim;
+        spacing: 7px * root.naming;
         // Favorites' seal is stamped while it is the current tab, as a liked one is.
         Icon {
             y: (parent.height - self.height) / 2;
@@ -1189,14 +1216,19 @@ component TabButton inherits Rectangle {
             height: 20px;
         }
         // As wide as the bold name, so lighting a tab moves none of the others.
-        if root.named || (root.current && !root.tight): Rectangle {
-            width: bold.preferred-width;
+        Rectangle {
+            width: bold.preferred-width * root.naming;
+            opacity: root.naming;
+            visible: root.naming > 0;
+            clip: true;
             bold := Text {
                 visible: false;
                 text: root.text;
                 font-weight: 700;
             }
             Text {
+                x: 0;
+                width: bold.preferred-width;
                 text: root.text;
                 color: root.current ? Theme.accent : Theme.dim;
                 font-weight: root.current ? 700 : 400;
@@ -2957,12 +2989,39 @@ component Grid inherits Remembered {
     callback open(Card);
     callback play(Card);
     property <length> gap: Frame.gap;
-    property <int> columns: Frame.columns(self.width - root.pad * 2, Frame.least);
+    // While the sidebar slides (the window's `slide-flow`, 0 as it starts to 1 once it is still), the cards lay
+    // out for the width the page is going to (`lag` narrower or wider than now), and flow there from the layout
+    // of the width it is coming from (`swing` wider or narrower than that) as words reflow: each row moves along,
+    // the cards that no longer fit leaving at its right edge (under the sidebar) and coming in at the left of the
+    // next row, or the other way as it closes, all at one speed so none crosses another; and their size goes
+    // from the old layout's to the new one's. All bound to the sidebar's own slide, so they move as one.
+    in property <float> flow: 1;
+    in property <length> lag;
+    in property <length> swing;
+    in property <length> card-pad: root.pad;
+    in property <length> was-card-pad: root.card-pad;
+    property <length> room: self.width - root.lag;
+    property <length> was-room: root.room + root.swing;
+    property <int> columns: Frame.columns(root.room - root.card-pad * 2, Frame.least);
+    property <int> before: Frame.columns(root.was-room - root.was-card-pad * 2, Frame.least);
+    property <bool> flowing: root.flow < 1 && root.before != root.columns;
     // The cards grow a little so the rows reach both edges.
-    property <length> side: (self.width - root.pad * 2 - (root.columns - 1) * root.gap) / root.columns;
+    property <length> new-side: (root.room - root.card-pad * 2 - (root.columns - 1) * root.gap) / root.columns;
+    property <length> was-side: (root.was-room - root.was-card-pad * 2 - (root.before - 1) * root.gap) / root.before;
+    property <length> side: root.flow < 1 ? root.was-side + (root.new-side - root.was-side) * root.flow : root.new-side;
+    property <length> pad-now: root.flow < 1 ? root.was-card-pad + (root.card-pad - root.was-card-pad) * root.flow : root.card-pad;
+    property <length> step: root.side + root.gap;
+    // Where a card flowing to another row leaves at the right, past what is seen, and comes in at the left.
+    property <length> out-right: max(self.width, root.room);
+    property <length> in-left: -root.step;
     property <length> row-step: root.side + 46px + 24px;
-    property <int> first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
-    property <int> visible-count: max(0, min(root.cards.length - root.first, (ceil(self.height / root.row-step) + 2) * root.columns));
+    property <int> shown-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
+    property <int> shown-count: max(0, min(root.cards.length - root.shown-first, (ceil(self.height / root.row-step) + 2) * root.columns));
+    // While they flow, the cards drawn are those seen in either layout.
+    property <int> was-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * max(1, root.before);
+    property <int> was-end: min(root.cards.length, root.was-first + (ceil(self.height / root.row-step) + 2) * max(1, root.before));
+    property <int> first: root.flowing ? min(root.shown-first, root.was-first) : root.shown-first;
+    property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
     if root.title != "": Text {
         x: root.pad + (root.beside-back ? Frame.back-room : 0);
@@ -2994,17 +3053,36 @@ component Grid inherits Remembered {
         acted => { root.acted(); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
-    // again, a card under a press with them; held here, they are made anew only when the count changes.
+    // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
+    // room to spare, each card keeping its slot while it is drawn (card `i` in slot `i` mod `slots`).
     property <int> slots;
-    init => { root.slots = root.visible-count; }
-    changed visible-count => { root.slots = root.visible-count; }
+    init => { root.slots = root.visible-count * 2; }
+    changed visible-count => { root.slots = max(root.slots, root.visible-count * 2); }
     Rectangle {
         opacity: root.answer;
         for slot in root.slots: CardView {
-            property <int> i: root.first + slot;
+            property <int> i: root.first + mod(slot - mod(root.first, root.slots) + root.slots, root.slots);
             property <Card> c: root.cards[self.i];
-            x: root.pad + mod(self.i, root.columns) * (root.side + root.gap);
-            y: root.head + floor(self.i / root.columns) * root.row-step;
+            // Its place now, and the one it is flowing from.
+            property <int> nc: mod(self.i, root.columns);
+            property <int> nr: floor(self.i / root.columns);
+            property <int> oc: root.flowing ? mod(self.i, root.before) : self.nc;
+            property <int> orow: root.flowing ? floor(self.i / root.before) : self.nr;
+            property <length> xn: root.pad-now + self.nc * root.step;
+            property <length> xo: root.pad-now + self.oc * root.step;
+            property <length> yn: root.head + self.nr * root.row-step;
+            property <length> yo: root.head + self.orow * root.row-step;
+            // To a later row it leaves at the right and comes in at the left; to an earlier one the other way.
+            property <bool> down: self.orow < self.nr;
+            property <bool> up: self.orow > self.nr;
+            property <length> leave: self.down ? root.out-right - self.xo : self.up ? self.xo - root.in-left : 0;
+            property <length> come: self.down ? self.xn - root.in-left : self.up ? root.out-right - self.xn : 0;
+            property <length> gone: root.flow * (self.leave + self.come);
+            visible: self.i < root.first + root.visible-count;
+            x: self.down ? (self.gone < self.leave ? self.xo + self.gone : root.in-left + self.gone - self.leave)
+                : self.up ? (self.gone < self.leave ? self.xo - self.gone : root.out-right - (self.gone - self.leave))
+                : self.xo + (self.xn - self.xo) * root.flow;
+            y: (self.down || self.up) && self.gone < self.leave ? self.yo : self.yn;
             side: root.side;
             card: self.c;
             round: root.round || self.c.kind == 1;
@@ -3224,6 +3302,9 @@ component SectionTitle inherits Rectangle {
 
 // A titled section of the Playlists page split into the account's own and shared playlists.
 component PlaylistSection inherits VerticalLayout {
+    in property <float> flow: 1;
+    in property <length> lag;
+    in property <length> swing;
     in property <string> title;
     in property <[Card]> cards;
     in property <int> rev;
@@ -3235,6 +3316,9 @@ component PlaylistSection inherits VerticalLayout {
         text: root.title;
     }
     Grid {
+        flow: root.flow;
+        lag: root.lag;
+        swing: root.swing;
         height: self.content-height;
         pad: 0;
         bottom: 0;
@@ -3250,6 +3334,9 @@ component PlaylistSection inherits VerticalLayout {
 
 // An artist's releases, a grid per kind; `titled` heads each, else only the kinds after the first.
 component ReleaseShelves inherits VerticalLayout {
+    in property <float> flow: 1;
+    in property <length> lag;
+    in property <length> swing;
     in property <[Shelf]> shelves;
     in property <bool> titled;
     in property <int> rev;
@@ -3263,6 +3350,9 @@ component ReleaseShelves inherits VerticalLayout {
             text: shelf.title;
         }
         Grid {
+            flow: root.flow;
+            lag: root.lag;
+            swing: root.swing;
             height: self.content-height;
             pad: 0;
             bottom: 0;
@@ -3305,8 +3395,20 @@ component ShelfView inherits VerticalLayout {
     in property <length> pad: 32px;
     // A column's narrowest: a tile still shows a name beside its artwork, a song its title and artist.
     property <length> narrowest: root.shape == ShelfShape.tiles ? 240px : root.shape == ShelfShape.songs ? 320px : root.least;
-    property <int> columns: max(2, floor((self.width - root.pad * 2 + root.gap) / (root.narrowest + root.gap)));
-    out property <length> side: (self.width - root.pad * 2 - (root.columns - 1) * root.gap) / root.columns;
+    // The width its cards lay out in: the shelf's, or while the sidebar slides the one the page is going to,
+    // so they shrink or grow with the page's edge in one move rather than a card at a time.
+    // While the sidebar slides (see Grid's `flow`), the cards size for the width the page is going to and go
+    // there from the size for the width it is coming from, bound to the sidebar's own slide.
+    in property <float> flow: 1;
+    in property <length> lag;
+    in property <length> swing;
+    property <length> room: max(0px, self.width - root.lag);
+    property <length> was-room: max(0px, root.room + root.swing);
+    property <int> columns: max(2, floor((root.room - root.pad * 2 + root.gap) / (root.narrowest + root.gap)));
+    property <int> was-columns: max(2, floor((root.was-room - root.pad * 2 + root.gap) / (root.narrowest + root.gap)));
+    property <length> new-side: (root.room - root.pad * 2 - (root.columns - 1) * root.gap) / root.columns;
+    property <length> was-side: (root.was-room - root.pad * 2 - (root.was-columns - 1) * root.gap) / root.was-columns;
+    out property <length> side: root.flow < 1 ? root.was-side + (root.new-side - root.was-side) * root.flow : root.new-side;
     out property <length> step: root.side + root.gap;
     // The columns' height: a card with its words, or its items.
     out property <length> band: root.shape == ShelfShape.cards ? root.side + root.below : root.shape == ShelfShape.tiles ? root.drop + 60px : root.rows * root.drop;
@@ -4662,37 +4764,54 @@ component PlayerControls inherits Rectangle {
                 muted: Theme.dim;
                 clicked => { root.star(); }
             }
-            if root.roomy || root.inspector == Panel.lyrics: IconButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.quote-message;
-                lit: root.inspector == Panel.lyrics;
-                quiet: true;
-                size: 34px;
-                clicked => { root.set-inspector(root.inspector == Panel.lyrics ? Panel.none : Panel.lyrics); }
+            // Lyrics, the queue and the volume come and go with the pill's room, sliding rather than popping.
+            Reveal {
+                shown: root.roomy || root.inspector == Panel.lyrics;
+                full: 34px;
+                IconButton {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.quote-message;
+                    lit: root.inspector == Panel.lyrics;
+                    quiet: true;
+                    size: 34px;
+                    clicked => { root.set-inspector(root.inspector == Panel.lyrics ? Panel.none : Panel.lyrics); }
+                }
             }
-            if root.roomy || root.inspector == Panel.queue: IconButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.playlist;
-                lit: root.inspector == Panel.queue;
-                quiet: true;
-                size: 34px;
-                clicked => { root.set-inspector(root.inspector == Panel.queue ? Panel.none : Panel.queue); }
+            Reveal {
+                shown: root.roomy || root.inspector == Panel.queue;
+                full: 34px;
+                IconButton {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.playlist;
+                    lit: root.inspector == Panel.queue;
+                    quiet: true;
+                    size: 34px;
+                    clicked => { root.set-inspector(root.inspector == Panel.queue ? Panel.none : Panel.queue); }
+                }
             }
-            if root.wide && !root.guest: IconButton {
-                y: (parent.height - self.height) / 2;
-                glyph: root.volume <= 0 ? Icons.sound-off : (root.volume < 0.5 ? Icons.sound-low : Icons.sound-high);
-                quiet: true;
-                size: 34px;
-                clicked => { root.set-volume(root.volume > 0 ? 0 : 1); }
-            }
-            if root.wide && !root.guest: Bar {
-                y: (parent.height - self.height) / 2;
-                width: 84px;
-                value: root.volume;
-                fill: Theme.text;
-                track: Theme.chosen;
-                moved(v) => { root.set-volume(v); }
-                done(v) => { root.set-volume(v); }
+            Reveal {
+                shown: root.wide && !root.guest;
+                full: 34px + 2px + 84px;
+                IconButton {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    glyph: root.volume <= 0 ? Icons.sound-off : (root.volume < 0.5 ? Icons.sound-low : Icons.sound-high);
+                    quiet: true;
+                    size: 34px;
+                    clicked => { root.set-volume(root.volume > 0 ? 0 : 1); }
+                }
+                Bar {
+                    x: 36px;
+                    y: (parent.height - self.height) / 2;
+                    width: 84px;
+                    value: root.volume;
+                    fill: Theme.text;
+                    track: Theme.chosen;
+                    moved(v) => { root.set-volume(v); }
+                    done(v) => { root.set-volume(v); }
+                }
             }
         }
     }
@@ -9274,8 +9393,10 @@ component TopContent inherits Rectangle {
                             changed has-focus => { root.typing(self.has-focus); }
                         }
                     }
-                    if root.search-text == "" && (root.named || input.has-focus): Text {
+                    if root.search-text == "": Text {
                         x: 0;
+                        opacity: root.named || input.has-focus ? 1 : 0;
+                        animate opacity { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
                         text: input.has-focus ? L10n.t("Artists, albums and songs") : L10n.t("Search");
                         color: input.has-focus ? Theme.faint : Theme.dim;
                         vertical-alignment: center;
@@ -9618,15 +9739,24 @@ export component AppWindow inherits Window {
     // The inspector on the right: 0 shut, 1 Playing Next, 2 lyrics, 3 the other devices. It keeps showing
     // the last one while it slides away.
     in-out property <Panel> inspector;
-    // The sidebar at the window's right edge, from top to bottom: the page's column narrows as it slides in, and
-    // the pills slide aside with it to stay centred on the page (the compositor's `set_sidebar`).
-    property <bool> docked: self.inspector != Panel.none && !self.full-player;
+    // The sidebar at the window's right edge, from top to bottom: the page's column narrows as it slides in, its
+    // grids' cards gliding to their new places (`Sidebar`), and the pills slide aside with it to stay centred on
+    // the page (the compositor's `set_sidebar`). Now Playing fades in over the page as it stands: the page
+    // keeps its column under it, so nothing moves as it opens or closes.
+    property <bool> docked: self.inspector != Panel.none;
     out property <length> dock-w: self.docked ? Theme.panel-w : 0px;
-    property <length> page-w: self.width - (self.full-player ? 0px : Theme.panel-w * self.panel-in);
+    property <length> page-w: self.width - Theme.panel-w * self.panel-in;
+    // How much wider the page is now than it will be once the sidebar is in or out, and whether it is sliding:
+    // bindings, so a grid sees both the moment the sidebar is opened or closed.
+    property <length> page-lag: root.dock-w - Theme.panel-w * self.panel-in;
+    // How far through its slide the sidebar is, 0 as it starts to 1 once it is still, and how much wider the page
+    // was before it than it will be after (narrower as it closes).
+    property <float> slide-flow: self.inspector != Panel.none ? self.panel-in : 1 - self.panel-in;
+    property <length> slide-swing: self.inspector != Panel.none ? Theme.panel-w : -Theme.panel-w;
     changed dock-w => { root.page-moved(); }
     // How far the sidebar is in, as the web's (`cubicOut`) and the pills' slide.
     property <float> panel-in: self.inspector != Panel.none ? 1 : 0;
-    animate panel-in { duration: Motion.reduced ? 0ms : 240ms; enabled: !Motion.reduced; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    animate panel-in { duration: Motion.reduced ? 0ms : Sidebar.slide; enabled: !Motion.reduced; easing: Sidebar.curve; }
     // Remote control is on: the devices button, and the places the music can play.
     in property <bool> devices-on;
     in property <[DeviceRow]> devices;
@@ -10938,6 +11068,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if !root.picks-loaded || root.picks.length > 0: picks-shelf := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 pad: home.gutter;
                                 title: L10n.t("For you");
                                 more: true;
@@ -10961,6 +11094,9 @@ export component AppWindow inherits Window {
                                 property <length> top: self.y + home.y + home-scroll.content-y;
                                 property <bool> on-screen: self.top + self.height > 0px && self.top < home-scroll.height;
                                 if !shelf.loaded || shelf.cards.length > 0: section := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     pad: home.gutter;
                                     least: Frame.least;
                                     shape: shelf.shape;
@@ -11278,6 +11414,9 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.search-picked < 0 && root.search-albums.length > 0: albums-found := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     pad: root.page-gutter;
                                     least: Frame.least;
                                     title: L10n.t("Albums");
@@ -11292,6 +11431,9 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.search-picked < 0 && root.search-artists.length > 0: artists-found := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     pad: root.page-gutter;
                                     least: Frame.least;
                                     title: L10n.t("Artists");
@@ -11308,6 +11450,9 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.search-picked < 0 && root.search-playlists.length > 0: playlists-found := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     pad: root.page-gutter;
                                     least: Frame.least;
                                     title: L10n.t("Playlists");
@@ -11340,6 +11485,9 @@ export component AppWindow inherits Window {
                                     padding-left: root.page-gutter;
                                     padding-right: root.page-gutter;
                                     Grid {
+                                        flow: root.slide-flow;
+                                        lag: root.page-lag;
+                                        swing: root.slide-swing;
                                         height: self.content-height;
                                         pad: 0;
                                         bottom: 0;
@@ -11413,6 +11561,9 @@ export component AppWindow inherits Window {
                             shuffled => { root.shuffle-library(true); }
                         }
                         for slot in self.slots: artist-row := ShelfView {
+                            flow: root.slide-flow;
+                            lag: root.page-lag;
+                            swing: root.slide-swing;
                             property <int> index: rows-scroll.first + slot;
                             property <Shelf> shelf: root.album-rows[self.index];
                             y: rows-scroll.head + self.index * rows-scroll.row-step;
@@ -11442,10 +11593,15 @@ export component AppWindow inherits Window {
                 if root.view == View.all || (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     cards-grid := Grid {
+                        flow: root.slide-flow;
+                        lag: root.page-lag;
+                        swing: root.slide-swing;
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
                         lead-at-bar: root.view == View.all;
                         pad: root.page-gutter;
+                        card-pad: Frame.gutter(root.width - root.dock-w);
+                        was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
                         orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
                         ways: root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
                         order: root.view == View.albums ? root.album-sort : root.playlist-sort;
@@ -11529,6 +11685,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 24px;
@@ -11540,6 +11699,9 @@ export component AppWindow inherits Window {
                                 play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
                             PlaylistSection {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 title: L10n.t("Shared playlists");
@@ -11762,6 +11924,9 @@ export component AppWindow inherits Window {
                                 background: Theme.hairline;
                             }
                             if root.artist-chosen != "": ReleaseShelves {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 shelves: root.artist-shelves;
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
@@ -11888,6 +12053,9 @@ export component AppWindow inherits Window {
                                 pad: root.page-gutter;
                             }
                             if root.favorite-albums.length > 0: liked-albums := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 opacity: waiting.answer;
                                 pad: root.page-gutter;
                                 least: Frame.least;
@@ -11905,6 +12073,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.favorite-artists.length > 0: liked-artists := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 opacity: waiting.answer;
                                 pad: root.page-gutter;
                                 least: Frame.least;
@@ -12268,6 +12439,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked < 0 && root.downloaded-playlists.length > 0: kept-playlists := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 pad: root.page-gutter;
                                 least: Frame.least;
                                 title: L10n.t("Playlists");
@@ -12284,6 +12458,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked < 0 && root.downloaded-albums.length > 0: kept-albums := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
                                 pad: root.page-gutter;
                                 least: Frame.least;
                                 title: L10n.t("Albums");
@@ -12303,6 +12480,9 @@ export component AppWindow inherits Window {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 Grid {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     height: self.content-height;
                                     pad: 0;
                                     bottom: 0;
@@ -12662,6 +12842,9 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.page-kind == PageLayout.artist: ReleaseShelves {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     opacity: waiting.answer;
                                     shelves: root.page-shelves;
                                     titled: true;
@@ -12750,6 +12933,9 @@ export component AppWindow inherits Window {
                                 }
                                 // The similar artists, a shelf that scrolls sideways as Home's do.
                                 if root.page-kind == PageLayout.artist && root.page-similar.length > 0: similar := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
                                     pad: 0;
                                     least: Frame.least;
                                     title: L10n.t("Similar artists");
