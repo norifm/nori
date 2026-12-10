@@ -23,7 +23,7 @@ class Release(unittest.TestCase):
         (self.root / "tools/host-release").mkdir(parents=True)
         (self.root / "android/app").mkdir(parents=True)
         (self.root / "android/app/build.gradle.kts").write_text(f'versionName = "{VERSION}"\n')
-        for name in ("release.sh", "host-release/check.py", "host-release/dmg.py", "host-release/app.py"):
+        for name in ("release.sh", "host-release/check.py", "host-release/dmg.py", "host-release/app.py", "host-release/pe.py"):
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
         (self.root / "gradlew").write_text("#!/bin/sh\necho 'unexpected build' >&2\nexit 99\n")
         (self.root / "gradlew").chmod(0o755)
