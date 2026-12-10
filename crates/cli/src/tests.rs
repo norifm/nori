@@ -549,8 +549,20 @@ fn album_list_keys_and_clicks() {
     let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: list.x + 1, row: list.y + 1, modifiers: KeyModifiers::NONE };
     a.handle(Msg::Mouse(wheel, moment()));
     assert_eq!(a.library.albums_sel.at, at + 3);
-    // The sections are clicked, and ] goes to the next.
-    let r = hit_rect(&a, Hit::Tab(View::Songs));
+    // The sections' chips are clicked, the chosen one again stays chosen; ] goes to the next.
+    let r = hit_rect(&a, Hit::Chip(View::Songs));
+    click(&mut a, r.x + 1, r.y);
+    assert_eq!(a.view, View::Songs);
+    draw(&mut a, 160, 40);
+    let r = hit_rect(&a, Hit::Chip(View::Songs));
+    click(&mut a, r.x + 1, r.y);
+    assert_eq!(a.view, View::Songs, "chosen again: still chosen");
+    draw(&mut a, 160, 40);
+    let r = hit_rect(&a, Hit::Chip(View::All));
+    click(&mut a, r.x + 1, r.y);
+    assert_eq!(a.view, View::All);
+    draw(&mut a, 160, 40);
+    let r = hit_rect(&a, Hit::Chip(View::Songs));
     click(&mut a, r.x + 1, r.y);
     assert_eq!(a.view, View::Songs);
     key(&mut a, KeyCode::Char(']'));
@@ -567,9 +579,9 @@ fn album_list_keys_and_clicks() {
     assert_eq!(a.view, View::Genres);
 }
 
-/// The library's places head each section, as the phone's card does: Favorites, Downloads with what
-/// they weigh, History, and Shuffle on the albums and the songs. The albums and the songs have the phone's
-/// orders, S the next, kept for the next time; Artist puts each artist's albums under them.
+/// The library's places are its first row, over the sections' chips, as the phone's: Favorites, Downloads
+/// with what they weigh, History; Shuffle heads the albums and the songs. The albums and the songs have the
+/// phone's orders, S the next, kept for the next time; Artist puts each artist's albums under them.
 #[test]
 fn the_library_has_its_places_and_orders() {
     let mut a = app();
@@ -582,16 +594,17 @@ fn the_library_has_its_places_and_orders() {
     dump("library", &s);
     let lines: Vec<&str> = s.lines().map(str::trim).collect();
     let at = lines.iter().position(|l| l.starts_with("Favorites")).unwrap_or_else(|| panic!("{s}"));
-    assert!(lines[at + 1].starts_with("Downloads") && lines[at + 1].ends_with("511 MB") && lines[at + 2] == "History" && lines[at + 3] == "Shuffle", "{s}");
-    assert!(s.contains("3 albums") && s.contains("Sort by  Title"), "{s}");
-    // The places open, shuffling plays the library.
-    key(&mut a, KeyCode::Char('g'));
-    key(&mut a, KeyCode::Enter);
+    assert_eq!(lines[at], "Favorites   Downloads 511 MB   History", "{s}");
+    assert!(lines[at + 1].is_empty() && lines[at + 2].starts_with("All   Albums   Artists") && lines[at + 3].is_empty(), "{s}");
+    assert!(lines[at + 4].starts_with("3 albums") && lines[at + 4].ends_with("Sort by  Title") && lines[at + 5] == "Shuffle", "{s}");
+    // The places open, H opens History, shuffling plays the library.
+    let r = hit_rect(&a, Hit::Place(crate::app::Place::Favorites));
+    click(&mut a, r.x + 1, r.y);
     assert_eq!(a.view, View::Favorites);
+    key(&mut a, KeyCode::Char('H'));
+    assert_eq!(a.view, View::History);
     a.go(View::Albums);
-    for _ in 0..3 {
-        key(&mut a, KeyCode::Down);
-    }
+    key(&mut a, KeyCode::Char('g'));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleLibrary { albums: true }));
     // S: the next of the core's orders, kept, read again; Artist is a shelf per artist.
@@ -660,40 +673,60 @@ fn the_library_has_its_places_and_orders() {
     assert!(draw(&mut a, 120, 30).contains("Sort by  Played"));
 }
 
+/// The All list, the page with no chip chosen: the playlists, favorite albums and artists by last listen,
+/// the pinned on top, with no bar over them; S and T leave it as it is.
 #[test]
-fn the_all_list_orders_narrows_and_pins() {
+fn the_all_list_pins() {
     use crate::menu::{MenuAct, MenuLine};
-    use nori_core::browse::{LibraryItem, LibraryKind, LibraryList, LibraryRow, LibrarySort};
+    use nori_core::browse::{LibraryItem, LibraryRow};
     let mut a = app();
     a.go(View::All);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library { sort: LibrarySort::Recent, kind: None })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library)));
     let mix = nori_core::Playlist { id: "pl-1".into(), name: "Road trip".into(), ..Default::default() };
-    let rows = vec![
-        LibraryRow { item: LibraryItem::FavoriteSongs { count: 3 }, pinned: false },
-        LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true },
-        LibraryRow { item: LibraryItem::Album { album: album("a1", "Kind") }, pinned: false },
-    ];
-    let list = LibraryList { rows, kinds: vec![LibraryKind::Playlists, LibraryKind::Albums] };
-    a.handle(Msg::Data(Req::Library { sort: LibrarySort::Recent, kind: None }, Ok(Data::Library(list))));
+    let rows = vec![LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true }, LibraryRow { item: LibraryItem::Album { album: album("a1", "Kind") }, pinned: false }];
+    a.handle(Msg::Data(Req::Library, Ok(Data::Library(rows))));
     let shown = draw(&mut a, 120, 30);
     dump("all", &shown);
-    assert!(shown.contains("Favorite songs") && shown.contains("Pinned · Playlist") && shown.contains("Album · Someone"), "{shown}");
-    // S orders by name and keeps it; T narrows to the first kind, then the next, then every kind again.
+    assert!(shown.contains("Pinned · Playlist") && shown.contains("Album · Someone") && !shown.contains("Sort by") && !shown.contains("2 items"), "{shown}");
     a.cmds.clear();
-    key(&mut a, KeyCode::Char('S'));
-    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::library_sort_kept(LibrarySort::ByName)), Cmd::Load(Req::Library { sort: LibrarySort::ByName, kind: None })]);
-    for kind in [Some(LibraryKind::Playlists), Some(LibraryKind::Albums), None] {
-        key(&mut a, KeyCode::Char('T'));
-        assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library { sort: LibrarySort::ByName, kind })));
+    for k in ['S', 'T'] {
+        key(&mut a, KeyCode::Char(k));
     }
+    assert!(a.cmds.is_empty(), "{:?}", a.cmds);
     // The pinned playlist's menu lets it go.
-    let rows = vec![LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true }];
-    a.handle(Msg::Data(Req::Library { sort: LibrarySort::ByName, kind: None }, Ok(Data::Library(LibraryList { rows, kinds: vec![LibraryKind::Playlists] }))));
     key(&mut a, KeyCode::Char('m'));
     let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu: {}", draw(&mut a, 120, 30)) };
     sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::LibraryPin(false))).expect("Unpin offered");
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::LibraryPin(LibraryItem::Playlist { playlist: mix }, false)), "{:?}", a.cmds);
+}
+
+/// The library's head: its places, a blank line, the sections' chips (All first), a blank line, then the
+/// section shown, the same blank line under each row whichever section it is.
+#[test]
+fn the_library_head_keeps_one_gap() {
+    let mut a = app();
+    let playlists = nori_core::browse::SplitPlaylists { mine: vec![nori_core::Playlist { id: "p1".into(), name: "Mine".into(), ..Default::default() }], shared: Vec::new() };
+    let genres = vec![nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 3, cover_art: None }];
+    let rows = vec![nori_core::browse::LibraryRow { item: nori_core::browse::LibraryItem::Album { album: album("a1", "Kind") }, pinned: false }];
+    let views = [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres];
+    for view in views {
+        a.go(view);
+        match view {
+            View::All => a.handle(Msg::Data(Req::Library, Ok(Data::Library(rows.clone())))),
+            View::Albums => a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("a1", "Kind")])))),
+            View::Artists => a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![nori_core::Artist { id: "ar1".into(), name: "Ann".into(), ..Default::default() }])))),
+            View::Songs => a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![song("s1", "Only Song", 100)], true)))),
+            View::Playlists => a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(playlists.clone())))),
+            _ => a.handle(Msg::Data(Req::Genres, Ok(Data::Genres(genres.clone())))),
+        }
+        let s = draw(&mut a, 120, 30);
+        dump(&format!("library-head-{}", format!("{view:?}").to_lowercase()), &s);
+        let lines: Vec<&str> = s.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| l.starts_with("Favorites")).unwrap_or_else(|| panic!("{view:?}: {s}"));
+        assert!(lines[at + 1].is_empty() && lines[at + 2].starts_with("All   Albums   Artists"), "{view:?}: {s}");
+        assert!(lines[at + 3].is_empty() && !lines[at + 4].is_empty(), "{view:?}: one blank line under the chips, as under the places:\n{s}");
+    }
 }
 
 #[test]
@@ -855,8 +888,8 @@ fn mouse() {
     let line = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
     assert!(line("Song 1").contains('▶') && line("Song 2").contains('好') && !line("Song 3").contains('好'), "the song heard and the favorite are marked:\n{s}");
     dump("songs", &s);
-    // Under the four places and their gap.
-    let row = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 5));
+    // Under Shuffle and its gap.
+    let row = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 2));
     a.cmds.clear();
     click(&mut a, row.x + 5, row.y);
     assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Play { .. })), "one click selects");
@@ -5185,8 +5218,8 @@ fn a_double_click_is_timed_by_the_clicks() {
         a.go(View::Songs);
         a.handle(Msg::Data(songs_req(), Ok(Data::Songs((0..30).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 200)).collect(), true))));
         draw(&mut a, 160, 40);
-        // Under the four places and their gap.
-        let r = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 5));
+        // Under Shuffle and its gap.
+        let r = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 2));
         let down = |at| Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x + 5, row: r.y, modifiers: KeyModifiers::NONE }, at);
         a.cmds.clear();
         a.handle(down(moment()));

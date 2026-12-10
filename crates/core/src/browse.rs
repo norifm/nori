@@ -663,18 +663,17 @@ impl Core {
         self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
     }
 
-    /// The Library's All list of `starred` and `playlists` ([`library_list`]): narrowed to `kind`, in `sort`
-    /// by this device's and the server's plays, the pinned on top.
-    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>, kind: Option<LibraryKind>, sort: LibrarySort, reversed: bool) -> Result<LibraryList> {
-        let (albums, artists, lists) = if sort == LibrarySort::Recent { (self.albums_played()?, self.artists_played()?, self.playlists_played()?) } else { Default::default() };
+    /// The Library's All list of `starred` and `playlists` ([`library_list`]): by this device's and the
+    /// server's plays, the pinned on top.
+    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>) -> Result<Vec<LibraryRow>> {
+        let (albums, artists, lists) = (self.albums_played()?, self.artists_played()?, self.playlists_played()?);
         let key = |source: &Option<String>, id: &str| (source.clone(), id.to_string());
         let played = |item: &LibraryItem| match item {
-            LibraryItem::FavoriteSongs { .. } => 0,
             LibraryItem::Playlist { playlist } => lists.get(&key(&playlist.source, &playlist.id)).copied().unwrap_or(0),
             LibraryItem::Album { album } => albums.get(&key(&album.source, &album.id)).copied().unwrap_or(0),
             LibraryItem::Artist { artist } => artists.of(artist).0,
         };
-        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, kind, sort, reversed, p, &self.id, played)))
+        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, p, &self.id, played)))
     }
 
     /// Whether `item` is pinned to the top of the Library's All list.
@@ -1347,15 +1346,13 @@ pub(crate) mod tests {
 
         // The All list: the albums, artists and playlists by their last listens, the never heard last.
         let starred = crate::Starred::new(vec![artists[2].clone()], vec![albums[0].clone(), albums[1].clone()], Vec::new());
-        let all = core.library_list(starred, playlists[..2].to_vec(), None, LibrarySort::Recent, false).unwrap();
+        let all = core.library_list(starred, playlists[..2].to_vec()).unwrap();
         let ids: Vec<&str> = all
-            .rows
             .iter()
             .map(|r| match &r.item {
                 LibraryItem::Album { album } => album.id.as_str(),
                 LibraryItem::Artist { artist } => artist.id.as_str(),
                 LibraryItem::Playlist { playlist } => playlist.id.as_str(),
-                LibraryItem::FavoriteSongs { .. } => "songs",
             })
             .collect();
         assert_eq!(ids, ["al2", "al1", "p2", "p1", "ar3"]);

@@ -77,7 +77,7 @@ impl App {
                 };
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
-                let pin = self.library_row().filter(|r| !matches!(r.item, nori_core::browse::LibraryItem::FavoriteSongs { .. })).map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
+                let pin = self.library_row().map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
                 let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }

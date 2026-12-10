@@ -2139,29 +2139,6 @@ pub fn favorites_only() -> &'static str {
     tr("Favorites")
 }
 
-/// The favorite songs' line on the Library's All list.
-pub fn favorite_songs() -> &'static str {
-    tr("Favorite songs")
-}
-
-pub fn library_sort(sort: nori_core::browse::LibrarySort) -> &'static str {
-    use nori_core::browse::LibrarySort;
-    match sort {
-        LibrarySort::Recent => tr("Played"),
-        LibrarySort::ByName => tr("Name"),
-    }
-}
-
-/// A kind's pill on the Library's All list.
-pub fn library_kind(kind: nori_core::browse::LibraryKind) -> &'static str {
-    use nori_core::browse::LibraryKind;
-    match kind {
-        LibraryKind::Playlists => tr("Playlists"),
-        LibraryKind::Albums => tr("Albums"),
-        LibraryKind::Artists => tr("Artists"),
-    }
-}
-
 /// An item's line on the Library's All list: what it is, then its own line ("Album · Artist").
 pub fn library_line(kind: nori_core::browse::LibraryKind, line: &str) -> String {
     use nori_core::browse::LibraryKind;

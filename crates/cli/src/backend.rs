@@ -227,8 +227,8 @@ pub enum Req {
     Albums { sort: nori_core::browse::AlbumSort, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
     Playlists,
-    /// The Library's All list in `sort`, narrowed to `kind`.
-    Library { sort: nori_core::browse::LibrarySort, kind: Option<nori_core::browse::LibraryKind> },
+    /// The Library's All list, by last listen, the pinned on top.
+    Library,
     /// The songs in a `browse::song_sorts` order, `starred` only the favorites, narrowed by `filter`.
     Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
@@ -283,7 +283,7 @@ pub enum Data {
     Artists(Vec<nori_core::Artist>),
     /// The profile's playlists, its own apart from those other accounts share.
     Playlists(nori_core::browse::SplitPlaylists),
-    Library(nori_core::browse::LibraryList),
+    Library(Vec<nori_core::browse::LibraryRow>),
     Songs(Vec<Song>, bool),
     LibraryFacets(nori_core::browse::LibraryFacets),
     History(nori_core::browse::HistoryPage),
@@ -410,7 +410,7 @@ impl Session {
             Req::Albums { sort, favorites, filter, offset } => Some(PageAsk::Albums { sort, offset, favorites, filter }),
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
-            Req::Library { sort, kind } => Some(PageAsk::Library { sort, reversed: false, kind }),
+            Req::Library => Some(PageAsk::Library),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
             Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
             Req::DownloadedArtist { id, name, source } => Some(PageAsk::DownloadedArtist { id, name, source }),

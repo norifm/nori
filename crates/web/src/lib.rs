@@ -1201,40 +1201,6 @@ impl Nori {
         Ok(self.artist_sort())
     }
 
-    /// The All list's orders, in the order offered (`browse::library_sorts`).
-    pub fn library_sorts(&self) -> String {
-        Value::from(nori_core::browse::library_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
-    }
-
-    /// The All list's order as it was left: `{ name, reversed, way }`.
-    pub fn library_sort(&self) -> String {
-        use nori_core::browse::{library_sort_direction, library_sort_saved, sort_reversed_saved, sort_way, SortDirection, SortedList};
-        let lists = self.app.settings.current().unwrap_or_default().list_prefs;
-        let (sort, reversed) = (library_sort_saved(lists.clone()), sort_reversed_saved(lists, SortedList::Library));
-        let way = match sort_way(library_sort_direction(sort), reversed) {
-            SortDirection::Ascending => "up",
-            SortDirection::Descending => "down",
-            SortDirection::Shuffled => "",
-        };
-        json!({ "name": sort.name(), "reversed": reversed, "way": way }).to_string()
-    }
-
-    /// Order `name` picked for the All list (`browse::sort_picked`), kept for the next time.
-    pub fn pick_library_sort(&self, name: String) -> Result<String, JsValue> {
-        use nori_core::browse::{library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, SortDirection, SortPick, SortedList};
-        let sorts = library_sorts();
-        let at = sorts.iter().position(|s| s.name() == name).ok_or_else(|| error(format!("no library order {name}")))?;
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        let now = library_sort_saved(prefs.list_prefs.clone());
-        let now = SortPick { order: sorts.iter().position(|&s| s == now).unwrap_or(0) as u32, reversed: sort_reversed_saved(prefs.list_prefs.clone(), SortedList::Library) };
-        let picked = sort_picked(now, at as u32, library_sort_direction(sorts[at]) != SortDirection::Shuffled);
-        for kept in [library_sort_kept(sorts[at]), sort_reversed_kept(SortedList::Library, picked.reversed)] {
-            prefs.list_prefs.insert(kept.key, kept.value);
-        }
-        self.app.settings.put(prefs);
-        Ok(self.library_sort())
-    }
-
     /// The playlists list's orders, in the order offered (`browse::playlist_sorts`).
     pub fn playlist_sorts(&self) -> String {
         Value::from(nori_core::browse::playlist_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>()).to_string()
@@ -1368,14 +1334,13 @@ impl Nori {
     }
 
     /// The Library page's sections a browser has, in their order (`browse::library_sections_shown`), by
-    /// name: those it shows as pills, and `Favourites` where it is one of its places.
+    /// name: its chips (All first where the page has it) and its places (`Favourites`, `History`).
     pub fn library_sections(&self) -> String {
         use nori_core::settings::LibrarySection::*;
         let shown = nori_core::browse::library_sections_shown(self.rules().sections);
-        let drawn: Vec<String> = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Favourites)).map(|s| format!("{s:?}")).collect();
-        let places = [History].into_iter().filter(|s| self.rules().sections.contains(s)).map(|s| format!("{s:?}"));
-        let drawn: Vec<String> = drawn.into_iter().chain(places).collect();
-        Value::from(drawn).to_string()
+        let places = [History].into_iter().filter(|s| self.rules().sections.contains(s));
+        let drawn = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Decades | Favourites)).chain(places);
+        Value::from(drawn.map(|s| format!("{s:?}")).collect::<Vec<_>>()).to_string()
     }
 
     /// What the queue's head offers, in order (`menus::queue_actions`), by name, for a queue of `songs` songs

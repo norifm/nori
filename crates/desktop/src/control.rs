@@ -59,7 +59,19 @@ enum Command {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum View { Home, Search, Albums, Artists, Playlists, Songs, Favorites, Settings, Equalizer, Fullscreen }
+enum View { Home, Search, All, Albums, Artists, Playlists, Songs, Favorites, Genres, Decades, Settings, Equalizer, Fullscreen }
+
+impl View {
+    fn shown(self) -> crate::View {
+        match self {
+            View::Home => crate::View::Home, View::Search => crate::View::Search, View::All => crate::View::All, View::Albums => crate::View::Albums,
+            View::Artists => crate::View::Artists, View::Playlists => crate::View::Playlists, View::Songs => crate::View::Songs, View::Favorites => crate::View::Favorites,
+            View::Genres => crate::View::Genres, View::Decades => crate::View::Decades,
+            View::Settings => crate::View::Settings, View::Equalizer => crate::View::Equalizer,
+            View::Fullscreen => unreachable!("the full player is no view"),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,12 +112,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         }
         Command::Open(view) => {
             ui.set_full_player(false);
-            ui.invoke_go(match view {
-                View::Home => crate::View::Home, View::Search => crate::View::Search, View::Albums => crate::View::Albums,
-                View::Artists => crate::View::Artists, View::Playlists => crate::View::Playlists, View::Songs => crate::View::Songs, View::Favorites => crate::View::Favorites,
-                View::Settings => crate::View::Settings, View::Equalizer => crate::View::Equalizer,
-                View::Fullscreen => unreachable!(),
-            });
+            ui.invoke_go(view.shown());
         }
         Command::Panel(panel) => {
             ui.set_inspector(match panel {

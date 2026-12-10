@@ -14,8 +14,8 @@
     History: [href("history"), "clock-rotate-right"],
   };
 
-  /** The places the library keeps, beside a library page's title as Android's beside Library's. */
-  export const PLACES = ["History"];
+  /** The places the library keeps, the Library page's first row as Android's. */
+  export const PLACES = ["Favourites", "History"];
 </script>
 
 <script lang="ts">
