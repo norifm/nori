@@ -1,9 +1,10 @@
 <script lang="ts">
   // Starting: a new build waiting takes over; one tab holds the databases; the profile signed in last
-  // opens, or sign in. A page served by a Subsonic server signs in to that server only; one served
-  // elsewhere asks for the server's address. An install with no profile yet welcomes first (the core's
-  // `WelcomeFlow`): one source picked signs in on its own page, several are listed, each with its own (a
-  // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
+  // opens, or sign in. A page served by a Subsonic server, or whose host names one (`NORI_SERVER_URL`),
+  // signs in to that server only; one served elsewhere asks for the server's address. An install with no
+  // profile yet welcomes first (the core's `WelcomeFlow`): one source picked signs in on its own page,
+  // several are listed, each with its own (a server's form, or a folder asked for); once its first profile
+  // is in, it asks its questions over the app.
   // A host that only plays from a server has the welcome pick it (`NORI_SKIP_WELCOME`).
   import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
@@ -31,8 +32,8 @@
   let failed = $state("");
   let busy = $state(false);
   let url = $state("");
-  /** The page's own address is the server's. */
-  let own = $state(false);
+  /** The server is known, its address not asked for: the host's (`NORI_SERVER_URL`), or the page's own. */
+  let known = $state(false);
   let user = $state("admin");
   let password = $state("admin");
   /** The install has no profile yet (`first_run`). */
@@ -297,12 +298,13 @@
       phase = "in";
     } else if (saved) enter();
     else {
-      own = await isServer(location.origin);
-      if (own) url = location.origin;
+      if (hostConfig.server) url = hostConfig.server;
+      else if (await isServer(location.origin)) url = location.origin;
+      known = !!url;
       first = await ask<boolean>("first_run");
       if (first) await hostSettings();
       const auto = hostConfig.autoLogin;
-      const autoUrl = (auto?.url || (own ? location.origin : "")).replace(/\/$/, "");
+      const autoUrl = (auto?.url || url).replace(/\/$/, "");
       if (first && auto && autoUrl) {
         try {
           await ask("login", autoUrl, auto.user, auto.password);
@@ -402,7 +404,7 @@
 {:else if phase === "login"}
   <form id="login" class="gate" onsubmit={signIn}>
     <h1>{W.subsonic}</h1>
-    {#if !own}<input class="field" bind:value={url} aria-label={W.server} placeholder={W.server} autocomplete="url" />{/if}
+    {#if !known}<input class="field" bind:value={url} aria-label={W.server} placeholder={W.server} autocomplete="url" />{/if}
     <input class="field" bind:value={user} aria-label={W.user} placeholder={W.user} autocomplete="username" />
     <input class="field" type="password" bind:value={password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" />
     <button class="pill" disabled={busy}>{busy ? W.signingIn : W.signIn}</button>

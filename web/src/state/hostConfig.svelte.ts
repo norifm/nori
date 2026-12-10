@@ -17,6 +17,7 @@ type RawHostConfig = {
   autoLogin?: Partial<AutoLogin>;
   skipSetup?: boolean;
   skipWelcome?: boolean;
+  server?: string;
   settings?: string;
 };
 
@@ -34,6 +35,8 @@ class HostConfig {
   skipSetup = false;
   /** Whether NORI_SKIP_WELCOME has the first run sign in to a server without asking where the music is. */
   skipWelcome = false;
+  /** The server NORI_SERVER_URL has the sign-in use, its address not asked for. */
+  server: string | null = null;
   /** The settings NORI_SETTINGS (`name=value,…`) sets in a browser's first run, by name as Settings has them. */
   settings: [string, string][] = [];
   private loaded: Promise<void> | null = null;
@@ -50,6 +53,7 @@ class HostConfig {
         this.navidromeUi = raw.navidromeUi === true;
         this.skipSetup = raw.skipSetup === true;
         this.skipWelcome = raw.skipWelcome === true;
+        if (typeof raw.server === "string" && raw.server) this.server = raw.server;
         if (typeof raw.settings === "string") {
           this.settings = raw.settings
             .split(",")
