@@ -4,6 +4,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.mutableStateOf
@@ -534,6 +539,8 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable androidx.compo
     ) { Column(content = content) }
 }
 
+/** The ring a TV draws round the pill the remote is on. */
+internal val REMOTE_RING = 2.dp
 /** How far a [GroupCard] stands in from the page's sides. */
 internal val GROUP_MARGIN = 16.dp
 /** How far a [GroupRow]'s content stands in from the card's sides, and the gap after its icon. */
@@ -755,9 +762,15 @@ fun PillButton(
     val content = tint ?: look.color(if (prominent) CoverLook.PILL_INK else CoverLook.TINT_INK)
     // Not offered now (nothing to give, busy): the plate fades back, as the tap that changed it asked.
     val shown by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else DISABLED_PILL, AppMotion.settle(), label = "pill")
+    // On a TV the one the remote is on wears a ring in the page's ink: the press state's faint wash alone
+    // did not say across a room which pill was focused.
+    val tv = LocalTv.current
+    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick, enabled = enabled, shape = PillShape, color = container, contentColor = content,
-        modifier = modifier.heightIn(min = ACTION_SIDE).graphicsLayer { alpha = shown },
+        border = if (tv && focused) androidx.compose.foundation.BorderStroke(REMOTE_RING, MaterialTheme.colorScheme.onSurface) else null,
+        modifier = modifier.heightIn(min = ACTION_SIDE).graphicsLayer { alpha = shown }
+            .then(if (tv) Modifier.onFocusChanged { focused = it.hasFocus } else Modifier),
     ) {
         Row(Modifier.padding(horizontal = 16.dp), Arrangement.Center, Alignment.CenterVertically) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp))
@@ -1013,6 +1026,55 @@ fun NoriSlider(
                 drawCircle(knob, r, androidx.compose.ui.geometry.Offset(cx, size.height / 2f))
             },
     )
+}
+
+/**
+ * On a TV, a page drawn over the app (the first run's) keeps the remote's focus inside it: the app opening
+ * under it took the focus first, and the remote walked the hidden page while the one shown took no press.
+ * Elsewhere nothing.
+ */
+@Composable
+fun Modifier.keepsRemote(): Modifier {
+    if (!LocalTv.current) return this
+    return focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
+}
+
+/**
+ * On a TV, the remote's focus lands on this (or the first control inside it) once it is placed, again when
+ * [key] changes, and when the input turns to keys: where a page over the app starts. In touch mode a control
+ * takes no focus, so a page that came in on a touch (a tap on Connect) gets it on the remote's first press.
+ * Elsewhere nothing (a touch focuses nothing).
+ */
+@Composable
+fun Modifier.takesRemote(key: Any = Unit): Modifier {
+    if (!LocalTv.current) return this
+    val focus = remember { FocusRequester() }
+    var placed by remember { mutableStateOf(false) }
+    val keys = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
+    LaunchedEffect(key, placed, keys) {
+        if (!placed || !keys) return@LaunchedEffect
+        // A frame on, once a page coming in has its controls attached.
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
+    return focusRequester(focus).onPlaced { placed = true }
+}
+
+/**
+ * A page with its one [action] at its foot. On a phone [content] scrolls under the action; on a TV the action
+ * stands below it instead: under the action the scrolling page was one focus group around it, so the
+ * remote's up from the action skipped every row, and a TV's short screen hid the last rows behind it.
+ * [action] is given where it goes.
+ */
+@Composable
+fun ActionPage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit, action: @Composable (Modifier) -> Unit) {
+    if (LocalTv.current) Column(modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), content = content)
+        action(Modifier.fillMaxWidth())
+    } else Box(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp), content = content)
+        action(Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+    }
 }
 
 /**

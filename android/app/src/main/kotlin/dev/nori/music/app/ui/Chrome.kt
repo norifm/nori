@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.focus.focusRequester
 import dev.nori.music.data.key
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.add
@@ -276,8 +277,14 @@ fun Modifier.drawsBackdrop(backdrop: Backdrop?): Modifier = if (backdrop == null
 /** The tabs, side by side, each an equal share of the bar, so none moves when another is chosen. */
 @Composable
 private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chrome: ChromeColours, modifier: Modifier) {
+    // On a TV the tab it is on takes the remote coming up from the page (Pages), not whichever tab was nearest
+    // where it left the page (the profile button at the page's right took it to Search).
+    val current = LocalTabFocus.current.takeIf { LocalTv.current }
     Row(modifier.height(BAR_THICK).padding(horizontal = BAR_INSET), verticalAlignment = Alignment.CenterVertically) {
-        tabs.forEach { t -> TabButton(t, route == t.route, chrome, Modifier.weight(1f).fillMaxHeight()) { onTab(t.route) } }
+        tabs.forEach { t ->
+            val selected = route == t.route
+            TabButton(t, selected, chrome, Modifier.weight(1f).fillMaxHeight().then(if (current != null && selected) Modifier.focusRequester(current) else Modifier)) { onTab(t.route) }
+        }
     }
 }
 
@@ -295,6 +302,9 @@ val LocalWide = androidx.compose.runtime.compositionLocalOf { false }
  * and the player lies its controls in one row along the bottom. Every screen is the same one adapted, not another.
  */
 val LocalTv = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** On a TV, the tab of the page in front, which the remote coming up off a page lands on (Pages.tab). */
+val LocalTabFocus = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.focus.FocusRequester?> { null }
 
 /** On a TV, how tall the chrome at the top is: the room a page keeps above itself ([pageRoom]). */
 val LocalTopChrome = androidx.compose.runtime.compositionLocalOf { 0.dp }

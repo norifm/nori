@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -90,11 +90,9 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     LoadBox(load, sketch = sketch) { ui ->
         val refreshing by vm.refreshing.collectAsStateWithLifecycle()
         val pull = rememberPullToRefreshState()
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = vm::refresh,
-            state = pull,
-            indicator = { RefreshMark(pull, refreshing) },
+        // A pull refreshes; not on a TV, where the remote's up scrolling the page back to its top read as one.
+        androidx.compose.foundation.layout.Box(
+            Modifier.pullToRefresh(refreshing, pull, enabled = !LocalTv.current, onRefresh = vm::refresh),
         ) {
         // The page follows the pull down, and stays down while the refresh runs, so the ring has a gap of its
         // own above the title rather than landing on whatever comes first.
@@ -186,6 +184,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                 }
             }
         }
+        RefreshMark(pull, refreshing)
         }
     }
 }

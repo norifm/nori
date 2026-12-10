@@ -711,7 +711,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   // The now playing bar has a heart now, and it reads the stars the user has just
                   // changed from here like every other one. Outside this, it saw only the server's
                   // answer, so a tap on it changed nothing until the song came round again.
-                  CompositionLocalProvider(LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }) {
+                  CompositionLocalProvider(LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }, LocalTabFocus provides pages.tab) {
                       BottomChrome(player, actions, nav::player, tabRoute, tabs, nav::tab, chromeLook, below = !side)
                   }
               }

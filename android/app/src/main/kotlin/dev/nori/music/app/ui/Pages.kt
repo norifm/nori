@@ -48,6 +48,7 @@ import androidx.navigation.createGraph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.focusProperties
 import kotlin.math.abs
 
 /**
@@ -129,6 +130,9 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
 
     /** Takes a remote's or a keyboard's focus into the page in front. */
     val focus = androidx.compose.ui.focus.FocusRequester()
+
+    /** On a TV, the tab of the page in front in the chrome along the top (LocalTabFocus). */
+    val tab = androidx.compose.ui.focus.FocusRequester()
 
     /** Whether a remote's or a keyboard's focus is on a page (not the chrome or the player). */
     var focused by mutableStateOf(false)
@@ -390,10 +394,16 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
             .drawBehind { if (change?.fade == true) drawRect(background) }
             .swipeBack(pages, enabled = swipes),
     ) {
+        val tv = LocalTv.current
         CompositionLocalProvider(LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP)) {
             Box(
                 Modifier.fillMaxSize().padding(start = outStart, end = outEnd)
-                    .then(if (front) Modifier.focusRequester(pages.focus) else Modifier).focusGroup(),
+                    .then(if (front) Modifier.focusRequester(pages.focus) else Modifier)
+                    // On a TV up off the page lands on its tab along the top, when it is a tab's page.
+                    .then(if (tv) Modifier.focusProperties {
+                        onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up && runCatching { pages.tab.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+                    } else Modifier)
+                    .focusGroup(),
             ) { content() }
         }
     }

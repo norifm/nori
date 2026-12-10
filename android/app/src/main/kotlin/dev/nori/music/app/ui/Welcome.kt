@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -75,10 +76,12 @@ import kotlin.math.sin
 fun WelcomePages(vm: SettingsViewModel) {
     val plugins: dev.nori.music.app.vm.PluginsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val flow by vm.welcome.collectAsStateWithLifecycle()
-    if (flow.page == WelcomePage.SigningIn) {
-        val one = remember(flow) { dev.nori.music.ffi.welcomeOne(flow) }
-        if (one != null) LoginScreen(vm, onClose = { vm.welcomeOn(WelcomeEvent.Back) }, kind = one) else WelcomeSignIns(vm, plugins, flow)
-    } else WelcomeSources(vm, plugins, flow)
+    Box(Modifier.fillMaxSize().keepsRemote()) {
+        if (flow.page == WelcomePage.SigningIn) {
+            val one = remember(flow) { dev.nori.music.ffi.welcomeOne(flow) }
+            if (one != null) LoginScreen(vm, onClose = { vm.welcomeOn(WelcomeEvent.Back) }, kind = one) else WelcomeSignIns(vm, plugins, flow)
+        } else WelcomeSources(vm, plugins, flow)
+    }
 }
 
 /**
@@ -105,24 +108,23 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
         Unit
     }
     Surface(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().systemBarsPadding()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
-                WelcomeHead()
-                GroupLabel(say.welcomeWhere)
-                GroupCard {
-                    sources.forEachIndexed { i, source ->
-                        val waiting = (source as? WelcomeSource.Offered)?.plugin in installing
-                        SourceLine(vm, plugins, source, offers, i < sources.lastIndex, trailing = { if (waiting) LoadingDots(dot = 5.dp) else PickMark(source in flow.picked) }) {
-                            vm.welcomeOn(WelcomeEvent.Toggled(source))
-                        }
+        ActionPage(Modifier.systemBarsPadding(), content = {
+            WelcomeHead()
+            GroupLabel(say.welcomeWhere)
+            GroupCard(Modifier.takesRemote()) {
+                sources.forEachIndexed { i, source ->
+                    val waiting = (source as? WelcomeSource.Offered)?.plugin in installing
+                    SourceLine(vm, plugins, source, offers, i < sources.lastIndex, trailing = { if (waiting) LoadingDots(dot = 5.dp) else PickMark(source in flow.picked) }) {
+                        vm.welcomeOn(WelcomeEvent.Toggled(source))
                     }
                 }
-                Refused(flow, offers)
-                WelcomeRestore(vm)
             }
+            Refused(flow, offers)
+            WelcomeRestore(vm)
+        }) { place ->
             PillButton(
                 if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, next,
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-continue"),
+                place.padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-continue"),
                 prominent = true, enabled = flow.page == WelcomePage.Picking && flow.picked.isNotEmpty(),
             )
         }
@@ -138,24 +140,23 @@ private fun WelcomeSignIns(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
     NoriDialog(connecting, { connecting = null }, DialogStyle.Page) { k -> LoginScreen(vm, onClose = { connecting = null }, kind = k) }
     androidx.activity.compose.BackHandler(flow.added.isEmpty()) { vm.welcomeOn(WelcomeEvent.Back) }
     Surface(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().systemBarsPadding()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
-                Text(say.welcomeSignIn, Modifier.padding(start = Space.gutter, end = Space.gutter, top = 72.dp, bottom = 22.dp), style = titled(MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp, lineHeight = 44.sp)))
-                GroupCard {
-                    flow.picked.forEachIndexed { i, source ->
-                        val kind = (source as? WelcomeSource.Kind)?.kind
-                        val added = kind in flow.added
-                        SourceLine(vm, plugins, source, offers, i < flow.picked.lastIndex, trailing = {
-                            if (added) Icon(Iconoir.Check, null, Modifier.size(20.dp), tint = scheme.primary)
-                            else Text(say.welcomeConnect, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
-                        }) { if (!added) connecting = kind }
-                    }
+        ActionPage(Modifier.systemBarsPadding(), content = {
+            Text(say.welcomeSignIn, Modifier.padding(start = Space.gutter, end = Space.gutter, top = 72.dp, bottom = 22.dp), style = titled(MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp, lineHeight = 44.sp)))
+            GroupCard(Modifier.takesRemote()) {
+                flow.picked.forEachIndexed { i, source ->
+                    val kind = (source as? WelcomeSource.Kind)?.kind
+                    val added = kind in flow.added
+                    SourceLine(vm, plugins, source, offers, i < flow.picked.lastIndex, trailing = {
+                        if (added) Icon(Iconoir.Check, null, Modifier.size(20.dp), tint = scheme.primary)
+                        else Text(say.welcomeConnect, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                    }) { if (!added) connecting = kind }
                 }
-                Refused(flow, offers)
             }
+            Refused(flow, offers)
+        }) { place ->
             PillButton(
                 say.setupContinue, null, { vm.welcomeOn(WelcomeEvent.Continue) },
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-done"),
+                place.padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-done"),
                 prominent = true, enabled = flow.added.isNotEmpty(),
             )
         }
@@ -241,7 +242,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
 @Composable
 fun SetupPages(vm: SettingsViewModel, setup: SetupUi) {
     androidx.activity.compose.BackHandler(setup.at > 0) { vm.setupBack() }
-    Surface(Modifier.fillMaxSize().testTag("setup")) {
+    Surface(Modifier.fillMaxSize().keepsRemote().testTag("setup")) {
         Column(Modifier.systemBarsPadding()) {
             SetupBar(setup, vm::setupBack, vm::setupNext)
             AnimatedContent(
@@ -273,7 +274,11 @@ private fun SetupBar(setup: SetupUi, back: () -> Unit, skip: () -> Unit) {
             }
         }
         Box(Modifier.width(96.dp), Alignment.CenterEnd) {
-            if (setup.steps[setup.at] != SetupStep.LOOK) TextAction(say.setupSkip, skip, Modifier.testTag("setup-skip"))
+            // With no Back beside it, left from Skip goes nowhere rather than down to Continue.
+            if (setup.steps[setup.at] != SetupStep.LOOK) TextAction(
+                say.setupSkip, skip,
+                Modifier.then(if (setup.at == 0) Modifier.focusProperties { left = androidx.compose.ui.focus.FocusRequester.Cancel } else Modifier).testTag("setup-skip"),
+            )
         }
     }
 }
@@ -304,36 +309,41 @@ private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnsw
         }
         Unit
     }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
-            StepTitle(step)
-            Surface(
-                Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN), shape = TileShape, color = scheme.surfaceContainer,
-                contentColor = scheme.onSurface, border = hairlineBorder(),
-            ) {
-                val covers by vm.setupCovers.collectAsStateWithLifecycle()
-                when (step) {
-                    SetupStep.LISTENING -> ListeningPreview(covers, chosen ?: SetupAnswer.NO_MIXING) { playhead.value }
-                    else -> DataPreview(chosen ?: SetupAnswer.ORIGINAL) { playhead.value }
-                }
-            }
-            GroupCard(Modifier.padding(top = 14.dp)) {
-                answers.forEachIndexed { i, a ->
-                    val (name, line) = say.setupAnswer(a)
-                    GroupRow(
-                        name, { if (a != chosen) pick(a) }, Modifier.testTag("setup-${a.name.lowercase()}").semantics { selected = a == chosen },
-                        subtitle = line, divider = i < answers.lastIndex, minHeight = 64.dp,
-                    ) { if (a == chosen) Icon(Iconoir.Check, null, Modifier.padding(start = 8.dp).size(20.dp), tint = scheme.primary) }
-                }
+    // A remote starts on the answer chosen, or the first.
+    val start = answers.indexOf(chosen).coerceAtLeast(0)
+    ActionPage(content = {
+        StepTitle(step)
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN), shape = TileShape, color = scheme.surfaceContainer,
+            contentColor = scheme.onSurface, border = hairlineBorder(),
+        ) {
+            val covers by vm.setupCovers.collectAsStateWithLifecycle()
+            when (step) {
+                SetupStep.LISTENING -> ListeningPreview(covers, chosen ?: SetupAnswer.NO_MIXING) { playhead.value }
+                else -> DataPreview(chosen ?: SetupAnswer.ORIGINAL) { playhead.value }
             }
         }
+        GroupCard(Modifier.padding(top = 14.dp)) {
+            answers.forEachIndexed { i, a ->
+                val (name, line) = say.setupAnswer(a)
+                GroupRow(
+                    name, { if (a != chosen) pick(a) },
+                    Modifier.then(if (i == start) Modifier.takesRemote(step) else Modifier).testTag("setup-${a.name.lowercase()}").semantics { selected = a == chosen },
+                    subtitle = line, divider = i < answers.lastIndex, minHeight = 64.dp,
+                ) { if (a == chosen) Icon(Iconoir.Check, null, Modifier.padding(start = 8.dp).size(20.dp), tint = scheme.primary) }
+            }
+        }
+    }) { place ->
         PillButton(
             say.setupContinue, null, vm::setupNext,
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-continue"),
+            place.navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-continue"),
             prominent = true, enabled = chosen != null,
         )
     }
 }
+
+/** The most a cover of the AutoMix question's picture takes on a TV. */
+private val TV_SETUP_COVER = 150.dp
 
 /** How long the playhead takes across a question's picture once an answer is picked. */
 private const val PLAYHEAD_MS = 900
@@ -364,7 +374,9 @@ private fun ListeningPreview(covers: List<android.graphics.Bitmap>, style: Setup
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 14.dp, start = 18.dp, end = 18.dp)) {
         // Sized so the widest arrangement fits.
         val shown = remember(covers) { covers.map { it.asImageBitmap() } }
-        val side = maxWidth / (1 + spacing(SetupAnswer.NO_MIXING).first * (shown.size - 1).coerceAtLeast(1))
+        // On a TV no taller than leaves the answers in sight under them.
+        val side = (maxWidth / (1 + spacing(SetupAnswer.NO_MIXING).first * (shown.size - 1).coerceAtLeast(1)))
+            .let { if (LocalTv.current) it.coerceAtMost(TV_SETUP_COVER) else it }
         val coverShape = androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)
         val density = androidx.compose.ui.platform.LocalDensity.current
         val sidePx = with(density) { side.toPx() }
@@ -472,14 +484,14 @@ private fun LookStep(vm: SettingsViewModel) {
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         if (asks) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) else vm.setupNext()
     }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
-            StepTitle(SetupStep.LOOK)
-            sections.forEach { SettingsSectionRows(vm, it, null) }
-        }
+    ActionPage(content = {
+        StepTitle(SetupStep.LOOK)
+        // A remote starts on the first season.
+        Column(Modifier.takesRemote(SetupStep.LOOK)) { sections.forEach { SettingsSectionRows(vm, it, null) } }
+    }) { place ->
         PillButton(
             say.setupStart, null, start,
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-start"), prominent = true,
+            place.navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-start"), prominent = true,
         )
     }
 }
