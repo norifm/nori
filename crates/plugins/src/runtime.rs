@@ -53,8 +53,14 @@ pub(crate) fn engine() -> &'static Engine {
 /// since, so a load reads only the compiled code and the record naming the package, never the wasm.
 pub(crate) fn component(dir: &Path) -> Result<(Component, crate::package::Code), Refusal> {
     let load = |digest: &str| {
+        let path = dir.join(compiled(digest));
         // SAFETY: written by this host's `precompile_component` for an engine like this one (its name says so).
-        unsafe { Component::deserialize_file(engine(), dir.join(compiled(digest))) }.ok()
+        // Read, not mapped, on Windows: a file mapped by a running instance keeps its folder from being renamed
+        // or removed, and an update or uninstall of the plugin fails.
+        match cfg!(windows) {
+            true => std::fs::read(&path).ok().and_then(|bytes| unsafe { Component::deserialize(engine(), bytes) }.ok()),
+            false => unsafe { Component::deserialize_file(engine(), &path) }.ok(),
+        }
     };
     let record = crate::package::record(dir);
     if let Some(r) = &record {

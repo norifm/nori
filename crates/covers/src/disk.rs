@@ -107,14 +107,12 @@ impl DiskCache {
         let Some((written, stamp)) = self.index.lock().touch(key).map(|e| (e.written, !std::mem::replace(&mut e.stamped, true))) else { return false };
         buf.clear();
         let path = self.path(key);
-        let read = File::open(&path).and_then(|mut f| {
-            f.read_to_end(buf)?;
-            // Persists the LRU order across restarts.
-            if stamp {
-                let _ = f.set_modified(SystemTime::now());
-            }
-            Ok(())
-        });
+        let read = File::open(&path).and_then(|mut f| f.read_to_end(buf));
+        // Persists the LRU order across restarts. A handle of its own that may write: Windows refuses to
+        // set the time through one opened only to read.
+        if stamp && read.is_ok() {
+            let _ = File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        }
         if read.is_err() {
             // Deleted externally: forget it, unless a newer put replaced it meanwhile.
             let mut index = self.index.lock();

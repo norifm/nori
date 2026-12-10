@@ -498,6 +498,8 @@ mod tests {
     }
 
     /// Rotation closes the active log file before renaming it, so Windows does not refuse the rename.
+    /// Unix only: Windows locks no handle opened only to append.
+    #[cfg(unix)]
     #[test]
     fn rotation_closes_the_log_before_renaming_it() {
         let dir = nori_testdir::TempDir::new("alog-close-before-rename");

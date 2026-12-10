@@ -1843,7 +1843,9 @@ if want queue-panel; then section "the song playing, tapped in the queue"
   "$app" play "$PLAIN" >/dev/null; "$app" do "enqueue $SONG" >/dev/null
   check "the song plays a few seconds" wait_for positionMs '>3000' 15
   "$app" do pause >/dev/null; check "paused" wait_for playing False 5
-  at=$(field positionMs)
+  # The position comes to rest a few ms after the pause shows.
+  at=$(field positionMs); sleep 0.5
+  while [ "$(field positionMs)" != "$at" ]; do at=$(field positionMs); sleep 0.5; done
   "$app" open queue >/dev/null
   check "the queue opens" wait_until 10 on_screen 'content-desc="Shuffle"'
   check "it says Playing next once" test "$(ui | grep -oi 'text="Playing next"' | wc -l | tr -d ' ')" = 1
@@ -1897,7 +1899,6 @@ PY
   check "and Clear goes with them" bash -c '! grep -q "text=\"Clear\"" <<< "$1"' _ "$cleared_tree"
   check "Undo puts them back" wait_for queue 2 5
   check "after the song playing" test "$(field index) $(field title)" = "0 $playing_title"
-  restore_settings
   # A list scrolled so that "Playing next" is its first row, away from the song playing, stays where it was
   # put when the next song starts: a caption carried down to the new song took the list along with it.
   if [ "$NORI_E2E_SERVER" = local ]; then
@@ -1947,6 +1948,8 @@ else:
   else
     echo "  NOTE  the caption at the list's top needs the local server's long album"
   fi
+  # Autofill stays off till here: on, it adds to the long queue above.
+  restore_settings
 fi
 
 # The terminal client on this computer as the account's other device (the local server): started on the

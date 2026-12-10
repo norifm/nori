@@ -512,7 +512,9 @@ you lose the key, every user must remove the app before the next release install
 - Linux: Debian packages, AppImages and a Flatpak, built in Ubuntu 22.04 Docker images. The other
   architecture is cross-compiled and checked under emulation.
 - Windows (x86-64): a zip per client. Only CI's release and nightly runs build it. A published release's
-  executables are signed through SignPath once it is set up (below); nightlies stay unsigned.
+  executables are signed through SignPath once it is set up (below); nightlies stay unsigned. Each zip
+  carries the Visual C++ runtime DLLs its executable imports, from the worker's Visual Studio: a fresh
+  Windows has none, and the check fails a zip without them (`tools/host-release/pe.py`).
 
 On Linux, install Docker's binfmt handlers once:
 `docker run --privileged --rm tonistiigi/binfmt --install arm64,amd64`. A Linux host builds the Mac

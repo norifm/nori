@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import dmg
+import pe
 from app import sign
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,9 @@ def package(binaries, output, version, system, arch):
             stage.mkdir()
             binary = binaries / f"nori-{client}{'.exe' if system == 'windows' else ''}"
             shutil.copy2(binary, stage / binary.name)
+            if system == "windows":
+                for dll in sorted(pe.runtime_needed(binary)):
+                    shutil.copy2(pe.runtime_folder() / dll, stage / dll)
             if system == "macos":
                 sign(stage / binary.name)
             shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")

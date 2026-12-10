@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import dmg
+import pe
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
@@ -43,11 +44,15 @@ for archive in output.glob("*.tar.gz"):
         result = subprocess.run([str(binary), "--help"], capture_output=True, text=True)
         assert f"usage: nori-{client}" in result.stdout + result.stderr, result.stderr
         print(f"Verified {archive.name}")
+
 for archive in output.glob("*.zip"):
     with tempfile.TemporaryDirectory(prefix="nori-package-check-") as directory:
         zipfile.ZipFile(archive).extractall(directory)
         client = "cli" if archive.name.startswith("nori-cli-") else "desktop"
         binary = next(Path(directory).iterdir()) / f"nori-{client}.exe"
+        # The runtime it imports ships beside it (pe.py): CI's workers have it installed, a fresh Windows doesn't.
+        missing = {dll for dll in pe.runtime_needed(binary) if not (binary.parent / dll).exists()}
+        assert not missing, f"{archive.name} lacks the Visual C++ runtime it needs: {sorted(missing)}"
         result = subprocess.run([str(binary), "--help"], capture_output=True, text=True)
         assert f"usage: nori-{client}" in result.stdout + result.stderr, result.stderr
         print(f"Verified {archive.name}")

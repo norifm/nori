@@ -338,8 +338,9 @@ host_peer() { # host_peer <tmux session> <data dir> <client args...>
   python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli >/dev/null || return 1
   # Its usage ends in status 2, so it is read whole, not piped (pipefail).
   grep -q -- '--silent-output' <<< "$("$cli" --help 2>&1)" || { echo "host_peer: $cli has no silent output; not started" >&2; return 1; }
-  rm -rf "$data/logs"
-  tmux new-session -d -s "$session" -x 160 -y 45 "$(printf '%q ' "$cli" --silent-output --data "$data" "$@")"
+  rm -rf "$data/logs" "$data/nori.log"
+  # --debug: the terminal writes its log file (what peer_silent reads) only then.
+  tmux new-session -d -s "$session" -x 160 -y 45 "$(printf '%q ' "$cli" --silent-output --debug --data "$data" "$@")"
 }
 # The peer in <data dir> opened its session on the silent output, as its log says.
-peer_silent() { grep -rqs 'output: silent, no sound card' "$1/logs"; }
+peer_silent() { grep -qs 'output: silent, no sound card' "$1/nori.log"; }

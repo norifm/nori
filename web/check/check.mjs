@@ -296,11 +296,15 @@ if (!only || only.includes("lists")) {
   const reversed = await artists();
   const turned = JSON.parse(await ask("song_sort"));
   await pickOrder("Title");
+  // Favorites is a switch in the Filter's sheet; on, its chip beside Filter turns it off again.
+  await page.click(".bar .chip.filter");
+  await page.waitForSelector("dialog input.switch");
   await page.evaluate(() => (window.nori.page = undefined));
-  await page.click(".bar .chip.filter");
+  await page.click("dialog input.switch");
   await page.waitForFunction(() => window.nori.page === "songs", { timeout: 30000 });
+  await page.keyboard.press("Escape");
   const favorites = await page.$$eval(".songs li", (l) => l.map((x) => ({ title: x.querySelector(".title")?.textContent, starred: !!x.querySelector(".starred") })));
-  await page.click(".bar .chip.filter");
+  await page.click(".bar .active-filter");
   await hash("#/genres", "genres");
   const genres = await page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
   const lists = (await read({ kind: "playlists" })).playlists;
@@ -314,7 +318,7 @@ if (!only || only.includes("lists")) {
   const narrowed = await titles();
   await hash("#/history", "history");
   report.lists = { orders, kept, turned, favorites: favorites.length, genres, playlist: { name: long.name, all, narrowed: narrowed.length } };
-  expect(orders.length === 7 && orders[0] === "Title", "the songs' seven orders, Title first");
+  expect(orders.length === 8 && orders[0] === "Title", "the songs' eight orders, Title first");
   expect(byTitle.length > 0 && sorted(byTitle, 1), "the songs by title");
   expect(sorted(byArtist, 1) && kept.name === "ARTIST" && !kept.reversed, "the songs by artist, kept");
   expect(sorted(reversed, -1) && turned.reversed && turned.way === "down", "Artist again turns the order around");
@@ -1446,12 +1450,13 @@ if (!only || only.includes("filterswitch")) {
   const unwatch = await watchCalls();
   const filtered = async (path, top) => {
     await hash(path, top);
-    await page.waitForFunction(() => document.querySelectorAll(".bar .chip.filter").length === 2, { timeout: 30000 });
-    await (await page.$$(".bar .chip.filter"))[1].click();
-    await page.waitForSelector("dialog .group-row");
-    await page.click("dialog .group-row");
-    await page.waitForFunction(() => document.querySelectorAll("dialog .group-row").length > 1);
-    await (await page.$$("dialog .group-row"))[1].click();
+    // The sheet's first row is the Favorites switch; its facets are the buttons under it.
+    await page.waitForSelector(".bar .chip.filter", { timeout: 30000 });
+    await page.click(".bar .chip.filter");
+    await page.waitForSelector("dialog button.group-row");
+    await page.click("dialog button.group-row");
+    await page.waitForFunction(() => document.querySelectorAll("dialog button.group-row").length > 1);
+    await (await page.$$("dialog button.group-row"))[1].click();
     await page.keyboard.press("Escape");
     await page.waitForSelector(".bar .active-filter", { timeout: 5000 });
     await page.evaluate(() => (window.sent = []));

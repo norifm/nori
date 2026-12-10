@@ -8,8 +8,15 @@
 //
 //   cargo test --release -p nori-engine --test engine perf_report -- --ignored --nocapture --test-threads=1
 
+/// Off Unix the CPU time is not measured: 0.
+#[cfg(not(unix))]
+pub(crate) fn cpu_ms() -> f64 {
+    0.0
+}
+
 /// CPU time (user and system) of every thread but this one, ms: the test thread moves the clock and
 /// records what the card heard, which is not the engine's work.
+#[cfg(unix)]
 pub(crate) fn cpu_ms() -> f64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: getrusage fills the struct it is handed.

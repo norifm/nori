@@ -253,7 +253,8 @@ mod tests {
         a.calling(|| ());
         assert!(std::panic::catch_unwind(|| b.calling(|| panic!("in host code"))).is_err());
         b.calling(|| ());
-        let stopped_in = || last(&std::fs::read(&path).unwrap()).calling;
+        // Read through the mapping: Windows lets no other handle read the file this run has locked.
+        let stopped_in = || last(&(0..SLOT * SLOTS).map(|at| marks.byte(at).unwrap().load(Ordering::Relaxed)).collect::<Vec<u8>>()).calling;
         c.calling(|| {
             assert!(stopped_in().contains(&"c.waits".to_string()));
             c.waiting(|| assert!(!stopped_in().contains(&"c.waits".to_string()), "a wait for an answer is no call"));

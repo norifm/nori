@@ -236,6 +236,8 @@ fn udp_reaches_the_lan_only_and_a_group_holds_the_lock() {
     assert_eq!(*rig.session.multicast.lock().unwrap(), [true, false], "let go with the last socket in a group");
 }
 
+// Unix only: the link is found with getifaddrs.
+#[cfg(unix)]
 #[test]
 fn an_ipv6_group_on_the_link_reaches_the_plugin_and_it_answers_the_sender() {
     let rig = Rig::new("plugins-lan-multicast6");
@@ -258,6 +260,7 @@ fn an_ipv6_group_on_the_link_reaches_the_plugin_and_it_answers_the_sender() {
 /// it takes multicast (Apple's does, Linux's doesn't), else the first that is up, takes multicast and has
 /// an IPv6 address. A group on the link sent without one goes by the routing table, which may have no
 /// route for it (a Mac whose default routes are a VPN's tunnels).
+#[cfg(unix)]
 fn multicast_link() -> u32 {
     let mut links = Vec::new();
     // SAFETY: getifaddrs hands a list ended by a null `ifa_next`, freed with freeifaddrs.
