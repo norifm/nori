@@ -292,7 +292,7 @@ fun DownloadsScreen(actions: ActionsViewModel) {
         // Until the lists are worked out there is nothing to say, not "no downloads" for a frame.
         if (s == null) return@Column
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.section + LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.section + LocalChromeInset.current)) {
             // Every section's rows come from this one call, so a row moving between sections is the same
             // row: its second line cross-fades rather than being drawn anew.
             var firstSection = true

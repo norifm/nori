@@ -96,7 +96,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
         ) {
         // The page follows the pull down, and stays down while the refresh runs, so the ring has a gap of its
         // own above the title rather than landing on whatever comes first.
-        LazyColumn(Modifier.pageToEdges().underStatusBar().graphicsLayer { translationY = pullGap(pull).toPx() }, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter, top = LocalStatusRoom.current)) {
+        LazyColumn(Modifier.remoteRestores().pageToEdges().underStatusBar().graphicsLayer { translationY = pullGap(pull).toPx() }, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter, top = LocalStatusRoom.current)) {
             // The title and the profile in use, as Apple's has the account: shuffling the library lives in
             // Library, and which rows this page has in Settings, Appearance.
             item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
@@ -239,7 +239,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.shelf(
         val nav = LocalNav.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
             }
         }
@@ -259,7 +259,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
         val nav = LocalNav.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
                     val cardMenu = LocalCardMenu.current
@@ -304,7 +304,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songShelf(
         val nav = LocalNav.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(songs, key = { _, s -> s.rowKey }, contentType = { _, _ -> "song" }) { i, s ->
                     CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { menu(s) }, mark = s.source)
                 }
@@ -331,7 +331,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
         val width = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - Space.gutter * 2 - COLUMN_PEEK).coerceAtMost(COLUMN_MAX)
         Column(itemMotion()) {
             SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 itemsIndexed(songs.chunked(SONGS_PER_COLUMN), contentType = { _, _ -> "song-column" }) { c, column ->
                     Column(Modifier.width(width)) {
                         column.forEachIndexed { r, s ->
@@ -364,7 +364,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
             SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
             androidx.compose.foundation.lazy.grid.LazyHorizontalGrid(
                 androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-                Modifier.bleedsToEdges().height(TILE * 2 + 8.dp),
+                Modifier.remoteRestores().bleedsToEdges().height(TILE * 2 + 8.dp),
                 contentPadding = edgePadding(horizontal = Space.gutter),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -485,7 +485,7 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
     }
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         if (LocalWide.current) androidx.compose.foundation.lazy.grid.GridCells.Adaptive(GRID_MIN) else androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-        Modifier.fadesUnderTitle(list),
+        Modifier.remoteRestores().fadesUnderTitle(list),
         state = list,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.gutter, bottom = Space.gutter + LocalChromeInset.current),
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
@@ -537,7 +537,7 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
                     androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= e.songs.size - 20 }.collect { if (it) vm.loadMore() }
                 }
                 val sealed = rememberSealed(e.songs, actions)
-                LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                     songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
                 }
             }

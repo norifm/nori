@@ -291,7 +291,7 @@ private fun OtherAmount(choice: SupportChoice, asked: Int, type: (String) -> Uni
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (choice.other.isEmpty()) Text("0", style = big.copy(color = scheme.onSurfaceVariant.copy(alpha = 0.5f)), maxLines = 1)
             BasicTextField(
-                choice.other, type, Modifier.fillMaxWidth().takesFocus(asked),
+                choice.other, type, Modifier.fillMaxWidth().keyboardOnSelect().takesFocus(asked),
                 textStyle = big, singleLine = true, cursorBrush = SolidColor(scheme.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { done() }),

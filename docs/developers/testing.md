@@ -436,8 +436,19 @@ app's listener, then restores adb's previous state.
   song plays, or a download waits, it lists one. That the watch registers only while something follows
   it is `NetworkWatchTest`'s.
 - **A TV.** Use an Android TV emulator (a `tv` system image, 1080p). The key events 19 to 23 (up,
-  down, left, right, center) walk the remote's focus: `adb shell input keyevent 19`. Leaving a text field
-  with the D-pad needs a real remote. Focus starts on the bar along the top; in the player on play, and
+  down, left, right, center) walk the remote's focus: `adb shell input keyevent 19`. Those come from a
+  virtual device, which a text field doesn't count as a remote, and a headless emulator has no keyboard:
+  for a text field and the TV keyboard, register a real D-pad with `uinput` and press its keys (Linux codes:
+  up 103, down 108, left 105, right 106, select 353, back 158):
+
+  ```sh
+  echo '{"id":1,"command":"register","name":"Test Remote","vid":6353,"pid":4660,"bus":"usb","configuration":[{"type":100,"data":[1]},{"type":101,"data":[103,108,105,106,353,158]}]}' > remote.in
+  tail -f remote.in | adb shell uinput - &
+  echo '{"id":1,"command":"inject","events":[1,108,1,0,0,0,1,108,0,0,0,0]}' >> remote.in   # down
+  ```
+
+  Use Gboard (`adb shell ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`),
+  not a test keyboard. Focus starts on the bar along the top; in the player on play, and
   left and right on the focused seek bar move 15 s. Check one TV image below Android 14 too (API 31's
   `google-tv`): calls newer than API 30 that are not gated crash there, as `MediaRoute2Info.Builder.setType`
   did while another device played.

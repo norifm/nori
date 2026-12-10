@@ -136,7 +136,7 @@ private fun ListBar(
         }
         if (metaChips.isNotEmpty()) {
             LazyRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
+                Modifier.remoteRestores().fillMaxWidth().padding(top = 8.dp),
                 contentPadding = PaddingValues(horizontal = Space.gutter),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -281,7 +281,7 @@ private fun FilterSheet(
                         color = scheme.onSurfaceVariant,
                     )
                 } else {
-                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    LazyColumn(Modifier.remoteRestores().heightIn(max = 420.dp)) {
                         items(shown.size) { i ->
                             val (value, label, chosen) = shown[i]
                             GroupRow(
@@ -376,7 +376,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
         Places(favorites = LibrarySection.FAVOURITES in sections)
         // A section asked for from elsewhere may be far along the strip: it opens scrolled to its chip.
         val strip = rememberLazyListState(initialFirstVisibleItemIndex = chips.indexOf(shown).coerceAtLeast(0))
-        LazyRow(Modifier.bleedsToEdges(), strip, contentPadding = PaddingValues(start = Space.gutter + LocalPageStart.current, end = Space.gutter + LocalPageEnd.current, top = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(Modifier.remoteRestores().bleedsToEdges(), strip, contentPadding = PaddingValues(start = Space.gutter + LocalPageStart.current, end = Space.gutter + LocalPageEnd.current, top = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(chips, key = { it.name }) { s -> Chip(say.librarySection(s), s == shown) { picked = s.name } }
         }
         // A profile with no section here (a provider's, signed out) is found through search.
@@ -434,7 +434,7 @@ private fun All(vm: LibraryAllViewModel = viewModel()) {
     val cardMenu = LocalCardMenu.current
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) }) { rows ->
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
             items(rows, key = { libraryRowKey(it.item) }) { row ->
                 val pin: (@Composable () -> Unit)? = if (row.pinned) ({ Icon(Iconoir.Pin, say.pinned, Modifier.padding(end = 4.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null
@@ -568,7 +568,7 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         // On its side the cards keep about the size they have upright (a little larger than Home's shelves,
         // which is the point of a grid of covers) and the row takes as many as fit.
         val wide = LocalWide.current
-        LazyVerticalGrid(if (wide) GridCells.Adaptive(GRID_MIN) else GridCells.Fixed(2), Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.gutter + LocalChromeInset.current), horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP)) {
+        LazyVerticalGrid(if (wide) GridCells.Adaptive(GRID_MIN) else GridCells.Fixed(2), Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.gutter + LocalChromeInset.current), horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP)) {
             items(albums, key = { it.rowKey }, contentType = { "album" }) { a ->
                 AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 132.dp, { nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
             }
@@ -586,7 +586,7 @@ private fun ArtistRows(vm: AlbumsViewModel) {
     val nav = LocalNav.current
     val list = rememberLazyListState()
     LaunchedEffect(list, rows.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
-    LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = Space.gutter + LocalChromeInset.current)) {
+    LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = Space.gutter + LocalChromeInset.current)) {
         items(rows, key = { it.first().rowKey }, contentType = { "artist" }) { row ->
             val first = row.first()
             val artist = first.artistId
@@ -618,7 +618,7 @@ private fun ArtistRows(vm: AlbumsViewModel) {
                         Iconoir.NavArrowRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(row, key = { it.rowKey }, contentType = { "cover" }) { a ->
                         val cardMenu = LocalCardMenu.current
                         CoverCard(a.name, if (a.year > 0u) "${a.year}" else "", vm.cover(a.coverArt, CoverSize.CARD), ARTIST_COVER, { nav.album(a.id, a) }, itemMotion(), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }, mark = a.source)
@@ -655,7 +655,7 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
         val scroll = rememberLazyListState()
         Column {
             header()
-            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
                     val cardMenu = LocalCardMenu.current
                     Column {
@@ -715,7 +715,7 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
         )
         val sealed = rememberSealed(songs, actions)
         LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
-            LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (songs.isEmpty() && indexed) item(key = "none") {
                     if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
@@ -731,7 +731,7 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
     val nav = LocalNav.current
     LoadBox(load) { decades ->
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
             item {
                 GroupCard {
@@ -825,7 +825,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         }
         Column {
             sortBar()
-            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { tools() }
             if (split.mine.isEmpty() && split.shared.isEmpty()) item { EmptyNote(Note.NO_PLAYLISTS) }
             if (split.shared.isEmpty()) {
@@ -851,7 +851,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.FAVORITES, Modifier.pageToEdges(), pagePadding(0.dp)) }) { s ->
         val scroll = rememberLazyListState()
         val sealed = rememberSealed(s.songs, actions)
-        LazyColumn(Modifier.pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
             // The songs as one list to play, the page the "Favourites" tile on Home opens too.
             item(key = "all") {
                 NavRow(
@@ -861,7 +861,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 )
             }
             if (s.albums.isNotEmpty()) item(key = "albums") {
-                LazyRow(Modifier.bleedsToEdges(), rememberShelfState(s.albums.firstOrNull()?.id), contentPadding = edgePadding(Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(s.albums.firstOrNull()?.id), contentPadding = edgePadding(Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(s.albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 120.dp, { nav.album(a.id, a) }, itemMotion()) }
                 }
             }
@@ -883,7 +883,7 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
     val nav = LocalNav.current
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { genres ->
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             items(genres, key = { it.name }) { g ->
                 NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
             }
@@ -909,7 +909,7 @@ private fun Radio(vm: RadioViewModel = viewModel()) {
     }
     LoadBox(load) { stations ->
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { ActionRow(say.newStation, Iconoir.Plus, { name = ""; url = ""; adding = true }) }
             if (stations.isEmpty()) item { EmptyNote(Note.NO_STATIONS) }
             items(stations, key = { it.id }) { s ->
@@ -948,14 +948,14 @@ private fun Downloads(actions: ActionsViewModel) {
     val sealed = rememberSealed(shownSongs, actions)
     Column {
         if (kinds.isNotEmpty()) {
-            LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "all") { Chip(say.searchAll, active == null) { pickedName = null } }
                 items(kinds, key = { it.name }) { k ->
                     Chip(say.downloadKind(k), active == k) { pickedName = if (active == k) null else k.name }
                 }
             }
         }
-        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (active == null) {
                 // The way to the queue, always there: what is on its way now, or where it went.
                 item(key = "queue") {

@@ -2,6 +2,7 @@ package dev.nori.music.app.ui
 
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import dev.nori.music.data.key
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.add
@@ -283,7 +284,17 @@ private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chr
     // On a TV the tab it is on takes the remote coming up from the page (Pages), not whichever tab was nearest
     // where it left the page (the profile button at the page's right took it to Search).
     val current = LocalTabFocus.current.takeIf { LocalTv.current }
-    Row(modifier.height(BAR_THICK).padding(horizontal = BAR_INSET), verticalAlignment = Alignment.CenterVertically) {
+    // And the remote on a tab follows the tab shown when another is chosen for it (back on a tab goes to Home).
+    var holding by remember { mutableStateOf(false) }
+    LaunchedEffect(route) {
+        if (current == null || !holding) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { current.requestFocus() }
+    }
+    Row(
+        modifier.height(BAR_THICK).padding(horizontal = BAR_INSET).then(if (current != null) Modifier.onFocusChanged { holding = it.hasFocus } else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         tabs.forEach { t ->
             val selected = route == t.route
             TabButton(
@@ -312,6 +323,9 @@ val LocalTv = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** On a TV, the tab of the page in front, which the remote coming up off a page lands on (Pages.tab). */
 val LocalTabFocus = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.focus.FocusRequester?> { null }
+
+/** On a TV, the mini player's song: where the remote goes back to as the player it opened closes. */
+val LocalMiniFocus = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.focus.FocusRequester?> { null }
 
 /** On a TV, how tall the chrome at the top is: the room a page keeps above itself ([pageRoom]). */
 val LocalTopChrome = androidx.compose.runtime.compositionLocalOf { 0.dp }
@@ -502,7 +516,8 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
         }
         Surface(
             onClick = onOpen, color = Color.Transparent, contentColor = content,
-            modifier = if (links != null) Modifier.focusRequester(links.song).then(endOn(links.song)).focusProperties { (toSeal ?: toPlay)?.let { right = it } } else Modifier,
+            modifier = if (links != null) Modifier.focusRequester(links.song).then(endOn(links.song)).then(LocalMiniFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier)
+                .focusProperties { (toSeal ?: toPlay)?.let { right = it } } else Modifier,
         ) {
         Column {
         // The jam this phone hosts or is a guest in.

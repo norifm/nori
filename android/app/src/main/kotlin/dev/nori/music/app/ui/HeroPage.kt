@@ -347,7 +347,7 @@ fun HeroPage(
                     // under on this side, and its fade would lay the page's colour over the picture.
                     val words: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
                         androidx.compose.runtime.CompositionLocalProvider(if (atEnd) LocalPageEnd provides 0.dp else LocalPageStart provides 0.dp) {
-                        LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = list) {
+                        LazyColumn(Modifier.remoteRestores().weight(1f).fillMaxHeight(), state = list) {
                             // The first song level with the top of the cover beside it.
                             item(key = "hero-wide-top") { Spacer(Modifier.windowInsetsPadding(pageRoom).height(WIDE_TOP)) }
                             item(key = "hero-wide-head", contentType = "hero") { Column(Modifier.padding(bottom = 8.dp)) { head() } }
@@ -362,7 +362,7 @@ fun HeroPage(
                 val room = pageRoom
                 val pinned = remember { PinnedHead() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalPinnedHead provides pinned) {
-                LazyColumn(state = list) {
+                LazyColumn(Modifier.remoteRestores(), state = list) {
                     // The artwork takes up less than it draws: the head below lays its status bar room, and over a
                     // picture its title block, over the artwork's last rows.
                     item(key = HERO_KEY, contentType = "hero") {

@@ -107,7 +107,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         else ParametricBands(vm, p.eqBands, p.eqEnabled)
 
         GroupLabel(say.presets)
-        LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(vm.presets) { preset -> Chip(say.preset(preset.kind), false) { vm.applyPreset(preset) } }
         }
         Spacer(Modifier.height(10.dp))
@@ -380,7 +380,7 @@ private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Mod
         if (editing) {
             androidx.compose.foundation.text.BasicTextField(
                 text, { text = it },
-                Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { f ->
+                Modifier.fillMaxWidth().focusRequester(focus).keyboardOnSelect().onFocusChanged { f ->
                     if (f.isFocused) focused = true else if (focused) done()
                 },
                 singleLine = true, textStyle = style,

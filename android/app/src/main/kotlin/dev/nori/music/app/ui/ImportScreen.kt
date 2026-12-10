@@ -62,7 +62,7 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
             } else Caption(say.importFound(chosen.size, review.picks.size), Modifier.padding(horizontal = Space.gutter), caps = false)
             if (review.cut) Caption(say.importCut(review.picks.size), Modifier.padding(horizontal = Space.gutter), caps = false)
             val scroll = rememberLazyListState()
-            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(top = 8.dp, bottom = Space.section + LocalChromeInset.current)) {
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(top = 8.dp, bottom = Space.section + LocalChromeInset.current)) {
                 itemsIndexed(review.picks) { i, pick ->
                     ImportRow(review.list.songs[i], pick, { vm.cover(it, CoverSize.ROW) }) { reviewing = i }
                 }
@@ -130,7 +130,7 @@ private fun StandIns(entry: M3uEntry, vm: ImportViewModel, onChoose: (Song?) -> 
     )
     SearchField(query, { query = it }, say.search, Modifier.padding(horizontal = Space.gutter), onSearch = { asked = query.trim() })
     // One height whatever it holds, the placeholders or one song or twenty: the sheet never jumps.
-    LazyColumn(Modifier.padding(top = 8.dp).fillMaxHeight(STAND_INS_HEIGHT)) {
+    LazyColumn(Modifier.remoteRestores().padding(top = 8.dp).fillMaxHeight(STAND_INS_HEIGHT)) {
         when (val songs = found) {
             null -> sketchItem(dev.nori.music.ffi.library.Reading.SEARCH)
             else -> {

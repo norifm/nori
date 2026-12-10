@@ -341,7 +341,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
         if (query.isNotBlank()) {
             // A result is the setting itself: tapping opens its page and puts the finger on the row.
             val scroll = rememberLazyListState()
-            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 items(hits, key = { it.group + it.title }) { e ->
                     Column(Modifier.clickable { nav.settingsGroup(e.group, e.key) }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 11.dp)) {

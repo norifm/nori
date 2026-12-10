@@ -177,7 +177,7 @@ private fun DeviceSheet(vm: SettingsViewModel, d: DeviceRow, onDone: () -> Unit)
     val controlled by plugins.controlled.collectAsStateWithLifecycle()
     val controls = remember(controlled, d.output) { if (controlled.isEmpty()) null else dev.nori.music.ffi.plugins.controlledOnOutput(controlled, d.output) }
 
-    LazyColumn(Modifier.windowInsetsPadding(gestureBarRoom)) {
+    LazyColumn(Modifier.remoteRestores().windowInsetsPadding(gestureBarRoom)) {
         item("head") {
             Column {
                 SheetTitle(d.name)

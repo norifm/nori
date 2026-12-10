@@ -468,7 +468,7 @@ private fun NameLine(name: String, onName: (String) -> Unit, create: () -> Unit)
         Box(Modifier.weight(1f).padding(start = GROUP_INSET)) {
             if (name.isEmpty()) Text(say.playlistName, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
             androidx.compose.foundation.text.BasicTextField(
-                name, onName, Modifier.fillMaxWidth().takesFocus(), singleLine = true,
+                name, onName, Modifier.fillMaxWidth().keyboardOnSelect().takesFocus(), singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),

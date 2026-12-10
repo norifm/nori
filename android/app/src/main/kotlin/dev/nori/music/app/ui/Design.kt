@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.focusable
@@ -63,6 +64,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -655,11 +657,11 @@ fun GroupField(
     Column(Modifier.fillMaxWidth()) {
         androidx.compose.foundation.text.BasicTextField(
             value, onValueChange,
-            modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.then(if (autofocus) Modifier.takesFocus() else Modifier),
+            modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.keyboardOnSelect().then(if (autofocus) Modifier.takesFocus() else Modifier),
             enabled = enabled, singleLine = minLines == 1, minLines = minLines, textStyle = style,
             cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
             visualTransformation = visualTransformation,
-            keyboardOptions = if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions,
+            keyboardOptions = (if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions),
             keyboardActions = if (onDone != null) androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }) else androidx.compose.foundation.text.KeyboardActions.Default,
             decorationBox = { field ->
                 Row(
@@ -922,6 +924,26 @@ fun SystemBarIcons(look: Look, overCover: () -> Boolean = { false }) {
 }
 
 /**
+ * On a TV a text field's keyboard stays up only once select was pressed on it: it came up as the remote passed
+ * through the field, took the remote's next presses and typed the key it had focused. Elsewhere nothing.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun Modifier.keyboardOnSelect(): Modifier {
+    if (!LocalTv.current) return this
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val shown = androidx.compose.foundation.layout.WindowInsets.isImeVisible
+    var focused by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, shown, selected) { if (focused && shown && !selected) keyboard?.hide() }
+    return onFocusChanged { focused = it.isFocused; if (!it.isFocused) selected = false }.onPreviewKeyEvent { e ->
+        if (e.key == androidx.compose.ui.input.key.Key.DirectionCenter || e.key == androidx.compose.ui.input.key.Key.Enter ||
+            e.key == androidx.compose.ui.input.key.Key.NumPadEnter) selected = true
+        false
+    }
+}
+
+/**
  * A search or filter field as a capsule raised on the surface with a hairline edge, outlined in the accent
  * while it has the focus (until the keyboard is put away): an icon, and a clear button that only exists when there is something to clear.
  */
@@ -941,7 +963,9 @@ fun SearchField(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val input = androidx.compose.ui.platform.LocalInputModeManager.current
     val tv = LocalTv.current
-    LaunchedEffect(typing) { if (!typing && focused && input.inputMode == androidx.compose.ui.input.InputMode.Touch) focusManager.clearFocus() }
+    LaunchedEffect(typing) { if (!typing && focused && !tv && input.inputMode == androidx.compose.ui.input.InputMode.Touch) focusManager.clearFocus() }
+    // On a TV the clear button hands the remote back to the field: it goes with the text, and the remote's focus with it.
+    val field = remember { FocusRequester() }
     Surface(
         shape = PillShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, modifier = modifier.fillMaxWidth(),
         border = if (focused) androidx.compose.foundation.BorderStroke(HAIRLINE * 2, scheme.primary) else hairlineBorder(),
@@ -956,17 +980,17 @@ fun SearchField(
                     value, onValue, singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
-                    keyboardOptions = if (onSearch != null) androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search) else androidx.compose.foundation.text.KeyboardOptions.Default,
+                    keyboardOptions = (if (onSearch != null) androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search) else androidx.compose.foundation.text.KeyboardOptions.Default),
                     // On a TV the remote goes on down to what was found: let go, its next press landed at the
                     // screen's top left (the mini player), and down from there back in the field, keyboard and all.
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = onSearch?.let { { it(); if (!tv || !focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focusManager.clearFocus() } }),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+                    modifier = Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { focused = it.isFocused }.keyboardOnSelect()
                         .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                         // Asked for by hand: opening search focuses the field so the keyboard is already there.
                         .then(if (autofocus) Modifier.takesFocus(focusKey) else Modifier),
                 )
             }
-            if (value.isNotEmpty()) androidx.compose.material3.IconButton({ onValue("") }, Modifier.size(28.dp)) {
+            if (value.isNotEmpty()) androidx.compose.material3.IconButton({ onValue(""); if (tv) runCatching { field.requestFocus() } }, Modifier.size(28.dp)) {
                 Icon(Iconoir.Xmark, say.clear, Modifier.size(17.dp), tint = scheme.onSurfaceVariant)
             }
         }
@@ -1098,6 +1122,13 @@ fun RowScope.RowControls(links: RowLinks?, content: @Composable RowScope.() -> U
 }
 
 /**
+ * On a TV, a list hands the remote back to the item it was on when focus comes back into it (Back from the album
+ * opened from a shelf lands on that album, not on whatever the list would start on). Elsewhere nothing.
+ */
+@Composable
+fun Modifier.remoteRestores(): Modifier = if (LocalTv.current) focusRestorer() else this
+
+/**
  * On a TV, a page drawn over the app (the first run's) keeps the remote's focus inside it: the app opening
  * under it took the focus first, and the remote walked the hidden page while the one shown took no press.
  * Elsewhere nothing.
@@ -1191,11 +1222,11 @@ fun FormField(
     val scheme = MaterialTheme.colorScheme
     val filled = LocalLook.current.color(CoverLook.FORM)
     androidx.compose.material3.OutlinedTextField(
-        value, onValueChange, modifier.then(if (autofocus) Modifier.takesFocus() else Modifier),
+        value, onValueChange, modifier.keyboardOnSelect().then(if (autofocus) Modifier.takesFocus() else Modifier),
         label = label, placeholder = placeholder, supportingText = supportingText,
         singleLine = singleLine, minLines = minLines, maxLines = maxLines,
         visualTransformation = visualTransformation,
-        keyboardOptions = if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions,
+        keyboardOptions = (if (onDone != null) keyboardOptions.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Done) else keyboardOptions),
         keyboardActions = if (onDone != null) androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }) else androidx.compose.foundation.text.KeyboardActions.Default,
         shape = CardShape,
         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(

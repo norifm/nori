@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -345,10 +346,14 @@ fun PageStack(controller: NavHostController, pages: Pages, start: String, modifi
     // The page under the one on top is composed once the main thread has nothing else to do, so composing it
     // never holds up the frame a change of page ends on.
     val idle = rememberIdle(top)
+    // A page still composed from the last frame (the one a page just opened over) stays so: let go and composed
+    // again once idle, it lost where it was (a remote's focus coming back to it).
+    val composed = remember { HashSet<String>() }
     val shown: List<Pair<NavBackStackEntry, Role>> = when {
         change != null -> listOf(change.under to Role.UNDER, change.over to Role.OVER)
-        else -> listOfNotNull(stack.getOrNull(stack.size - 2)?.takeIf { idle }?.let { it to Role.HIDDEN }, top to Role.TOP)
+        else -> listOfNotNull(stack.getOrNull(stack.size - 2)?.takeIf { idle || it.id in composed }?.let { it to Role.HIDDEN }, top to Role.TOP)
     }
+    androidx.compose.runtime.SideEffect { composed.clear(); shown.forEach { composed += it.first.id } }
     Box(modifier.fillMaxSize().onSizeChanged { pages.width = it.width.toFloat() }.onFocusChanged { pages.focused = it.hasFocus }) {
         for ((entry, role) in shown) key(entry.id) {
             ShownPage(pages, entry, role, change) {
@@ -399,17 +404,26 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
     ) {
         val tv = LocalTv.current
         val start = remember { androidx.compose.ui.focus.FocusRequester() }
+        // Whether the remote has been in this page: it starts on [start] only the first time, and coming back to the
+        // page (Back from the album opened from it) lands on what it was on.
+        val entered = remember { mutableStateOf(false) }
+        val self = remember { androidx.compose.ui.focus.FocusRequester() }
         CompositionLocalProvider(LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP), LocalPageFocusStart provides start) {
             Box(
                 Modifier.fillMaxSize().padding(start = outStart, end = outEnd)
                     .then(if (front) Modifier.focusRequester(pages.focus) else Modifier)
-                    // On a TV the remote comes into the page on where the page starts it (its Play), when it says,
+                    .then(if (tv) Modifier.focusRequester(self).onFocusChanged { if (it.hasFocus) entered.value = true } else Modifier)
+                    // On a TV the remote first comes into the page on where the page starts it (its Play), when it says,
                     // rather than on whatever is at its top left (the first song beside the cover); up off the
                     // page lands on its tab along the top, when it is a tab's page; left and right stop at its sides
                     // (left off a song row went up to the mini player, the nearest thing that way).
                     .then(if (tv) Modifier.focusProperties {
-                        onEnter = { if (runCatching { start.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+                        onEnter = {
+                            val landed = if (entered.value) runCatching { self.restoreFocusedChild() } else runCatching { start.requestFocus() }
+                            if (landed.getOrDefault(false)) cancelFocusChange()
+                        }
                         onExit = {
+                            runCatching { self.saveFocusedChild() }
                             when (requestedFocusDirection) {
                                 androidx.compose.ui.focus.FocusDirection.Up -> if (runCatching { pages.tab.requestFocus() }.getOrDefault(false)) cancelFocusChange()
                                 androidx.compose.ui.focus.FocusDirection.Left, androidx.compose.ui.focus.FocusDirection.Right -> cancelFocusChange()

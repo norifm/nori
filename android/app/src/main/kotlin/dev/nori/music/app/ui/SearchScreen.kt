@@ -72,7 +72,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         // shows it in place. As far below the field as the library's chips are below its title, the progress
         // line's room counted.
         if (ui.answer.results != null && ui.kinds.isNotEmpty()) LazyRow(
-            Modifier.bleedsToEdges().padding(top = 8.dp).testTag("search-kinds"), contentPadding = edgePadding(horizontal = Space.gutter),
+            Modifier.remoteRestores().bleedsToEdges().padding(top = 8.dp).testTag("search-kinds"), contentPadding = edgePadding(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
@@ -98,7 +98,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             val browse by vm.browse.collectAsStateWithLifecycle()
             val scroll = rememberLazyListState()
             // The last shelf stops a gutter short of the chrome rather than against it.
-            LazyColumn(Modifier.pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
+            LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
                 if (ui.history.isNotEmpty()) item(key = "recent") {
                     // Clear all is a word in the header's line, not a button as tall as a row.
                     SectionHeader(say.recentSearches, action = {
@@ -117,7 +117,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 }
                 if (browse.decades.isNotEmpty()) item(key = "decades") {
                     SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
-                    LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(browse.decades, key = { it.start.toInt() }) { d -> Chip(remember(d.start) { say.decade(d.start.toInt()) }, selected = true) { nav.decade(d.start.toInt()) } }
                     }
                 }
@@ -144,7 +144,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         val list = rememberLazyListState()
         val found = rememberSealed(r.songs, actions)
         androidx.compose.runtime.LaunchedEffect(ui.query, ui.scope, ui.kind) { list.requestScrollToItem(0) }
-        LazyColumn(Modifier.pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
+        LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
             if (picked == dev.nori.music.ffi.library.SearchKind.SONGS) {
                 items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
                 return@LazyColumn
@@ -159,21 +159,21 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             val albums = items(dev.nori.music.ffi.library.SearchKind.ALBUMS).map { r.albums[it] }
             if (albums.isNotEmpty()) item(key = "albums") {
                 SectionTitle(say.albums, first = claimFirst())
-                LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { vm.remember(); nav.album(a.id, a) }, itemMotion()) }
                 }
             }
             val artists = items(dev.nori.music.ffi.library.SearchKind.ARTISTS).map { r.artists[it] }
             if (artists.isNotEmpty()) item(key = "artists") {
                 SectionTitle(say.artists, first = claimFirst())
-                LazyRow(Modifier.bleedsToEdges(), rememberShelfState(artists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(artists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(artists, key = { it.rowKey }) { a -> FoundArtist(a, vm, 96.dp, itemMotion()) }
                 }
             }
             val playlists = items(dev.nori.music.ffi.library.SearchKind.PLAYLISTS).map { r.playlists[it] }
             if (playlists.isNotEmpty()) item(key = "playlists") {
                 SectionTitle(say.playlists, first = claimFirst())
-                LazyRow(Modifier.bleedsToEdges(), rememberShelfState(playlists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(playlists, key = { it.rowKey }) { p -> FoundPlaylist(p, vm, itemMotion().width(120.dp)) }
                 }
             }
@@ -189,7 +189,7 @@ private fun WholeKind(kind: dev.nori.music.ffi.library.SearchKind, r: dev.nori.m
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val artists = kind == dev.nori.music.ffi.library.SearchKind.ARTISTS
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.fadesUnderTitle(grid), grid,
+        androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.gutter, end = Space.gutter, top = 12.dp, bottom = Space.gutter + LocalChromeInset.current),
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
     ) {

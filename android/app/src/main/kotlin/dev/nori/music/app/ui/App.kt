@@ -362,6 +362,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         }
         val pages = rememberPages(controller, pageNavigator)
         val chromeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val miniFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val onTv = LocalTv.current
         // The player covers the page, so a field on it (search) lets go of its focus: held under the player,
         // the keyboard came back over it whenever the window got its focus back (from the background, a menu).
         // A remote's or a keyboard's focus moves on to what is shown, the player or the page.
@@ -372,7 +374,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             androidx.compose.runtime.snapshotFlow { sheet.isOpen }.collect { open ->
                 // In the player it starts on play and pause, the one most pressed; without one, on the first control.
                 if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
-                    if (!open) pages.focus.requestFocus()
+                    // On a TV back on the mini player that opened it.
+                    if (!open) { if (!onTv || !runCatching { miniFocus.requestFocus() }.getOrDefault(false)) pages.focus.requestFocus() }
                     else if (runCatching { sheet.play.requestFocus() }.isFailure) sheet.focus.requestFocus()
                 }
                 else if (open) focusManager.clearFocus(force = true)
@@ -711,7 +714,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   // The now playing bar has a heart now, and it reads the stars the user has just
                   // changed from here like every other one. Outside this, it saw only the server's
                   // answer, so a tap on it changed nothing until the song came round again.
-                  CompositionLocalProvider(LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }, LocalTabFocus provides pages.tab) {
+                  CompositionLocalProvider(LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }, LocalTabFocus provides pages.tab, LocalMiniFocus provides miniFocus) {
                       BottomChrome(player, actions, nav::player, tabRoute, tabs, nav::tab, chromeLook, below = !side)
                   }
               }
@@ -854,7 +857,10 @@ private fun SheetBack(sheet: PlayerSheet) {
 private fun ChromeBack(pages: Pages, sheet: PlayerSheet, chrome: androidx.compose.ui.focus.FocusRequester) {
     val stack by pages.navigator.backStack.collectAsState()
     val root = stack.lastOrNull()?.destination?.route in Pages.ROOTS
-    androidx.activity.compose.BackHandler(root && pages.focused && !sheet.restsOpen) { chrome.requestFocus() }
+    // On a TV it lands on the page's tab, as up off the page does (the tab is only there on a TV).
+    androidx.activity.compose.BackHandler(root && pages.focused && !sheet.restsOpen) {
+        if (!runCatching { pages.tab.requestFocus() }.getOrDefault(false)) chrome.requestFocus()
+    }
 }
 
 /**

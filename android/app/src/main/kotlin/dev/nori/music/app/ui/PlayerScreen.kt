@@ -3213,7 +3213,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     val fadeOut = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
     val unfaded = remember { android.graphics.Rect() }
     LazyColumn(
-        Modifier.fillMaxSize().weight(1f)
+        Modifier.remoteRestores().fillMaxSize().weight(1f)
             .onGloballyPositioned { c ->
                 val b = c.boundsInWindow()
                 unfaded.set(b.left.toInt(), (b.top + fadeIn).toInt(), b.right.toInt(), (b.bottom - fadeOut).toInt())

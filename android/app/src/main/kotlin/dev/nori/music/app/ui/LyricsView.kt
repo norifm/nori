@@ -495,7 +495,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = maxHeight / 2),
-            modifier = Modifier
+            modifier = Modifier.remoteRestores()
                 .onGloballyPositioned { c ->
                     val b = c.boundsInWindow()
                     val whole = stage.lyricsMask.filter { it.alpha >= 1f }
