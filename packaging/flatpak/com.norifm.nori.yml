@@ -39,8 +39,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/norifm/nori.git
-        tag: v1.3.2
-        commit: 10e3014e9668a88601ec03c5e64eb071c70da8be
+        tag: v1.3.3
+        commit: b6e887244e853400f428396df7cd3fc6b776adb0
       - cargo-sources.json
       - type: file
         only-arches:
