@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.font.FontWeight
@@ -120,7 +121,8 @@ private fun ListBar(
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
-        Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
+        // As tall as its pills: Shuffle's touch target reaches past the row rather than pushing the pills down.
+        Row(Modifier.fillMaxWidth().height(34.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
             OrderPill(orders, chosen, direction, onOrder)
             if (metaOffered) {
                 val active = metaChips.isNotEmpty()
@@ -130,7 +132,7 @@ private fun ListBar(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (shuffle != null) GlyphButton(Iconoir.Shuffle, say.shuffle, onClick = shuffle)
+            if (shuffle != null) GlyphButton(Iconoir.Shuffle, say.shuffle, Modifier.wrapContentSize(unbounded = true), onClick = shuffle)
         }
         if (metaChips.isNotEmpty()) {
             LazyRow(
@@ -354,8 +356,8 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
 }
 
 /**
- * The library: its title, a strip of chips for its sections and the one chosen shown below it, with the
- * places (Favorites, Downloads, History) at the top of each. The chosen section is remembered; one asked
+ * The library: its title, the places (Favorites, Downloads, History), a strip of chips for its sections (All
+ * first, chosen to start with) and the one chosen shown below it. The chosen section is remembered; one asked
  * for elsewhere ([Nav.librarySection]) is chosen on arrival. Smart playlists are under Playlists.
  */
 @Composable
@@ -374,11 +376,15 @@ fun LibraryScreen(actions: ActionsViewModel) {
         Places(favorites = LibrarySection.FAVOURITES in sections)
         // A section asked for from elsewhere may be far along the strip: it opens scrolled to its chip.
         val strip = rememberLazyListState(initialFirstVisibleItemIndex = chips.indexOf(shown).coerceAtLeast(0))
-        LazyRow(Modifier.bleedsToEdges(), strip, contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(Modifier.bleedsToEdges(), strip, contentPadding = PaddingValues(start = Space.gutter + LocalPageStart.current, end = Space.gutter + LocalPageEnd.current, top = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(chips, key = { it.name }) { s -> Chip(say.librarySection(s), s == shown) { picked = s.name } }
         }
         // A profile with no section here (a provider's, signed out) is found through search.
         if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
+        // The section stands as far under the chips as they stand under the places: a bar or a plate one
+        // gap down, a list of rows at once, its rows' own air being that gap.
+        val startsWithRows = shown == LibrarySection.ALL || shown == LibrarySection.GENRES || shown == LibrarySection.RADIO
+        if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
         when (shown) {
             LibrarySection.ALL -> All()
             LibrarySection.ALBUMS -> Albums(albums!!) { actions.shuffleAlbums() }
@@ -418,68 +424,44 @@ private fun Places(favorites: Boolean) {
 }
 
 /**
- * The Library's All list: the favorite songs, then the playlists, favorite albums and artists as one list in an
- * order, narrowed to a kind by its pills, the pinned on top. A long press opens an item's menu, where it is pinned.
+ * The Library's All list: the playlists, favorite albums and artists as one list by last listen, the pinned on
+ * top. A long press opens an item's menu, where it is pinned.
  */
 @Composable
 private fun All(vm: LibraryAllViewModel = viewModel()) {
     val load by vm.list.collectAsStateWithLifecycle()
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reversed by vm.reversed.collectAsStateWithLifecycle()
-    val kind by vm.kind.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
-    val sorts = remember { dev.nori.music.ffi.library.librarySorts() }
-    val names = remember { sorts.map(say::librarySort) }
-    // The order, then a pill for each kind the list has: one row that scrolls sideways where it is too wide.
-    val bar: @Composable (List<LibraryKind>) -> Unit = { kinds ->
-        LazyRow(Modifier.bleedsToEdges().padding(bottom = LIST_GAP), contentPadding = edgePadding(Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item(key = "order") { OrderPill(names, sorts.indexOf(sort).coerceAtLeast(0), dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(sort), reversed)) { vm.pick(sorts[it]) } }
-            items(kinds, key = { it.name }) { k -> BarPill(k == kind, { vm.narrow(k) }) { Text(say.libraryKind(k), style = BAR_TEXT) } }
-        }
-    }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { bar(emptyList()) } }) { list ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) }) { rows ->
         val scroll = rememberLazyListState()
-        Column {
-            bar(list.kinds)
-            LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (list.rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
-                items(list.rows, key = { libraryRowKey(it.item) }) { row ->
-                    val pin: (@Composable () -> Unit)? = if (row.pinned) ({ Icon(Iconoir.Pin, say.pinned, Modifier.padding(end = 4.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null
-                    when (val item = row.item) {
-                        is LibraryItem.FavoriteSongs -> NavRow(
-                            say.favouriteSongs, { nav.mix(dev.nori.music.app.vm.FAVOURITES_MIX) }, itemMotion(),
-                            subtitle = remember(item.count) { say.songs(item.count.toInt()) },
-                            leading = {
-                                Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                                    Icon(Kanji.Sealed, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
-                                }
-                            },
+        LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
+            items(rows, key = { libraryRowKey(it.item) }) { row ->
+                val pin: (@Composable () -> Unit)? = if (row.pinned) ({ Icon(Iconoir.Pin, say.pinned, Modifier.padding(end = 4.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null
+                when (val item = row.item) {
+                    is LibraryItem.Playlist -> item.playlist.let { p ->
+                        NavRow(
+                            p.name, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
+                            subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, say.songs(p.songCount.toInt())) },
+                            leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
+                            subtitleLead = pin,
                         )
-                        is LibraryItem.Playlist -> item.playlist.let { p ->
-                            NavRow(
-                                p.name, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
-                                subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, say.songs(p.songCount.toInt())) },
-                                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
-                                subtitleLead = pin,
-                            )
-                        }
-                        is LibraryItem.Album -> item.album.let { a ->
-                            NavRow(
-                                a.name, { nav.album(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) },
-                                subtitle = remember(a.artist) { say.kindLine(LibraryKind.ALBUMS, a.artist) },
-                                leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, mark = a.source) },
-                                subtitleLead = pin,
-                            )
-                        }
-                        is LibraryItem.Artist -> item.artist.let { a ->
-                            NavRow(
-                                a.name, { nav.artist(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-                                subtitle = say.kindLine(LibraryKind.ARTISTS, null),
-                                leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source) },
-                                subtitleLead = pin,
-                            )
-                        }
+                    }
+                    is LibraryItem.Album -> item.album.let { a ->
+                        NavRow(
+                            a.name, { nav.album(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) },
+                            subtitle = remember(a.artist) { say.kindLine(LibraryKind.ALBUMS, a.artist) },
+                            leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, mark = a.source) },
+                            subtitleLead = pin,
+                        )
+                    }
+                    is LibraryItem.Artist -> item.artist.let { a ->
+                        NavRow(
+                            a.name, { nav.artist(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
+                            subtitle = say.kindLine(LibraryKind.ARTISTS, null),
+                            leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source) },
+                            subtitleLead = pin,
+                        )
                     }
                 }
             }
@@ -487,9 +469,8 @@ private fun All(vm: LibraryAllViewModel = viewModel()) {
     }
 }
 
-/** A row of the All list, the same across its orders. */
+/** A row of the All list, the same as it moves. */
 private fun libraryRowKey(item: LibraryItem): String = when (item) {
-    is LibraryItem.FavoriteSongs -> "songs"
     is LibraryItem.Playlist -> "pl-" + item.playlist.rowKey
     is LibraryItem.Album -> "al-" + item.album.rowKey
     is LibraryItem.Artist -> "ar-" + item.artist.rowKey

@@ -703,12 +703,10 @@ pub enum Item {
     Genre(nori_core::browse::GenreTile),
 }
 
-/// An All list item as what it opens and plays: the favorite songs their mix.
+/// An All list item as what it opens and plays.
 pub(crate) fn library_item(item: &nori_core::browse::LibraryItem) -> Item {
     use nori_core::browse::LibraryItem;
-    use nori_core::mixes::board::{MixName, FAVOURITES_MIX};
     match item {
-        LibraryItem::FavoriteSongs { .. } => Item::Mix(MixTile { id: FAVOURITES_MIX.into(), name: MixName::Favourites, covers: Vec::new(), favourites: true }),
         LibraryItem::Playlist { playlist } => Item::Playlist(playlist.clone()),
         LibraryItem::Album { album } => Item::Album(album.clone()),
         LibraryItem::Artist { artist } => Item::Artist(artist.clone()),
@@ -847,11 +845,9 @@ pub struct Library {
     pub songs_filter: LibraryFilter,
     pub songs_facets: Option<LibraryFacets>,
     pub playlists_sel: Sel,
-    /// The All list, its order and the kind it is narrowed to.
-    pub all: Load<nori_core::browse::LibraryList>,
+    /// The All list.
+    pub all: Load<Vec<nori_core::browse::LibraryRow>>,
     pub all_sel: Sel,
-    pub library_sort: nori_core::browse::LibrarySort,
-    pub library_kind: Option<nori_core::browse::LibraryKind>,
     /// The starred songs.
     pub favorites: Load<Vec<Song>>,
     pub favorites_sel: Sel,
@@ -893,8 +889,6 @@ impl Default for Library {
             playlists_sel: Sel::default(),
             all: Load::Idle,
             all_sel: Sel::default(),
-            library_sort: nori_core::browse::library_sort_saved(Default::default()),
-            library_kind: None,
             favorites: Load::Idle,
             favorites_sel: Sel::default(),
             history: Load::Idle,
@@ -905,7 +899,7 @@ impl Default for Library {
     }
 }
 
-/// A place the library keeps, listed at the top of each of its sections.
+/// A place the library keeps, on the row above its sections' chips; or shuffling the section, its first line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Favorites,
@@ -1804,6 +1798,10 @@ impl Target {
 pub enum Hit {
     /// A tab of the top outline (or a footer link).
     Tab(View),
+    /// A place on the library's first row.
+    Place(Place),
+    /// A section's chip on the library's second row.
+    Chip(View),
     /// A list row or card by index.
     Row(ListRef, usize),
     /// A list's whole area, for the wheel.
@@ -2178,10 +2176,9 @@ impl App {
             .collect()
     }
 
-    /// The places at the top of the library's section `view`, as the phone's library has them: the
-    /// favorites where they are kept, downloads and history where the profile keeps them, and shuffling the
-    /// list where it can be (an account's albums or songs).
-    pub fn places(&self, view: View) -> Vec<Place> {
+    /// The places on the library's first row, above its sections' chips, as the phone's library has them:
+    /// the favorites where they are kept, downloads and history where the profile keeps them.
+    pub fn places(&self) -> Vec<Place> {
         let mut out = Vec::new();
         if self.rules.sections.contains(&LibrarySection::Favourites) {
             out.push(Place::Favorites);
@@ -2191,10 +2188,12 @@ impl App {
                 out.push(place);
             }
         }
-        if self.rules.account && matches!(view, View::Albums | View::Songs) {
-            out.push(Place::Shuffle);
-        }
         out
+    }
+
+    /// Whether the library's section `view` starts with shuffling it (an account's albums or songs).
+    fn shuffles(&self, view: View) -> bool {
+        self.rules.account && matches!(view, View::Albums | View::Songs)
     }
 
     /// The lines of the library's section open: its places, then its entries; in Artist order the
@@ -2203,7 +2202,7 @@ impl App {
         let l = &self.library;
         let kept = (self.view == View::Artists).then(|| l.artists.ready().map(|v| l.artists_filter.artists(v)).unwrap_or_default());
         let entries = match self.view {
-            View::All => l.all.ready().map_or(0, |a| a.rows.len()),
+            View::All => l.all.ready().map_or(0, Vec::len),
             View::Albums => l.albums.ready().map_or(0, Vec::len),
             View::Artists => kept.as_ref().map_or(0, Vec::len),
             View::Songs => l.songs.ready().map_or(0, Vec::len),
@@ -2211,7 +2210,7 @@ impl App {
             View::Genres => l.genres.ready().map_or(0, Vec::len),
             _ => 0,
         };
-        let mut out: Vec<LibLine> = self.places(self.view).into_iter().map(LibLine::Place).collect();
+        let mut out: Vec<LibLine> = self.shuffles(self.view).then_some(LibLine::Place(Place::Shuffle)).into_iter().collect();
         if !out.is_empty() && entries > 0 {
             out.push(LibLine::Gap);
         }
@@ -2241,12 +2240,12 @@ impl App {
     /// Selects the first entry of the library's section `view` once its first page came, past its places,
     /// unless the selection is already further on.
     fn onto_entries(&mut self, view: View) {
-        let places = self.places(view).len();
+        let places = usize::from(self.shuffles(view));
         let heading = usize::from(view == View::Playlists && self.library.playlists.ready().is_some_and(|v| self.library.playlists_shared_at < v.len()));
         let first = if places > 0 { places + 1 + heading } else { heading };
         let l = &mut self.library;
         let (sel, has) = match view {
-            View::All => (&mut l.all_sel, l.all.ready().is_some_and(|v| !v.rows.is_empty())),
+            View::All => (&mut l.all_sel, l.all.ready().is_some_and(|v| !v.is_empty())),
             View::Albums => (&mut l.albums_sel, l.albums.ready().is_some_and(|v| !v.is_empty())),
             View::Artists => (&mut l.artists_sel, l.artists.ready().is_some_and(|v| !v.is_empty())),
             View::Songs => (&mut l.songs_sel, l.songs.ready().is_some_and(|v| !v.is_empty())),
@@ -2265,7 +2264,7 @@ impl App {
             return None;
         }
         let LibLine::Entry(i) = self.library_line()? else { return None };
-        self.library.all.ready()?.rows.get(i)
+        self.library.all.ready()?.get(i)
     }
 
     /// The library section's selection and its line.
@@ -2326,7 +2325,7 @@ impl App {
         // A list opens unfiltered.
         self.library.artists_filter = Filter::default();
         // What the downloads weigh, beside their place.
-        if self.sections().contains(&view) && self.places(view).contains(&Place::Downloads) {
+        if self.sections().contains(&view) && self.places().contains(&Place::Downloads) {
             self.cmds.push(Cmd::Load(Req::DownloadsSize));
         }
         self.read_view(view);
@@ -2348,7 +2347,6 @@ impl App {
             }
             View::All if matches!(l.all, Load::Idle) => {
                 l.all = Load::Loading;
-                l.library_sort = nori_core::browse::library_sort_saved(self.prefs.list_prefs.clone());
                 self.read_list(view);
             }
             View::Albums if matches!(l.albums, Load::Idle) => {
@@ -2439,7 +2437,7 @@ impl App {
                 }
             }
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
-            View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, kind: l.library_kind })),
+            View::All => self.cmds.push(Cmd::Load(Req::Library)),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
@@ -3082,12 +3080,11 @@ impl App {
                 self.onto_entries(View::Playlists);
             }
             (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
-            (Req::Library { sort, kind }, _) if (sort, kind) != (self.library.library_sort, self.library.library_kind) => self.dirty = false,
-            (Req::Library { .. }, Ok(Data::Library(v))) => {
+            (Req::Library, Ok(Data::Library(v))) => {
                 self.library.all = Load::Ready(v);
                 self.onto_entries(View::All);
             }
-            (Req::Library { .. }, Err(e)) => self.library.all = Load::Failed(e),
+            (Req::Library, Err(e)) => self.library.all = Load::Failed(e),
             (Req::Genres, Ok(Data::Genres(v))) => {
                 self.library.genres = Load::Ready(v);
                 self.onto_entries(View::Genres);
@@ -4567,6 +4564,11 @@ impl App {
                 self.pressed(Button::Repeat);
                 self.cmds.push(Cmd::CycleRepeat);
             }
+            Action::History => {
+                if self.reaches(View::History) {
+                    self.go(View::History);
+                }
+            }
             Action::Go(n) => {
                 if let Some(v) = GO.get(n as usize).filter(|v| self.reaches(**v)) {
                     self.go(*v);
@@ -5124,7 +5126,7 @@ impl App {
             View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => match self.library_line()? {
                 LibLine::Shelf(start) => shelf(start),
                 LibLine::Entry(i) => match self.view {
-                    View::All => Some(library_item(&l.all.ready()?.rows.get(i)?.item)),
+                    View::All => Some(library_item(&l.all.ready()?.get(i)?.item)),
                     View::Albums => l.albums.ready()?.get(i).cloned().map(Item::Album),
                     View::Artists => l.artists.ready()?.get(i).cloned().map(Item::Artist),
                     View::Songs => l.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
@@ -5222,12 +5224,7 @@ impl App {
             _ => {}
         }
         if let (Action::Open, Some(LibLine::Place(place))) = (a, self.library_line().filter(|_| self.focus == Focus::Main && self.page().is_none())) {
-            return match place {
-                Place::Favorites => self.go(View::Favorites),
-                Place::Downloads => self.go(View::Downloads),
-                Place::History => self.go(View::History),
-                Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
-            };
+            return self.open_place(place);
         }
         if a == Action::Open && self.search_browsed() {
             return;
@@ -5321,13 +5318,6 @@ impl App {
                 self.cmds.push(Cmd::Keep(nori_core::browse::playlist_sort_kept(l.playlist_sort)));
                 self.reload_list();
             }
-            View::All => {
-                let all = nori_core::browse::library_sorts();
-                let at = all.iter().position(|&s| s == l.library_sort).map_or(0, |i| (i + 1) % all.len());
-                l.library_sort = all[at];
-                self.cmds.push(Cmd::Keep(nori_core::browse::library_sort_kept(l.library_sort)));
-                self.reload_list();
-            }
             _ => self.dirty = false,
         }
     }
@@ -5346,27 +5336,8 @@ impl App {
         self.reload_list();
     }
 
-    /// The All list narrowed to the next kind it has, past the last to every kind again.
-    fn narrow_library(&mut self) {
-        let l = &mut self.library;
-        let kinds = l.all.ready().map(|a| a.kinds.clone()).unwrap_or_default();
-        let next = match l.library_kind.and_then(|k| kinds.iter().position(|&c| c == k)) {
-            Some(i) => kinds.get(i + 1).copied(),
-            None => kinds.first().copied(),
-        };
-        if next == l.library_kind {
-            return self.dirty = false;
-        }
-        l.library_kind = next;
-        self.reload_list();
-    }
-
-    /// Opens the filter picker for the open Albums or Songs list: its favorites, then its metadata; on the
-    /// All list narrows it to the next kind.
+    /// Opens the filter picker for the open Albums or Songs list: its favorites, then its metadata.
     fn open_filter(&mut self) {
-        if self.page().is_none() && !self.full && self.view == View::All {
-            return self.narrow_library();
-        }
         let r = &self.rules;
         if self.page().is_some() || self.full || !(r.indexed || r.stars) {
             return self.dirty = false;
@@ -5535,8 +5506,8 @@ impl App {
                 (l.playlists, l.playlists_sel) = (Load::Loading, Sel::default());
                 self.cmds.push(Cmd::Load(Req::Playlists));
             }
-            // What it shows stays until the answer: its kinds are what narrows it next.
-            View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, kind: l.library_kind })),
+            // What it shows stays until the answer.
+            View::All => self.cmds.push(Cmd::Load(Req::Library)),
             _ => {}
         }
     }
@@ -6347,6 +6318,8 @@ impl App {
                 self.settings.jump(g);
             }
             Hit::Button(b) => self.button(b),
+            Hit::Place(p) => self.open_place(p),
+            Hit::Chip(v) => self.go(v),
             Hit::List(l) => {
                 if !matches!(l, ListRef::Help | ListRef::Picker | ListRef::Menu | ListRef::Profiles | ListRef::Providers) && !self.full {
                     self.focus = l.focus();
@@ -6405,6 +6378,16 @@ impl App {
         if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Balance)) {
             self.focus = Focus::Main;
             self.eq_sel.at = at;
+        }
+    }
+
+    /// Opens a library's place, or shuffles the section shown.
+    fn open_place(&mut self, place: Place) {
+        match place {
+            Place::Favorites => self.go(View::Favorites),
+            Place::Downloads => self.go(View::Downloads),
+            Place::History => self.go(View::History),
+            Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
         }
     }
 

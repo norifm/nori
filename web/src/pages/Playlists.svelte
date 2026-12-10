@@ -72,7 +72,7 @@
   const shared = $derived((page.data ?? []).filter((p) => p.shared));
 </script>
 
-<Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
+<Page section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
     <button class="pill small quiet" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>

@@ -671,11 +671,8 @@ pub struct App {
     artist_reversed: bool,
     playlist_sort: nori_core::browse::PlaylistSort,
     playlist_reversed: bool,
-    /// The Library's All list as read, its order and the kind it is narrowed to.
-    library: nori_core::browse::LibraryList,
-    library_sort: nori_core::browse::LibrarySort,
-    library_reversed: bool,
-    library_kind: Option<nori_core::browse::LibraryKind>,
+    /// The Library's All list as read.
+    library: Vec<nori_core::browse::LibraryRow>,
     /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
     /// currently being chosen (None: the facet list).
     filter_for_albums: bool,
@@ -1238,9 +1235,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             playlist_sort: nori_core::browse::PlaylistSort::ByName,
             playlist_reversed: false,
             library: Default::default(),
-            library_sort: nori_core::browse::LibrarySort::Recent,
-            library_reversed: false,
-            library_kind: None,
             filter_for_albums: true,
             filter_picking: None,
             filter_query: String::new(),
@@ -1865,8 +1859,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
-    on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
-    on!(ui.on_library_kind_chosen, h, |a, at| a.narrow_library(at as usize));
     on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
     on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
     on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
@@ -2438,13 +2430,7 @@ impl App {
                 self.show_artist_sorts();
                 Some(Req::Page(PageAsk::Artists))
             }
-            View::All => {
-                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
-                self.library_sort = nori_core::browse::library_sort_saved(lists.clone());
-                self.library_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Library);
-                self.show_library_sorts();
-                Some(self.library_req())
-            }
+            View::All => Some(self.library_req()),
             View::Playlists => {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
                 self.playlist_sort = nori_core::browse::playlist_sort_saved(lists.clone());
@@ -2909,7 +2895,6 @@ impl App {
                     return;
                 }
                 self.library = v;
-                self.show_library_sorts();
                 self.narrowed();
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
@@ -3402,7 +3387,7 @@ impl App {
         ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
         ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
         ui.set_genres(pick(&self.lists.genres));
-        let library = self.library.rows.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
+        let library = self.library.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
         ui.set_library_cards(cards(library));
         self.show_favorites();
         self.show_songs();
@@ -3593,57 +3578,14 @@ impl App {
         self.narrowed();
     }
 
-    /// What the All list is read with: its order and the kind it is narrowed to.
+    /// What the All list is read with.
     fn library_req(&self) -> Req {
-        Req::Page(PageAsk::Library { sort: self.library_sort, reversed: self.library_reversed, kind: self.library_kind })
-    }
-
-    /// The All list's orders, the one in use marked, and the kinds it has, the one it is narrowed to lit.
-    fn show_library_sorts(&self) {
-        use nori_core::browse::{library_sort_direction, library_sorts, sort_way, SortDirection};
-        let ui = self.ui();
-        let sorts = library_sorts();
-        ui.set_library_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::library_sort(s))).collect::<Vec<_>>())));
-        let way = |s, reversed| match sort_way(library_sort_direction(s), reversed) {
-            SortDirection::Ascending => 1,
-            SortDirection::Descending => -1,
-            SortDirection::Shuffled => 0,
-        };
-        ui.set_library_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.library_sort && self.library_reversed)).collect::<Vec<i32>>())));
-        ui.set_library_sort(sorts.iter().position(|&s| s == self.library_sort).unwrap_or(0) as i32);
-        let kinds = &self.library.kinds;
-        ui.set_library_kinds(ModelRc::new(VecModel::from(kinds.iter().map(|&k| SharedString::from(words::library_kind(k))).collect::<Vec<_>>())));
-        ui.set_library_kind(self.library_kind.and_then(|k| kinds.iter().position(|&c| c == k)).map_or(-1, |i| i as i32));
-    }
-
-    fn sort_library(&mut self, at: usize) {
-        use nori_core::browse::{library_sort_direction, library_sort_kept, library_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
-        let sorts = library_sorts();
-        let Some(&sort) = sorts.get(at) else { return };
-        let now = SortPick { order: sorts.iter().position(|&s| s == self.library_sort).unwrap_or(0) as u32, reversed: self.library_reversed };
-        let picked = sort_picked(now, at as u32, library_sort_direction(sort) != SortDirection::Shuffled);
-        (self.library_sort, self.library_reversed) = (sort, picked.reversed);
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        for kept in [library_sort_kept(sort), sort_reversed_kept(SortedList::Library, self.library_reversed)] {
-            prefs.list_prefs.insert(kept.key, kept.value);
-        }
-        settings.put(prefs);
-        self.show_library_sorts();
-        self.load(self.library_req());
-    }
-
-    /// The All list narrowed to the kind of pill `at`, or to every kind again when it is the one lit.
-    fn narrow_library(&mut self, at: usize) {
-        let Some(&kind) = self.library.kinds.get(at) else { return };
-        self.library_kind = (self.library_kind != Some(kind)).then_some(kind);
-        self.show_library_sorts();
-        self.load(self.library_req());
+        Req::Page(PageAsk::Library)
     }
 
     /// The All list's item card `c` stands for, if the list holds it.
     fn library_row(&self, c: &Card) -> Option<&nori_core::browse::LibraryRow> {
-        self.library.rows.iter().find(|r| {
+        self.library.iter().find(|r| {
             let card = library_card(r);
             (card.kind, &card.id, &card.source) == (c.kind, &c.id, &c.source)
         })
@@ -3652,8 +3594,8 @@ impl App {
     /// What card `c`'s menu offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
     fn menu_pin(&self, c: &Card) -> i32 {
         match self.library_row(c) {
-            Some(r) if !matches!(r.item, nori_core::browse::LibraryItem::FavoriteSongs { .. }) => if r.pinned { 2 } else { 1 },
-            _ => 0,
+            Some(r) => if r.pinned { 2 } else { 1 },
+            None => 0,
         }
     }
 
@@ -8472,22 +8414,16 @@ fn genre_card(g: &nori_core::browse::GenreTile) -> Card {
 fn library_item_name(item: &nori_core::browse::LibraryItem) -> String {
     use nori_core::browse::LibraryItem;
     match item {
-        LibraryItem::FavoriteSongs { .. } => words::favorite_songs().into(),
         LibraryItem::Playlist { playlist } => playlist.name.clone(),
         LibraryItem::Album { album } => album.name.clone(),
         LibraryItem::Artist { artist } => artist.name.clone(),
     }
 }
 
-/// An All list row's card: the favorite songs their mix's, every other item its own card, its line led by
-/// what it is and the pin when pinned.
+/// An All list row's card: the item's own card, its line led by what it is and the pin when pinned.
 fn library_card(r: &nori_core::browse::LibraryRow) -> Card {
     use nori_core::browse::{LibraryItem, LibraryKind};
     let (kind, mut card) = match &r.item {
-        LibraryItem::FavoriteSongs { count } => {
-            let id = nori_core::mixes::board::FAVOURITES_MIX;
-            return Card { id: id.into(), title: words::favorite_songs().into(), sub: words::songs(*count as usize).into(), kind: 4, count: *count as i32, ..Default::default() };
-        }
         LibraryItem::Playlist { playlist } => (LibraryKind::Playlists, playlist_card(playlist)),
         LibraryItem::Album { album } => (LibraryKind::Albums, album_card(album)),
         LibraryItem::Artist { artist } => (LibraryKind::Artists, artist_card(artist)),
@@ -13416,28 +13352,20 @@ pub(crate) mod tests {
         keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-playlists-split");
     }
 
-    /// A library page's actions (the chosen artist's Play and Shuffle, a list's bar) sit clear of the
-    /// The All tab: the order's pill, then a pill per kind that narrows the list to it; on Albums the Filter
-    /// holds the favorites, and no Favorites pill stands beside it.
+    /// The Library's All list stands with no bar above it; on Albums the Filter holds the favorites, and no
+    /// Favorites pill stands beside it.
     #[test]
-    fn the_all_tab_narrows_by_kind_and_the_filter_holds_the_favorites() {
+    fn the_all_list_has_no_bar_and_the_filter_holds_the_favorites() {
         use i_slint_backend_testing::ElementHandle;
         let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
-        ui.set_library_sorts(strings(&["Played", "Name"]));
-        ui.set_library_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
-        ui.set_library_kinds(strings(&["Playlists", "Albums", "Artists"]));
         ui.set_library_cards(ModelRc::new(VecModel::from(vec![
-            card("favourites", "Favorite songs", "42 songs", 4, false),
             card("pl-1", "Road trip", "Playlist · 18 songs", 2, true),
             card("al-1", "Blue Hour", "Album · Nori Sessions", 0, false),
             card("ar-1", "Alpha Waves", "Artist", 1, false),
             card("pl-2", "Late night", "Playlist · 9 songs", 2, false),
         ])));
-        let picked = std::rc::Rc::new(std::cell::Cell::new(-1));
-        let seen = picked.clone();
-        ui.on_library_kind_chosen(move |at| seen.set(at));
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
@@ -13447,10 +13375,7 @@ pub(crate) mod tests {
             v.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
             v
         };
-        let pills = bar_pills(&ui);
-        assert_eq!(pills.len(), 4, "the order and three kinds");
-        click_middle(&ui, &pills[2]);
-        assert_eq!(picked.get(), 1, "the second kind, Albums");
+        assert_eq!(bar_pills(&ui).len(), 0, "no order and no kinds above the All list");
         ui.set_album_sorts(strings(&["Title"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));
         ui.set_albums_filter_offered(true);
@@ -13467,6 +13392,63 @@ pub(crate) mod tests {
         ui.set_meta_filter_open(true);
         keep_shot(&settled(&ui), "albums-filter");
         assert!(ElementHandle::find_by_element_type_name(&ui, "Toggle").count() >= 1, "the favorites' switch in the Filter");
+    }
+
+    /// Every library section's first thing (its bar, or its list where it has none) starts as far under the
+    /// title's line (the find field's foot) as on the others.
+    #[test]
+    fn every_library_section_starts_as_far_under_the_title_line() {
+        use i_slint_backend_testing::ElementHandle;
+        let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
+        let cards = |kind: i32| ModelRc::new(VecModel::from(vec![card("a", kind), card("b", kind)]));
+        let ui = shown_window(1280.0, 860.0);
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_can_shuffle(true);
+        for set in [AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
+            set(&ui, strings(&["Name"]));
+        }
+        for set in [AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways] {
+            set(&ui, ModelRc::new(VecModel::from(vec![1])));
+        }
+        ui.set_library_cards(cards(2));
+        ui.set_albums(cards(0));
+        ui.set_artists(cards(1));
+        ui.set_playlists(cards(2));
+        ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_favorite_albums(cards(0));
+        ui.set_genres(cards(6));
+        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 1990, name: "1990s".into(), count: 4 }])));
+        ui.show().unwrap();
+        let top = |e: &ElementHandle| e.absolute_position().y;
+        let mut gaps = Vec::new();
+        for (view, name, shared) in [
+            (View::All, "all", false),
+            (View::Albums, "albums", false),
+            (View::Artists, "artists", false),
+            (View::Songs, "songs", false),
+            (View::Playlists, "playlists", false),
+            (View::Playlists, "playlists-shared", true),
+            (View::Favorites, "favorites", false),
+            (View::Genres, "genres", false),
+            (View::Decades, "decades", false),
+        ] {
+            ui.set_shared_playlists(if shared { cards(2) } else { ModelRc::default() });
+            ui.set_view(view);
+            keep_shot(&settled(&ui), &format!("gap-{name}"));
+            // The title's line ends at the find field's foot (Decades has none: its title's line is the same).
+            let line_end = ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| top(&e) + e.size().height).next().unwrap_or(gaps.first().map_or(0.0, |&(_, end, _)| end));
+            let first = ["ListBar", "CardView", "ShelfView", "PlainLine"]
+                .iter()
+                .flat_map(|t| ElementHandle::find_by_element_type_name(&ui, t).map(|e| top(&e)).collect::<Vec<_>>())
+                .filter(|&y| y >= line_end)
+                .fold(f32::MAX, f32::min);
+            gaps.push((name, line_end, first - line_end));
+        }
+        eprintln!("title line foot and gap under it: {gaps:?}");
+        let (_, _, want) = gaps[0];
+        for (name, _, gap) in &gaps {
+            assert!((gap - want).abs() < 0.5, "{name}: {gap} under the title's line, the All list {want} ({gaps:?})");
+        }
     }
 
     /// Downloads and History pills and the find field on its title's line, in the narrowest window and a wide one.

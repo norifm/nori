@@ -630,6 +630,8 @@ export global Frame {
     out property <length> gap: 22px;
     out property <length> least: 150px;
     out property <length> title-y: Chrome.top-room + 8px;
+    // A library section's first thing (its bar, or its list where it has none): as far under the title's line
+    // (`head-end`, the places and find field) on every section.
     out property <length> bar-y: Chrome.top-room + 64px;
     // Where the page starts under a title alone, and under a title and its bar.
     out property <length> under-title: Chrome.top-room + 76px;
@@ -2667,10 +2669,6 @@ component ListBar inherits HorizontalLayout {
     in property <[int]> ways;
     in property <int> order;
     callback ordered(int);
-    // The kinds a list narrows to, a pill each after the order (the All list's); `kind` the one it is narrowed to, -1 none.
-    in property <[string]> kinds;
-    in property <int> kind: -1;
-    callback kind-picked(int);
     in property <bool> meta-offered;
     in property <[FilterChip]> meta-chips;
     callback meta-opened();
@@ -2726,17 +2724,6 @@ component ListBar inherits HorizontalLayout {
                     }
                 }
             }
-        }
-    }
-    for k[i] in root.kinds: BarPill {
-        raised: i == root.kind;
-        clicked => { root.kind-picked(i); }
-        Text {
-            text: k;
-            color: i == root.kind ? Theme.text : Theme.dim;
-            font-size: 14px;
-            font-weight: 500;
-            vertical-alignment: center;
         }
     }
     if root.meta-offered: BarPill {
@@ -2929,9 +2916,6 @@ component Grid inherits Remembered {
     in property <[int]> ways;
     in property <int> order;
     callback ordered(int);
-    in property <[string]> kinds;
-    in property <int> kind: -1;
-    callback kind-picked(int);
     in property <bool> meta-offered;
     in property <[FilterChip]> meta-chips;
     callback meta-opened();
@@ -2956,7 +2940,9 @@ component Grid inherits Remembered {
     changed content-y => { root.ask-more(); }
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
-    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title;
+    // `lead-at-bar`: a library section with no bar, its cards where the others' bars are.
+    in property <bool> lead-at-bar;
+    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : root.lead-at-bar ? Frame.bar-y : Frame.under-title;
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
         width: root.width;
@@ -2996,9 +2982,6 @@ component Grid inherits Remembered {
         ways: root.ways;
         order: root.order;
         ordered(i) => { root.ordered(i); }
-        kinds: root.kinds;
-        kind: root.kind;
-        kind-picked(i) => { root.kind-picked(i); }
         meta-offered: root.meta-offered;
         meta-chips: root.meta-chips;
         meta-opened => { root.meta-opened(); }
@@ -3135,10 +3118,12 @@ component LineList inherits Remembered {
         padding-right: self.width - Frame.column-x(self.width) - Frame.column-w(self.width) - 8px;
         padding-top: Chrome.top-room + 8px;
         padding-bottom: 100px;
+        // The first line starts at `Frame.bar-y`, as a library section's first thing.
         HorizontalLayout {
             padding-left: 8px + Frame.back-room;
-            padding-bottom: 16px;
+            height: Frame.bar-y - Chrome.top-room - 8px;
             Text {
+                vertical-alignment: top;
                 text: root.title;
                 color: Theme.text;
                 font-family: Type.title;
@@ -4193,6 +4178,26 @@ component Heading inherits VerticalLayout {
         text: root.caption;
         color: Theme.dim;
         font-size: 13px;
+    }
+}
+
+// A library section's head in a layout: its title on the title's line, and the room under it to `Frame.bar-y`,
+// where the section's first thing starts, as on the other sections.
+component PageHead inherits Rectangle {
+    in property <string> title;
+    in property <length> pad;
+    height: Frame.bar-y;
+    Text {
+        x: root.pad;
+        y: Frame.title-y;
+        width: root.width - 2 * root.pad;
+        overflow: elide;
+        text: root.title;
+        color: Theme.text;
+        font-family: Type.title;
+        font-size: 34px;
+        font-weight: 700;
+        letter-spacing: -0.5px;
     }
 }
 
@@ -9402,16 +9407,8 @@ export component AppWindow inherits Window {
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
     callback songs-filter-removed(string);
-    // The Library's All list as cards (the favorite songs a mix card, `kind` 4), its orders as the Albums page's, and
-    // the kinds it narrows to, the one it is narrowed to (-1 none).
+    // The Library's All list as cards, by last listen, the pinned on top.
     in property <[Card]> library-cards;
-    in property <[string]> library-sorts;
-    in property <[int]> library-sort-ways;
-    in property <int> library-sort;
-    callback library-sort-chosen(int);
-    in property <[string]> library-kinds;
-    in property <int> library-kind: -1;
-    callback library-kind-chosen(int);
     // What the card menu open offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
     in property <int> menu-pin;
     callback pin-card(Card);
@@ -11425,22 +11422,18 @@ export component AppWindow inherits Window {
                     cards-grid := Grid {
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
+                        lead-at-bar: root.view == View.all;
                         pad: root.page-gutter;
-                        orders: root.view == View.all ? root.library-sorts : root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
-                        ways: root.view == View.all ? root.library-sort-ways : root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
-                        order: root.view == View.all ? root.library-sort : root.view == View.albums ? root.album-sort : root.playlist-sort;
+                        orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
+                        ways: root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
+                        order: root.view == View.albums ? root.album-sort : root.playlist-sort;
                         ordered(i) => {
-                            if root.view == View.all {
-                                root.library-sort-chosen(i);
-                            } else if root.view == View.albums {
+                            if root.view == View.albums {
                                 root.album-sort-chosen(i);
                             } else {
                                 root.playlist-sort-chosen(i);
                             }
                         }
-                        kinds: root.view == View.all ? root.library-kinds : [];
-                        kind: root.library-kind;
-                        kind-picked(i) => { root.library-kind-chosen(i); }
                         meta-offered: root.view == View.albums && root.albums-filter-offered;
                         meta-chips: root.view == View.albums ? root.albums-filter-chips : [];
                         meta-opened => { root.albums-filter-opened(); }
@@ -11496,15 +11489,14 @@ export component AppWindow inherits Window {
                         playlists-split := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            spacing: 24px;
-                            Heading {
+                            PageHead {
                                 title: L10n.t("Playlists");
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
+                                pad: root.page-gutter;
                             }
                             if root.playlist-sorts.length > 0: HorizontalLayout {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
+                                padding-bottom: 24px;
                                 ListBar {
                                     orders: root.playlist-sorts;
                                     ways: root.playlist-sort-ways;
@@ -11517,6 +11509,7 @@ export component AppWindow inherits Window {
                             if root.playlists.length > 0: PlaylistSection {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
+                                padding-bottom: 24px;
                                 title: L10n.t("My playlists");
                                 cards: root.playlists;
                                 rev: root.covers-rev;
@@ -11593,7 +11586,7 @@ export component AppWindow inherits Window {
                     }
                     if root.artist-sorts.length > 0: ListBar {
                         x: root.page-gutter;
-                        y: Chrome.top-room + 60px;
+                        y: Frame.bar-y;
                         orders: root.artist-sorts;
                         ways: root.artist-sort-ways;
                         order: root.artist-sort;
@@ -11601,7 +11594,7 @@ export component AppWindow inherits Window {
                     }
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
-                        y: Chrome.top-room + 104px;
+                        y: Frame.bar-y + 44px;
                         width: 300px;
                         pad: 20px;
                         parts: root.sketch;
@@ -11610,7 +11603,7 @@ export component AppWindow inherits Window {
                     }
                     artists-list := ListView {
                         x: parent.list-x;
-                        y: Chrome.top-room + 104px;
+                        y: Frame.bar-y + 44px;
                         width: 300px;
                         height: parent.height - self.y;
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -11693,7 +11686,7 @@ export component AppWindow inherits Window {
                         content-width: self.width;
                         x: artists-list.x + 301px;
                         // Aligned under the page header band so Downloads, History and Find never overlap the artist header.
-                        y: Chrome.top-room + 64px;
+                        y: Frame.bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: chosen.preferred-height;
@@ -11765,10 +11758,9 @@ export component AppWindow inherits Window {
 
                 if root.view == View.songs: Fade {
                     VerticalLayout {
-                        Heading {
+                        PageHead {
                             title: L10n.t("Songs");
-                            padding-left: root.page-gutter;
-                            padding-right: root.page-gutter;
+                            pad: root.page-gutter;
                         }
                         // The order, the Filter, and Shuffle, as the Albums page's bar.
                         if root.song-sorts.length > 0: HorizontalLayout {
@@ -11857,7 +11849,7 @@ export component AppWindow inherits Window {
                 // The favorites, as Android's page: the albums and the artists, a shelf each, then the songs.
                 if root.view == View.favorites: Fade {
                     if waiting.sketch > 0: PageSketch {
-                        y: Frame.under-title;
+                        y: Frame.bar-y;
                         width: parent.width;
                         pad: root.page-gutter;
                         parts: root.sketch;
@@ -11869,11 +11861,9 @@ export component AppWindow inherits Window {
                         favorites := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            Heading {
+                            PageHead {
                                 title: L10n.t("Favorites");
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
-                                padding-bottom: 22px;
+                                pad: root.page-gutter;
                             }
                             if root.favorite-albums.length > 0: liked-albums := ShelfView {
                                 opacity: waiting.answer;
@@ -11963,7 +11953,7 @@ export component AppWindow inherits Window {
                     push: true;
                     if waiting.sketch > 0: PageSketch {
                         x: Frame.column-x(parent.width);
-                        y: Chrome.top-room + 8px + 58px;
+                        y: Frame.bar-y;
                         width: Frame.column-w(parent.width);
                         parts: root.sketch;
                         fill: parent.height - self.y;

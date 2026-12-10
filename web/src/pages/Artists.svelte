@@ -87,7 +87,7 @@
   {/if}
 {/snippet}
 
-<Page title={W.artists} back={!ui.wide} places sketch="Artists" ready={!!page.data} error={page.error}>
+<Page section="Artists" sketch="Artists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <div class="head-bar">
       {@render sortChip()}
@@ -168,14 +168,13 @@
     gap: 8px;
     color: var(--ink2);
   }
-  /* As the desktop's: the names from 140 px down under the title, the one chosen beside the title and its
-     field; to the window's foot, each side scrolling on its own under the player. */
+  /* As the desktop's: the names under the Library's rows, the one chosen beside them with its field; from
+     the top bar to the window's foot once scrolled there, each side scrolling on its own under the player. */
   .panes {
-    position: fixed;
-    top: 84px;
-    bottom: 0;
-    left: 0;
-    right: 0;
+    position: sticky;
+    top: var(--top-h);
+    height: calc(100dvh - var(--top-h));
+    margin: 0 calc(-1 * var(--gutter)) calc(-1 * (var(--bar-h) + var(--gap-section)));
     display: grid;
     grid-template-columns: 300px 1fr;
   }
@@ -185,7 +184,6 @@
     padding-bottom: calc(var(--bar-h) + 12px);
   }
   .names {
-    margin-top: 56px;
     padding: 0 12px calc(var(--bar-h) + 12px);
     border-right: 1px solid var(--hair);
   }
@@ -223,7 +221,7 @@
     width: 48px;
   }
   .chosen-pane {
-    padding: 5px var(--gutter) calc(var(--bar-h) + 12px) 30px;
+    padding: 0 var(--gutter) calc(var(--bar-h) + 12px) 30px;
     min-width: 0;
   }
   .title {

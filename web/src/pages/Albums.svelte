@@ -50,7 +50,7 @@
   }
 </script>
 
-<Page title={W.albums} back={!ui.wide} places>
+<Page section="Albums">
   {#snippet head()}
     <div class="tools">
       <button class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" />{W.shuffle}</button>
@@ -121,10 +121,9 @@
   .bar .filter.on :global(svg) {
     color: var(--accent);
   }
-  /* The desktop's order bar: 140 px down, 22 px over the grid. */
   @media (min-width: 720px) {
     .bar {
-      margin: -12px 0 22px;
+      margin-bottom: 22px;
     }
   }
 </style>

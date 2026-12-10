@@ -19,6 +19,8 @@ pub enum Action {
     VolumeUp,
     VolumeDown,
     Search,
+    /// The library's History.
+    History,
     /// The full player's next panel.
     NextPane,
     PreviousPane,
@@ -167,6 +169,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "s", Action::Shuffle, "Shuffle the queue on or off", [(Char('s'), N)]),
     b!(Global, "r", Action::Repeat, "Repeat: off, all, one", [(Char('r'), N)]),
     b!(Global, "/", Action::Search, "Search; on the artists or a long playlist, filter it (/ again: search)", [(Char('/'), N)]),
+    b!(Global, "H", Action::History, "History", [(Char('H'), S), (Char('H'), N)]),
     b!(Global, "1 … 9", Action::Go(0), "Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings", [(Char('1'), N)]),
     b!(Global, "", Action::Go(1), "", [(Char('2'), N)]),
     b!(Global, "", Action::Go(2), "", [(Char('3'), N)]),
@@ -211,7 +214,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "i", Action::Jam, "Start a jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),
     b!(List, "S", Action::Sort, "The albums' or the songs' next order", [(Char('S'), S), (Char('S'), N)]),
     b!(List, "*", Action::Favorites, "The albums or songs: only the favorites, or all; the stats: this device or all devices", [(Char('*'), S), (Char('*'), N)]),
-    b!(List, "T", Action::Filter, "Filter albums or songs: favorites, genre, year, grouping, mood or type; the All list: one kind, then the next", [(Char('T'), S), (Char('T'), N)]),
+    b!(List, "T", Action::Filter, "Filter albums or songs: favorites, genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
     b!(List, "O", Action::Import, "In Playlists: import a playlist file, or a Spotify playlist or album from its link", [(Char('O'), S), (Char('O'), N)]),

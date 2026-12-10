@@ -83,16 +83,8 @@ pub enum Ask {
     /// What this browser played, newest first, a page from `after` (none: the newest).
     History { after: Option<HistoryPlace> },
     Starred,
-    /// The Library's All list in order `sort` (a `browse::library_sorts` name), turned around when
-    /// `reversed`, narrowed to `only` (a `LibraryKind` by name) (`Core::library_list`).
-    Library {
-        #[serde(default)]
-        sort: Option<String>,
-        #[serde(default)]
-        reversed: bool,
-        #[serde(default)]
-        only: Option<String>,
-    },
+    /// The Library's All list (`Core::library_list`).
+    Library,
 }
 
 /// A place in the history (`browse::HistoryAfter`), as the page keeps it.
@@ -119,7 +111,7 @@ impl Ask {
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres => Read::GenreList,
-            Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
+            Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -442,7 +434,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::Playlist { id, source, mixed } => return playlist_page(client, id, source, mixed, |_| {}).await,
-        Ask::Library { sort, reversed, only } => return library_page(client, sort, reversed, only).await,
+        Ask::Library => return library_page(client).await,
         _ => {}
     }
     let paged = match &ask {
@@ -633,17 +625,11 @@ fn page(client: &Client, p: Page) -> Value {
     }
 }
 
-/// A kind of the All list by the name the page knows it by.
-pub(crate) fn library_kind(name: &str) -> Option<nori_core::browse::LibraryKind> {
-    use nori_core::browse::LibraryKind;
-    [LibraryKind::Playlists, LibraryKind::Albums, LibraryKind::Artists].into_iter().find(|k| format!("{k:?}") == name)
-}
-
 /// The All list: the profile's favorites and playlists as one list, each read as its page reads it (one
-/// that fails counts as none, unless both do): `{ rows: [{ item: "songs", count } | { item: "playlist" |
-/// "album" | "artist", playlist | album | artist, pinned }], kinds }`.
-async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, reversed: bool, only: Option<String>) -> Result<Value, JsValue> {
-    use nori_core::browse::{LibraryItem, LibrarySort};
+/// that fails counts as none, unless both do): `[{ item: "playlist" | "album" | "artist", playlist | album |
+/// artist, pinned }]`.
+async fn library_page(client: &std::sync::Arc<Client>) -> Result<Value, JsValue> {
+    use nori_core::browse::LibraryItem;
     use nori_core::settings::LibrarySection;
     let core = client.core();
     let sections = core.rules().sections;
@@ -663,20 +649,16 @@ async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, rev
     if let (None, None, Some(e)) = (&starred, &playlists, failed) {
         return Err(net_error(e));
     }
-    let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Recent);
-    let kind = only.as_deref().and_then(library_kind);
-    let list = core.library_list(starred.unwrap_or_default(), playlists.unwrap_or_default(), kind, sort, reversed).map_err(|e| error(e.to_string()))?;
+    let list = core.library_list(starred.unwrap_or_default(), playlists.unwrap_or_default()).map_err(|e| error(e.to_string()))?;
     let rows: Vec<Value> = list
-        .rows
         .iter()
         .map(|r| match &r.item {
-            LibraryItem::FavoriteSongs { count } => json!({ "item": "songs", "count": count }),
             LibraryItem::Playlist { playlist: p } => json!({ "item": "playlist", "playlist": playlist(client, p), "pinned": r.pinned }),
             LibraryItem::Album { album: a } => json!({ "item": "album", "album": album(core, a), "pinned": r.pinned }),
             LibraryItem::Artist { artist: a } => json!({ "item": "artist", "artist": artist(core, a), "pinned": r.pinned }),
         })
         .collect();
-    Ok(json!({ "rows": rows, "kinds": list.kinds.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>() }))
+    Ok(Value::from(rows))
 }
 
 /// A name the page knows each listening stats choice by.

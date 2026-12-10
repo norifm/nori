@@ -1246,19 +1246,6 @@ class Say(private val r: Resources) {
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
     }
 
-    /** One of the All list's orders (`browse::library_sorts`). */
-    fun librarySort(s: dev.nori.music.ffi.library.LibrarySort): String = when (s) {
-        dev.nori.music.ffi.library.LibrarySort.RECENT -> r.getString(R.string.sort_played)
-        dev.nori.music.ffi.library.LibrarySort.BY_NAME -> name
-    }
-
-    /** A kind's pill on the All list. */
-    fun libraryKind(k: dev.nori.music.ffi.library.LibraryKind): String = when (k) {
-        dev.nori.music.ffi.library.LibraryKind.PLAYLISTS -> playlists
-        dev.nori.music.ffi.library.LibraryKind.ALBUMS -> albums
-        dev.nori.music.ffi.library.LibraryKind.ARTISTS -> artists
-    }
-
     /** An All list row's line: what it is, then [detail] (its songs, its artist). */
     fun kindLine(k: dev.nori.music.ffi.library.LibraryKind, detail: String?): String {
         val kind = r.getString(

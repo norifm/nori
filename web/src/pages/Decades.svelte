@@ -13,7 +13,7 @@
   const page = reading("decades", () => ({ kind: "decades" }), (asked) => read<{ decades: Decade[] }>(asked).then((p) => p.decades ?? []));
 </script>
 
-<Page title={W.librarySections.Decades} back narrow ready={!!page.data} error={page.error}>
+<Page section="Decades" ready={!!page.data} error={page.error}>
   {#if page.data?.length}
     <Lines lines={page.data.map((d) => ({ key: String(d.start), href: href("decade", String(d.start)), name: W.decade(d.start), count: d.songCount }))} />
   {:else if page.data}<p class="empty"><Icon name="music-note" />{W.noIndex}</p>{/if}

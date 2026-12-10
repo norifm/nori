@@ -540,23 +540,52 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
 }
 
-/// The library's sections along the top of each, the open one bold and underlined; returns the area under
-/// them and a blank line.
+/// The library's head, as the phone's: its places on a row, then its sections' chips, the chosen one bold
+/// and underlined (All has none: it is the page with none chosen), a blank line under each row; returns the
+/// area under them.
 fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
-    let mut x = area.x;
-    for v in app.sections() {
-        let name = v.name();
-        let w = name.width() as u16;
-        if x + w > area.x + area.width {
-            break;
+    let mut area = area;
+    // The places, with what the downloads weigh.
+    let places = app.places();
+    if !places.is_empty() {
+        let size = app.library.downloads_bytes.map(|b| nori_core::numbers::bytes(b, nori_core::numbers::POINT));
+        let mut x = area.x;
+        for p in places {
+            let mut spans = vec![Span::styled(crate::text::place(p), Style::default().fg(t.ink))];
+            if let Some(size) = size.as_ref().filter(|_| p == Place::Downloads) {
+                spans.push(Span::styled(format!(" {size}"), t.dim()));
+            }
+            let line = Line::from(spans);
+            let w = line.width() as u16;
+            if x + w > area.x + area.width {
+                break;
+            }
+            let r = Rect { x, width: w, ..row_of(area, 0) };
+            put(f, Paragraph::new(line), r);
+            app.hits.push((r, Hit::Place(p)));
+            x += w + 3;
         }
-        let style = if v == app.view { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
-        let r = Rect { x, width: w, ..row_of(area, 0) };
-        put(f, Paragraph::new(Span::styled(name, style)), r);
-        app.hits.push((r, Hit::Tab(v)));
-        x += w + 3;
+        area = below(area, 2);
     }
-    below(area, 2)
+    // The sections' chips, All first.
+    let chips = app.sections();
+    if !chips.is_empty() {
+        let mut x = area.x;
+        for v in chips {
+            let name = v.name();
+            let w = name.width() as u16;
+            if x + w > area.x + area.width {
+                break;
+            }
+            let style = if v == app.view { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
+            let r = Rect { x, width: w, ..row_of(area, 0) };
+            put(f, Paragraph::new(Span::styled(name, style)), r);
+            app.hits.push((r, Hit::Chip(v)));
+            x += w + 3;
+        }
+        area = below(area, 2);
+    }
+    area
 }
 
 /// Whether `playlist`, as the profile open lists it, is pinned.
@@ -696,8 +725,8 @@ fn state<T>(load: &Load<Vec<T>>) -> Result<Option<usize>, String> {
     }
 }
 
-/// A library section: how many it holds and its order on one line, then its places, then its entries;
-/// in Artist order the albums under a line for each artist.
+/// A library section: how many it holds and its order on one line (All has none), then shuffling it (an
+/// account's albums or songs), then its entries; in Artist order the albums under a line for each artist.
 fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let view = app.view;
     let lines = app.library_lines();
@@ -713,13 +742,8 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Genres => Reading::Genres,
         _ => Reading::Playlists,
     };
-    let all = match &l.all {
-        Load::Ready(a) => Load::Ready(a.rows.clone()),
-        Load::Failed(e) => Load::Failed(e.clone()),
-        _ => Load::Loading,
-    };
     let (loaded, more, one, many) = match view {
-        View::All => (state(&all), false, "item", "items"),
+        View::All => (state(&l.all), false, "item", "items"),
         View::Albums => (state(&l.albums), l.album_pages.more(), "album", "albums"),
         View::Artists => (state(&l.artists), false, "artist", "artists"),
         View::Songs => (state(&l.songs), l.song_pages.more(), "song", "songs"),
@@ -730,7 +754,6 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),
-        View::All => (Some(crate::text::library_sort(l.library_sort)), false, l.library_kind.map(|k| crate::text::library_kind(k).to_string()).into_iter().collect()),
         View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites, crate::text::filter_chips(&l.songs_filter)),
         _ => (None, false, Vec::new()),
     };
@@ -742,8 +765,12 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
     let only = if favorites { format!("{}   ", crate::text::favorites_only()) } else { String::new() };
     let sort = order.map_or_else(String::new, |o| format!("{active}{only}{}  {o} ", crate::text::sort_by()));
-    put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
-    let mut body = below(area, 1);
+    // All has no bar: its list starts under the chips.
+    let mut body = area;
+    if view != View::All {
+        put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
+        body = below(area, 1);
+    }
     if view == View::Artists && l.artists_filter.shown() {
         filter_line(f, row_of(body, 0), &l.artists_filter, t);
         body = below(body, 2);
@@ -755,13 +782,9 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         Ok(Some(_)) if lines.is_empty() => return empty(f, body, t, tr("Nothing here yet")),
         Ok(Some(_)) => {}
     }
-    let size = l.downloads_bytes.map(|b| nori_core::numbers::bytes(b, nori_core::numbers::POINT));
     let albums = l.albums.ready().map_or(&[][..], Vec::as_slice);
     let row = |i: usize, w: usize| match lines[i] {
-        LibLine::Place(p) => {
-            let end = if p == Place::Downloads { size.clone().unwrap_or_default() } else { String::new() };
-            spread(vec![Span::styled(crate::text::place(p), Style::default().fg(t.ink))], Span::styled(format!("{end} "), t.dim()), w)
-        }
+        LibLine::Place(p) => Line::from(Span::styled(crate::text::place(p), Style::default().fg(t.ink))),
         LibLine::Gap => Line::from(""),
         LibLine::PlaylistSection(shared) => {
             let title = if shared { crate::text::shared_playlists() } else { crate::text::my_playlists() };
@@ -774,7 +797,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         }
         LibLine::Entry(k) => match view {
             View::All => {
-                let rows = all.ready().map_or(&[][..], Vec::as_slice);
+                let rows = l.all.ready().map_or(&[][..], Vec::as_slice);
                 all_line(&rows[k], w, t, starred(&crate::app::library_item(&rows[k].item), seals, stars), tags)
             }
             View::Songs => {
@@ -817,15 +840,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     } = sel;
 }
 
-/// A line of the All list: the item as anywhere else, what it is (pinned) beside its name; the favorite
-/// songs with their count.
+/// A line of the All list: the item as anywhere else, what it is (pinned) beside its name.
 fn all_line(r: &nori_core::browse::LibraryRow, w: usize, t: &Theme, starred: bool, tags: Tags) -> Line<'static> {
     use nori_core::browse::{LibraryItem, LibraryKind};
     let kind = match &r.item {
-        LibraryItem::FavoriteSongs { count } => {
-            let name = format!("{} {SEAL}", crate::text::favorite_songs());
-            return spread(vec![Span::styled(name, Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(*count as u64, "song", "songs")), t.dim()), w);
-        }
         LibraryItem::Playlist { .. } => LibraryKind::Playlists,
         LibraryItem::Album { .. } => LibraryKind::Albums,
         LibraryItem::Artist { .. } => LibraryKind::Artists,

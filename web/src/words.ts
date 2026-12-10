@@ -192,13 +192,8 @@ export const W = localized({
   songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", RECENT: "Played", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
   /** The artists list's orders, by the core's names (`artist_sorts`). */
   artistSorts: { name: "Name", recent: "Played", frequent: "Most played" } as Record<string, string>,
-  /** The All list's orders, by the core's names (`library_sorts`). */
-  librarySorts: { recent: "Played", name: "Name" } as Record<string, string>,
-  /** The kinds the All list narrows to, by the core's `LibraryKind`. */
-  libraryKinds: { Playlists: "Playlists", Albums: "Albums", Artists: "Artists" } as Record<string, string>,
   /** What an item on the All list is, before its line. */
   libraryItemKinds: { playlist: "Playlist", album: "Album", artist: "Artist" } as Record<string, string>,
-  favoriteSongs: "Favorite songs",
   nothingKept: "No playlists or favorites yet",
   pin: "Pin",
   unpin: "Unpin",
