@@ -117,6 +117,9 @@ pub const PANELS: [(Panel, &str); 4] = [(Panel::Playing, "Playing"), (Panel::Que
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     Load(Req),
+    /// Asks whether the plugin the install sheet showed may connect to any website, then installs it
+    /// (the app asks; the runner never sees it).
+    AskAnyHost(Box<nori_plugins::PluginPreview>),
     /// Opens a page outside nori in the browser.
     OpenLink(String),
     OpenSignInLink(String),
@@ -303,6 +306,8 @@ pub enum PluginCmd {
     Install(String),
     /// Installs what the sheet showed.
     InstallPreview(Box<nori_plugins::PluginPreview>),
+    /// Lets the plugin connect to any website, as the sheet asking for it showed it.
+    AllowAnyHost(String, nori_plugins::PackageId),
     Turn(String, bool),
     /// Turns on the plugin chosen on the first screen, and opens its form.
     TurnOnChosen(String),
@@ -1327,7 +1332,14 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     lines.extend(p.repo.as_deref().map(|url| crate::text::from_repo(url, repos)));
     lines.extend(p.key.is_none().then(|| crate::text::unsigned().to_string()));
     lines.extend(turns_on.then(|| crate::text::installed_on().to_string()));
-    Overlay::Confirm { scroll: 0, link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::install().into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
+    let title = crate::text::install_version(&c.name, &c.version);
+    let install = if c.any_host.is_some() { Cmd::AskAnyHost(Box::new(p)) } else { Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p))) };
+    Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::install().into(), cmd: Box::new(install) }
+}
+
+/// The sheet after [`preview_sheet`] for a plugin asking to connect to any website: `cmd` once allowed.
+pub fn any_host_sheet(name: &str, cmd: Cmd) -> Overlay {
+    Overlay::Confirm { scroll: 0, link: None, title: crate::text::allow_any_host(name), lines: vec![crate::text::any_host_reach().into()], yes: tr("Allow").into(), cmd: Box::new(cmd) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -4530,8 +4542,12 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
                 KeyCode::Enter => {
-                    self.cmds.push((**cmd).clone());
+                    let yes = (**cmd).clone();
                     self.overlay = None;
+                    match yes {
+                        Cmd::AskAnyHost(p) => self.overlay = Some(any_host_sheet(&p.card.name.clone(), Cmd::Plugin(PluginCmd::InstallPreview(p)))),
+                        yes => self.cmds.push(yes),
+                    }
                 }
                 KeyCode::Esc => self.overlay = None,
                 _ => self.dirty = false,

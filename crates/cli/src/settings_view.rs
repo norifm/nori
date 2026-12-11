@@ -137,6 +137,7 @@ pub enum Act {
     AllowMobileAssets(String),
     /// Asks before a plugin (its id and name) opens the pipes it asks for, these, its package being this.
     AllowPipes { plugin: String, name: String, package: nori_plugins::PackageId, pipes: Vec<nori_plugins::PipeGrant> },
+    AllowAnyHost { plugin: String, name: String, package: nori_plugins::PackageId },
     /// Turns on a plugin safe mode stopped.
     Restart(String),
     /// Asks where to save a backup, or which one to restore.
@@ -1094,6 +1095,9 @@ fn plugin_page(own: &Own, id: &str) -> Page {
             if let Some(package) = c.package_id.clone().filter(|_| !c.pipes_asked.is_empty()) {
                 rows.push(Row::Button { title: tr("Allow Discord").into(), action: Act::AllowPipes { plugin: c.id.clone(), name: c.name.clone(), package, pipes: c.pipes_asked.clone() } });
             }
+            if let Some(package) = c.package_id.clone().filter(|_| c.any_host == Some(false)) {
+                rows.push(Row::Button { title: tr("Allow any website").into(), action: Act::AllowAnyHost { plugin: c.id.clone(), name: c.name.clone(), package } });
+            }
             sections.push(section(tr("What it may do"), rows));
         }
     }
@@ -1167,6 +1171,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::AddRepo => Opened::Overlay(Overlay::AddRepo { text: String::new(), problem: None, busy: false }),
             Act::AllowMobileAssets(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::AllowMobileAssets(id))]),
             Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
+            Act::AllowAnyHost { plugin, name, package } => Opened::Overlay(crate::app::any_host_sheet(&name, Cmd::Plugin(PluginCmd::AllowAnyHost(plugin, package)))),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
         },

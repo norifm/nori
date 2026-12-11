@@ -103,8 +103,10 @@
         const about = [p.about, dotted(W.pluginVersion(p.version), W.pluginKinds(p.points, p.overrides.length > 0), fromFile ? W.pluginFromFile : W.pluginRepoOfficial)];
         const may = W.pluginMay(p);
         const line = [...about, ...(may.length ? [W.pluginMayTitle, ...may.map((l) => `· ${l}`)] : [])].filter(Boolean).join("\n");
-        if (await ui.confirm(p.name, line, W.pluginInstall)) {
-          await host!.install(read, fromFile);
+        // One asking to reach any website installs once the sheet after this one allows it.
+        const asksAnyHost = p.net.includes("*");
+        if ((await ui.confirm(p.name, line, W.pluginInstall)) && (!asksAnyHost || (await ui.confirm(W.allowAnyHostTitle(p.name), W.anyHostReach, W.allow)))) {
+          await host!.install(read, fromFile, asksAnyHost);
           installed = true;
         }
       }

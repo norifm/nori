@@ -326,6 +326,12 @@ class PluginHost(
     /** Installs what [preview] showed, off when new; its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
     suspend fun installPreview(preview: PluginPreview): String = withContext(Dispatchers.IO) { plugins.installPreview(preview).also { refresh() } }
 
+    /** Lets [card]'s plugin connect to any website, as the sheet asking for it showed it. Throws [dev.nori.music.ffi.plugins.Refusal]. */
+    suspend fun allowAnyHost(card: PluginCard) = withContext(Dispatchers.IO) {
+        card.packageId?.let { plugins.allowAnyHost(card.id, it) }
+        refresh()
+    }
+
     /** Fetches and installs [version], on when new, with no sheet: pipes it names wait to be allowed. Its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
     suspend fun installVersion(version: Version): String = withContext(Dispatchers.IO) { plugins.installVersion(version).also { refresh() } }
 

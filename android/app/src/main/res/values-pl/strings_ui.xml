@@ -1066,6 +1066,12 @@
     <string name="plugins_not_set">Nie ustawiono</string>
     <string name="plugins_may_reach">Połącz się z %1$s</string>
     <string name="plugins_may_reach_lan">Łącz się z urządzeniami w sieci</string>
+    <string name="plugins_may_reach_server">Dostęp do twojego serwera</string>
+    <string name="plugins_may_reach_any">Dostęp do dowolnej strony</string>
+    <string name="plugins_asks_reach_any">Prosi o dostęp do dowolnej strony</string>
+    <string name="plugins_any_host_title">Pozwolić %1$s na dostęp do dowolnej strony?</string>
+    <string name="plugins_any_host_text">Może wysłać to, co widzi, na dowolną stronę, nie tylko te, które wymienia.</string>
+    <string name="plugins_allow_any_host">Zezwól na dowolną stronę</string>
     <string name="plugins_may_pipes">Łącz się z Discordem na komputerze (nie na telefonie): widzi Twoją nazwę na Discordzie i ustawia Twoją aktywność</string>
     <string name="plugins_may_play">Odtwarzaj jako źródło muzyki</string>
     <string name="plugins_may_sound">Zmień dźwięk</string>

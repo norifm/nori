@@ -74,10 +74,10 @@ pub(crate) fn table(e: wasmtime::component::ResourceTableError) -> types::Error 
 }
 
 impl Host {
-    /// The addresses of `host`:`port` this plugin may reach: any of a host its manifest names, else with
-    /// `lan` those of a host on the LAN.
+    /// The addresses of `host`:`port` this plugin may reach: any of a host its manifest names (or reaches
+    /// by `server` or `*`), else with `lan` those of a host on the LAN.
     fn reachable(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, types::Error> {
-        if self.manifest.reaches(host) {
+        if self.manifest.reaches(host) || self.reaches_beyond_names(host) {
             let all: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(failed)?.collect();
             return if all.is_empty() { Err(error(types::ErrorKind::Network, format!("{host} has no address"))) } else { Ok(all) };
         }

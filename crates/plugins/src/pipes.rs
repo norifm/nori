@@ -164,6 +164,13 @@ impl Reach {
         (!allowed).then(|| error(types::ErrorKind::Refused, format!("{name:?} is not among the pipes allowed the package it runs")))
     }
 
+    /// Whether the user let the code it runs reach any public host: the record in its folder, read now,
+    /// says so of that install.
+    pub(crate) fn any_host(&self) -> bool {
+        let record = crate::package::record(&self.folder);
+        self.code.as_ref().is_some_and(|code| record.is_some_and(|r| r.code() == *code && r.any_host))
+    }
+
     /// A place among its plugin's pipes for one about to open, while it runs (`runs`, asked under the lock a
     /// stop takes), hasn't stopped since its worker was made, and holds fewer than the most; its key.
     fn reserve(&self, runs: impl FnOnce() -> bool) -> Result<u64, types::Error> {

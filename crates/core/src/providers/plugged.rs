@@ -55,6 +55,11 @@ impl Library for Opened {
         Some(Profile { id: s.id.clone(), kind: s.kind.id().to_string(), name: s.name.clone(), members: s.members.clone() })
     }
 
+    fn server_urls(&self) -> Vec<String> {
+        let Some(p) = self.0.upgrade().and_then(|c| c.core.session.settings.current()) else { return Vec::new() };
+        crate::settings::server_urls(&p.servers, &p.active_server_id)
+    }
+
     fn queue(&self, start: u32, count: u32) -> Vec<Song> {
         let Some(c) = self.0.upgrade() else { return Vec::new() };
         let q = &c.core.session;

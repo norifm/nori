@@ -5743,7 +5743,11 @@ impl App {
                 return self.plugins_shown();
             }
             PluginAct::AllowMobile(id) => host.allow_mobile_assets(id),
-            PluginAct::Turn(_) | PluginAct::Hold(_) | PluginAct::AllOff | PluginAct::InstallPreview | PluginAct::Noise(_) | PluginAct::Flags(..) | PluginAct::DeviceOpen(_) | PluginAct::DeviceClose | PluginAct::DialogPage(..) | PluginAct::DialogBack | PluginAct::Search | PluginAct::Chip | PluginAct::Category => return,
+            PluginAct::AllowAnyHost(id) => {
+                let Some(c) = self.plugged.cards.iter().find(|c| c.id == id) else { return };
+                return self.confirm(&words::allow_any_host(&c.name), words::any_host_reach(), words::allow(), PluginAct::AllowAnyHost(id));
+            }
+            PluginAct::Turn(_) | PluginAct::Hold(_) | PluginAct::AllOff | PluginAct::InstallPreview | PluginAct::InstallAnyHost | PluginAct::Noise(_) | PluginAct::Flags(..) | PluginAct::DeviceOpen(_) | PluginAct::DeviceClose | PluginAct::DialogPage(..) | PluginAct::DialogBack | PluginAct::Search | PluginAct::Chip | PluginAct::Category => return,
         }
         self.plugins_read();
     }
@@ -5760,7 +5764,12 @@ impl App {
                 nori_host::spawn("nori-plugin-preview", move || tx.send(Msg::PluginPreview(host.preview_file(path, crate::i18n_gen::language().into()))));
                 return;
             }
-            PluginAct::InstallPreview => {
+            // One asking to connect to any website installs once the sheet after this one allows it.
+            PluginAct::InstallPreview if self.preview.as_ref().is_some_and(|p| p.card.any_host.is_some()) => {
+                let name = self.preview.as_ref().map(|p| p.card.name.clone()).unwrap_or_default();
+                return self.confirm(&words::allow_any_host(&name), words::any_host_reach(), words::allow(), PluginAct::InstallAnyHost);
+            }
+            PluginAct::InstallPreview | PluginAct::InstallAnyHost => {
                 let Some(p) = self.preview.take() else { return };
                 self.plugged.getting = Some(p.card.id.clone());
                 let tx = self.tx.clone();
@@ -5786,6 +5795,12 @@ impl App {
                 self.plugged.gone(&id);
                 // It waits for an install under way, so off the window's thread.
                 nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
+            }
+            PluginAct::AllowAnyHost(id) => {
+                let Some(package) = self.plugged.cards.iter().find(|c| c.id == id).and_then(|c| c.package_id.clone()) else { return };
+                if let Err(e) = host.allow_any_host(id, package) {
+                    nori_core::alog::info(&format!("plugins: any website not allowed: {e}"));
+                }
             }
             PluginAct::AllowPipes(id) => {
                 let Some((_, package, shown)) = self.pipes_shown.take().filter(|(of, ..)| *of == id) else { return };
@@ -10188,7 +10203,7 @@ pub(crate) mod tests {
             PluginRow { options: vec!["Small".into(), "Large".into()], value: Some(Value::Choice(0)), ..row("room_size", RowKind::Segments, "Room size", Some("room")) },
             PluginRow { value: Some(Value::Switch(true)), ..row("auto_pause", RowKind::Switch, "Pause when taken off", None) },
         ];
-        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
+        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
         nori_plugins::ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: Vec::new(), card }
     }
 

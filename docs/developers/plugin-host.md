@@ -172,6 +172,9 @@ and installs nothing.
 ## HTTP, sockets, pipes and the proxy
 
 `http.fetch` checks the URL's host against the manifest's `net`, and private addresses against `lan`.
+`server` matches the hosts of the open profile's servers (`Library::server_urls`), and `*` any host
+whose addresses are all public (`lan::public`), once the package's record says the user allowed it
+(`any_host`).
 It sends the request through the open profile's `Transport`, nori's one connection pool. `http.start`
 puts up to 16 requests on their way at once, each on a thread of its own. `wait` and `take` collect
 their answers. A request belongs to the call that started it: once that call ends, a request it didn't

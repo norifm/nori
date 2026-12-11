@@ -17,7 +17,8 @@ pub struct Manifest {
     /// Its extension points: only these of its exports are called.
     pub points: Vec<&'static str>,
     pub stage: Option<Slot>,
-    /// Hosts it may send HTTP to; a leading `*.` takes in their subdomains.
+    /// Hosts it may send HTTP to; a leading `*.` takes in their subdomains. `lan`, `server` and `*`
+    /// name no host ([`Manifest::lan`], [`Manifest::server`], [`Manifest::any_host`]).
     pub net: Vec<String>,
     /// Hosts whose cookies the sign-in page hands back.
     pub signin: Vec<String>,
@@ -543,9 +544,24 @@ impl Manifest {
         self.net.iter().any(|d| d == crate::lan::LAN)
     }
 
-    /// Whether HTTP to `host` is allowed by name (`lan` is no host's name).
+    /// Whether it may reach the open profile's servers: `server` among its hosts.
+    pub fn server(&self) -> bool {
+        self.net.iter().any(|d| d == SERVER)
+    }
+
+    /// Whether it asks to reach any public host: `*` among its hosts. It may once the user allows it.
+    pub fn any_host(&self) -> bool {
+        self.net.iter().any(|d| d == ANY_HOST)
+    }
+
+    /// The hosts it names by name: neither `lan`, `server` nor `*`.
+    pub fn named_hosts(&self) -> impl Iterator<Item = &String> {
+        self.net.iter().filter(|d| ![crate::lan::LAN, SERVER, ANY_HOST].contains(&d.as_str()))
+    }
+
+    /// Whether HTTP to `host` is allowed by name.
     pub fn reaches(&self, host: &str) -> bool {
-        among(self.net.iter().filter(|d| *d != crate::lan::LAN), host)
+        among(self.named_hosts(), host)
     }
 
     /// Whether a sign-in page may start at `host`.
@@ -553,6 +569,12 @@ impl Manifest {
         among(&self.signin, host)
     }
 }
+
+/// What a manifest names among its hosts to reach the open profile's servers.
+const SERVER: &str = "server";
+
+/// What a manifest names among its hosts to reach any public host.
+const ANY_HOST: &str = "*";
 
 /// Whether `host` is one of `hosts`, where a leading `*.` takes in subdomains.
 fn among<'a>(hosts: impl IntoIterator<Item = &'a String>, host: &str) -> bool {
@@ -816,5 +838,18 @@ mod tests {
         for (host, ok) in [("music.youtube.com", true), ("MUSIC.youtube.com", true), ("youtube.com", false), ("r3.googlevideo.com", true), ("googlevideo.com", true), ("evilgooglevideo.com", false)] {
             assert_eq!(m.reaches(host), ok, "{host}");
         }
+    }
+
+    /// `lan`, `server` and `*` name no host: each is what it stands for, and none is reached by its name.
+    #[test]
+    fn lan_server_and_any_host_are_no_host_s_name() {
+        let m = written(&sdk::Manifest { net: &["lan", "server", "*", "a.example"], ..sdk::Manifest::new("fm.nori.all") }, 0);
+        assert_eq!((m.lan(), m.server(), m.any_host()), (true, true, true));
+        assert_eq!(m.named_hosts().collect::<Vec<_>>(), ["a.example"]);
+        for host in ["lan", "server", "*"] {
+            assert!(!m.reaches(host), "{host}");
+        }
+        let plain = written(&sdk::Manifest { net: &["a.example"], ..sdk::Manifest::new("fm.nori.one") }, 0);
+        assert_eq!((plain.lan(), plain.server(), plain.any_host()), (false, false, false));
     }
 }

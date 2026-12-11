@@ -419,11 +419,14 @@ private fun AddRepoSheet(vm: PluginsViewModel, visible: Boolean, close: () -> Un
 private fun InstallSheet(vm: PluginsViewModel) {
     val preview by vm.preview.collectAsStateWithLifecycle()
     val repos by vm.repos.collectAsStateWithLifecycle()
+    // One asking to reach any website installs once the dialog after the sheet allows it.
+    var askAnyHost by remember { mutableStateOf<String?>(null) }
+    AnyHostDialog(askAnyHost, { askAnyHost = null }) { askAnyHost = null; vm.installPreview() }
     NoriSheet(preview, vm::dropPreview) { p ->
         val c = p.card
         SheetPage(c.name, {
             TextAction(say.cancel, vm::dropPreview)
-            TextAction(say.pluginInstall, vm::installPreview, Modifier.testTag("install-confirm"))
+            TextAction(say.pluginInstall, { if (c.anyHost != null) askAnyHost = c.name else vm.installPreview() }, Modifier.testTag("install-confirm"))
         }) {
             c.about?.let { Text(it) }
             Quiet(listOfNotNull(say.pluginVersion(c.version), c.kinds().takeIf { it.isNotEmpty() }, p.repo?.let { repoName(it, repos) }, say.pluginUnsigned.takeIf { p.key == null }).joinToString(" · "))
@@ -446,6 +449,19 @@ private fun BluetoothAsk(vm: PluginsViewModel, modifier: Modifier = Modifier, ro
     val asked by vm.askBluetooth.collectAsStateWithLifecycle()
     LaunchedEffect(asked) { if (asked) ask.launch(android.Manifest.permission.BLUETOOTH_CONNECT) }
     if (row && !allowed) GroupCard(modifier) { GroupRow(say.allowBluetooth, { ask.launch(android.Manifest.permission.BLUETOOTH_CONNECT) }, icon = Iconoir.Bluetooth, chevron = true, divider = false) }
+}
+
+/** Asks whether plugin [name] may reach any website; null: not asking. */
+@Composable
+private fun AnyHostDialog(name: String?, close: () -> Unit, allow: () -> Unit) {
+    NoriDialog(name != null, close) {
+        AlertCard(
+            title = { Text(say.allowAnyHostTitle(name.orEmpty())) },
+            text = { Text(say.anyHostReach) },
+            confirmButton = { TextAction(say.allow, allow, Modifier.testTag("any-host-allow")) },
+            dismissButton = { TextAction(say.cancel, close) },
+        )
+    }
 }
 
 /** Removing a plugin, asked first. */
@@ -514,6 +530,12 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
         }
         if (card != null) {
             if (vm.needsBluetooth(card) && card.enabled) BluetoothAsk(vm, Modifier.padding(top = Space.section))
+            // An update that newly asks to reach any website waits for the user here.
+            if (card.anyHost == false && card.packageId != null) {
+                var asking by remember { mutableStateOf(false) }
+                AnyHostDialog(card.name.takeIf { asking }, { asking = false }) { asking = false; vm.allowAnyHost(card) }
+                GroupCard(Modifier.padding(top = Space.section)) { GroupRow(say.allowAnyHost, { asking = true }, icon = Iconoir.Globe, chevron = true, divider = false) }
+            }
             // A device's settings are on the device's own page.
             PluginRows(vm, card, null) { "device-control" !in card.points || !it.onDevicePage() }
             PluginAssets(vm, id)

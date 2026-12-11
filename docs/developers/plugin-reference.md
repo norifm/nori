@@ -26,7 +26,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 |---|---|---|---|
 | `id` | `&str` | Required | The plugin's id, in reverse DNS: two or more parts of lowercase letters, digits, `-` and `_`, the first not a Windows device name such as `con` |
 | `stage` | `Option<Slot>` | `None` | A sound stage's slot: `Slot::Master` or `Slot::Song` |
-| `net` | `&[&str]` | Empty | Hosts it may reach over HTTP and sockets, with `*.` and `lan` |
+| `net` | `&[&str]` | Empty | Hosts it may reach over HTTP and sockets, with `*.`, `lan`, `server` and `*` |
 | `signin` | `&[&str]` | Empty | Hosts whose cookies a provider's sign-in page hands back |
 | `overrides` | `&[&str]` | Empty | nori's values it may override, by key |
 | `rows` | `&[Row]` | Empty | Its page's rows, in order |
@@ -49,7 +49,11 @@ other devices, `Playback` for how music plays and sounds, and `Other` for the re
 page per category, from the `category` its repo's index repeats. A plugin built before categories is
 `Other`.
 
-In `net`, a leading `*.` takes in a host's subdomains, and `lan` opens private addresses.
+In `net`, a leading `*.` takes in a host's subdomains, and `lan` opens private addresses. `server`
+reaches the hosts of the open profile's servers, wherever they are, so a plugin can talk to the user's
+own Navidrome or octo-fiesta without naming it. `*` reaches any host whose addresses are all public. The
+install sheet asks the user before such a plugin installs. An update keeps the answer, and one that
+first adds `*` doesn't get it: its plugin reaches only the hosts it names.
 
 In `pipes`, each entry names one of Discord's pipes, never a path: `discord-ipc-*` (any of
 `discord-ipc-0`, `discord-ipc-12` and so on), or one of them. Any other entry keeps the plugin from

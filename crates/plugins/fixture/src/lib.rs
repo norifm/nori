@@ -344,7 +344,7 @@ impl Hooks for Test {
 
 const MANIFEST: Manifest = Manifest {
     stage: Some(if cfg!(feature = "song") { Slot::Song } else { Slot::Master }),
-    net: &["allowed.example", "lan"],
+    net: &["allowed.example", "lan", "server", "*"],
     overrides: &["playback.speed"],
     rows: &[Row::level("gain", -1.0, 2.0, 0.1, 0.5)],
     menu: &[MenuAction::new("count", Glyph::Info, &[ItemKind::Song])],

@@ -55,6 +55,14 @@ pub(crate) fn private_addresses(host: &str, port: u16) -> Option<Vec<SocketAddr>
     (!all.is_empty() && all.iter().all(|a| private(a.ip()))).then_some(all)
 }
 
+/// Whether `host` has addresses and none of them is private: what `*` among a manifest's hosts reaches.
+pub(crate) fn public(host: &str) -> bool {
+    zoned(host).is_none() && (host, 0).to_socket_addrs().is_ok_and(|all| {
+        let all: Vec<SocketAddr> = all.collect();
+        !all.is_empty() && all.iter().all(|a| !private(a.ip()))
+    })
+}
+
 /// This device's address on the LAN: the one a route to a LAN address leaves from (no packet is sent).
 pub(crate) fn lan_ip() -> Option<IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -600,6 +608,14 @@ impl Lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `*` reaches an address of no network of this device's; an IP needs no name lookup.
+    #[test]
+    fn a_public_host_has_no_private_address() {
+        for (host, public_) in [("8.8.8.8", true), ("2001:4860::8888", true), ("192.168.1.20", false), ("127.0.0.1", false), ("fe80::1%3", false), ("", false)] {
+            assert_eq!(public(host), public_, "{host}");
+        }
+    }
 
     #[test]
     fn only_this_networks_addresses_are_private() {

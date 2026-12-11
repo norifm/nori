@@ -306,11 +306,21 @@ fn caller_gone() -> types::Error {
 }
 
 impl Host {
+    /// Whether `host` is one of the open profile's servers, with `server` among its hosts, or a public
+    /// host, with `*` among them and the user's leave.
+    pub(crate) fn reaches_beyond_names(&self, host: &str) -> bool {
+        let server = || {
+            let urls = self.plugins().and_then(|p| p.library()).map(|l| l.server_urls()).unwrap_or_default();
+            urls.iter().filter_map(|u| host_of(u)).any(|s| s.eq_ignore_ascii_case(host))
+        };
+        (self.manifest.server() && server()) || (self.manifest.any_host() && self.pipes.any_host() && crate::lan::public(host))
+    }
+
     /// `request` as the transport sends it, once the manifest allows its host.
     fn exchange(&self, request: http::Request) -> Result<(Arc<dyn Transport>, Exchange), types::Error> {
         let host = host_of(&request.url).ok_or_else(|| error(types::ErrorKind::Refused, "not an http(s) URL"))?;
         let on_lan = || self.manifest.lan() && crate::lan::private_addresses(host, 0).is_some();
-        if !self.manifest.reaches(host) && !on_lan() {
+        if !self.manifest.reaches(host) && !self.reaches_beyond_names(host) && !on_lan() {
             return Err(error(types::ErrorKind::Refused, format!("{host} is not among its net hosts")));
         }
         let transport = match &self.through {

@@ -40,6 +40,9 @@ pub(crate) struct Record {
     /// Those of them the user let this package open.
     #[serde(default)]
     pub(crate) allowed: Vec<PipeGrant>,
+    /// The user let this package reach any public host (`*` among its hosts).
+    #[serde(default)]
+    pub(crate) any_host: bool,
     /// This install's own mark: the same package installed again is another install.
     #[serde(default)]
     pub(crate) installed: String,
@@ -120,6 +123,19 @@ fn keep_record(folder: &Path, r: &Record) -> std::io::Result<()> {
     let part = folder.join(format!("{RECORD}.part"));
     fs::write(&part, serde_json::to_vec(r).expect("a record serializes"))?;
     fs::rename(&part, folder.join(RECORD))
+}
+
+/// Lets plugin `id`, installed under `root`, reach any public host, while its package is `shown`, the
+/// one the sheet asking for it showed.
+pub(crate) fn allow_any_host(root: &Path, id: &str, shown: &PackageId) -> Result<(), Refusal> {
+    let _installing = installing(root).map_err(unwritable)?;
+    let folder = root.join(id);
+    let mut r = record(&folder).filter(|r| r.package == *shown).ok_or_else(changed)?;
+    if !r.any_host {
+        r.any_host = true;
+        keep_record(&folder, &r).map_err(unwritable)?;
+    }
+    Ok(())
 }
 
 fn changed() -> Refusal {
@@ -310,12 +326,15 @@ fn stage(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown:
     admits(&manifest, &package)?;
     let at = |what: &str| root.join(format!(".{}.{what}", manifest.id));
     let (staging, old, folder) = (at("staged"), at("old"), root.join(&manifest.id));
-    let carried = |before: Record| manifest.pipes.iter().filter(|p| before.allowed.contains(p)).cloned().collect();
-    let allowed = match shown {
-        Some(_) => manifest.pipes.clone(),
-        None => record(&folder).filter(|before| before.package.key.is_some() && before.package.key == package.key).map(carried).unwrap_or_default(),
+    let before = record(&folder).filter(|before| before.package.key.is_some() && before.package.key == package.key);
+    let allowed = match (shown, &before) {
+        (Some(_), _) => manifest.pipes.clone(),
+        (None, Some(before)) => manifest.pipes.iter().filter(|p| before.allowed.contains(p)).cloned().collect(),
+        (None, None) => Vec::new(),
     };
-    let record = Record { package, repo: repo.map(str::to_string), pipes: manifest.pipes.clone(), allowed, installed: install_mark() };
+    // Its install sheet asked for it; an update without one keeps what the user allowed the one it replaces.
+    let any_host = manifest.any_host() && (shown.is_some() || before.is_some_and(|b| b.any_host));
+    let record = Record { package, repo: repo.map(str::to_string), pipes: manifest.pipes.clone(), allowed, any_host, installed: install_mark() };
     let staged = Staged { manifest, staging, folder, old, installing: Some(installing) };
     fs::create_dir_all(staged.staging.join("strings")).map_err(unwritable)?;
     for (name, bytes) in &files {

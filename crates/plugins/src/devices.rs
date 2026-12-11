@@ -796,6 +796,8 @@ mod tests {
                 points: vec![],
                 overrides: vec![],
                 net: vec![],
+                server: false,
+                any_host: None,
                 bluetooth: true,
                 lan: false,
                 pipes: vec![],

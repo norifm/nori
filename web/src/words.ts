@@ -4,6 +4,9 @@
 import { failure } from "./errors";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
+/** The hosts a plugin names by name: not `lan`, `server` or `*`. */
+const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
+
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -533,6 +536,9 @@ export const W = localized({
   pluginRemoveText: "Its own settings go with it.",
   pluginLevel: (label: string, value: string) => `${label} · ${value}`,
   pluginMayTitle: "What it may do",
+  allowAnyHostTitle: (name: string) => tf("Let %1$s reach any website?", name),
+  anyHostReach: "It can send what it sees to any site, not only those it names.",
+  allow: "Allow",
   /** What a plugin is: its extension points and whether it changes nori's values. */
   pluginKinds(points: string[], overrides: boolean) {
     const kinds: Record<string, string> = {
@@ -560,7 +566,9 @@ export const W = localized({
       Schedule: "Wake now and then, never while music plays with the screen off",
     };
     return [
-      ...(p.net.length > 0 ? [tf("Reach %1$s", p.net.join(", "))] : []),
+      ...(named(p.net).length > 0 ? [tf("Reach %1$s", named(p.net).join(", "))] : []),
+      ...(p.net.includes("server") ? [t("Reach your server")] : []),
+      ...(p.net.includes("*") ? [t("Reach any website")] : []),
       ...(p.points.includes("provider") ? [t("Play music as a music source")] : []),
       ...(p.points.includes("sound-stage") ? [t("Change the sound")] : []),
       ...(p.overrides.length > 0 ? [tf("Change settings: %1$s", p.overrides.join(", "))] : []),

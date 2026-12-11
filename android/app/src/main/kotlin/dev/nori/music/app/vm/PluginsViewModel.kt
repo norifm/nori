@@ -260,6 +260,9 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
 
     fun allowMobileAssets(id: String) = viewModelScope.launch { logged("plugins: allowMobileAssets") { host.allowMobileAssets(id) } }
 
+    /** Lets [card]'s plugin connect to any website: an update that newly asks, allowed on its page. */
+    fun allowAnyHost(card: PluginCard) = viewModelScope.launch { refusing { host.allowAnyHost(card) } }
+
     private val _repoAdding = MutableStateFlow(RepoAdding())
     /** The repo being added: looked for, or why it wasn't. */
     val repoAdding: StateFlow<RepoAdding> = _repoAdding

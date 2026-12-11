@@ -43,6 +43,7 @@ class Running {
     i: Installed,
     code: Code,
     data: Map<string, Uint8Array>,
+    servers: string[],
     proxy: string | null,
     overridden: () => void,
   ) {
@@ -73,7 +74,7 @@ class Running {
       };
     });
     const { plugin, values } = $state.snapshot(i);
-    const start: Start = { code, net: plugin.net, overrides: plugin.overrides, proxy, rows: plugin.rows, values, data };
+    const start: Start = { code, net: plugin.net, servers, anyHost: !!i.anyHost, overrides: plugin.overrides, proxy, rows: plugin.rows, values, data };
     this.worker.postMessage(start);
   }
 
@@ -185,11 +186,12 @@ class Plugins {
     if (!this.needsWorker(i.plugin) || this.runningOf(id)) return;
     let worker: Running | undefined;
     try {
-      const [code, data] = await Promise.all([db.code(id), db.data(id)]);
+      const servers = i.plugin.net.includes("server") ? ask<string[]>("plugin_server_urls") : Promise.resolve([]);
+      const [code, data, urls] = await Promise.all([db.code(id), db.data(id), servers]);
       // Started meanwhile, or turned off or removed.
       const still = this.find(id);
       if (this.runningOf(id) || !still || !this.runs(still)) return;
-      worker = new Running(i, code, data, this.proxied ? PROXY : null, () => this.lay());
+      worker = new Running(i, code, data, urls, this.proxied ? PROXY : null, () => this.lay());
       this.running.set(id, worker);
       await worker.started;
       if (i.plugin.points.includes("lifecycle")) await worker.call("lifecycle", "start");
@@ -269,7 +271,7 @@ class Plugins {
 
   /** Keeps a package read, standing as the core says (`standing::installed_over`): an update keeps its
    * standing and values. Installing `fromFile` leaves its repo behind. */
-  async install({ plugin, wasm, icon, readme, key }: Read, fromFile = false) {
+  async install({ plugin, wasm, icon, readme, key }: Read, fromFile = false, anyHost = false) {
     const { transpile } = await import("./install");
     const code = await transpile(wasm);
     const id = plugin.id;
@@ -278,7 +280,7 @@ class Plugins {
     const next = Math.max(-1, ...this.installed.map((x) => x.at ?? 0)) + 1;
     const s = JSON.parse(await ask<string>("plugin_installed_over", standing ?? "", next)) as { on: boolean; held: boolean; place: number };
     this.stop(id);
-    const i: Installed = { plugin, on: s.on, values: had ? $state.snapshot(had.values) : {}, icon, readme, held: s.held, fromFile, key: had?.key ?? key, at: s.place };
+    const i: Installed = { plugin, on: s.on, values: had ? $state.snapshot(had.values) : {}, icon, readme, held: s.held, fromFile, key: had?.key ?? key, at: s.place, anyHost };
     await db.saveCode(id, code);
     await db.save(i);
     this.installed = had ? this.installed.map((x) => (x.plugin.id === id ? i : x)) : [...this.installed, i];

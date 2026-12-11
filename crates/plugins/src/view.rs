@@ -28,8 +28,14 @@ pub struct PluginCard {
     pub points: Vec<String>,
     /// The nori values it overrides.
     pub overrides: Vec<String>,
-    /// Hosts it sends HTTP to.
+    /// Hosts it sends HTTP to, by name.
     pub net: Vec<String>,
+    /// It reaches the open profile's servers (`server` among its hosts).
+    pub server: bool,
+    /// It asks to reach any public host (`*` among its hosts): whether the user let it; None when it
+    /// doesn't ask. An install sheet asks first (false there); an update that newly asks waits for
+    /// [`Plugins::allow_any_host`].
+    pub any_host: Option<bool>,
     /// It reaches Bluetooth devices (the platform's Bluetooth permission).
     pub bluetooth: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
@@ -198,7 +204,9 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         stopped,
         points: m.points.iter().map(|p| p.to_string()).collect(),
         overrides: m.overrides.clone(),
-        net: m.net.iter().filter(|h| *h != crate::lan::LAN).cloned().collect(),
+        net: m.named_hosts().cloned().collect(),
+        server: m.server(),
+        any_host: m.any_host().then_some(false),
         lan: m.lan(),
         pipes: m.pipes.clone(),
         pipes_asked: Vec::new(),
@@ -264,7 +272,8 @@ impl Plugins {
                 match crate::package::record(&folder) {
                     Some(r) => {
                         let pipes_asked = if crate::pipes::OPEN_HERE { r.asked() } else { Vec::new() };
-                        PluginCard { pipes: r.allowed, pipes_asked, package_id: Some(r.package), ..shown }
+                        let any_host = shown.any_host.map(|_| r.any_host);
+                        PluginCard { pipes: r.allowed, pipes_asked, any_host, package_id: Some(r.package), ..shown }
                     }
                     None => PluginCard { pipes: Vec::new(), ..shown },
                 }
@@ -289,8 +298,8 @@ impl Plugins {
         shown
     }
 
-    /// Installs what `preview` showed, the very bytes, on when new, letting it open the pipes it listed;
-    /// its id. A package fetched for it is let go.
+    /// Installs what `preview` showed, the very bytes, on when new, letting it open the pipes it listed
+    /// and, when it asks, reach any public host (the client asked the user first); its id. A package fetched for it is let go.
     pub fn install_preview(&self, preview: PluginPreview) -> Result<String, Refusal> {
         let file = std::path::PathBuf::from(&preview.file);
         let installed = self.install_as(&file, preview.repo, preview.key, crate::Turned::Usual, Some(&preview.digest), None).map(|m| m.id.clone());
@@ -317,6 +326,12 @@ impl Plugins {
             }
         }
         Ok(())
+    }
+
+    /// Lets plugin `id` reach any public host, its card's `any_host` as the sheet asking for it showed
+    /// it, while its package is still `package`, the card's `package_id`. Its next request reads it.
+    pub fn allow_any_host(&self, id: String, package: crate::PackageId) -> Result<(), Refusal> {
+        crate::package::allow_any_host(&self.dir, &id, &package)
     }
 
     /// Runs action row `row` of plugin `id`.

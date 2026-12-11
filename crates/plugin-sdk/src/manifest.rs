@@ -231,7 +231,8 @@ pub struct Manifest {
     pub id: &'static str,
     /// A sound stage's slot, when it has one.
     pub stage: Option<Slot>,
-    /// Hosts it may send HTTP to; a leading `*.` takes in their subdomains.
+    /// Hosts it may send HTTP to; a leading `*.` takes in their subdomains. `lan`: devices on the local
+    /// network; `server`: the open profile's servers; `*`: any public host, once the user allows it.
     pub net: &'static [&'static str],
     /// Hosts whose cookies the sign-in page hands back.
     pub signin: &'static [&'static str],

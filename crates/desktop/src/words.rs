@@ -407,6 +407,16 @@ pub fn remove_plugin(name: &str) -> String {
 }
 
 /// Asks before plugin `name` opens the pipes it asks for: Discord's, the only ones a plugin may open.
+/// Asks before a plugin may connect to any website.
+pub fn allow_any_host(name: &str) -> String {
+    tr("Let {name} connect to any website?").replace("{name}", name)
+}
+
+/// What connecting to any website lets a plugin do, under [`allow_any_host`].
+pub fn any_host_reach() -> &'static str {
+    tr("It can send what it sees to any site, not only those it names.")
+}
+
 pub fn allow_pipes(name: &str) -> String {
     tr("Let {name} talk to Discord on this computer?").replace("{name}", name)
 }
@@ -519,6 +529,14 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (false, true) => said.push(tr("Connects to {value} and devices on your network.").replace("{value}", &(c.net.join(", ")).to_string())),
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
+    }
+    if c.server {
+        said.push(tr("Connects to your server.").into());
+    }
+    match c.any_host {
+        Some(true) => said.push(tr("Connects to any website.").into()),
+        Some(false) => said.push(tr("Asks to connect to any website.").into()),
+        None => {}
     }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
@@ -2245,6 +2263,8 @@ mod tests {
             points: vec!["slots".into()],
             overrides: Vec::new(),
             net: vec!["a.example".into()],
+            server: true,
+            any_host: Some(false),
             lan: true,
             pipes: vec![nori_plugins::PipeGrant { name: "discord-ipc-".into(), prefix: true }, nori_plugins::PipeGrant { name: "discord-ipc-0".into(), prefix: false }],
             pipes_asked: Vec::new(),
@@ -2259,7 +2279,7 @@ mod tests {
             rows: Vec::new(),
         };
         let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()), digest: String::new() };
-        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
+        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Connects to your server. Asks to connect to any website. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
         assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();

@@ -75,8 +75,9 @@ in its manifest, and the install sheet says so.
 The sandbox holds these rules for every plugin:
 
 - It reads and writes no files. Its data goes in its store, its cache and its assets.
-- It reaches no host that its manifest does not name. Private addresses are open only to a plugin that
-  names `lan`.
+- It reaches no host that its manifest does not name. `server` names the open profile's servers, and
+  `*` any public host, which the user allows once, when installing it. Private addresses are open only
+  to a plugin that names `lan`.
 - It opens no pipe but Discord's, only those its manifest names and the user allowed for that very
   package, and names a pipe, never a path. It holds at most 8 open, and they close when it stops.
 - It never writes the user's settings. It overrides only the keys its manifest lists.

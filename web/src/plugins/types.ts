@@ -88,6 +88,8 @@ export type Installed = {
   key?: string;
   /** Its place in the order plugins apply in. */
   at?: number;
+  /** The user let it reach any public host (`*` among its hosts), on its install sheet. */
+  anyHost?: boolean;
 };
 
 /** The transpiled component: its glue and its core modules by name. */

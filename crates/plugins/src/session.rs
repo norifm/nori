@@ -128,6 +128,9 @@ pub enum Found {
 /// network; they are made on a plugin's own thread.
 pub trait Library: Send + Sync {
     fn profile(&self) -> Option<Profile>;
+    /// The addresses of the open profile's servers, a group's members' among them: their hosts are what
+    /// `server` among a manifest's hosts reaches.
+    fn server_urls(&self) -> Vec<String>;
     /// Queue indexes `start..start + count`.
     fn queue(&self, start: u32, count: u32) -> Vec<Song>;
     fn queue_length(&self) -> u32;

@@ -14,7 +14,9 @@ export const overridesIn = (data: Map<string, Uint8Array>): [string, string][] =
 
 /** The first message: the plugin to run. `proxy`: the address that carries its requests, if the page's
  * server has one. */
-export type Start = { code: Code; net: string[]; overrides: string[]; proxy: string | null; rows: Row[]; values: Record<string, Value>; data: Map<string, Uint8Array> };
+/** `servers`: the open profile's addresses, which `server` among its hosts reaches; `anyHost`: the user let
+ * it reach any public host (`*` among them). */
+export type Start = { code: Code; net: string[]; servers: string[]; anyHost: boolean; overrides: string[]; proxy: string | null; rows: Row[]; values: Record<string, Value>; data: Map<string, Uint8Array> };
 /** A call on one of its exports: `at` the interface, `call` the function. */
 export type Call = { n: number; at: "lifecycle" | "hooks" | "slots"; call: string; args: unknown[] };
 
@@ -26,9 +28,19 @@ type Answer = { ok: HttpResponse } | { failed: { kind: string; detail: string } 
 const scope = self as unknown as { postMessage(m: unknown): void; onmessage: ((e: MessageEvent) => void) | null };
 const decline = (kind: string, detail: string) => ({ payload: { kind, detail } });
 
-/** Whether a host is among those the manifest names (`*.` a domain and what's under it). */
-function reaches(net: string[], host: string) {
-  return net.some((d) => (d.startsWith("*.") ? host === d.slice(2) || host.endsWith(d.slice(1)) : host === d));
+/** Whether a host is among those the manifest names (`*.` a domain and what's under it), one of the
+ * profile's servers with `server`, or with `*` and the user's leave any but an address of this network. */
+function reaches(start: Start, host: string) {
+  const named = start.net.some((d) => (d.startsWith("*.") ? host === d.slice(2) || host.endsWith(d.slice(1)) : host === d));
+  const server = start.net.includes("server") && start.servers.some((u) => URL.canParse(u) && new URL(u).hostname.toLowerCase() === host);
+  return named || server || (start.net.includes("*") && start.anyHost && !local(host));
+}
+
+/** A name or IP of this device or its network, which a browser can tell without a lookup. */
+function local(host: string) {
+  const v4 = host.match(/^(\d+)\.(\d+)\.\d+\.\d+$/)?.slice(1).map(Number);
+  if (v4) return v4[0] === 10 || v4[0] === 127 || (v4[0] === 172 && v4[1] >= 16 && v4[1] < 32) || (v4[0] === 192 && v4[1] === 168) || (v4[0] === 169 && v4[1] === 254);
+  return host === "localhost" || host.endsWith(".local") || host.startsWith("[");
 }
 
 function perform(start: Start, r: HttpRequest): HttpResponse {
@@ -38,7 +50,7 @@ function perform(start: Start, r: HttpRequest): HttpResponse {
   } catch {
     throw decline("refused", `not a URL: ${r.url}`);
   }
-  if (!reaches(start.net, host)) throw decline("refused", `${host} is not among its hosts`);
+  if (!reaches(start, host)) throw decline("refused", `${host} is not among its hosts`);
   const x = new XMLHttpRequest();
   const method = r.method.toUpperCase();
   x.open(method, start.proxy ? `${start.proxy}?to=${encodeURIComponent(r.url)}` : r.url, false);

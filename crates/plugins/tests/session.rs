@@ -101,6 +101,9 @@ impl Library for Shelf {
     fn profile(&self) -> Option<Profile> {
         Some(self.open.lock().unwrap().clone().unwrap_or(Profile { id: "p".into(), kind: ID.into(), name: "Home".into(), members: Vec::new() }))
     }
+    fn server_urls(&self) -> Vec<String> {
+        vec!["https://music.example:4533/navidrome".into()]
+    }
     fn queue(&self, start: u32, count: u32) -> Vec<Song> {
         ["a", "b", "c", "d", "e"].iter().skip(start as usize).take(count as usize).map(|i| song(i)).collect()
     }
@@ -250,6 +253,27 @@ fn the_session_reads_the_player_and_library_and_controls_through_the_client() {
     allowed.plugins.turn(ID.into(), true);
     allowed.act("add-provider");
     assert_eq!(allowed.client.said("add-provider"), ["Ok(())"], "the user's switch lets autofill add them");
+}
+
+/// `server` reaches the open profile's server; `*` a public host, once the user allows it. An install
+/// without its sheet hasn't asked them.
+#[test]
+fn server_and_any_host_reach_past_the_named_hosts() {
+    let r = Rig::on("plugins-reach");
+    let card = || r.plugins.cards("en".into()).into_iter().find(|c| c.id == ID).unwrap();
+    assert_eq!((card().server, card().any_host), (true, Some(false)));
+    r.act("reach");
+    r.plugins.allow_any_host(ID.into(), card().package_id.unwrap()).unwrap();
+    assert_eq!(card().any_host, Some(true));
+    r.act("reach");
+    assert_eq!(r.client.said("reach"), ["200 ok|ErrorKind::Refused", "200 ok|200 ok"]);
+
+    let dir = nori_testdir::TempDir::new("plugins-reach-sheet");
+    let sheet = Plugins::open(dir.path().to_path_buf(), Arc::new(Client::default()));
+    let preview = sheet.preview_file(fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
+    assert_eq!(preview.card.any_host, Some(false), "the sheet asks");
+    sheet.install_preview(preview).unwrap();
+    assert_eq!(sheet.cards("en".into())[0].any_host, Some(true), "installing from it allows");
 }
 
 /// A provider serving a member of the group open opens its sign-in page for that member's account.

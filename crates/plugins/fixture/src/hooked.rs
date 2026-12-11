@@ -63,6 +63,7 @@ pub fn action(id: &str) -> bool {
         "wake" => wake::want(&["boot".into(), "bluetooth-connected".into()]),
         "sleep" => wake::want(&[]),
         "ping" => say(id, "pong".into()),
+        "reach" => say(id, [crate::fetch("https://music.example/share/1"), crate::fetch("https://1.1.1.1/a")].join("|")),
         "sign-in" => say(id, format!("{:?} {:?}", sign_in::open("https://accounts.example/start").map_err(|e| kind(&e)), sign_in::open("https://elsewhere.example/").map_err(|e| kind(&e)))),
         _ => return false,
     }

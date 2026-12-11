@@ -539,6 +539,12 @@ class Say(private val r: Resources) {
     fun pluginMay(c: dev.nori.music.ffi.plugins.PluginCard): List<String> = listOfNotNull(
         c.net.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_reach, it.joinToString(", ")) },
         r.getString(R.string.plugins_may_reach_lan).takeIf { c.lan },
+        r.getString(R.string.plugins_may_reach_server).takeIf { c.server },
+        when (c.anyHost) {
+            true -> r.getString(R.string.plugins_may_reach_any)
+            false -> r.getString(R.string.plugins_asks_reach_any)
+            null -> null
+        },
         r.getString(R.string.plugins_may_pipes).takeIf { c.pipes.isNotEmpty() },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
@@ -586,6 +592,10 @@ class Say(private val r: Resources) {
     fun pluginOfferLine(version: String, repo: String): String = r.getString(R.string.plugins_offer_line, version, repo)
     val pluginInstalling: String get() = r.getString(R.string.plugins_installing)
     val pluginInstall: String get() = r.getString(R.string.plugins_install)
+    fun allowAnyHostTitle(name: String): String = r.getString(R.string.plugins_any_host_title, name)
+    val anyHostReach: String get() = r.getString(R.string.plugins_any_host_text)
+    val allowAnyHost: String get() = r.getString(R.string.plugins_allow_any_host)
+    val allow: String get() = r.getString(R.string.update_allow)
     val pluginUpdate: String get() = r.getString(R.string.plugins_update)
     val pluginUpToDate: String get() = r.getString(R.string.plugins_up_to_date)
     val pluginRepos: String get() = r.getString(R.string.plugins_repos)

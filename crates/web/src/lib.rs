@@ -1523,6 +1523,12 @@ impl Nori {
         Ok(nori_plugin_index::package::checked(&pack, &listed).err().map(|r| format!("{r:?}")).unwrap_or_default())
     }
 
+    /// The addresses `server` among a plugin's hosts reaches: the open profile's (`settings::server_urls`).
+    pub fn plugin_server_urls(&self) -> Vec<String> {
+        let prefs = self.app.settings.current().unwrap_or_default();
+        nori_core::settings::server_urls(&prefs.servers, &prefs.active_server_id)
+    }
+
     /// Whether a version signed by `key` may replace a plugin that pinned `pinned` (empty: none), as
     /// `package::admits` says.
     pub fn plugin_admits(&self, pinned: String, key: String) -> bool {

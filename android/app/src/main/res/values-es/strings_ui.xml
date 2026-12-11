@@ -1040,6 +1040,12 @@
     <string name="plugins_not_set">Sin configurar</string>
     <string name="plugins_may_reach">Alcance %1$s</string>
     <string name="plugins_may_reach_lan">Alcance dispositivos en su red</string>
+    <string name="plugins_may_reach_server">Acceder a tu servidor</string>
+    <string name="plugins_may_reach_any">Acceder a cualquier sitio web</string>
+    <string name="plugins_asks_reach_any">Pide acceso a cualquier sitio web</string>
+    <string name="plugins_any_host_title">¿Permitir que %1$s acceda a cualquier sitio web?</string>
+    <string name="plugins_any_host_text">Puede enviar lo que ve a cualquier sitio, no solo a los que nombra.</string>
+    <string name="plugins_allow_any_host">Permitir cualquier sitio web</string>
     <string name="plugins_may_pipes">Comunicarse con Discord en un equipo (no en un teléfono): ver tu nombre de Discord y fijar tu actividad</string>
     <string name="plugins_may_play">Reproducir música como fuente de audio</string>
     <string name="plugins_may_sound">Cambiar el sonido</string>

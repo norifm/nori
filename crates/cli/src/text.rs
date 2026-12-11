@@ -372,6 +372,16 @@ pub fn install() -> &'static str {
     tr("Install")
 }
 
+/// Asks before a plugin may connect to any website.
+pub fn allow_any_host(name: &str) -> String {
+    tr("Let {name} connect to any website?").replace("{name}", name)
+}
+
+/// What connecting to any website lets a plugin do, under [`allow_any_host`].
+pub fn any_host_reach() -> &'static str {
+    tr("It can send what it sees to any site, not only those it names.")
+}
+
 /// Asks before plugin `name` opens the pipes it asks for: Discord's, the only ones a plugin may open.
 pub fn allow_pipes(name: &str) -> String {
     tr("Let {name} talk to Discord on this computer?").replace("{name}", name)
@@ -692,6 +702,14 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (false, true) => said.push(tr("Connects to {value} and devices on your network.").replace("{value}", &(c.net.join(", ")).to_string())),
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
+    }
+    if c.server {
+        said.push(tr("Connects to your server.").into());
+    }
+    match c.any_host {
+        Some(true) => said.push(tr("Connects to any website.").into()),
+        Some(false) => said.push(tr("Asks to connect to any website.").into()),
+        None => {}
     }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());

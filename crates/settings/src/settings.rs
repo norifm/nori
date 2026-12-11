@@ -2521,6 +2521,17 @@ pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<Saved
     found
 }
 
+/// The addresses profile `open` reaches its servers at, a group's members' among them (each's own and its
+/// other address): what `server` among a plugin's hosts stands for.
+pub fn server_urls(servers: &[SavedServer], open: &str) -> Vec<String> {
+    let Some(p) = servers.iter().find(|s| s.id == open) else { return Vec::new() };
+    std::iter::once(p.clone())
+        .chain(group_members(servers.to_vec(), p.clone()))
+        .flat_map(|s| [s.url, s.alt_url])
+        .filter(|u| !u.is_empty())
+        .collect()
+}
+
 /// The members the line under group `group` names, each as [`member_label`] calls it: its members
 /// ([`group_members`]); None when they are what the group is called (a 1.2.1 group without a name of its
 /// own, named by its members), so the line would only repeat its name.
@@ -3609,6 +3620,16 @@ mod tests {
 
     fn ids(servers: &[SavedServer]) -> Vec<&str> {
         servers.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    /// `server` reaches the open profile's addresses, and for a group its members', none left empty.
+    #[test]
+    fn a_plugins_server_is_the_open_profiles_addresses() {
+        let at = |id: &str, url: &str, alt: &str| SavedServer { url: url.into(), alt_url: alt.into(), ..profile(id) };
+        let servers = vec![group("g", &["a", "b"]), at("a", "https://a.example", "http://192.168.1.2:4533"), at("b", "https://b.example", ""), at("c", "https://c.example", "")];
+        assert_eq!(server_urls(&servers, "g"), ["https://a.example", "http://192.168.1.2:4533", "https://b.example"]);
+        assert_eq!(server_urls(&servers, "c"), ["https://c.example"]);
+        assert!(server_urls(&servers, "gone").is_empty());
     }
 
     /// A group's members come in its order, each once; one not saved and a group are not among them, and
