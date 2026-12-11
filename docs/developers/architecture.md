@@ -147,7 +147,8 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
    others write 4096-byte pages.
 2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
    bring it up to date as it opens. The tables that refill start empty: the library index and its
-   search, cached reads, song analysis, the server's play history and the AutoEQ list. A local
+   search, cached reads, song analysis, the server's play history, the AutoEQ list and what a server's
+   local copy matched ([A server's local copy](providers.md#a-servers-local-copy)). A local
    profile's next sync makes its index again from the tags it kept of each file, reading none. A file
    from 1.2.1 kept a local profile's favorites in that index alone: they are moved to `local_sealed`
    before the index goes. A row that reads but its table refuses (a NULL where none is allowed) is

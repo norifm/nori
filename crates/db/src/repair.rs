@@ -83,8 +83,8 @@ pub const REPAIR_KEY: &str = "repair";
 const ASIDE_KEY: &str = "repair.aside";
 
 /// Tables a sync, a scan or playing fills again: the library index and its search, cached reads, song
-/// analysis, the server's play history and the AutoEQ list.
-const REFILLS: [&str; 7] = ["items", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
+/// analysis, the server's play history, the AutoEQ list and what a local copy's scan matched.
+const REFILLS: [&str; 9] = ["items", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing", "copy_songs", "copy_tags"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
 const READ_AT_OPEN: [&str; 6] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "downloads"];

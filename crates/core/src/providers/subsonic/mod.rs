@@ -9,10 +9,12 @@ pub(crate) mod wire;
 
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
+use super::local::SongFile;
 use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo};
 use crate::browse::{profile_rules, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
+use crate::copies::Copies;
 use crate::settings::{SavedServer, ServerKind};
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
@@ -26,6 +28,7 @@ const NOT_FOUND: i32 = 70;
 #[derive(Default)]
 pub(crate) struct Subsonic {
     stock_octo_previews: AtomicBool,
+    copies: Copies,
 }
 
 #[async_trait::async_trait]
@@ -74,7 +77,8 @@ impl Provider for Subsonic {
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         let stock = profile.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Nori-Search") && value == "octo-ytmusic");
         self.stock_octo_previews.store(stock, Ordering::Relaxed);
-        core.configure(crate::server_config(profile)).map(drop)
+        core.configure(crate::server_config(profile))?;
+        self.copies.configure(core, profile.folders.clone())
     }
 
     /// `getStarred2` lists them all.
@@ -136,12 +140,27 @@ impl Provider for Subsonic {
         client.subsonic_write(w).await
     }
 
+    /// The server's library, then its local copy matched to it anew.
     async fn sync(&self, client: &Client) -> NetResult<crate::IngestStats> {
-        client.subsonic_sync().await
+        let synced = client.subsonic_sync().await?;
+        let found = self.copies.scan(&client.core).unwrap_or_else(|e| {
+            crate::alog::info(&format!("local copy: the scan failed: {e}"));
+            None
+        });
+        Ok(crate::IngestStats { copies: found.map_or(0, |f| f.songs), strays: found.map_or(0, |f| f.strays), ..synced })
     }
 
     async fn library_state(&self, client: &Client) -> NetResult<Option<crate::providers::LibraryState>> {
         client.subsonic_library_state().await.map(Some)
+    }
+
+    /// Its file in the local copy, where the last scan found one.
+    fn file(&self, client: &Client, id: &str) -> Option<SongFile> {
+        self.copies.file(&client.core, id)
+    }
+
+    fn copies(&self) -> Option<&Copies> {
+        Some(&self.copies)
     }
 
     fn stream(&self, client: &Client, id: String, q: StreamQuality) -> Stream {

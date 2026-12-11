@@ -306,7 +306,7 @@ impl Library for CoreLibrary {
     }
 
     fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
-        if self.client.core().transfers().held().state(id) == transfers::HeldState::Done {
+        if self.client.core().transfers().held().state(id) == transfers::HeldState::Done || self.client.file_of(id).is_some() {
             return None;
         }
         let target = self.client.resolve(id.clone(), false, self.client.metered())?;

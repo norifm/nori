@@ -907,6 +907,12 @@ pub struct IngestStats {
     /// Album pictures the platform failed to keep: those albums show none until a sync keeps theirs.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub pictures_failed: u32,
+    /// Songs of a server with a file in its local copy, which they play from.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub copies: u32,
+    /// Music files in a server's local copy that are no song of the server.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub strays: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

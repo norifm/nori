@@ -90,7 +90,7 @@ impl Files for Listed {
 #[derive(Clone)]
 pub struct SongFile {
     pub path: String,
-    files: Arc<dyn Files>,
+    pub(crate) files: Arc<dyn Files>,
 }
 
 impl SongFile {

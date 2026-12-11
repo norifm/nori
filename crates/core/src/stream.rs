@@ -32,9 +32,10 @@ impl Client {
 }
 
 impl Client {
-    /// [`Self::precache_targets`] over `ids`; `held` gives each id's download state.
+    /// [`Self::precache_targets`] over `ids`; `held` gives each id's download state. A song with a file
+    /// on this device plays from it.
     fn fetches(&self, ids: Vec<ItemKey>, metered: bool, wifi: &StreamQuality, mobile: &StreamQuality, held: impl Fn(&ItemKey) -> crate::transfers::HeldState) -> Vec<Fetch> {
-        self.core.session.precache_list(ids, |id| held(id) != crate::transfers::HeldState::Absent)
+        self.core.session.precache_list(ids, |id| held(id) != crate::transfers::HeldState::Absent || self.file_of(id).is_some())
             .into_iter()
             .filter_map(|id| {
                 let t = self.stream_target(&id, metered, wifi.clone(), mobile.clone())?;
@@ -106,8 +107,8 @@ impl Client {
         Some(StreamTarget { url: s.url, key: stream_cache_key(id, &s.quality) })
     }
 
-    /// The songs to prefetch now ([`nori_queue::Session::precache`], minus downloaded or queued downloads),
-    /// with URL and key.
+    /// The songs to prefetch now ([`nori_queue::Session::precache`], minus downloaded or queued downloads
+    /// and songs with a file here), with URL and key.
     pub fn precache_targets(&self, metered: bool) -> Vec<Fetch> {
         let (wifi, mobile, _) = self.saved_qualities();
         let ids = self.core.session.precache(metered);

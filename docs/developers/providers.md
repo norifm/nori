@@ -634,6 +634,30 @@ grants through the system's picker.
   way.
 - A LAN jam's guest cannot listen along: the host resolves no stream for it.
 
+### A server's local copy
+
+A server profile can name folders on this computer that hold a copy of its music files: its
+`SavedServer::folders`. The library, favorites, playlists and plays stay
+the server's. Only where a song plays from changes: a song with a file in the copy plays from it, with
+the server reachable or not, and is never fetched ahead. `crates/core/src/copies.rs` keeps it.
+
+A scan matches each music file in the folders with the songs of the offline index. A file is a copy of a
+song when its size and format are the song's, and either its path ends in the song's path on the server,
+folder by folder, or its tags name the song: the same MusicBrainz recording where both name one, else the
+same title and an artist the song credits. Where several songs' paths are the end of its path, the
+longest is its song. A file that could still be several songs is none's, and they stream. Navidrome makes
+its songs' paths up unless told to report the real ones, so there the tags decide. A file that no song's size and format fits is not read, and the tags
+read are kept in `copy_tags` until their file changes. The matches are in `copy_songs`; the files that are
+no song of the server are counted (`copy_strays` in `kv`). `IngestStats::copies` and `strays` say both,
+in the index's size and after a sync.
+
+The scan runs after each sync of the server's index, as the profile opens or is saved, and as the app
+comes back into sight, offline too (`Session::sync_copies`). Folders that can't be listed leave the copy
+as the last scan found it, less what was in folders no longer named: their matches go as the profile is
+configured, and the counts stand only for the folders they were counted in (`copy_folders` in `kv`).
+`Provider::file` gives a song's copy, so the engine plays it as it plays a local profile's file
+(`Client::file_of`), and the prefetch list leaves it out.
+
 ## Add a provider
 
 A provider for a service that nori does not ship is a plugin with a `provider` export. See

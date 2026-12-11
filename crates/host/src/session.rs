@@ -728,6 +728,7 @@ impl Handle {
         if rescans {
             self.rescan();
         }
+        self.sync_copies();
         if self.offline {
             return;
         }
@@ -826,6 +827,16 @@ impl Handle {
     /// said only when it fills an empty library or fails. How far it is: [`Session::sync_progress`].
     fn rescan(&self) {
         self.sync_saying(self.core.index_size().map_or(true, |s| s.songs == 0));
+    }
+
+    /// Matches the local copy of the profile's server with what its folders hold now
+    /// ([`Client::sync_copies`]), on a thread of its own, offline too.
+    fn sync_copies(&self) {
+        if !self.client.keeps_copies() {
+            return;
+        }
+        let client = self.client.clone();
+        crate::spawn("nori-copies", move || client.sync_copies());
     }
 
     /// [`Session::sync`], its start and end said or not.
@@ -1081,6 +1092,7 @@ impl Handle {
             } else {
                 self.sync_when_due();
             }
+            self.sync_copies();
             self.imports_update();
         }
         let Some(remote) = self.remote() else { return };
@@ -1757,7 +1769,10 @@ impl Handle {
             self.core.open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
         };
         match opened {
-            Ok(()) => self.settle_rules(),
+            Ok(()) => {
+                self.settle_rules();
+                self.sync_copies();
+            }
             Err(e) => nori_core::alog::info(&format!("a saved profile did not open again: {e}")),
         }
         true

@@ -32,6 +32,7 @@ pub mod remote;
 pub mod jam_pick;
 pub mod destination;
 pub mod providers;
+mod copies;
 pub mod scrobblers;
 pub mod sources;
 pub mod mixed_playlists;
@@ -436,14 +437,26 @@ impl Core {
             for (_, member) in self.others() {
                 let size = member.core.index_size()?;
                 (all.artists, all.albums, all.songs) = (all.artists + size.artists, all.albums + size.albums, all.songs + size.songs);
+                (all.copies, all.strays) = (all.copies + size.copies, all.strays + size.strays);
             }
             return Ok(all);
         }
         if !self.rules().indexed {
             return Ok(IngestStats::default());
         }
+        let found = match self.provider().copies() {
+            Some(copies) => copies.found(self)?.unwrap_or_default(),
+            None => Default::default(),
+        };
         let c = self.db.lock();
-        Ok(IngestStats { artists: db::count(&c, db::ItemKind::Artist)?, albums: db::count(&c, db::ItemKind::Album)?, songs: db::count(&c, db::ItemKind::Song)?, ..Default::default() })
+        Ok(IngestStats {
+            artists: db::count(&c, db::ItemKind::Artist)?,
+            albums: db::count(&c, db::ItemKind::Album)?,
+            songs: db::count(&c, db::ItemKind::Song)?,
+            copies: found.songs,
+            strays: found.strays,
+            ..Default::default()
+        })
     }
 
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {

@@ -34,7 +34,7 @@ use crate::Core;
 /// A kind of music source, and the state of the profile in use of it. One is made per profile opened
 /// ([`Core::configure_profile`]); its methods get the client they work through.
 #[async_trait::async_trait]
-pub trait Provider: Send + Sync {
+pub(crate) trait Provider: Send + Sync {
     /// What adding a profile asks for, and how its account signs in.
     fn info(&self) -> ProviderInfo;
 
@@ -145,6 +145,11 @@ pub trait Provider: Send + Sync {
 
     /// The file on this device song `id` plays from, whatever the stream says; None for a song that streams.
     fn file(&self, _client: &Client, _id: &str) -> Option<local::SongFile> {
+        None
+    }
+
+    /// The profile's local copy of its server's music ([`crate::copies`]); None for a provider without one.
+    fn copies(&self) -> Option<&crate::copies::Copies> {
         None
     }
 
@@ -690,6 +695,11 @@ impl Kinds {
         *self.files.write() = Some(files);
     }
 
+    /// The device's music files; None where the platform has none to read.
+    pub(crate) fn files(&self) -> Option<Arc<dyn local::Files>> {
+        self.files.read().clone()
+    }
+
     /// The enabled plugins' lyrics services; none without plugins.
     pub(crate) fn lyrics_services(&self) -> Vec<Arc<dyn nori_lyrics::race::PluginLyrics>> {
         #[cfg(feature = "plugins")]
@@ -1229,6 +1239,8 @@ impl Client {
             total.songs += s.songs;
             total.skipped_files += s.skipped_files;
             total.pictures_failed += s.pictures_failed;
+            total.copies += s.copies;
+            total.strays += s.strays;
         };
         let own_rules = self.core.rules();
         if own_rules.indexed || own_rules.rescans {
