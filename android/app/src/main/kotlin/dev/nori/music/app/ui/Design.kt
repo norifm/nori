@@ -953,9 +953,12 @@ fun SearchField(
     testTag: String? = null, autofocus: Boolean = false, focusKey: Any = Unit,
     /** The keyboard's Search key: what was typed is sent; the keyboard goes. */
     onSearch: (() -> Unit)? = null,
+    /** A list bar's pill height (34 dp) and words, beside its other pills. */
+    compact: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
+    val words = if (compact) MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium) else MaterialTheme.typography.bodyLarge
     // The keyboard put away (Back) ends the typing, so the accent edge goes with it. A remote's focus stays: let
     // go, it would land back on the field, and the keyboard with it.
     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -970,15 +973,15 @@ fun SearchField(
         shape = PillShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, modifier = modifier.fillMaxWidth(),
         border = if (focused) androidx.compose.foundation.BorderStroke(HAIRLINE * 2, scheme.primary) else hairlineBorder(),
     ) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Iconoir.Search, null, Modifier.size(19.dp), tint = scheme.onSurfaceVariant)
+        Row(Modifier.then(if (compact) Modifier.height(34.dp).padding(start = 12.dp, end = 4.dp) else Modifier.padding(horizontal = 14.dp, vertical = 2.dp)), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Iconoir.Search, null, Modifier.size(if (compact) 16.dp else 19.dp), tint = scheme.onSurfaceVariant)
             // The padding belongs to the box, not to the field: with it on the field the placeholder sat
             // at the top of the capsule while the typed text sat in the middle of it.
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 11.dp)) {
-                if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
+            Box(Modifier.weight(1f).padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 0.dp else 11.dp)) {
+                if (value.isEmpty()) Text(placeholder, style = words, color = scheme.onSurfaceVariant, maxLines = 1)
                 androidx.compose.foundation.text.BasicTextField(
                     value, onValue, singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                    textStyle = words.copy(color = scheme.onSurface),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
                     keyboardOptions = (if (onSearch != null) androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search) else androidx.compose.foundation.text.KeyboardOptions.Default),
                     // On a TV the remote goes on down to what was found: let go, its next press landed at the
@@ -990,7 +993,7 @@ fun SearchField(
                         .then(if (autofocus) Modifier.takesFocus(focusKey) else Modifier),
                 )
             }
-            if (value.isNotEmpty()) androidx.compose.material3.IconButton({ onValue(""); if (tv) runCatching { field.requestFocus() } }, Modifier.size(28.dp)) {
+            if (value.isNotEmpty() && !compact) androidx.compose.material3.IconButton({ onValue(""); if (tv) runCatching { field.requestFocus() } }, Modifier.size(28.dp)) {
                 Icon(Iconoir.Xmark, say.clear, Modifier.size(17.dp), tint = scheme.onSurfaceVariant)
             }
         }

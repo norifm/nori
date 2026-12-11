@@ -4,11 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.Crossfade
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
@@ -92,6 +96,54 @@ private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pa
     f.compilation?.let { add(FilterField.COMPILATION to if (it) say.filterCompilations else say.filterNotCompilations) }
 }
 
+/** The places in [all] of the rows whose [words] [find] keeps (the core's `TextIndex`), all of them while it is empty. */
+@Composable
+private fun <T> found(all: List<T>, find: String, words: (T) -> List<String>): List<T> {
+    val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map(words)) }
+    return remember(index, find) { if (find.isBlank()) all else index.view(find).rows.map { all[it.toInt()] } }
+}
+
+/**
+ * A list bar's row: its [pills], then Find at the row's end ([find], none without). Pressed, the field grows out
+ * of it over the pills, which fade aside, and the glyph becomes the one that closes it; typed into, it stays open.
+ */
+@Composable
+private fun FindRow(find: String?, onFind: (String) -> Unit, pills: @Composable RowScope.() -> Unit) {
+    var finding by rememberSaveable { mutableStateOf(false) }
+    val open = find != null && (finding || find.isNotEmpty())
+    val opening by animateFloatAsState(if (open) 1f else 0f, AppMotion.move(), label = "find")
+    // As tall as its pills: the glyphs' touch targets reach past the row rather than pushing the pills down.
+    Row(Modifier.fillMaxWidth().height(34.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(34.dp), contentAlignment = Alignment.CenterStart) {
+            if (opening < 1f) Row(
+                Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - opening; translationX = -opening * 24.dp.toPx() },
+                verticalAlignment = Alignment.CenterVertically, content = pills,
+            )
+            if (find != null && opening > 0f) SearchField(
+                find, onFind, say.find, compact = true, autofocus = true,
+                modifier = Modifier.align(Alignment.CenterEnd)
+                    .layout { measurable, constraints ->
+                        val width = (constraints.maxWidth * (0.12f + 0.88f * opening)).toInt()
+                        val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                        layout(constraints.maxWidth, placeable.height) { placeable.place(constraints.maxWidth - width, 0) }
+                    }
+                    .graphicsLayer { alpha = (opening * 2f).coerceAtMost(1f) },
+            )
+        }
+        if (find != null) Crossfade(open, label = "find glyph", animationSpec = AppMotion.fadeIn()) { closing ->
+            if (closing) GlyphButton(Iconoir.Xmark, say.close, Modifier.wrapContentSize(unbounded = true)) { onFind(""); finding = false }
+            else GlyphButton(Iconoir.Search, say.find, Modifier.wrapContentSize(unbounded = true), iconSize = 22.dp) { finding = true }
+        }
+    }
+}
+
+/** A list's bar of its Find alone, for a list with no order to choose. */
+@Composable
+private fun FindBar(find: String, onFind: (String) -> Unit) {
+    FindRow(find, onFind) {}
+    Spacer(Modifier.height(LIST_GAP))
+}
+
 private fun emptyLibraryFacets() = LibraryFacets(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), false)
 
 private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
@@ -106,7 +158,8 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
 
 /**
  * A long list's bar, pinned over it: its [OrderPill]; the Filter (Favorites and the metadata, [metaOffered]) with
- * a removable chip for each filter on ([metaChips]); and Shuffle at the end ([shuffle], the account's own library only).
+ * a removable chip for each filter on ([metaChips]); Shuffle ([shuffle], the account's own library only); and Find
+ * at the row's end ([find], see [FindRow]).
  */
 @Composable
 private fun ListBar(
@@ -116,11 +169,12 @@ private fun ListBar(
     metaChips: List<Pair<FilterField, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
     onMetaRemove: (FilterField) -> Unit = {},
+    find: String? = null,
+    onFind: (String) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
-        // As tall as its pills: Shuffle's touch target reaches past the row rather than pushing the pills down.
-        Row(Modifier.fillMaxWidth().height(34.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
+        FindRow(find, onFind) {
             OrderPill(orders, chosen, direction, onOrder)
             if (metaOffered) {
                 val active = metaChips.isNotEmpty()
@@ -327,7 +381,7 @@ private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = M
 
 /** The album orders in a [ListBar], with Favorites and metadata filters over any of them. */
 @Composable
-private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
+private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, onFind: (String) -> Unit) {
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     val favorites by vm.favorites.collectAsStateWithLifecycle()
@@ -346,6 +400,7 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
         metaChips = chips,
         onMetaOpen = { filterOpen = true },
         onMetaRemove = { if (it == FilterField.FAVORITES) vm.setFavorites(false) else vm.setFilter(removeFilterField(filter, it)) },
+        find = find, onFind = onFind,
     )
     FilterSheet(
         filterOpen, albums = true, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
@@ -528,21 +583,23 @@ private fun Albums(vm: AlbumsViewModel, shuffle: () -> Unit) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val filtered = !libraryFilterEmpty(filter)
+    var find by rememberSaveable { mutableStateOf("") }
+    val shown = found(albums, find) { listOf(it.name, it.artist) }
     Column {
         // With no albums the bar stays only for the filter that emptied the grid, so it can be turned off.
-        if (!none || favorites || filtered) AlbumBar(vm, shuffle)
+        if (!none || favorites || filtered) AlbumBar(vm, shuffle, find) { find = it }
         if (none) return@Column if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(if (favorites) Note.NO_FAVOURITE_ALBUMS else Note.NO_ALBUMS)
         // Until the first page is read, the grid's places.
-        LoadBox(if (albums.isEmpty()) Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, albums, sort) }
+        LoadBox(if (albums.isEmpty()) Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, sort, find) }
     }
 }
 
 @Composable
-private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, sort: dev.nori.music.ffi.library.AlbumSort) {
+private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, sort: dev.nori.music.ffi.library.AlbumSort, find: String) {
     val nav = LocalNav.current
     Column {
         if (sort == dev.nori.music.ffi.library.AlbumSort.ARTIST_ROWS) {
-            ArtistRows(vm)
+            ArtistRows(vm, find)
             return@Column
         }
         // Ask for the covers just past the fold while the ones on screen are still arriving. The first row
@@ -579,8 +636,9 @@ private val ARTIST_COVER = 112.dp
 
 /** The albums a shelf per artist: their name and how many, then their albums. */
 @Composable
-private fun ArtistRows(vm: AlbumsViewModel) {
-    val rows by vm.rows.collectAsStateWithLifecycle()
+private fun ArtistRows(vm: AlbumsViewModel, find: String) {
+    val all by vm.rows.collectAsStateWithLifecycle()
+    val rows = found(all, find) { row -> listOf(row.first().artist) + row.map { it.name } }
     val nav = LocalNav.current
     val list = rememberLazyListState()
     LaunchedEffect(list, rows.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
@@ -642,8 +700,8 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
             dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.artistSortDirection(sort), reversed),
             { vm.pick(sorts[it]) },
             shuffle = null,
+            find = filter, onFind = { filter = it },
         )
-        SearchField(filter, { filter = it }, say.filterArtists, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = LIST_GAP))
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { header() } }) { all ->
         // The names go over to nori-core's `TextIndex` once per list, each keystroke sends the filter.
@@ -696,7 +754,8 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
     // A decade's songs narrow to the favorites alone: its years are the decade's.
     val described = indexed && decade == null && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
     val chips = filterChips(if (decade == null) filter else emptyLibraryFilter(), starred, say)
-    val filtered = chips.isNotEmpty()
+    var find by rememberSaveable { mutableStateOf("") }
+    val filtered = chips.isNotEmpty() || find.isNotBlank()
     Column {
         if (decade != null) SectionTitle(remember(decade) { say.decade(decade) })
         if (indexed) ListBar(
@@ -706,15 +765,16 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
             metaChips = chips,
             onMetaOpen = { filterOpen = true },
             onMetaRemove = { if (it == FilterField.FAVORITES) vm.setStarredOnly(false) else vm.setFilter(removeFilterField(filter, it)) },
+            find = find, onFind = { find = it },
         )
         FilterSheet(
             filterOpen, albums = false, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
             favorites = starred.takeIf { rules.stars }, onFavorites = vm::setStarredOnly,
         )
-        val sealed = rememberSealed(songs, actions)
+        val sealed = rememberSealed(found(songs, find) { listOf(it.title, it.artist, it.album) }, actions)
         LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (songs.isEmpty() && indexed) item(key = "none") {
+                if (sealed.isEmpty() && indexed) item(key = "none") {
                     if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
                 songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
@@ -754,6 +814,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     var link by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
     val sortNames = remember { sorts.map(say::playlistSort) }
+    var find by rememberSaveable { mutableStateOf("") }
     // A file holding several playlists (a Spotify data export) asks which one first.
     var fileLists by remember { mutableStateOf<List<dev.nori.music.ffi.library.ImportList>?>(null) }
     val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
@@ -801,9 +862,11 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(sort), reversed),
             { vm.pick(sorts[it]) },
             shuffle = null,
+            find = find, onFind = { find = it },
         )
     }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { sortBar(); tools() } }) { split ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { sortBar(); tools() } }) { all ->
+        val split = all.copy(mine = found(all.mine, find) { listOf(it.name) }, shared = found(all.shared, find) { listOf(it.name, it.owner.orEmpty()) })
         val scroll = rememberLazyListState()
         val cardMenu = LocalCardMenu.current
         @Composable
@@ -846,10 +909,17 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
     val load by vm.starred.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val list = rememberSongListState(actions)
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.FAVORITES, Modifier.pageToEdges(), pagePadding(0.dp)) }) { s ->
+    var find by rememberSaveable { mutableStateOf("") }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.FAVORITES, Modifier.pageToEdges(), pagePadding(0.dp)) }) { all ->
+        val s = all.copy(
+            albums = found(all.albums, find) { listOf(it.name, it.artist) },
+            artists = found(all.artists, find) { listOf(it.name) },
+            songs = found(all.songs, find) { listOf(it.title, it.artist, it.album) },
+        )
         val scroll = rememberLazyListState()
         val sealed = rememberSealed(s.songs, actions)
         LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
+            item(key = "find") { FindBar(find) { find = it } }
             // The songs as one list to play, the page the "Favourites" tile on Home opens too.
             item(key = "all") {
                 NavRow(
@@ -879,11 +949,16 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
 private fun Genres(vm: GenresViewModel = viewModel()) {
     val load by vm.genres.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { genres ->
+    var find by rememberSaveable { mutableStateOf("") }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
+        val genres = found(all, find) { listOf(it.name) }
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            items(genres, key = { it.name }) { g ->
-                NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
+        Column {
+            FindBar(find) { find = it }
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                items(genres, key = { it.name }) { g ->
+                    NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
+                }
             }
         }
     }

@@ -197,6 +197,7 @@ class Say(private val r: Resources) {
     val name: String = r.getString(R.string.name)
     val sort: String = r.getString(R.string.sort)
     val filter: String = r.getString(R.string.filter)
+    val find: String = r.getString(R.string.find)
     val filterValues: String = r.getString(R.string.filter_values)
     val filterAlbums: String = r.getString(R.string.filter_albums)
     val filterSongs: String = r.getString(R.string.filter_songs)

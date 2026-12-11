@@ -80,6 +80,7 @@
     <string name="name">Name</string>
     <string name="sort">Sort</string>
     <string name="filter">Filter</string>
+    <string name="find">Find</string>
     <string name="filter_values">Filter values</string>
     <string name="filter_albums">Filter albums</string>
     <string name="filter_songs">Filter songs</string>
