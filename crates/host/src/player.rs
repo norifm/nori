@@ -179,7 +179,7 @@ impl QueueShown {
     fn mirrored(e: &Elsewhere, jam: bool, by: HashMap<String, String>) -> QueueShown {
         let mut view = e.view();
         let now = e.mirror.at.map_or(-1, |a| a as i32);
-        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None }.from_songs(|i| view.songs.get(i as usize));
+        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0 }.from_songs(|i| view.songs.get(i as usize));
         let songs = std::mem::take(&mut view.songs).into();
         QueueShown { view, songs, rows, by, mirrored: true, jam }
     }

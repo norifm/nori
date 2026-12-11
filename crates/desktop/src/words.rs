@@ -977,6 +977,15 @@ pub fn known_caption(kind: i32, year: i32, n: i32, seconds: i32) -> String {
     parts.join(" · ")
 }
 
+/// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+pub fn queue_next(songs: u32, seconds: u64) -> String {
+    match (songs, seconds) {
+        (0, _) => String::new(),
+        (n, 0) => self::songs(n as usize),
+        (n, s) => songs_caption(n as usize, s),
+    }
+}
+
 pub fn songs_caption(n: usize, seconds: u64) -> String {
     format!("{} · {}", songs(n), numbers::clock(seconds as i64, false))
 }

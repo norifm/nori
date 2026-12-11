@@ -2019,6 +2019,8 @@ pub struct App {
     pub queue: Option<PlaylistView>,
     /// Where what plays next comes from (`QueueRows::from`).
     pub queue_from: Option<String>,
+    /// How many songs play next and how long they take, seconds (`QueueRows::next_songs`).
+    pub queue_next: (u32, u64),
     pub queue_sel: Sel,
     pub downloads: Load<Box<Downloads>>,
     pub downloads_sel: Sel,

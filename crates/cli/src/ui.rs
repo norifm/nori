@@ -1970,10 +1970,14 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         return;
     }
     if let Some(q) = &app.queue {
-        let secs: u64 = q.songs.iter().map(|s| s.duration as u64).sum();
         let head = row_of(area, 0);
-        let from = app.queue_from.as_deref().map(|album| Span::styled(format!("  {}", crate::text::queue_from(album)), t.dim()));
-        let left: Vec<_> = [Span::styled(crate::text::up_next(), bold().fg(t.ink))].into_iter().chain(from).chain([Span::styled(format!("  {}", crate::text::songs_caption(q.len, secs)), t.dim())]).collect();
+        // Where what plays next comes from, else how much plays next.
+        let (songs, secs) = app.queue_next;
+        let about = match app.queue_from.as_deref() {
+            Some(album) => crate::text::queue_from(album),
+            None => crate::text::queue_next(songs, secs),
+        };
+        let left: Vec<_> = [Span::styled(crate::text::up_next(), bold().fg(t.ink))].into_iter().chain((!about.is_empty()).then(|| Span::styled(format!("  {about}"), t.dim()))).collect();
         put(f, Paragraph::new(Line::from(left)), head);
         // What the whole queue offers, at the head's right.
         let offers: Vec<_> = app

@@ -5721,6 +5721,8 @@ component QueueView inherits Rectangle {
     // then "Playing next" and the rest, as Android's queue.
     in property <[SongRow]> queue;
     in property <string> from;
+    // How much plays next, where it comes from no one album: "8 songs · 32:10".
+    in property <string> next;
     in property <int> covers-rev;
     // Its songs can be taken out and moved (here or on the device playing).
     in property <bool> editable: true;
@@ -5801,7 +5803,7 @@ component QueueView inherits Rectangle {
             covers-rev: root.covers-rev;
             art(a, s, r) => { return root.art(a, s, r); }
         }
-        if root.from != "" || root.clearable || root.keepable: HorizontalLayout {
+        if root.from != "" || root.next != "" || root.clearable || root.keepable: HorizontalLayout {
             vertical-stretch: 0;
             // On the rows' edges: the words where a row's cover starts (7px in), the + glyph's ring where its
             // buttons end (4px in). The ring sits 4px inside its 26px button (3px around the glyph, then 1.25 of
@@ -5812,7 +5814,7 @@ component QueueView inherits Rectangle {
             spacing: -4px;
             Text {
                 horizontal-stretch: 1;
-                text: root.from != "" ? L10n.f("From %1$s", root.from) : "";
+                text: root.from != "" ? L10n.f("From %1$s", root.from) : root.next;
                 color: Theme.dim;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -10171,6 +10173,7 @@ export component AppWindow inherits Window {
     in-out property <length> eq-curve-h: 240px;
     // Where the queue's songs come from.
     in property <string> queue-from;
+    in property <string> queue-next;
     callback clear-queue();
     callback keep-queue();
     in property <bool> queue-clearable;
@@ -13815,6 +13818,7 @@ export component AppWindow inherits Window {
                     height: parent.height - sheet.content-y;
                     queue: root.queue;
                     from: root.queue-from;
+                    next: root.queue-next;
                     covers-rev: root.covers-rev;
                     editable: !Jam.guest;
                     movable: !root.shuffle;
@@ -14542,6 +14546,7 @@ export component AppWindow inherits Window {
                 height: root.height - 84px - 70px;
                 queue: root.queue;
                 from: root.queue-from;
+                next: root.queue-next;
                 covers-rev: root.covers-rev;
                 editable: !Jam.guest;
                 movable: !root.shuffle;

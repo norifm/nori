@@ -3169,14 +3169,17 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         var keeping by remember { mutableStateOf<List<Song>?>(null) }
         NoriSheet(keeping, { keeping = null }) { songs -> PlaylistPicker(songs, actions) { keeping = null } }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            // Where what plays next comes from (the core's `QueueRows::from`), under the title.
+            // Where what plays next comes from (the core's `QueueRows::from`), else how much plays next, under the title.
             Column(Modifier.weight(1f).padding(top = 4.dp, bottom = 8.dp)) {
                 LookText(
                     remember { say.queue }, ink,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
                 )
-                rows.from?.let { album ->
-                    LookText(remember(album) { say.queueFrom(album) }, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val about = remember(rows.from, rows.nextSongs, rows.nextSeconds) {
+                    rows.from?.let(say::queueFrom) ?: say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
+                }
+                if (about.isNotEmpty()) {
+                    LookText(about, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
             // The + glyph's ring sits this far inside its button: half the button around the glyph, then the

@@ -8156,6 +8156,7 @@ impl App {
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
+            ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
             self.queue_settings_shown();
             // The server dropped and the queue went on with the downloads.
             if q.view.bridging && !self.queue.as_ref().is_some_and(|q| q.view.bridging) {

@@ -1053,6 +1053,15 @@ pub fn queue_from(album: &str) -> String {
     tr("From {album}").replace("{album}", album)
 }
 
+/// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+pub fn queue_next(songs: u32, seconds: u64) -> String {
+    match (songs, seconds) {
+        (0, _) => String::new(),
+        (n, 0) => count(n as u64, "song", "songs"),
+        (n, s) => songs_caption(n, s),
+    }
+}
+
 pub fn songs_caption(count: u32, seconds: u64) -> String {
     format!("{} · {}", self::count(count as u64, "song", "songs"), numbers::clock(seconds as i64, false))
 }

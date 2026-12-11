@@ -745,6 +745,11 @@ enum Say {
     static var history: String { L("History") }
     static var upNext: String { L("Playing next") }
     static func queueFrom(_ album: String) -> String { LF("From %@", album) }
+    /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+    static func queueNext(_ n: Int, seconds: Int) -> String? {
+        guard n > 0 else { return nil }
+        return seconds > 0 ? "\(songs(n)) · \(Fmt.clock(ms: seconds * 1000))" : songs(n)
+    }
     static var clear: String { L("Clear") }
     static var remove: String { L("Remove") }
     static var undo: String { L("Undo") }

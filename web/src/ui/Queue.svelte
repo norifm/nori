@@ -122,10 +122,10 @@
 
 <JamQueue />
 <div class="box">
-{#if offers.length > 0 || n?.from}
+{#if offers.length > 0 || n?.from || n?.nextSongs}
   <div class="top">
-    <!-- Where what plays next comes from (the core's `QueueRows::from`). -->
-    <span class="from clip">{n?.from ? W.queueFrom(n.from) : ""}</span>
+    <!-- Where what plays next comes from (the core's `QueueRows::from`), else how much plays next. -->
+    <span class="from clip">{n?.from ? W.queueFrom(n.from) : n?.nextSongs ? W.nextCaption(n.nextSongs, n.nextSeconds) : ""}</span>
     {#if offers.includes("Clear")}<button class="clear" onclick={() => void player.clear(after)}>{W.clear}</button>{/if}
     {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
   </div>

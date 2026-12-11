@@ -418,6 +418,8 @@ export const W = localized({
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
   albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
   /** A list's head: "8 songs · 36:28". */
+  /** What plays next in the queue: its song count, then its length when known. */
+  nextCaption: (n: number, seconds: number) => (seconds > 0 ? W.listCaption(n, seconds) : W.songCount(n)),
   listCaption: (n: number, seconds: number) => `${tp("songs", n, "%d song", "%d songs")} · ${clock(seconds * 1000)}`,
   time: clock,
   /** The heads over a list of songs in columns. */
