@@ -75,8 +75,10 @@ adds what the terminal app and the desktop app share:
   user signs in again.
 - `nori_host::desktop::instance`, one app per data folder. Each client takes the folder's one lock
   before it opens anything there, and writes beside it which client it is. A later desktop launch on
-  the same folder asks a running desktop app to show its window over a loopback port, then exits. A
-  launch that finds the other client there says so and exits. An error taking the lock ends the launch.
+  the same folder asks a running desktop app to show its window over a loopback port, then exits. It
+  hands over its activation token (`XDG_ACTIVATION_TOKEN`), which Wayland needs to bring a window
+  forward. A launch that finds the other client there says so and exits. An error taking the lock ends
+  the launch.
 
 ## What the core already does
 
@@ -319,10 +321,20 @@ A client that keeps downloads elsewhere does the same with `Core::download_names
 
 ### Media controls
 
-The media controls are `nori-mpris` on Linux and macOS, the media session on Android, and
+The media controls are `nori-mpris` on Linux, macOS and Windows, the media session on Android, and
 `MPRemoteCommandCenter` with `MPNowPlayingInfoCenter` on the iPod. Media keys go to
 `Handle::media_key`, and a toggle or a skip goes to the core's `media_button`, where a plugin can
 decide.
+
+The desktop app is the only client with a window it can close while it plays on. With Settings,
+then Appearance, then Keep playing when closed, its close button hides the window. A later launch,
+MPRIS's Raise or the tray icon shows it again. On macOS the app is hidden, so the Dock shows it too.
+Wayland hides no window, so there the window's surface is unmapped and mapped again
+(`compositor/mapping.rs`). The surface stays, because the GL context and every texture belong to it.
+Show in the tray adds `nori-mpris`'s tray icon: a StatusNotifierItem on Linux, an icon in the
+notification area on Windows, an item in the macOS menu bar. Its menu shows the window, plays,
+skips and quits. Off, it costs nothing. On Linux the icon has a session bus connection of its own,
+and closing that connection removes the icon.
 
 While another device plays, MPRIS, Now Playing and the iPod's lock screen show nothing
 (`Playback::shown_to_system`). The system takes them for sound that comes out of this device, and it

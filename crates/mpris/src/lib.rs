@@ -3,6 +3,9 @@
 //! media keys (MediaPlayer's info and command centers), told the position and rate at each change and running
 //! on from there by themselves; on Windows, System Media Transport Controls (SMTC), `WM_APPCOMMAND`, and
 //! taskbar thumbnail toolbar buttons (`ITaskbarList3`). Nothing ticks.
+//!
+//! And the app's icon in the system tray ([`Mpris::tray`]): a StatusNotifierItem on Linux (sni.rs), an icon
+//! in the notification area on Windows, a status item in the menu bar on macOS, with one menu on each.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};

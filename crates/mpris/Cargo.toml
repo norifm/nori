@@ -3,7 +3,7 @@ name = "nori-mpris"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "nori in the desktop's media controls: MPRIS over D-Bus on Linux, Now Playing and the media keys on macOS, SMTC and taskbar controls on Windows"
+description = "nori in the desktop's media controls and tray: MPRIS and a StatusNotifierItem over D-Bus on Linux, Now Playing, the media keys and a menu bar item on macOS, SMTC, taskbar controls and a notification area icon on Windows"
 
 [lib]
 name = "nori_mpris"
