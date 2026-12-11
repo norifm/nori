@@ -15,6 +15,7 @@ these pages.
   and [Testing](testing.md). [Contributing](contributing.md) says how a change lands.
 - **Write or port a client.** Read [Architecture](architecture.md), then
   [Writing a client](writing-a-client.md) and [Providers](providers.md).
+- **Change what users see.** Read [Nori Seasons](design.md) first, and check your screens against it.
 - **Write a plugin.** Start with [Plugins](plugins.md), build one with the
   [plugin tutorial](plugin-tutorial.md), and look things up in the [plugin reference](plugin-reference.md).
 - **Change the plugin host.** Read [The plugin host](plugin-host.md).
@@ -29,6 +30,7 @@ these pages.
 | [Building](building.md) | Every contributor | Setup, builds for each platform, the perf build, releases |
 | [Testing](testing.md) | Every contributor | The test tiers, the local server, device checks |
 | [Contributing](contributing.md) | Every contributor | The checks before a commit, commits, pull requests, where docs go |
+| [Nori Seasons](design.md) | Anyone changing a screen | The design language: tokens, edges, motion, words, how UI work is shown |
 | [Writing a client](writing-a-client.md) | Client authors | What the core does, what a client builds, how to call the core |
 | [Translations](translations.md) | Every contributor | The `i18n/` catalog, generator, and adding a language |
 | [Providers](providers.md) | Client and core authors | Where a profile's music comes from, and how to add a source |

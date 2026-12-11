@@ -1,7 +1,7 @@
 # nori music
 
 Android client for Navidrome / octo-fiesta (Subsonic API): a Kotlin UI over a Rust core. Battery and
-performance come first; the UI speaks nori's own design language, Nori Seasons (below), cheaply.
+performance come first; the UI speaks nori's own design language, Nori Seasons (`docs/developers/design.md`), cheaply.
 
 ## Commands
 
@@ -107,7 +107,8 @@ The other languages:
 ## Docs
 
 The developer docs live here, in `docs/developers/` (`README.md` is their index), and change with the
-code in the same commit: `architecture.md` the whole system, `testing.md` test tiers and the local server,
+code in the same commit: `architecture.md` the whole system, `design.md` the design language,
+`testing.md` test tiers and the local server,
 `writing-a-client.md` what is core vs client, `building.md` builds and the perf build, `perf.md` measuring
 and the benches, `plugins.md` and `plugin-*.md` plugins, `ipod-internals.md` the iPod client. The user
 docs live in the website's repository, `norifm/norifm.com` (private), under `src/content/docs/docs/`,
@@ -159,52 +160,10 @@ in `norifm/norifm.com` (`.claude/skills/writing-docs/`).
 
 ## Design: Nori Seasons
 
-Android is the reference; the Mac, web, terminal and iPod clients follow it, not another app. They make
-Android's choices: what a screen holds, its pages and sub-pages, sheets and back steps, flows and words.
-They don't flatten, merge or restructure them. Only the layout fits the platform: a wide window gets a
-layout made for it, not a phone screen scaled up, and a structure changes only where it plainly works
-better on a big screen (say why in the report). Its tokens and components live in the app's `ui/Theme.kt`
-and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
-
-- Paper, not white: every page is its season's paper (Spring, Summer, Autumn, Winter, marked 春 夏 秋 冬),
-  Day, Night or Midnight. Five roles carry it: page, surface, ink, accent, on; every other grey is a fixed
-  share of ink. No shadows on chrome: a step of paper and a hairline set surfaces apart.
-- Appearance: four modes, System / Day / Night / Midnight (`ThemeMode`). Midnight is true black and
-  turns cover colors off; cover colors are otherwise always on. There is no separate pure-black or
-  cover-colors setting.
-- One accent, only for "you, now": the current tab, the song playing, a lit shuffle or repeat, a liked
-  seal, a focused field. A selected row is raised, never filled with the accent. Stopping something you
-  pay for (Stop monthly support) is Spring's rose in every season: its words, glyph and a faint plate.
-- The players: the transport is ink; secondary words and controls that are off are the quiet ink; a glyph
-  takes the ink of the row it sits in (the seal is ink beside the full player's title, quiet in the mini
-  player and the bar). Another device playing is ink, not the accent. The seek bar is a 22 % ink track,
-  an ink fill and an accent playhead; the mix out of the song, once planned, is 45 % ink on the track.
-- A favorite is the seal 好, never a heart. Inter for everything; Literata only for what a page is called.
-- Shapes: covers, cards and grouped rows, sheets and popovers, pills each have their radius; nested
-  corners are concentric (outer = inner + inset). Navigation and the player are one outlined pill each,
-  the page blurred inside; content scrolls under them. The side panel (devices, lyrics, queue) is a
-  sidebar at the window's right edge, top to bottom, on the page's paper with a hairline for its edge, its
-  tabs level with the top pill, from a window 1000 px wide (the desktop's least). It slides in from the
-  edge, and the page's column narrows with it while the pills slide along to stay centered on the page, all
-  on one curve; they fold by their own width (the tabs' names, the search field and the volume go first). A
-  narrower browser window floats it over the page as a sheet, and a press on the page closes it. Esc closes
-  it either way.
-  Other panels float as sheets over the page. A shelf that scrolls sideways shows whole cards
-  only on a wide window, as many as fit between the gutters.
-- A column narrower than the page is centered in it, on a wide window in the top bar's and the player's
-  column where it fits; nothing sits at the left beside an empty band.
-- Words are short and plain: a title names the thing, a control says what it does. Settings say only
-  what is not obvious from their name (a state, a cost), never what the setting does. A page's title
-  stands alone: no line of explanation or reassurance under it.
-- Nothing animates unless the user touched it, except a page's newer answer replacing what it showed (its
-  saved copy, a refresh): its items move to their places, come and go (`itemMotion`); and a page still
-  reading past the core's quick-load time: its placeholders (`sketch`, in quiet ink, shaped as its items)
-  shimmer while they show, with Motion Full only, and its answer fades in over them. nori's Motion setting
-  (not the system's) turns flourishes into direct changes.
-- A value that arrives in steps (a mix being planned, a page filling) shows once it is final and then
-  stays; nothing half-done flashes first. The `sketch` placeholders are the one stand-in.
-- Song and content lists are rows on the page's paper, hairlines at most. Rows grouped on a plate are
-  only for settings-like pages.
+The design language is `docs/developers/design.md`. Read it before you change anything a user sees, on
+any client, and check every screen you touch against it before you show it: it is the list reviews hold
+a screen to, and a screen that breaks it (an edge out of line, a control that jumps, a value that flashes)
+goes back. Android is the reference the other clients follow.
 
 ## Code
 
@@ -267,9 +226,6 @@ and `ui/Design.kt`, its seasons' colors in `crates/look/src/theme.rs`.
 - Queue or prefetch provider (`ext-`) tracks the user didn't ask to play: a stream request makes the
   server download them. The next song in the queue plays anyway, so the engine fetches it ahead whatever
   it is; songs further ahead are never a provider's. Provider items are never indexed.
-- Use raw Material widgets (`Button`, `FilterChip`, `OutlinedTextField`, `Divider`) in screens; use the
-  shapes in the app's `ui/Design.kt`. No liquid-glass imitation on Android; measure before adding blur or
-  per-frame effects.
 
 ## Builds and releases
 
