@@ -62,6 +62,9 @@
   button:hover {
     background: var(--hover);
   }
+  button:active {
+    background: var(--press);
+  }
   .art {
     position: relative;
     width: 44px;

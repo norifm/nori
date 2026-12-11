@@ -92,6 +92,10 @@
   .mix:hover::after {
     background: color-mix(in srgb, var(--card) 15%, transparent);
   }
+  .mix:active::after {
+    background: color-mix(in srgb, var(--card) 30%, transparent);
+    transition-duration: 0ms;
+  }
   /* The desktop's name sits over its line's descent: 17 px up from the foot. */
   @media (min-width: 720px) {
     .words {

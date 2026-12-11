@@ -393,6 +393,9 @@
   .few button:hover {
     background: var(--hover);
   }
+  .few button:active {
+    background: var(--press);
+  }
   .few .art {
     position: relative;
     width: 44px;

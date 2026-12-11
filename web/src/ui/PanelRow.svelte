@@ -27,6 +27,9 @@
   .panel-row:hover {
     background: var(--hover);
   }
+  .panel-row:active {
+    background: var(--press);
+  }
   .disc {
     display: grid;
     place-items: center;

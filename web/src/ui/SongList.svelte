@@ -96,6 +96,9 @@
   li:hover {
     background: var(--hover);
   }
+  li:has(> .play:active) {
+    background: var(--press);
+  }
   li:global(.held) {
     z-index: 1;
     background: var(--surface);
@@ -183,6 +186,9 @@
   }
   .more:hover {
     background: var(--hover);
+  }
+  .more:active {
+    background: var(--press);
   }
   @media (hover: hover) {
     .more {

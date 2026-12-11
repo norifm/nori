@@ -294,6 +294,17 @@
   .mode.on:hover {
     background: color-mix(in srgb, var(--ink) 88%, transparent);
   }
+  .mode:active {
+    background: color-mix(in srgb, var(--ink) 24%, transparent);
+    transition: none;
+  }
+  .mode.on:active {
+    background: color-mix(in srgb, var(--ink) 70%, transparent);
+  }
+  .clear:active,
+  .keep:active {
+    background: var(--press);
+  }
   .undo {
     position: absolute;
     left: 50%;
@@ -352,6 +363,9 @@
   }
   .row:hover {
     background: var(--hover);
+  }
+  .row:not(:global(.held)):has(.play:active) {
+    background: var(--press);
   }
   .row.current .title {
     color: var(--accent);

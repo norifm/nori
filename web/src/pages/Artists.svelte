@@ -194,6 +194,9 @@
   .name:hover {
     background: var(--hover);
   }
+  .name:active {
+    background: var(--press);
+  }
   /* The one chosen is raised, never filled with the accent. */
   .name.chosen {
     background: var(--surface);

@@ -465,6 +465,9 @@
   .plugin:has(.hit:hover) {
     background: var(--hover);
   }
+  .plugin:has(.hit:active) {
+    background: var(--press);
+  }
   .hit {
     flex: 1;
     min-width: 0;

@@ -39,6 +39,9 @@
   .tab:hover {
     background: var(--hover);
   }
+  .tab:active {
+    background: var(--press);
+  }
   .tab :global(.icon) {
     width: 20px;
     height: 20px;

@@ -200,6 +200,9 @@
   .profile:hover {
     background: var(--hover);
   }
+  .profile:active {
+    background: var(--press);
+  }
   .profile :global(.mark) {
     box-shadow: 0 0 0 1px var(--hair);
   }

@@ -120,6 +120,7 @@ impl Look {
         theme.set_faint(c(t[dress::ON_35]));
         theme.set_hairline(c(t[dress::OUTLINE_VARIANT]));
         theme.set_hover(c(with_alpha(t[dress::ON], 0.06)));
+        theme.set_press(c(with_alpha(t[dress::ON], 0.14)));
         theme.set_chosen(c(with_alpha(t[dress::ON], 0.10)));
         theme.set_fill(c(t[dress::FIELD]));
         theme.set_sketch(c(t[dress::SKETCH]));

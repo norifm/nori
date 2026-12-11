@@ -751,6 +751,8 @@ global Curves {
     out property <easing> page: cubic-bezier(0.4, 0, 0.2, 1);
     out property <easing> lyric: cubic-bezier(0.25, 0.1, 0.25, 1);
     out property <easing> fade-in: cubic-bezier(0, 0, 0.2, 1);
+    // A button pressed in and let go: past its place and back.
+    out property <easing> spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 // A loading page's placeholders (the core's `sketch`), and their times (the core's `stage`, app.rs fills
@@ -801,6 +803,8 @@ export global Theme {
     in property <color> faint;
     in property <color> hairline;
     in property <color> hover;
+    // Under the pointer while it is held down, as Android's ripple: a stronger wash than `hover`.
+    in property <color> press;
     in property <color> chosen;
     in property <color> fill;
     // A loading page's placeholders, and the band of their shimmer.
@@ -830,6 +834,10 @@ export global Theme {
     in property <[color]> usage-accents;
     // The sidebar at the window's right edge (lyrics, the queue, the devices), the web's `--sidebar`.
     out property <length> panel-w: 352px;
+    // A control's plate: pressed, under the pointer, or `rest`.
+    public pure function wash(hovered: bool, pressed: bool, rest: color) -> color {
+        return pressed ? self.press : hovered ? self.hover : rest;
+    }
 }
 
 // The jam this computer hosts, or is a guest in (app.rs fills it). The queue panel shows it while it is
@@ -995,7 +1003,7 @@ component ArtistLine inherits HorizontalLayout {
                     for c in root.credits.choices: Rectangle {
                         height: MenuShape.row;
                         border-radius: MenuShape.inner;
-                        background: ca.has-hover ? Theme.hover : transparent;
+                        background: Theme.wash(ca.has-hover, ca.pressed, transparent);
                         Text {
                             x: 10px;
                             width: parent.width - 20px;
@@ -1110,7 +1118,7 @@ component MenuRow inherits Rectangle {
     callback clicked;
     height: MenuShape.row;
     border-radius: MenuShape.inner;
-    background: ta.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(ta.has-hover, ta.pressed, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -1167,7 +1175,7 @@ component IconButton inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: touch.has-hover ? Theme.hover : root.base;
+    background: Theme.wash(touch.has-hover, touch.pressed, root.base);
     Icon {
         glyph: root.glyph;
         colour: root.lit ? Theme.accent : (root.quiet ? Theme.idle-icon : root.ink);
@@ -1198,7 +1206,7 @@ component TextButton inherits Rectangle {
     height: 28px;
     width: label.preferred-width + 20px;
     border-radius: self.height / 2;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     label := Text {
         text: root.text;
         color: root.ink;
@@ -1223,7 +1231,7 @@ component TabButton inherits Rectangle {
     height: 36px;
     width: row.preferred-width;
     border-radius: 18px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     // How far its name is shown, and its rim: both slide as the room for them comes and goes.
     property <float> naming: root.named || (root.current && !root.tight) ? 1 : 0;
     animate naming { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
@@ -1294,7 +1302,7 @@ component PlayPause inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     Icon {
         glyph: Icons.play-solid;
         colour: root.ink;
@@ -1383,7 +1391,7 @@ component Seal inherits Rectangle {
     width: root.size + 8px;
     height: root.size + 8px;
     border-radius: self.width / 2;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     Icon {
         glyph: root.liked ? Icons.seal : Icons.seal-outline;
         colour: root.liked ? Theme.accent : root.muted;
@@ -2105,7 +2113,7 @@ component ChoiceLine inherits Rectangle {
     callback clicked;
     height: 48px;
     border-radius: MenuShape.inner;
-    background: ta.has-hover && !root.full ? Theme.hover : transparent;
+    background: Theme.wash(ta.has-hover && !root.full, ta.pressed && !root.full, transparent);
     HorizontalLayout {
         padding: 6px;
         padding-right: 8px;
@@ -2167,7 +2175,7 @@ component GoLine inherits Rectangle {
     callback clicked;
     height: root.line == "" ? 40px : 48px;
     border-radius: MenuShape.inner;
-    background: ta.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(ta.has-hover, ta.pressed, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -2284,7 +2292,7 @@ component MenuLine inherits Rectangle {
     height: MenuShape.row;
     opacity: root.enabled ? 1 : 0.38;
     border-radius: MenuShape.inner;
-    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
+    background: Theme.wash(ta.has-hover && root.enabled, ta.pressed && root.enabled, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -2373,7 +2381,7 @@ component ScaleMenuLine inherits Rectangle {
                 height: 24px;
                 y: (parent.height - self.height) / 2;
                 border-radius: self.width / 2;
-                background: star-ta.has-hover ? Theme.hover : transparent;
+                background: Theme.wash(star-ta.has-hover, star-ta.pressed, transparent);
                 Icon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
@@ -2603,8 +2611,8 @@ component CardView inherits Moving {
     border-radius: root.tile ? 16px : 0;
     border-width: root.tile ? 1px : 0;
     border-color: Theme.hairline;
-    background: !root.tile ? transparent : root.hovered ? Theme.raised : Theme.panel;
-    animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+    background: !root.tile ? transparent : touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : root.hovered ? Theme.raised : Theme.panel;
+    animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     Art {
         x: root.tile ? 8px : 0;
         y: root.tile ? 8px : 0;
@@ -2615,8 +2623,9 @@ component CardView inherits Moving {
         border-radius: root.round ? self.width / 2 : root.tile ? 8px : 12px;
         Rectangle {
             border-radius: parent.border-radius;
-            background: touch.has-hover && !root.tile ? Theme.ground.with-alpha(0.25) : transparent;
-            animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+            // Pressed, a wash of ink, as Android's ripple; under the pointer, a veil of the page.
+            background: root.tile ? transparent : touch.pressed ? Theme.press : root.hovered ? Theme.ground.with-alpha(0.25) : transparent;
+            animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
         }
     }
     Text {
@@ -2668,18 +2677,24 @@ component CardView inherits Moving {
         animate opacity, transform-scale { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
         width: 34px;
         height: 34px;
-        border-radius: 17px;
-        background: play-touch.has-hover ? Theme.panel : Theme.ground.with-alpha(0.8);
-        border-width: 1px;
-        border-color: Theme.outline;
-        Icon {
-            x: (parent.width - self.width) / 2 + 1px;
-            glyph: Icons.play-solid;
-            colour: Theme.text;
-            width: 14px;
-            height: 14px;
+        // Pressed, it sinks in and springs back as it is let go, as a RoundButton's glyph.
+        Rectangle {
+            border-radius: 17px;
+            background: play-touch.pressed ? Theme.panel.mix(Theme.text, 0.88) : play-touch.has-hover ? Theme.panel : Theme.ground.with-alpha(0.8);
+            border-width: 1px;
+            border-color: Theme.outline;
+            transform-scale: play-touch.pressed ? 0.86 : 1;
+            animate transform-scale { duration: Motion.reduced || play-touch.pressed ? 0ms : 220ms; enabled: !Motion.reduced; easing: Curves.spring; }
+            Icon {
+                x: (parent.width - self.width) / 2 + 1px;
+                glyph: Icons.play-solid;
+                colour: Theme.text;
+                width: 14px;
+                height: 14px;
+            }
         }
         play-touch := TouchArea {
+            mouse-cursor: pointer;
             enabled: parent.opacity > 0.5;
             clicked => { root.play(); }
             changed has-hover => { root.on-play = self.has-hover; }
@@ -2700,7 +2715,7 @@ component Chip inherits Rectangle {
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
-    background: root.lit ? Theme.panel : ch.has-hover ? Theme.hover : transparent;
+    background: root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
     border-width: root.lit || root.edged ? 1px : 0;
     border-color: Theme.hairline;
     cl := Text {
@@ -2723,7 +2738,7 @@ component BarPill inherits Rectangle {
     horizontal-stretch: 0;
     height: 34px;
     border-radius: self.height / 2;
-    background: root.raised ? Theme.panel : bt.has-hover ? Theme.hover : transparent;
+    background: root.raised ? Theme.panel : Theme.wash(bt.has-hover, bt.pressed, transparent);
     border-width: 1px;
     border-color: Theme.hairline;
     HorizontalLayout {
@@ -2930,7 +2945,8 @@ component SlimScrollBar inherits Rectangle {
         height: root.thumb-h;
         border-radius: self.width / 2;
         background: Theme.text.with-alpha(ta.pressed ? 0.56 : ta.has-hover ? 0.42 : 0.24);
-        animate width, background { duration: Motion.reduced ? 0ms : 120ms; easing: ease-out; }
+        animate width { duration: Motion.reduced ? 0ms : 120ms; easing: ease-out; }
+        animate background { duration: Motion.reduced || ta.pressed ? 0ms : 120ms; easing: ease-out; }
     }
     ta := TouchArea {
         property <length> start-scroll;
@@ -3166,7 +3182,7 @@ component PlainLine inherits Rectangle {
     callback menu(length, length);
     height: 48px;
     border-radius: 10px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -3207,7 +3223,7 @@ component ImportRow inherits Rectangle {
     callback clicked;
     height: 56px;
     border-radius: 10px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -3291,7 +3307,7 @@ component GenreTile inherits Rectangle {
     height: 72px;
     border-radius: 18px;
     clip: true;
-    background: touch.has-hover ? Theme.raised : Theme.panel;
+    background: touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : touch.has-hover ? Theme.raised : Theme.panel;
     border-width: 1px;
     border-color: Theme.hairline;
     Image {
@@ -3607,9 +3623,11 @@ component ShelfView inherits VerticalLayout {
             width: min(34px, root.pad - 6px);
             height: self.width;
             border-radius: self.width / 2;
-            background: arrow.has-hover ? Theme.panel : Theme.ground.with-alpha(0.85);
+            background: arrow.pressed ? Theme.panel.mix(Theme.text, 0.88) : arrow.has-hover ? Theme.panel : Theme.ground.with-alpha(0.85);
             border-width: 1px;
             border-color: Theme.outline;
+            transform-scale: arrow.pressed ? 0.86 : 1;
+            animate transform-scale { duration: Motion.reduced || arrow.pressed ? 0ms : 220ms; enabled: !Motion.reduced; easing: Curves.spring; }
             opacity: self.shown ? 1 : 0;
             animate opacity { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
             Icon {
@@ -3619,6 +3637,7 @@ component ShelfView inherits VerticalLayout {
                 height: 16px;
             }
             arrow := TouchArea {
+                mouse-cursor: pointer;
                 enabled: parent.shown;
                 clicked => { root.page(b.by); }
             }
@@ -3706,8 +3725,8 @@ component PickCard inherits Rectangle {
         }
     }
     Rectangle {
-        background: touch.has-hover ? root.paper.with-alpha(0.15) : transparent;
-        animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+        background: root.paper.with-alpha(touch.pressed ? 0.3 : touch.has-hover ? 0.15 : 0);
+        animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -3935,8 +3954,8 @@ component SongLine inherits ResultFace {
     property <[SongGo]> lines;
     height: root.thumb ? 56px : 44px;
     border-radius: 7px;
-    background: touch.has-hover ? Theme.hover : transparent;
-    animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     // A right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
         double-clicked => { root.play(); }
@@ -4179,7 +4198,7 @@ component TopResult inherits ResultFace {
                 height: 38px;
                 width: play-words.preferred-width + 28px;
                 border-radius: 19px;
-                background: play-touch.has-hover ? Theme.text.with-alpha(0.85) : Theme.text;
+                background: Theme.text.with-alpha(play-touch.pressed ? 0.7 : play-touch.has-hover ? 0.85 : 1);
                 play-words := HorizontalLayout {
                     alignment: center;
                     spacing: 6px;
@@ -4225,8 +4244,8 @@ component ShelfSong inherits Moving {
         x: -6px;
         width: root.width + 12px;
         border-radius: 14px;
-        background: touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+        background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+        animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -4513,7 +4532,7 @@ component OutputLine inherits Rectangle {
     height: 44px;
     width: row.preferred-width;
     border-radius: self.height / 2;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     row := HorizontalLayout {
         padding-left: root.named ? 14px : 11px;
         padding-right: root.named ? 14px : 11px;
@@ -4962,8 +4981,8 @@ component PanelRow inherits Rectangle {
     callback clicked;
     height: 52px;
     border-radius: 10px;
-    background: rt.has-hover && root.enabled ? Theme.hover : transparent;
-    animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, transparent);
+    animate background { duration: Motion.reduced || rt.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     rt := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
@@ -5028,15 +5047,15 @@ component RoundButton inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: 13px;
-    background: root.lit ? Theme.pill : (rt.has-hover ? Theme.chosen : Theme.fill);
-    animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    background: root.lit ? Theme.pill : rt.pressed ? Theme.faint : rt.has-hover ? Theme.chosen : Theme.fill;
+    animate background { duration: Motion.reduced || rt.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     Icon {
         glyph: root.glyph;
         colour: root.lit ? Theme.pill-ink : Theme.text;
         width: 13px;
         height: 13px;
         transform-scale: rt.pressed ? 0.85 : 1;
-        animate transform-scale { duration: Motion.reduced ? 0ms : 220ms; enabled: !Motion.reduced; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate transform-scale { duration: Motion.reduced || rt.pressed ? 0ms : 220ms; enabled: !Motion.reduced; easing: Curves.spring; }
     }
     rt := TouchArea {
         clicked => { root.clicked(); }
@@ -5122,8 +5141,9 @@ component OptionLine inherits Rectangle {
     callback opened;
     min-height: 40px;
     border-radius: MenuShape.inner;
-    background: hover ? Theme.hover : transparent;
+    background: Theme.wash(root.hover, root.press, transparent);
     property <bool> hover;
+    property <bool> press;
     accessible-role: list-item;
     accessible-label: root.line.title;
     // An entry opens its sheet from anywhere on its line.
@@ -5135,6 +5155,7 @@ component OptionLine inherits Rectangle {
         go := TouchArea {
             mouse-cursor: pointer;
             changed has-hover => { root.hover = self.has-hover; }
+            changed pressed => { root.press = self.pressed; }
             clicked => { root.opened(); }
         }
     }
@@ -5274,8 +5295,8 @@ component JamHeader inherits VerticalLayout {
             height: 26px;
             width: hl.preferred-width + 34px;
             border-radius: 13px;
-            background: ha.has-hover ? Theme.chosen : Theme.fill;
-            animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+            background: ha.pressed ? Theme.faint : ha.has-hover ? Theme.chosen : Theme.fill;
+            animate background { duration: Motion.reduced || ha.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
             HorizontalLayout {
                 alignment: center;
                 spacing: 5px;
@@ -5303,7 +5324,7 @@ component JamHeader inherits VerticalLayout {
             height: 26px;
             width: il.preferred-width + 34px;
             border-radius: 13px;
-            background: ia.has-hover ? Theme.pill.with-alpha(0.85) : Theme.pill;
+            background: Theme.pill.with-alpha(ia.pressed ? 0.7 : ia.has-hover ? 0.85 : 1);
             HorizontalLayout {
                 alignment: center;
                 spacing: 5px;
@@ -5750,7 +5771,7 @@ component ChoiceMenu inherits PopupWindow {
                 for i in root.count: Rectangle {
                     height: MenuShape.row;
                     border-radius: MenuShape.inner;
-                    background: oa.has-hover ? Theme.hover : transparent;
+                    background: Theme.wash(oa.has-hover, oa.pressed, transparent);
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -5802,8 +5823,8 @@ component QueuePill inherits Rectangle {
     callback clicked;
     height: 30px;
     border-radius: 9px;
-    background: root.on ? (touch.has-hover ? Theme.text.transparentize(0.12) : Theme.text) : (touch.has-hover ? Theme.hover : Theme.fill);
-    animate background { duration: Motion.reduced ? 0ms : 160ms; }
+    background: root.on ? Theme.text.with-alpha(touch.pressed ? 0.7 : touch.has-hover ? 0.88 : 1) : Theme.wash(touch.has-hover, touch.pressed, Theme.fill);
+    animate background { duration: Motion.reduced || touch.pressed ? 0ms : 160ms; }
     accessible-role: button;
     accessible-checked: root.on;
     HorizontalLayout {
@@ -6088,7 +6109,7 @@ component QueueView inherits Rectangle {
                     // Concentric with the cover: its 8 px corner and the 7 px around it.
                     border-radius: 15px;
                     // The row held is raised over the rows it passes.
-                    background: i == root.drag-from && (root.dragging || root.dropping) ? Theme.raised : qt.has-hover ? Theme.hover : transparent;
+                    background: i == root.drag-from && (root.dragging || root.dropping) ? Theme.raised : Theme.wash(qt.has-hover, qt.pressed, transparent);
                     border-width: i == root.drag-from && (root.dragging || root.dropping) ? 1px : 0;
                     border-color: Theme.hairline;
                     // Already played: quieter.
@@ -6286,7 +6307,7 @@ component Chooser inherits Rectangle {
     width: min(row.preferred-width, MenuShape.width);
     height: 32px;
     border-radius: 16px;
-    background: ca.has-hover ? Theme.hover : transparent;
+    background: Theme.wash(ca.has-hover, ca.pressed, transparent);
     opacity: root.enabled ? 1 : 0.4;
     row := HorizontalLayout {
         padding-left: 10px;
@@ -6690,7 +6711,7 @@ component SourceCard inherits Rectangle {
     VerticalLayout {
         for r[i] in root.rows: Rectangle {
             min-height: 64px;
-            background: line.has-hover && line.enabled ? Theme.hover : transparent;
+            background: Theme.wash(line.has-hover && line.enabled, line.pressed && line.enabled, transparent);
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
@@ -6820,7 +6841,7 @@ component ProfileCircle inherits Rectangle {
     }
     Rectangle {
         border-radius: root.width / 2;
-        background: ta.has-hover ? Theme.hover : transparent;
+        background: Theme.wash(ta.has-hover, ta.pressed, transparent);
     }
     public function open-picker() {
         root.picker = ProfileIcons.picker(root.profile);
@@ -6869,7 +6890,7 @@ component ProfileCircle inherits Rectangle {
                         border-radius: root.cell / 2;
                         border-width: i == root.picker.chosen ? 2px : 1px;
                         border-color: i == root.picker.chosen ? Theme.accent : Theme.hairline;
-                        background: ca.has-hover ? Theme.hover : transparent;
+                        background: Theme.wash(ca.has-hover, ca.pressed, transparent);
                         accessible-role: button;
                         accessible-label: c.name;
                         accessible-checked: i == root.picker.chosen;
@@ -6900,7 +6921,7 @@ component ProfileCircle inherits Rectangle {
                             width: 18px;
                             height: 18px;
                             border-radius: self.width / 2;
-                            background: xa.has-hover ? Theme.raised.mix(Theme.text, 0.9) : Theme.raised;
+                            background: xa.pressed ? Theme.raised.mix(Theme.text, 0.8) : xa.has-hover ? Theme.raised.mix(Theme.text, 0.9) : Theme.raised;
                             border-width: 1px;
                             border-color: Theme.hairline;
                             accessible-role: button;
@@ -6930,7 +6951,7 @@ component ProfileCircle inherits Rectangle {
                         border-radius: root.cell / 2;
                         border-width: 1px;
                         border-color: Theme.hairline;
-                        background: pa.has-hover ? Theme.hover : transparent;
+                        background: Theme.wash(pa.has-hover, pa.pressed, transparent);
                         accessible-role: button;
                         accessible-label: L10n.t("Choose picture");
                         accessible-action-default => { root.choose-picture(); }
@@ -6963,7 +6984,7 @@ component ProfileLine inherits Rectangle {
     callback clicked;
     height: 48px;
     border-radius: MenuShape.inner;
-    background: ta.has-hover && !root.on ? Theme.hover : transparent;
+    background: Theme.wash(ta.has-hover && !root.on, ta.pressed && !root.on, transparent);
     HorizontalLayout {
         padding-left: 6px;
         padding-right: 8px;
@@ -7738,7 +7759,7 @@ component PluginHead inherits VerticalLayout {
                         for o[i] in root.top.menu: Rectangle {
                             height: MenuShape.row;
                             border-radius: MenuShape.inner;
-                            background: ma.has-hover ? Theme.hover : transparent;
+                            background: Theme.wash(ma.has-hover, ma.pressed, transparent);
                             Text {
                                 x: 8px;
                                 text: o;
@@ -7770,7 +7791,7 @@ component PluginHead inherits VerticalLayout {
         Rectangle {
             height: 38px;
             border-radius: 19px;
-            background: pa.has-hover ? Theme.chosen : Theme.fill;
+            background: pa.pressed ? Theme.faint : pa.has-hover ? Theme.chosen : Theme.fill;
             border-width: 1px;
             border-color: Theme.hairline;
             Text {
@@ -8340,7 +8361,7 @@ component EqualizerPage inherits Flickable {
                                 for k[ki] in root.kinds: Rectangle {
                                     height: MenuShape.row;
                                     border-radius: MenuShape.inner;
-                                    background: ka.has-hover ? Theme.hover : transparent;
+                                    background: Theme.wash(ka.has-hover, ka.pressed, transparent);
                                     Text {
                                         x: 10px;
                                         text: k;
@@ -8489,7 +8510,7 @@ component EqualizerPage inherits Flickable {
             for hit[i] in root.autoeq-hits: Rectangle {
                 height: hit-lines.preferred-height + 12px;
                 border-radius: 8px;
-                background: hit-touch.has-hover ? Theme.hover : transparent;
+                background: Theme.wash(hit-touch.has-hover, hit-touch.pressed, transparent);
                 hit-lines := VerticalLayout {
                     padding-left: 8px;
                     padding-top: 6px;
@@ -8527,7 +8548,7 @@ component EqualizerPage inherits Flickable {
                     horizontal-stretch: 1;
                     height: profile-lines.preferred-height + 12px;
                     border-radius: 8px;
-                    background: profile-touch.has-hover ? Theme.hover : transparent;
+                    background: Theme.wash(profile-touch.has-hover, profile-touch.pressed, transparent);
                     profile-lines := VerticalLayout {
                         padding-left: 8px;
                         padding-top: 6px;
@@ -8940,7 +8961,7 @@ component SupportPage inherits Rectangle {
             if root.monthly-value != "": Rectangle {
                 height: 48px;
                 border-radius: 18px;
-                background: monthly-touch.has-hover ? Theme.hover : Theme.panel;
+                background: Theme.wash(monthly-touch.has-hover, monthly-touch.pressed, Theme.panel);
                 border-width: 1px;
                 border-color: Theme.hairline;
                 HorizontalLayout {
@@ -9109,7 +9130,7 @@ component ShowAllButton inherits Rectangle {
     height: 34px;
     width: label.preferred-width + 32px;
     border-radius: self.height / 2;
-    background: touch.has-hover ? Theme.chosen : Theme.fill;
+    background: touch.pressed ? Theme.faint : touch.has-hover ? Theme.chosen : Theme.fill;
     label := Text {
         text: root.text;
         color: Theme.text;
@@ -9731,7 +9752,7 @@ component TopContent inherits Rectangle {
             width: 36px;
             height: 36px;
             border-radius: 18px;
-            background: mark.has-hover ? Theme.hover : transparent;
+            background: Theme.wash(mark.has-hover, mark.pressed, transparent);
             PluginTile {
                 side: 28px;
                 round: true;
@@ -11163,7 +11184,7 @@ export component AppWindow inherits Window {
                             if root.login-advanced.length > 0: Rectangle {
                                 height: 30px;
                                 border-radius: MenuShape.radius;
-                                background: fold.has-hover ? Theme.hover : transparent;
+                                background: Theme.wash(fold.has-hover, fold.pressed, transparent);
                                 accessible-role: button;
                                 accessible-label: L10n.t("Advanced settings");
                                 accessible-expandable: true;
@@ -11634,7 +11655,7 @@ export component AppWindow inherits Window {
                                             for q in root.recent-searches: Rectangle {
                                                 height: 40px;
                                                 border-radius: 10px;
-                                                background: recent-touch.has-hover ? Theme.chosen : transparent;
+                                                background: recent-touch.pressed ? Theme.press : recent-touch.has-hover ? Theme.chosen : transparent;
                                                 Icon {
                                                     x: 10px;
                                                     glyph: Icons.clock-rotate-right;
@@ -12204,7 +12225,7 @@ export component AppWindow inherits Window {
                                 // The one chosen is raised, a step of paper and a hairline, never filled.
                                 Rectangle {
                                     border-radius: 9px;
-                                    background: root.artist-chosen == a.id ? Theme.panel : (ar.has-hover ? Theme.hover : transparent);
+                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover, ar.pressed, transparent);
                                     border-width: root.artist-chosen == a.id ? 1px : 0;
                                     border-color: Theme.hairline;
                                     HorizontalLayout {
@@ -13649,7 +13670,7 @@ export component AppWindow inherits Window {
                             accessible-action-default => { root.settings-tab-chosen(i); }
                             height: 36px;
                             border-radius: 18px;
-                            background: i == root.settings-tab ? Theme.panel : rail-touch.has-hover ? Theme.hover : transparent;
+                            background: i == root.settings-tab ? Theme.panel : Theme.wash(rail-touch.has-hover, rail-touch.pressed, transparent);
                             border-width: i == root.settings-tab ? 1px : 0px;
                             border-color: Theme.hairline;
                             Text {
@@ -15103,7 +15124,7 @@ export component AppWindow inherits Window {
                                             VerticalLayout {
                                                 for a[i] in root.setup-answers: Rectangle {
                                                     min-height: 64px;
-                                                    background: row.has-hover ? Theme.hover : transparent;
+                                                    background: Theme.wash(row.has-hover, row.pressed, transparent);
                                                     HorizontalLayout {
                                                         padding-left: 16px;
                                                         padding-right: 16px;
@@ -16082,7 +16103,7 @@ export component AppWindow inherits Window {
                     for o in root.move-places: Rectangle {
                         height: 52px;
                         border-radius: MenuShape.inner;
-                        background: place-ta.has-hover ? Theme.hover : transparent;
+                        background: Theme.wash(place-ta.has-hover, place-ta.pressed, transparent);
                         place-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -16263,7 +16284,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 40px;
                     border-radius: MenuShape.inner;
-                    background: ff-ta.has-hover ? Theme.hover : transparent;
+                    background: Theme.wash(ff-ta.has-hover, ff-ta.pressed, transparent);
                     ff-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.meta-filter-favorites-toggled(); }
@@ -16298,7 +16319,7 @@ export component AppWindow inherits Window {
                 for r[i] in root.meta-filter-rows: Rectangle {
                     height: 40px;
                     border-radius: MenuShape.inner;
-                    background: fr-ta.has-hover ? Theme.hover : transparent;
+                    background: Theme.wash(fr-ta.has-hover, fr-ta.pressed, transparent);
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 6px;
@@ -16369,7 +16390,7 @@ export component AppWindow inherits Window {
                             for c[i] in root.meta-filter-choices: Rectangle {
                                 height: 36px;
                                 border-radius: MenuShape.inner;
-                                background: fc-ta.has-hover ? Theme.hover : transparent;
+                                background: Theme.wash(fc-ta.has-hover, fc-ta.pressed, transparent);
                                 HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 10px;
@@ -16697,7 +16718,7 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         for id[i] in root.signin-identities: Rectangle {
                             height: 54px;
-                            background: id-touch.has-hover && !id.chosen ? Theme.hover : transparent;
+                            background: Theme.wash(id-touch.has-hover && !id.chosen, id-touch.pressed && !id.chosen, transparent);
                             accessible-role: button;
                             accessible-label: id.name;
                             accessible-checked: id.chosen;
@@ -17445,7 +17466,7 @@ component CaptionButton inherits TouchArea {
         width: 32px;
         height: 32px;
         border-radius: 16px;
-        background: !root.has-hover ? transparent : root.closes ? #c42b1c : Theme.hover;
+        background: !root.has-hover ? transparent : root.closes ? (root.pressed ? #c42b1c.darker(0.2) : #c42b1c) : Theme.wash(true, root.pressed, transparent);
         Icon {
             glyph: root.glyph;
             colour: root.closes && root.has-hover ? white : Theme.text;

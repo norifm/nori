@@ -44,6 +44,13 @@
   .round {
     text-align: center;
   }
+  /* Pressed, its cover takes a wash of ink, as Android's ripple. */
+  .card:active :global(.cover)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--press);
+  }
   /* Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end. */
   .round .title {
     margin-top: 7px;

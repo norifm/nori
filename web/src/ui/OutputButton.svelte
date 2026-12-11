@@ -59,4 +59,7 @@
   .output:hover {
     background: var(--hover);
   }
+  .output:active {
+    background: var(--press);
+  }
 </style>

@@ -86,4 +86,7 @@
   .actions a:hover {
     background: var(--hover);
   }
+  .actions a:active {
+    background: var(--press);
+  }
 </style>

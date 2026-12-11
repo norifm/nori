@@ -315,6 +315,9 @@
   .wide .close:hover {
     background: var(--hover);
   }
+  .wide .close:active {
+    background: var(--press);
+  }
   .tabs {
     position: absolute;
     left: calc(var(--panel-x) - 12px);
