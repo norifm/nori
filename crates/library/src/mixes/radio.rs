@@ -49,6 +49,8 @@ pub struct Neighborhood {
     fill: Vec<String>,
     /// The artist an artist's radio is of: every [`OWN_EVERY`]th song is its own, outside the draw.
     own: Option<String>,
+    /// The artist of the song a radio is of: what was heard or queued lately doesn't hold it back.
+    chosen: Option<String>,
 }
 
 /// What a draw leaves out and follows on from.
@@ -63,12 +65,19 @@ pub struct Draw<'a> {
 }
 
 impl Neighborhood {
-    /// Song `song` seeds the radio: its artist is near, and its surroundings fill up a short draw.
+    /// Song `song` of the queue seeds autofill: its artist is near, and its surroundings fill up a short
+    /// draw.
     pub fn seed(&mut self, song: &Song) {
         if let Some(k) = artist_key(song) {
             *self.artists.entry(k).or_default() += SEED;
         }
         self.fill_from(&song.id);
+    }
+
+    /// The radio is song `song`'s: seeded by it, its artist chosen.
+    pub fn seed_song(&mut self, song: &Song) {
+        self.seed(song);
+        self.chosen = artist_key(song);
     }
 
     /// A short draw fills up from what surrounds song `id` in the index: its genre, artist and decade.
@@ -201,6 +210,9 @@ impl Neighborhood {
             .artists
             .iter()
             .map(|(k, &w)| {
+                if self.chosen.as_ref() == Some(k) {
+                    return (k.clone(), w);
+                }
                 let heard = match lately.get(k) {
                     Some(true) => SKIPPED,
                     Some(false) => HEARD,
@@ -416,6 +428,29 @@ mod tests {
 
         let day_later = firsts(&heard, &[], NOW + DAY);
         assert!(day_later["B"] * 10 > base["B"] * 9, "forgotten a day later: {day_later:?} {base:?}");
+    }
+
+    #[test]
+    fn a_songs_radio_plays_its_artist_whatever_was_heard_lately() {
+        let a0 = song("a0", "t", "A", "a-album", "Jazz", 1962);
+        let mut heard = library();
+        record(&mut heard, &song("a1", "t", "A", "a-album", "Jazz", 1962), NOW - 3_600_000, 5_000, 0, NOW).unwrap();
+        let near = || {
+            let mut n = Neighborhood::default();
+            n.seed_song(&a0);
+            n.similar_artists(["b", "c", "d", "e", "f", "g"].iter().enumerate().map(|(i, a)| (format!("ar-{a}"), 6.0 - i as f64)).collect());
+            n
+        };
+        for seed in 0..20 {
+            let sorted = |got: Vec<Song>| {
+                let mut a: Vec<String> = got.into_iter().map(|s| s.artist).collect();
+                a.sort();
+                a
+            };
+            let after_heard = sorted(draw(near(), &heard, 4, &["a0"], std::slice::from_ref(&a0), seed));
+            let unheard = sorted(draw(near(), &library(), 4, &["a0"], &[], seed));
+            assert_eq!(after_heard, unheard, "A weighs as if neither heard nor queued, seed {seed}");
+        }
     }
 
     #[test]

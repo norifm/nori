@@ -104,7 +104,8 @@ index.
   down, or its answers changed) Labs rests for an hour, and the answers kept last stand in, however old.
 - The draw: one song per artist while there are artists enough, the nearer first. An artist's radio
   plays that artist every third song, its songs drawn as below. An artist heard in
-  the last eight hours, skipped then, or among the queue's last ten songs weighs less. A song the source
+  the last eight hours, skipped then, or among the queue's last ten songs weighs less, unless it is the
+  artist of a song's radio. A song the source
   named is its artist's pick, else one from the index, the better liked and the longer unheard the
   sooner. Too few artists: the seed's genre, artist and decade in the index fill up. No artist plays
   twice in a row.
