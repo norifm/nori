@@ -165,7 +165,7 @@ enum SongMenu {
             let on = item["on"] as? Bool ?? true
             off({ nori_ios_song_act(token, i, 13, on ? 1 : 0) }) { done in Toast.show(done == 1 ? (on ? Say.excludedFromMixes : Say.backInMixes) : Say.failed) }
         case 14:
-            share(song.title, line: song.artist, cover: song.cover, from: host) { nori_ios_song_share(token, i, $0, $1) }
+            share(song.title, line: song.subtitle, cover: song.cover, from: host) { nori_ios_song_share(token, i, $0, $1) }
         case 15:
             showDetails(details, from: host)
         case 4:
