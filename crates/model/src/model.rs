@@ -913,6 +913,56 @@ pub struct IngestStats {
     /// Music files in a server's local copy that are no song of the server.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub strays: u32,
+    /// The songs of a server with a local copy, as its last scan matched them against.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub copy_of_songs: u32,
+    /// Music files in a server's local copy.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub copy_files: u32,
+}
+
+impl IngestStats {
+    /// What the server's local copy holds, in counts and shares.
+    pub fn copy(&self) -> CopyCounts {
+        CopyCounts { songs: self.copies, songs_percent: percent(self.copies, self.copy_of_songs), strays: self.strays, strays_percent: percent(self.strays, self.copy_files) }
+    }
+
+    /// `other`'s counts added to these.
+    pub fn add(&mut self, other: &IngestStats) {
+        self.artists += other.artists;
+        self.albums += other.albums;
+        self.songs += other.songs;
+        self.skipped_files += other.skipped_files;
+        self.pictures_failed += other.pictures_failed;
+        self.copies += other.copies;
+        self.strays += other.strays;
+        self.copy_of_songs += other.copy_of_songs;
+        self.copy_files += other.copy_files;
+    }
+}
+
+/// What a server's local copy holds ([`IngestStats::copy`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CopyCounts {
+    /// The server's songs with a file in the copy.
+    pub songs: u32,
+    /// Those as a share of the server's songs.
+    pub songs_percent: u32,
+    /// The copy's music files that are no song of the server.
+    pub strays: u32,
+    /// Those as a share of the copy's music files.
+    pub strays_percent: u32,
+}
+
+/// `part` of `whole` in whole percent; a part above none and below all never shows as 0 or 100.
+fn percent(part: u32, whole: u32) -> u32 {
+    if whole == 0 || part == 0 {
+        return 0;
+    }
+    if part >= whole {
+        return 100;
+    }
+    ((u64::from(part) * 100 + u64::from(whole) / 2) / u64::from(whole)).clamp(1, 99) as u32
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1274,6 +1324,14 @@ pub enum PlaybackError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_copys_shares_are_whole_and_never_round_to_none_or_all() {
+        for (part, whole, shown) in [(62_346, 63_372, 98), (30_022, 92_368, 33), (1, 1_000, 1), (999, 1_000, 99), (5, 5, 100), (0, 9, 0), (3, 0, 0)] {
+            let stats = IngestStats { copies: part, copy_of_songs: whole, strays: part, copy_files: whole, ..Default::default() };
+            assert_eq!(stats.copy(), CopyCounts { songs: part, songs_percent: shown, strays: part, strays_percent: shown }, "{part} of {whole}");
+        }
+    }
 
     /// The ids servers give, octo-fiesta's providers' and every other server's own.
     #[test]

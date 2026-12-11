@@ -2660,9 +2660,19 @@ pub fn downloading(n: u64) -> String {
     tr_plural("said_downloading", n, "Downloading %d song", "Downloading %d songs")
 }
 
-/// What the offline index holds once it fills.
+/// What the offline index holds once it fills, and the server's local copy.
 pub fn indexed(t: &nori_core::IngestStats) -> String {
-    message(tr("Offline index: {songs}, {albums}, {artists}"), &[("songs", count(t.songs as u64, "song", "songs")), ("albums", count(t.albums as u64, "album", "albums")), ("artists", count(t.artists as u64, "artist", "artists"))])
+    let index = message(tr("Offline index: {songs}, {albums}, {artists}"), &[("songs", count(t.songs as u64, "song", "songs")), ("albums", count(t.albums as u64, "album", "albums")), ("artists", count(t.artists as u64, "artist", "artists"))]);
+    copy_counts(t.copy()).map_or(index.clone(), |copy| format!("{index} · {copy}"))
+}
+
+/// What a server's local copy holds: its songs, and its files the server doesn't have; None for a copy
+/// that holds no music.
+pub fn copy_counts(c: nori_core::CopyCounts) -> Option<String> {
+    let songs = (c.songs > 0).then(|| tr("{songs} ({percent}%) from the local copy").replace("{songs}", &count(c.songs as u64, "song", "songs")).replace("{percent}", &c.songs_percent.to_string()));
+    let strays = (c.strays > 0).then(|| tr_plural("copy_strays", c.strays as u64, "1 file ({percent}%) not on the server", "%d files ({percent}%) not on the server").replace("{percent}", &c.strays_percent.to_string()));
+    let parts: Vec<String> = songs.into_iter().chain(strays).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The first `c` on History: a second clears it.

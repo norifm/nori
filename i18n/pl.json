@@ -29,6 +29,12 @@
       "one": "%1$d utwór",
       "other": "%1$d utworów"
     },
+    "copy_strays": {
+      "one": "1 plik ({percent}%) spoza serwera",
+      "few": "%d pliki ({percent}%) spoza serwera",
+      "many": "%d plików ({percent}%) spoza serwera",
+      "other": "%d pliku ({percent}%) spoza serwera"
+    },
     "download_ask_title": {
       "one": "Pobrać %d utwór?",
       "few": "Pobrać %d utwory?",
@@ -2861,6 +2867,7 @@
     "{n} removed": "usunięto {n}",
     "{n} songs": "Utwory: {n}",
     "{seconds} s left": "Pozostało {seconds} s",
+    "{songs} ({percent}%) from the local copy": "{songs} ({percent}%) z kopii lokalnej",
     "{source} · not timed": "{source} · bez synchronizacji",
     "{s} s left": "Pozostało {s} s",
     "{title} key (empty: none)": "Klucz {title} (puste pole oznacza brak klucza)",

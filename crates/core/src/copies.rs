@@ -21,11 +21,13 @@ use rusqlite::{params, Connection};
 
 use crate::client::Client;
 use crate::providers::local::SongFile;
-use crate::{db, Core, Result};
+use crate::{db, Core, IngestStats, Result};
 
-/// The `kv` key of how many files the last scan found that are no song of the server.
+/// The `kv` keys of how many files the last scan found that are no song of the server, and of how
+/// many music files it found.
 const STRAYS: &str = "copy_strays";
-/// The `kv` key of the folders that count was made in, one a line.
+const FILES: &str = "copy_files";
+/// The `kv` key of the folders those were counted in, one a line.
 const COUNTED: &str = "copy_folders";
 
 /// Tags read between writes of them: a first scan of a large copy keeps what it read in parts.
@@ -38,13 +40,6 @@ pub(crate) struct Copies {
     folders: RwLock<Vec<String>>,
     /// Held by the scan running; a second waits for it.
     scanning: Mutex<()>,
-}
-
-/// What a scan found: the songs with a copy, and the files that are no song of the server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Found {
-    pub(crate) songs: u32,
-    pub(crate) strays: u32,
 }
 
 impl Copies {
@@ -80,8 +75,8 @@ impl Copies {
         std::path::Path::new(&path).is_file().then_some(SongFile { path, files })
     }
 
-    /// What the last scan found; None without a copy.
-    pub(crate) fn found(&self, core: &Core) -> Result<Option<Found>> {
+    /// What the last scan found, in the counts of the local copy alone; None without a copy.
+    pub(crate) fn found(&self, core: &Core) -> Result<Option<IngestStats>> {
         if self.kept(core).is_none() {
             return Ok(None);
         }
@@ -89,13 +84,13 @@ impl Copies {
         let songs = c.query_row("SELECT count(*) FROM copy_songs WHERE server=sid()", [], |r| r.get(0))?;
         // Files counted in other folders than these are not theirs.
         let counted = db::kv_get(&c, COUNTED)?.is_some_and(|f| f == self.folders.read().join("\n"));
-        let strays = db::kv_get(&c, STRAYS)?.and_then(|n| n.parse().ok()).filter(|_| counted).unwrap_or(0);
-        Ok(Some(Found { songs, strays }))
+        let kept = |key| db::kv_get(&c, key).map(|n| n.and_then(|n| n.parse().ok()).filter(|_| counted).unwrap_or(0));
+        Ok(Some(found(&c, songs, kept(STRAYS)?, kept(FILES)?)?))
     }
 
     /// Matches what the copy's folders hold now with the songs of `core`'s index; what it found, None
     /// without a copy. While the folders can't be listed, the copy stays as the last scan found it.
-    pub(crate) fn scan(&self, core: &Core) -> Result<Option<Found>> {
+    pub(crate) fn scan(&self, core: &Core) -> Result<Option<IngestStats>> {
         let Some(files) = self.kept(core) else { return Ok(None) };
         let _one = self.scanning.lock();
         let folders = self.folders.read().clone();
@@ -104,7 +99,7 @@ impl Copies {
         music.sort_by(|a, b| a.path.cmp(&b.path));
         let (originals, read_then, matched_then, counted_then) = {
             let c = core.db.lock();
-            (Originals::of(&c)?, tags_kept(&c)?, matched(&c)?, (db::kv_get(&c, STRAYS)?, db::kv_get(&c, COUNTED)?))
+            (Originals::of(&c)?, tags_kept(&c)?, matched(&c)?, (db::kv_get(&c, STRAYS)?, db::kv_get(&c, FILES)?, db::kv_get(&c, COUNTED)?))
         };
         let mut found: HashMap<String, String> = HashMap::new();
         let mut read: HashMap<String, Read> = HashMap::new();
@@ -152,14 +147,21 @@ impl Copies {
                 st.execute(params![song, path])?;
             }
         }
-        for (key, then, now) in [(STRAYS, &counted_then.0, strays.to_string()), (COUNTED, &counted_then.1, folders.join("\n"))] {
+        let files = music.len() as u32;
+        for (key, then, now) in [(STRAYS, &counted_then.0, strays.to_string()), (FILES, &counted_then.1, files.to_string()), (COUNTED, &counted_then.2, folders.join("\n"))] {
             if then.as_deref() != Some(now.as_str()) {
                 db::kv_put(&tx, key, &now)?;
             }
         }
+        let stats = self::found(&tx, found.len() as u32, strays, files)?;
         tx.commit()?;
-        Ok(Some(Found { songs: found.len() as u32, strays }))
+        Ok(Some(stats))
     }
+}
+
+/// A local copy's counts: its `songs` of the server's, and its `strays` of its `files`.
+fn found(c: &Connection, songs: u32, strays: u32, files: u32) -> rusqlite::Result<IngestStats> {
+    Ok(IngestStats { copies: songs, strays, copy_files: files, copy_of_songs: db::count(c, db::ItemKind::Song)?, ..Default::default() })
 }
 
 impl Client {
@@ -376,6 +378,11 @@ mod tests {
         Client::new(core, Arc::new(Fake::default()), Default::default())
     }
 
+    /// A copy's songs and files not on the server, each with its share.
+    fn counts(songs: u32, songs_percent: u32, strays: u32, strays_percent: u32) -> Option<crate::CopyCounts> {
+        Some(crate::CopyCounts { songs, songs_percent, strays, strays_percent })
+    }
+
     fn played_from(c: &Client, id: &str) -> Option<String> {
         c.file_of(&ItemKey::own(id)).map(|f| f.path)
     }
@@ -392,13 +399,13 @@ mod tests {
         ];
         let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
         let c = opened(files.clone(), vec![dir.to_string_lossy().into()], &songs);
-        assert_eq!(c.core.provider().copies().unwrap().scan(&c.core).unwrap(), Some(Found { songs: 1, strays: 1 }));
+        assert_eq!(c.core.provider().copies().unwrap().scan(&c.core).unwrap().map(|s| s.copy()), counts(1, 33, 1, 50));
         assert_eq!(played_from(&c, "s1"), Some(dir.join("Ann/First/01.flac").to_string_lossy().into_owned()));
         assert_eq!(played_from(&c, "s2"), None, "another size: the server's file is another");
         assert_eq!(played_from(&c, "s3"), None, "a song of another path is matched by path alone");
         assert_eq!(files.1.load(Ordering::Relaxed), 0, "no file is read: s1 matched by its path, and no song is 02.flac's size");
         let size = c.core.index_size().unwrap();
-        assert_eq!((size.songs, size.copies, size.strays), (3, 1, 1));
+        assert_eq!((size.songs, Some(size.copy())), (3, counts(1, 33, 1, 50)));
     }
 
     /// A server that makes its songs' paths up (Navidrome's default) is matched by the files' tags.
@@ -417,15 +424,15 @@ mod tests {
         let c = opened(files.clone(), vec![dir.to_string_lossy().into()], &songs);
         let provider = c.core.provider();
         let copies = provider.copies().unwrap();
-        assert_eq!(copies.scan(&c.core).unwrap(), Some(Found { songs: 2, strays: 1 }));
+        assert_eq!(copies.scan(&c.core).unwrap().map(|s| s.copy()), counts(2, 100, 1, 33));
         assert_eq!(played_from(&c, "s1"), Some(dir.join("a/1.flac").to_string_lossy().into_owned()), "its title and an artist it credits");
         assert_eq!(played_from(&c, "s2"), Some(dir.join("b/1.flac").to_string_lossy().into_owned()), "its recording");
         assert_eq!(files.1.load(Ordering::Relaxed), 3);
-        assert_eq!(copies.scan(&c.core).unwrap(), Some(Found { songs: 2, strays: 1 }));
+        assert_eq!(copies.scan(&c.core).unwrap().map(|s| s.copy()), counts(2, 100, 1, 33));
         assert_eq!(files.1.load(Ordering::Relaxed), 3, "tags read are kept");
         std::fs::remove_file(dir.join("a/1.flac")).unwrap();
         assert_eq!(played_from(&c, "s1"), None, "a file gone streams, before a scan sees it");
-        assert_eq!(copies.scan(&c.core).unwrap(), Some(Found { songs: 1, strays: 1 }));
+        assert_eq!(copies.scan(&c.core).unwrap().map(|s| s.copy()), counts(1, 50, 1, 50));
         assert_eq!(c.core.db.lock().query_row("SELECT count(*) FROM copy_tags", [], |r| r.get::<_, i64>(0)).unwrap(), 2, "its tags go with it");
     }
 
@@ -472,14 +479,12 @@ mod tests {
         let c = opened(Arc::new(nori_local::Disk::folders()), vec![dir.to_string_lossy().into()], &[song("s1", "Opening", "Ann/First/01.flac", size)]);
         c.sync_copies();
         assert!(played_from(&c, "s1").is_some());
-        let size = c.core.index_size().unwrap();
-        assert_eq!((size.copies, size.strays), (1, 1));
+        assert_eq!(Some(c.core.index_size().unwrap().copy()), counts(1, 100, 1, 50));
         let unplugged = dir.join("unplugged").to_string_lossy().into_owned();
         c.core.configure_profile(SavedServer { id: "s".into(), kind: ServerKind::Subsonic, url: "http://x".into(), user: "u".into(), folders: vec![unplugged], ..Default::default() }).unwrap();
         c.sync_copies();
         assert_eq!(played_from(&c, "s1"), None, "streamed, not played from the folder left out");
-        let size = c.core.index_size().unwrap();
-        assert_eq!((size.copies, size.strays), (0, 0), "nothing counted of the folder left out");
+        assert_eq!(Some(c.core.index_size().unwrap().copy()), counts(0, 0, 0, 0), "nothing counted of the folder left out");
     }
 
     /// A file that could be any of several songs is none's: they stream.

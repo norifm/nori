@@ -715,6 +715,7 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
     };
     Facts {
         indexed: (index.songs, index.albums, index.artists),
+        copy: index.copy(),
         storage: Storage {
             stream: store.map_or(0, |s| s.cache_bytes()) as i64,
             covers: cover_bytes as i64,

@@ -1240,20 +1240,11 @@ impl Client {
         let mut total = crate::IngestStats::default();
         let mut synced = false;
         let mut err = None;
-        let add = |total: &mut crate::IngestStats, s: crate::IngestStats| {
-            total.artists += s.artists;
-            total.albums += s.albums;
-            total.songs += s.songs;
-            total.skipped_files += s.skipped_files;
-            total.pictures_failed += s.pictures_failed;
-            total.copies += s.copies;
-            total.strays += s.strays;
-        };
         let own_rules = self.core.rules();
         if own_rules.indexed || own_rules.rescans {
             match self.sync_source().await {
                 Ok(s) => {
-                    add(&mut total, s);
+                    total.add(&s);
                     synced = true;
                 }
                 Err(e) => err = Some(e),
@@ -1264,7 +1255,7 @@ impl Client {
             if r.indexed || r.rescans {
                 match c.sync_source().await {
                     Ok(s) => {
-                        add(&mut total, s);
+                        total.add(&s);
                         synced = true;
                     }
                     Err(e) => {

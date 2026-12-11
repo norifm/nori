@@ -50,6 +50,22 @@
       <string>%1$d canciones</string>
     </dict>
   </dict>
+  <key>copy_strays</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>1 archivo ({percent}%) que no está en el servidor</string>
+      <key>other</key>
+      <string>%d archivos ({percent}%) que no están en el servidor</string>
+    </dict>
+  </dict>
   <key>download_ask_title</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

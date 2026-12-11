@@ -23,6 +23,10 @@
       "one": "%1$d canción",
       "other": "%1$d canciones"
     },
+    "copy_strays": {
+      "one": "1 archivo ({percent}%) que no está en el servidor",
+      "other": "%d archivos ({percent}%) que no están en el servidor"
+    },
     "download_ask_title": {
       "one": "¿Descargar %d canción?",
       "other": "¿Descargar %d canciones?"
@@ -2783,6 +2787,7 @@
     "{n} removed": "{n} quitadas",
     "{n} songs": "{n} canciones",
     "{seconds} s left": "{seconds} s izquierda",
+    "{songs} ({percent}%) from the local copy": "{songs} ({percent}%) desde la copia local",
     "{source} · not timed": "{source} · no cronometrado",
     "{s} s left": "{s} s izquierda",
     "{title} key (empty: none)": "{title} clave (vacío: ninguno)",

@@ -23,6 +23,10 @@
       "one": "%1$d song",
       "other": "%1$d songs"
     },
+    "copy_strays": {
+      "one": "1 file ({percent}%) not on the server",
+      "other": "%d files ({percent}%) not on the server"
+    },
     "download_ask_title": {
       "one": "Download %d song?",
       "other": "Download %d songs?"
@@ -2739,6 +2743,7 @@
     "{n} removed": "{n} removed",
     "{n} songs": "{n} songs",
     "{seconds} s left": "{seconds} s left",
+    "{songs} ({percent}%) from the local copy": "{songs} ({percent}%) from the local copy",
     "{source} · not timed": "{source} · not timed",
     "{s} s left": "{s} s left",
     "{title} key (empty: none)": "{title} key (empty: none)",

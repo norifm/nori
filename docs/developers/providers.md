@@ -652,8 +652,9 @@ same title and an artist the song credits. Where several songs' paths are the en
 longest is its song. A file that could still be several songs is none's, and they stream. Navidrome makes
 its songs' paths up unless told to report the real ones, so there the tags decide. A file that no song's size and format fits is not read, and the tags
 read are kept in `copy_tags` until their file changes. The matches are in `copy_songs`; the files that are
-no song of the server are counted (`copy_strays` in `kv`). `IngestStats::copies` and `strays` say both,
-in the index's size and after a sync.
+no song of the server are counted, and so are all its music files (`copy_strays` and `copy_files` in
+`kv`). `IngestStats::copies` and `strays` say both, in the index's size and after a sync, with
+`copy_of_songs` and `copy_files` to share them out of; `IngestStats::copy` gives each as a whole percent.
 
 The scan runs after each sync of the server's index, as the profile opens or is saved, and as the app
 comes back into sight, offline too (`Session::sync_copies`). Folders that can't be listed leave the copy

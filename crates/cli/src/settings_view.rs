@@ -274,6 +274,8 @@ pub struct Storage {
 pub struct Facts {
     /// Offline index counts: songs, albums, artists.
     pub indexed: (u32, u32, u32),
+    /// What a server's local copy holds.
+    pub copy: nori_core::CopyCounts,
     pub storage: Storage,
     /// The active server's music folders.
     pub folders: Vec<MusicFolder>,
@@ -856,8 +858,10 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
                 continue;
             }
             let identities = identity_row(&r, p, f, &own.kinds);
+            let copy = copy_row(&r, f);
             rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
             rows.extend(identities);
+            rows.extend(copy);
         }
         sections.push(section(section_title(sec.id), rows));
     }
@@ -1601,6 +1605,14 @@ fn identity_row(r: &settings_pages::SettingsRow, p: &StoredPrefs, f: &Facts, kin
     Some(Row::Choice { target: Target::Identity, title: format!("  {}", text::identities_title(kind)), options, shown, enabled: true, chips: false })
 }
 
+/// Under Offline search's counts, what the server's local copy holds; None for any other row, or
+/// without a copy.
+fn copy_row(r: &settings_pages::SettingsRow, f: &Facts) -> Option<Row> {
+    let RowItem::Action { action: SettingsAction::SyncLibrary } = r.item else { return None };
+    let under = 2 * r.depth.min(1) as usize + unicode_width::UnicodeWidthStr::width(tr("Offline search")) + 2;
+    text::copy_counts(f.copy).map(|copy| Row::Prose { text: format!("{:under$}{copy}", ""), quiet: true })
+}
+
 /// "12 songs", "1 song".
 fn counted(n: u32, one: &str, many: &str) -> String {
     text::count(n as u64, one, many)
@@ -2205,6 +2217,22 @@ mod tests {
         assert!(both.contains("Home 1.9 MB") && both.contains("Away 977 KB"), "{both}");
         let one = stored(Storage { download_profiles: vec![("a".into(), 3_000_000)], ..storage });
         assert!(!one.contains("Home"), "one profile needs no split: {one}");
+    }
+
+    #[test]
+    fn a_local_copy_is_a_line_of_its_own_under_offline_search() {
+        let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
+        let under = |copy| {
+            let rows: Vec<Row> = every_row_with(&everything_on(), &Facts { copy, ..Facts::default() }).into_iter().map(|(_, r)| r).collect();
+            let at = rows.iter().position(|r| row_words(r).0 == "Offline search").expect("the offline search row");
+            assert!(!row_words(&rows[at]).1.contains("copy"), "the counts' own line has no copy");
+            match &rows[at + 1] {
+                Row::Prose { text, quiet: true } => Some(text.trim_start().to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(under(copy).as_deref(), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
+        assert_eq!(under(nori_core::CopyCounts::default()), None, "no copy, no line");
     }
 
     fn every_row_with(prefs: &StoredPrefs, facts: &Facts) -> Vec<(&'static str, Row)> {

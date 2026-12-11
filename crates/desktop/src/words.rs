@@ -851,6 +851,15 @@ pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
     }
 }
 
+/// What a server's local copy holds: its songs, and its files the server doesn't have; None for a copy
+/// that holds no music.
+pub fn copy_counts(c: nori_core::CopyCounts) -> Option<String> {
+    let songs = (c.songs > 0).then(|| tr("{songs} ({percent}%) from the local copy").replace("{songs}", &count(c.songs, "song", "songs")).replace("{percent}", &c.songs_percent.to_string()));
+    let strays = (c.strays > 0).then(|| tr_plural("copy_strays", c.strays as u64, "1 file ({percent}%) not on the server", "%d files ({percent}%) not on the server").replace("{percent}", &c.strays_percent.to_string()));
+    let parts: Vec<String> = songs.into_iter().chain(strays).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The lyrics service lyrics came from, by name.
 pub fn lyrics_origin(origin: &nori_core::lyrics_sources::LyricsOrigin, plugin_name: &dyn Fn(&str) -> String) -> String {
     use nori_core::lyrics_sources::LyricsOrigin;

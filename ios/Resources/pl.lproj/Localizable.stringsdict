@@ -62,6 +62,26 @@
       <string>%1$d utworów</string>
     </dict>
   </dict>
+  <key>copy_strays</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>1 plik ({percent}%) spoza serwera</string>
+      <key>few</key>
+      <string>%d pliki ({percent}%) spoza serwera</string>
+      <key>many</key>
+      <string>%d plików ({percent}%) spoza serwera</string>
+      <key>other</key>
+      <string>%d pliku ({percent}%) spoza serwera</string>
+    </dict>
+  </dict>
   <key>download_ask_title</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

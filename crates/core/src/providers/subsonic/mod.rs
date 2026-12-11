@@ -148,7 +148,8 @@ impl Provider for Subsonic {
             crate::alog::info(&format!("local copy: the scan failed: {e}"));
             None
         });
-        Ok(crate::IngestStats { copies: found.map_or(0, |f| f.songs), strays: found.map_or(0, |f| f.strays), ..synced })
+        let copy = found.unwrap_or_default();
+        Ok(crate::IngestStats { copies: copy.copies, strays: copy.strays, copy_of_songs: copy.copy_of_songs, copy_files: copy.copy_files, ..synced })
     }
 
     async fn library_state(&self, client: &Client) -> NetResult<Option<crate::providers::LibraryState>> {

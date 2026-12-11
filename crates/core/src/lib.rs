@@ -435,16 +435,14 @@ impl Core {
         if self.is_group() {
             let mut all = IngestStats::default();
             for (_, member) in self.others() {
-                let size = member.core.index_size()?;
-                (all.artists, all.albums, all.songs) = (all.artists + size.artists, all.albums + size.albums, all.songs + size.songs);
-                (all.copies, all.strays) = (all.copies + size.copies, all.strays + size.strays);
+                all.add(&member.core.index_size()?);
             }
             return Ok(all);
         }
         if !self.rules().indexed {
             return Ok(IngestStats::default());
         }
-        let found = match self.provider().copies() {
+        let copy = match self.provider().copies() {
             Some(copies) => copies.found(self)?.unwrap_or_default(),
             None => Default::default(),
         };
@@ -453,9 +451,7 @@ impl Core {
             artists: db::count(&c, db::ItemKind::Artist)?,
             albums: db::count(&c, db::ItemKind::Album)?,
             songs: db::count(&c, db::ItemKind::Song)?,
-            copies: found.songs,
-            strays: found.strays,
-            ..Default::default()
+            ..copy
         })
     }
 

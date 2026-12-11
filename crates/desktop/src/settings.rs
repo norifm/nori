@@ -105,6 +105,8 @@ fn appearance_pick(p: &StoredPrefs) -> i32 {
 #[derive(Default, Clone)]
 pub struct Facts {
     pub indexed: (u32, u32, u32),
+    /// What a server's local copy holds.
+    pub copy: nori_core::CopyCounts,
     pub stream_bytes: u64,
     pub cover_bytes: u64,
     pub lyrics_bytes: u64,
@@ -636,6 +638,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             match a {
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
+                    let counts = words::copy_counts(f.copy).map_or(counts.clone(), |copy| format!("{counts}\n{copy}"));
                     action(tr("Offline search"), counts, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => {
@@ -2426,6 +2429,18 @@ mod tests {
         }
         assert_eq!(names(false), expected);
         assert!(!names(true).contains(&"Library"), "a jam guest has no library settings to show");
+    }
+
+    #[test]
+    fn a_local_copy_is_a_line_of_its_own_under_offline_search() {
+        let detail = |copy| {
+            let facts = Facts { rules: nori_core::browse::profile_rules(false), copy, ..Default::default() };
+            let library = groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::Library, OCTOBER);
+            library.into_iter().flat_map(|(_, rows)| rows).find(|r| r.title == "Offline search").expect("the offline search row").detail.to_string()
+        };
+        let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
+        assert_eq!(detail(copy).lines().nth(1), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
+        assert_eq!(detail(nori_core::CopyCounts::default()).lines().count(), 1, "no copy, no line");
     }
 
     /// About is Android's: the version that copies the report, the core's updates, what nori is built with,

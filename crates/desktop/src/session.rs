@@ -384,6 +384,7 @@ impl Session {
             };
             send(Msg::Facts(Box::new(crate::settings::Facts {
                 indexed: (index.songs, index.albums, index.artists),
+                copy: index.copy(),
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
                 lyrics_bytes: core.lyrics_cache_bytes().max(0) as u64,
@@ -451,7 +452,10 @@ fn worded(s: Said) -> Msg {
             Note::DownloadFailed(e) => note(tr("Could not download the library: {why}").replace("{why}", &e.to_string()), true),
             Note::StarFailed(e) => note(tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
             Note::Indexing => note(tr("Filling the offline index…").into(), false),
-            Note::Indexed(t) => Msg::Indexed(tr("Offline index: {songs}").replace("{songs}", &songs(t.songs as usize))),
+            Note::Indexed(t) => {
+                let index = tr("Offline index: {songs}").replace("{songs}", &songs(t.songs as usize));
+                Msg::Indexed(crate::words::copy_counts(t.copy()).map_or(index.clone(), |copy| format!("{index} · {copy}")))
+            }
             Note::IndexStopped(e) => note(tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
             Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
