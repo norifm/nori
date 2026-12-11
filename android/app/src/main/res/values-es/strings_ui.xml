@@ -592,7 +592,7 @@
     </plurals>
     <string name="selected_count">%1$d seleccionados</string>
     <string name="selected_count_short">%1$d</string>
-    <string name="download_queue_to_go">%1$d para ir</string>
+    <string name="download_queue_to_go">Faltan %1$d</string>
     <string name="decade_name">%1$d s</string>
     <string name="caption_explicit">explícita</string>
     <string name="disc_heading">Disco %1$d</string>
@@ -643,6 +643,27 @@
         <item quantity="one">Se quitará de la cola %d canción que aún se está descargando. Las descargas completas se conservan.</item>
         <item quantity="other">Se quitarán de la cola %d canciones que aún se están descargando. Las descargas completas se conservan.</item>
     </plurals>
+    <string name="download_position">%1$d de %2$d</string>
+    <string name="downloads_to_go">Faltan %1$d</string>
+    <plurals name="downloads_more">
+        <item quantity="one">%d más</item>
+        <item quantity="other">%d más</item>
+    </plurals>
+    <plurals name="download_ask_title">
+        <item quantity="one">¿Descargar %d canción?</item>
+        <item quantity="other">¿Descargar %d canciones?</item>
+    </plurals>
+    <string name="download_ask_size">Ocupan unos %1$s.</string>
+    <string name="download_ask_free">Ocupan unos %1$s; este teléfono tiene %2$s libres.</string>
+    <string name="download_ask_full">Ocupan unos %1$s, más que los %2$s libres en este teléfono.</string>
+    <string name="download_ask_mobile">No estás en Wi-Fi: se descargan con datos móviles.</string>
+    <string name="share_lasts">El enlace dura</string>
+    <string name="share_day">Un día</string>
+    <string name="share_week">Una semana</string>
+    <string name="share_month">Un mes</string>
+    <string name="share_year">Un año</string>
+    <string name="share_downloads">Permitir descargas</string>
+    <string name="share_link_button">Compartir enlace</string>
     <plurals name="remove_downloads_title">
         <item quantity="one">¿Quitar la descarga?</item>
         <item quantity="other">¿Quitar %d descargas?</item>
@@ -766,7 +787,7 @@
     <string name="menu_radio">Mezcla instantánea</string>
     <string name="menu_exclude_from_mixes">Exclusión de mezclas</string>
     <string name="menu_include_in_mixes">Incluye mezclas</string>
-    <string name="menu_share_link">Enlace compartido</string>
+    <string name="menu_share_link">Compartir enlace</string>
     <string name="sleep_choice_off">Desactivado</string>
     <string name="sleep_choice_minutes">%1$d minutos</string>
     <string name="sleep_choice_end_of_track">Fin de la pista</string>

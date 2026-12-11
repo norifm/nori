@@ -134,6 +134,7 @@ fn rules() -> ProfileRules {
         feed: false,
         mixes: true,
         shares: false,
+        share_pages: false,
     }
 }
 

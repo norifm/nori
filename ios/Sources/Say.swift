@@ -984,6 +984,19 @@ enum Say {
         let time = minutes == 0 ? L("under a minute") : minutes < 60 ? LF("about %lld min", minutes) : minutes % 60 == 0 ? LF("about %lld h", minutes / 60) : LF("about %lld h %lld min", minutes / 60, minutes % 60)
         return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }
+    static func downloadAskTitle(_ n: Int) -> String { LP("download_ask_title", n, "Download %d song?", "Download %d songs?") }
+    /// What the songs take and the room left for them, when the iPod knows it.
+    static func downloadAskText(bytes: Int, free: Int?, fits: Bool) -> String {
+        let size = Fmt.bytes(bytes)
+        guard let free else { return LF("They take about %@.", size) }
+        return fits ? LF("They take about %@; this iPod has %@ free.", size, Fmt.bytes(free)) : LF("They take about %@, more than the %@ free on this iPod.", size, Fmt.bytes(free))
+    }
+    static var share: String { L("Share") }
+    static var shareLasts: String { L("Link works for") }
+    /// The share sheet's choices, in the core's ShareLasts order.
+    static var shareLastsChoices: [String] { [L("A day"), L("A week"), L("A month"), L("A year")] }
+    static var shareDownloads: String { L("Allow downloads") }
+    static var shareLink: String { L("Share link") }
     static var analysisOfferYes: String { L("Analyze") }
     static var analysisOfferNo: String { L("Not Now") }
     static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The jam ended") : LF("%@ ended the jam", host) }

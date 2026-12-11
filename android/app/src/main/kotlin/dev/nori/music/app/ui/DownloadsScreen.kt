@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -233,29 +235,61 @@ private fun DrawScope.arc(color: Color, stroke: Dp, start: Float, sweep: Float) 
 
 // ---- the downloads screen ----
 
-/** The line under the title; its own scope, so the 1 s beat recomposes only this line. */
+/**
+ * Over the lists while anything is unfinished: what runs over a bar of how far it is ("34 of 412" while
+ * songs arrive, "Finding lyrics for 3 songs…" while saved ones are worked on) with its speed and time left,
+ * else how many wait; then Stop all while any are to arrive and, with songs that failed, Retry all. Its own scope, so
+ * the 1 s beat recomposes only this.
+ */
 @Composable
-private fun DownloadsSummary(s: DownloadSections?) {
-    // Speed and time left move every second while something downloads; the words are the core's,
-    // asked again on this beat only while the screen is seen and something is running.
-    val running = (s?.active?.size ?: 0) > 0
+private fun DownloadsHead(s: DownloadSections, unfinished: Int, onStop: () -> Unit, onRetry: () -> Unit) {
+    // What runs moves every second; the facts are the core's, asked again on this beat only while the
+    // screen is seen and something runs.
+    val running = s.active.isNotEmpty()
     val seen = seen()
     val beat by androidx.compose.runtime.produceState(0, running, seen) {
         while (running && seen) { kotlinx.coroutines.delay(1_000); value++ }
     }
     val res = androidx.compose.ui.platform.LocalResources.current
-    val summary = s?.let { beat.let { _ -> DownloadLines.summary(res, it.active.size, it.queued.size, it.failed.size) } }.orEmpty()
-    AnimatedContent(
-        summary, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = 6.dp),
-        transitionSpec = { AppMotion.appear() togetherWith AppMotion.vanish() },
-        label = "summary",
-    ) { text ->
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    val head = remember(beat, s) { DownloadLines.head(res) }
+    val failed = s.failed.size + s.failedMore.toInt()
+    val waiting = unfinished - failed
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 2.dp, bottom = 16.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                when (head) {
+                    is DownloadLines.Head.Fetching -> say.downloadPosition(head.position, head.total)
+                    is DownloadLines.Head.Working -> head.title
+                    null -> if (waiting > 0) say.downloadsToGo(waiting) else say.downloadsFailedCount(failed)
+                },
+                Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (head != null) Text(head.pace, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+        }
+        if (head != null) {
+            val shown by animateFloatAsState(head.fraction, if (AppMotion.reduce) androidx.compose.animation.core.snap() else tween(900, easing = LinearEasing), label = "batch")
+            val ink = scheme.onSurface
+            // The seek bar's track and fill: a 22 % ink track, the part done in ink.
+            Canvas(Modifier.padding(top = 10.dp).fillMaxWidth().height(4.dp)) {
+                val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
+                drawRoundRect(ink.copy(alpha = 0.22f), cornerRadius = r)
+                drawRoundRect(ink, size = size.copy(width = size.width * shown.coerceIn(0f, 1f)), cornerRadius = r)
+            }
+            if (failed > 0) Text(say.downloadsFailedCount(failed), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
+            // Stopping is for songs still to arrive, not for the work on saved ones.
+            if (head !is DownloadLines.Head.Working && waiting > 0) PillButton(say.stopAll, Iconoir.Xmark, onStop, Modifier.testTag("downloads-stop-all"))
+            if (failed > 0) PillButton(say.retryAll, Iconoir.Refresh, onRetry, Modifier.testTag("downloads-retry-all"))
+        }
     }
 }
 
 /**
- * What is downloading, waiting, failed and finished lately, with a way to stop or retry each. The
+ * What is downloading, waiting, failed and finished lately, with a way to stop or retry each. A big
+ * batch lists the head of each list and how many more it holds (the core's `DownloadSections`). The
  * rows are keyed by song, so a song moving from waiting to downloading to finished slides between the
  * sections instead of disappearing from one and appearing in another.
  */
@@ -263,10 +297,11 @@ private fun DownloadsSummary(s: DownloadSections?) {
 fun DownloadsScreen(actions: ActionsViewModel) {
     val sections by actions.downloadSections.collectAsStateWithLifecycle()
     val plain = AppMotion.reduce
+    val nav = LocalNav.current
     val cover = { id: String? -> actions.cover(id, CoverSize.ROW) }
     var confirm by remember { mutableStateOf(false) }
     val s = sections
-    val unfinished = s?.let { it.active.size + it.queued.size + it.failed.size } ?: 0
+    val unfinished = remember(s) { s?.let { dev.nori.music.ffi.transfers.downloadsUnfinished(it).toInt() } ?: 0 }
     // Whether stopping everything asks first is the core's (`stop_all_asks`).
     val asks = remember(unfinished) { dev.nori.music.ffi.library.stopAllAsks(unfinished.toUInt()) }
     NoriDialog(confirm, { confirm = false }) {
@@ -278,24 +313,18 @@ fun DownloadsScreen(actions: ActionsViewModel) {
         )
     }
     Column {
-        LargeTitle(say.downloads) {
-            AnimatedVisibility(unfinished > 0, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
-                Text(
-                    say.stopAll,
-                    Modifier.clip8().clickable { if (asks) confirm = true else actions.cancelAllDownloads() }.padding(horizontal = 8.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
-        DownloadsSummary(s)
+        LargeTitle(say.downloads)
         // Until the lists are worked out there is nothing to say, not "no downloads" for a frame.
         if (s == null) return@Column
+        AnimatedVisibility(unfinished > 0, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
+            DownloadsHead(s, unfinished, onStop = { if (asks) confirm = true else actions.cancelAllDownloads() }, onRetry = actions::retryFailedDownloads)
+        }
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.section + LocalChromeInset.current)) {
             // Every section's rows come from this one call, so a row moving between sections is the same
             // row: its second line cross-fades rather than being drawn anew.
             var firstSection = true
-            fun LazyListScope.section(key: String, title: String, songs: List<Song>, section: DownloadPhase, action: (@Composable RowScope.() -> Unit)? = null) {
+            fun LazyListScope.section(key: String, title: String, songs: List<Song>, more: UInt, section: DownloadPhase, action: (@Composable RowScope.() -> Unit)? = null) {
                 if (songs.isEmpty()) return
                 val first = firstSection.also { firstSection = false }
                 item(key = "h-$key", contentType = "header") { SectionHeader(title, itemMotion(), action = action, first = first) }
@@ -320,15 +349,27 @@ fun DownloadsScreen(actions: ActionsViewModel) {
                         }
                     }
                 }
+                // The rest of a long list, counted under the songs it shows.
+                if (more > 0u) item(key = "more-$key", contentType = "more") {
+                    Text(
+                        say.downloadsMore(more.toInt()), Modifier.fillMaxWidth().then(itemMotion()).padding(start = Space.gutter + 58.dp, top = 6.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             // A row is keyed by its song alone (so it moves between sections); the core lists each song once.
-            section("active", say.downloading, s.active, DownloadPhase.DOWNLOADING)
-            section("queued", say.waiting, s.queued, DownloadPhase.QUEUED)
+            section("active", say.downloading, s.active, 0u, DownloadPhase.DOWNLOADING)
+            section("queued", say.waiting, s.queued, s.queuedMore, DownloadPhase.QUEUED)
+            section("failed", say.failed, s.failed, s.failedMore, DownloadPhase.FAILED)
             section(
-                "failed", say.failed, s.failed, DownloadPhase.FAILED,
-                action = { Text(say.retryAll, Modifier.clip8().clickable { actions.retryDownloads(s.failed) }.padding(8.dp), style = MaterialTheme.typography.labelLarge) },
+                "finished", say.finished, s.finished, s.finishedMore, DownloadPhase.DONE,
+                action = {
+                    Text(
+                        say.showAll, Modifier.clip8().clickable { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DOWNLOADS) }.padding(8.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                },
             )
-            section("finished", say.finished, s.finished, DownloadPhase.DONE)
             if (s.active.isEmpty() && s.queued.isEmpty() && s.failed.isEmpty() && s.finished.isEmpty()) item(key = "empty", contentType = "empty") {
                 Column(
                     Modifier.fillMaxWidth().then(itemMotion()).padding(horizontal = Space.gutter * 2, vertical = 96.dp),

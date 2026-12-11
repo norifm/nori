@@ -36,7 +36,7 @@ pub(crate) static LINES: Class = Class {
     name: c"dev/nori/music/downloads/DownloadFacts",
     methods: &[
         native!(c"row", c"(JLjava/lang/String;Ljava/lang/String;[J)Ljava/lang/String;", row),
-        native!(c"speedEta", c"(J[J)V", speed_eta),
+        native!(c"batch", c"(J[J)V", batch),
     ],
 };
 
@@ -208,10 +208,23 @@ extern "system" fn row(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JS
     })
 }
 
-/// The batch's speed (bytes/s) and seconds left, into `out`.
-extern "system" fn speed_eta(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
+/// What the downloads are doing, for the Downloads page's head, into `out`: `[stage, speed_bps, eta_s,
+/// position, total, permille]` with stage 1 while a batch's bytes arrive (its speed and seconds left, the
+/// song in flight from 1 of how many, how far all of it is in thousandths), 2 while saved songs are worked
+/// on (`[2, lyrics, analysing, beats, eta_s, permille]`, each count the songs waiting for it), else 0.
+extern "system" fn batch(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
     nori_core::door::door(|| {
-        let (speed, eta) = with(h, Tracker::speed_eta).unwrap_or((0, -1));
-        let _ = env.set_long_array_region(&out, 0, &[speed, eta]);
+        let facts = with(h, |t| {
+            if t.fetching() {
+                let (speed, eta) = t.speed_eta();
+                let n = t.notice_facts();
+                return [1, speed, eta, n.position as jlong, n.total as jlong, n.permille as jlong];
+            }
+            match t.processing_now() {
+                Some(w) => [2, w.lyrics as jlong, w.analysing as jlong, w.beats as jlong, w.eta_s, w.permille as jlong],
+                None => [0; 6],
+            }
+        });
+        let _ = env.set_long_array_region(&out, 0, &facts.unwrap_or([0; 6]));
     })
 }

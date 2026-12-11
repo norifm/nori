@@ -40,6 +40,7 @@ mod favorites;
 #[cfg(feature = "neural-beats")]
 pub mod model_download;
 pub mod report;
+pub mod share;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -85,8 +85,9 @@ pub enum Read {
     PlaylistSongs { id: String },
     /// Not queued offline: stale by the time it could be replayed.
     NowPlaying { id: String },
-    /// A public share link (needs sharing enabled on the server).
-    ShareLink { id: String },
+    /// A public share link (needs sharing enabled on the server), closing at `expires` (ms since the
+    /// epoch); `downloadable` lets whoever opens it download.
+    ShareLink { kind: crate::share::ShareKind, id: String, expires: i64, downloadable: bool },
     PullQueue,
     /// The source's own home feed (`ProfileRules::feed`), kept for the session; a Subsonic server has none.
     HomeFeed,

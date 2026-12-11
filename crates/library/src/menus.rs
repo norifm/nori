@@ -379,15 +379,18 @@ pub enum PageAction {
     Edit,
     /// The imported playlist read again from its link.
     Update,
+    /// A public link to the album or playlist, as the share sheet sets it.
+    Share,
 }
 
 /// The actions a page's head offers, in order, for `songs` songs of which `missing` are not downloaded:
 /// what acts on its songs (nothing for a page with none, though an artist's are not counted), then the
 /// page's own. Downloads are offered where the profile keeps them ([`crate::browse::ProfileRules::downloads`]);
-/// an artist's instant mix where `mix` ([`artist_mix_offered`]).
+/// an artist's instant mix where `mix` ([`artist_mix_offered`]); an album's or a server playlist's link
+/// where it `shares` ([`crate::browse::ProfileRules::share_pages`]).
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, mix: bool) -> Vec<PageAction> {
-    let mut out = Vec::with_capacity(4);
+pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, mix: bool, shares: bool) -> Vec<PageAction> {
+    let mut out = Vec::with_capacity(5);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
         PageKind::Playlist { imported: true } => out.push(PageAction::Update),
@@ -409,6 +412,9 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, m
     }
     if kind == PageKind::Smart {
         out.push(PageAction::Edit);
+    }
+    if shares && matches!(kind, PageKind::Album | PageKind::Playlist { .. }) {
+        out.push(PageAction::Share);
     }
     out
 }
@@ -666,29 +672,35 @@ mod tests {
         use PageAction::*;
         let mix = |refreshable| PageKind::Mix { refreshable };
         let playlist = |imported| PageKind::Playlist { imported };
-        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none), instant mix.
+        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none), instant mix, shares.
         let cases = [
-            (PageKind::Album, 8, 8, true, true, vec![Download { act: All }, AddToQueue]),
-            (PageKind::Album, 8, 3, true, false, vec![Download { act: Missing }, AddToQueue]),
-            (PageKind::Album, 8, 0, true, false, vec![Download { act: Remove }, AddToQueue]),
-            (PageKind::Album, 8, 8, false, false, vec![AddToQueue]),
-            (PageKind::Album, 0, 0, true, false, vec![]),
-            (PageKind::Artist, 0, 0, true, true, vec![DownloadEverything, AddToQueue, InstantMix]),
-            (PageKind::Artist, 0, 0, true, false, vec![DownloadEverything, AddToQueue]),
-            (PageKind::Artist, 0, 0, false, true, vec![AddToQueue, InstantMix]),
-            (playlist(false), 12, 12, true, true, vec![Download { act: All }, AddToQueue]),
-            (playlist(false), 12, 12, false, false, vec![AddToQueue]),
-            (playlist(false), 0, 0, true, false, vec![]),
-            (playlist(true), 12, 0, true, false, vec![Update, Download { act: Remove }, AddToQueue]),
-            (playlist(true), 0, 0, true, false, vec![Update]),
-            (mix(true), 50, 50, true, true, vec![Refresh, Download { act: All }, AddToQueue]),
-            (mix(false), 50, 0, true, false, vec![Download { act: Remove }, AddToQueue]),
-            (mix(true), 0, 0, false, false, vec![Refresh]),
-            (PageKind::Smart, 30, 30, false, true, vec![AddToQueue, Edit]),
-            (PageKind::Smart, 0, 0, true, false, vec![Edit]),
+            (PageKind::Album, 8, 8, true, true, false, vec![Download { act: All }, AddToQueue]),
+            (PageKind::Album, 8, 3, true, false, false, vec![Download { act: Missing }, AddToQueue]),
+            (PageKind::Album, 8, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
+            (PageKind::Album, 8, 8, false, false, false, vec![AddToQueue]),
+            (PageKind::Album, 0, 0, true, false, false, vec![]),
+            (PageKind::Artist, 0, 0, true, true, false, vec![DownloadEverything, AddToQueue, InstantMix]),
+            (PageKind::Artist, 0, 0, true, false, false, vec![DownloadEverything, AddToQueue]),
+            (PageKind::Artist, 0, 0, false, true, false, vec![AddToQueue, InstantMix]),
+            (playlist(false), 12, 12, true, true, false, vec![Download { act: All }, AddToQueue]),
+            (playlist(false), 12, 12, false, false, false, vec![AddToQueue]),
+            (playlist(false), 0, 0, true, false, false, vec![]),
+            (playlist(true), 12, 0, true, false, false, vec![Update, Download { act: Remove }, AddToQueue]),
+            (playlist(true), 0, 0, true, false, false, vec![Update]),
+            (mix(true), 50, 50, true, true, false, vec![Refresh, Download { act: All }, AddToQueue]),
+            (mix(false), 50, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
+            (mix(true), 0, 0, false, false, false, vec![Refresh]),
+            (PageKind::Smart, 30, 30, false, true, false, vec![AddToQueue, Edit]),
+            (PageKind::Smart, 0, 0, true, false, false, vec![Edit]),
+            (PageKind::Album, 8, 8, true, false, true, vec![Download { act: All }, AddToQueue, Share]),
+            (playlist(false), 0, 0, true, false, true, vec![Share]),
+            (playlist(true), 0, 0, true, false, true, vec![Update, Share]),
+            (PageKind::Artist, 0, 0, false, false, true, vec![AddToQueue]),
+            (mix(false), 5, 5, false, false, true, vec![AddToQueue]),
+            (PageKind::Smart, 0, 0, false, false, true, vec![Edit]),
         ];
-        for (kind, songs, missing, downloads, mix, want) in cases {
-            assert_eq!(page_actions(kind, songs, missing, downloads, mix), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}, mix {mix}");
+        for (kind, songs, missing, downloads, mix, shares, want) in cases {
+            assert_eq!(page_actions(kind, songs, missing, downloads, mix, shares), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}, mix {mix}, shares {shares}");
         }
     }
 

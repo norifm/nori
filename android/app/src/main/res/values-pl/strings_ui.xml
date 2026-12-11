@@ -610,7 +610,7 @@
     </plurals>
     <string name="selected_count">Wybrano: %1$d</string>
     <string name="selected_count_short">%1$d</string>
-    <string name="download_queue_to_go">Pozostało: %1$d</string>
+    <string name="download_queue_to_go">Zostało %1$d</string>
     <string name="decade_name">%1$d s</string>
     <string name="caption_explicit">treści dla dorosłych</string>
     <string name="disc_heading">Płyta %1$d</string>
@@ -663,6 +663,31 @@
         <item quantity="many">%d utworów, których pobieranie wciąż trwa, zniknie z kolejki. Pobrane utwory zostaną.</item>
         <item quantity="other">%d utworów, których pobieranie wciąż trwa, zniknie z kolejki. Pobrane utwory zostaną.</item>
     </plurals>
+    <string name="download_position">%1$d z %2$d</string>
+    <string name="downloads_to_go">Zostało %1$d</string>
+    <plurals name="downloads_more">
+        <item quantity="one">%d więcej</item>
+        <item quantity="few">%d więcej</item>
+        <item quantity="many">%d więcej</item>
+        <item quantity="other">%d więcej</item>
+    </plurals>
+    <plurals name="download_ask_title">
+        <item quantity="one">Pobrać %d utwór?</item>
+        <item quantity="few">Pobrać %d utwory?</item>
+        <item quantity="many">Pobrać %d utworów?</item>
+        <item quantity="other">Pobrać %d utworu?</item>
+    </plurals>
+    <string name="download_ask_size">Zajmą około %1$s.</string>
+    <string name="download_ask_free">Zajmą około %1$s; na tym telefonie jest %2$s wolnego miejsca.</string>
+    <string name="download_ask_full">Zajmą około %1$s, więcej niż %2$s wolnego miejsca na tym telefonie.</string>
+    <string name="download_ask_mobile">Nie masz Wi-Fi: pobiorą się przez dane komórkowe.</string>
+    <string name="share_lasts">Link działa przez</string>
+    <string name="share_day">Dzień</string>
+    <string name="share_week">Tydzień</string>
+    <string name="share_month">Miesiąc</string>
+    <string name="share_year">Rok</string>
+    <string name="share_downloads">Zezwól na pobieranie</string>
+    <string name="share_link_button">Udostępnij link</string>
     <plurals name="remove_downloads_title">
         <item quantity="one">Usunąć pobrany utwór?</item>
         <item quantity="few">Usunąć %d pobrane utwory?</item>

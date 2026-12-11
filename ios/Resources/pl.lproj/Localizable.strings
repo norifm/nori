@@ -33,6 +33,10 @@
 "%lld%%" = "%lld%%";
 "%lld-bit" = "%lld bit";
 "/s" = "/s";
+"A day" = "Dzień";
+"A month" = "Miesiąc";
+"A week" = "Tydzień";
+"A year" = "Rok";
 "API key" = "Klucz API";
 "About" = "O aplikacji";
 "Accepts this server’s own certificate. Not needed for installed certificates." = "Akceptuje własny certyfikat tego serwera. Niepotrzebne przy zainstalowanych certyfikatach.";
@@ -61,6 +65,7 @@
 "All devices" = "Wszystkie urządzenia";
 "All pass" = "Wszechprzepustowy";
 "All time" = "Od początku";
+"Allow downloads" = "Zezwól na pobieranie";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Zezwól nori na dostęp w %@ w Safari, wróć tutaj i wybierz Gotowe.";
 "Already in sync" = "Już zsynchronizowana";
 "Amount" = "Kwota";
@@ -279,6 +284,7 @@
 "Liked Songs" = "Polubione utwory";
 "Limiter" = "Limiter";
 "Link copied" = "Skopiowano link";
+"Link works for" = "Link działa przez";
 "Listen Here" = "Słuchaj tutaj";
 "Listen again" = "Posłuchaj ponownie";
 "Listening" = "Słuchanie";
@@ -460,6 +466,7 @@
 "Server URL" = "URL serwera";
 "Server not found. Check the address." = "Nie znaleziono serwera. Sprawdź adres.";
 "Settings" = "Ustawienia";
+"Share" = "Udostępnij";
 "Share link" = "Udostępnij link";
 "Shared playlists" = "Udostępnione playlisty";
 "Shared secret" = "Wspólny sekret";
@@ -564,6 +571,9 @@
 "The sound curve has no usable filters." = "Krzywa dźwięku nie zawiera obsługiwanych filtrów.";
 "The support service didn't answer" = "Usługa wsparcia nie odpowiedziała";
 "Theme, colors, size" = "Motyw, kolory, rozmiar";
+"They take about %@, more than the %@ free on this iPod." = "Zajmą około %@, więcej niż %@ wolnego miejsca na tym iPodzie.";
+"They take about %@." = "Zajmą około %@.";
+"They take about %@; this iPod has %@ free." = "Zajmą około %@; na tym iPodzie jest %@ wolnego miejsca.";
 "Thinking" = "Zamyślenie";
 "This account cannot download this song." = "To konto nie może pobrać tego utworu.";
 "This certificate is encrypted in a way nori doesn’t read." = "nori nie obsługuje metody szyfrowania tego certyfikatu.";

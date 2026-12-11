@@ -389,6 +389,25 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     d.wait();
     assert_eq!(download_phase("b-1".into()), Some(DownloadPhase::Done));
 
+    // Stopped while it arrives: it ends there, neither saved nor failed.
+    queue("x-1");
+    let name = core.download_name(&ItemKey::own("x-1"));
+    net.answer(&[]);
+    net.gate(true);
+    let waiting = net.waiting.load(std::sync::atomic::Ordering::Acquire);
+    d.start(1);
+    let mut shut = net.shut.lock();
+    while net.waiting.load(std::sync::atomic::Ordering::Acquire) == waiting {
+        net.opened.wait(&mut shut);
+    }
+    drop(shut);
+    core.download_remove(ItemKey::own("x-1")).unwrap();
+    d.stop(&[ItemKey::own("x-1")]);
+    net.gate(false);
+    d.wait();
+    assert_eq!(download_phase("x-1".into()), None, "not failed");
+    assert!(store.downloaded(&name).is_none(), "not saved");
+
     // Three connections in a row that bring nothing fail it.
     queue("n-1");
     net.answer(&[Answer::BreaksAt(0), Answer::BreaksAt(0), Answer::BreaksAt(0)]);

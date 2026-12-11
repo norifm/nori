@@ -667,6 +667,30 @@
         <item quantity="other">%d songs that have not finished downloading leave the queue. Songs already downloaded stay.</item>
     </plurals>
 
+    <string name="download_position">%1$d of %2$d</string>
+    <string name="downloads_to_go">%1$d to go</string>
+    <plurals name="downloads_more">
+        <item quantity="one">%d more</item>
+        <item quantity="other">%d more</item>
+    </plurals>
+    <plurals name="download_ask_title">
+        <item quantity="one">Download %d song?</item>
+        <item quantity="other">Download %d songs?</item>
+    </plurals>
+    <string name="download_ask_size">They take about %1$s.</string>
+    <string name="download_ask_free">They take about %1$s; this phone has %2$s free.</string>
+    <string name="download_ask_full">They take about %1$s, more than the %2$s free on this phone.</string>
+    <string name="download_ask_mobile">You’re not on Wi-Fi: they download over mobile data.</string>
+
+    <!-- Sharing. -->
+    <string name="share_lasts">Link works for</string>
+    <string name="share_day">A day</string>
+    <string name="share_week">A week</string>
+    <string name="share_month">A month</string>
+    <string name="share_year">A year</string>
+    <string name="share_downloads">Allow downloads</string>
+    <string name="share_link_button">Share link</string>
+
     <plurals name="remove_downloads_title">
         <item quantity="one">Remove the download?</item>
         <item quantity="other">Remove %d downloads?</item>

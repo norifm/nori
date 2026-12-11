@@ -780,6 +780,15 @@ impl Nori {
         .to_string())
     }
 
+    /// A public link to the `kind` (`Song`, `Album`, `Playlist`) `id` of `source`, open for `lasts` (`Day`,
+    /// `Week`, `Month`, `Year`), `downloadable` or not (`Client::share_link`).
+    pub async fn share_link(&self, source: Option<String>, kind: String, id: String, lasts: String, downloadable: bool) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let kind = serde_json::from_value(Value::String(kind)).map_err(error)?;
+        let lasts = serde_json::from_value(Value::String(lasts)).map_err(error)?;
+        client.share_link(source, kind, id, lasts, downloadable).await.map_err(net_error)
+    }
+
     /// The songs of this profile a page of `songs` (JSON entries, as a read gave them) from `from` on
     /// name (`Client::playlist_link_match`): `{ found: [song | null], next }`.
     pub async fn playlist_link_match(&self, songs: String, from: u32) -> Result<String, JsValue> {
@@ -1354,8 +1363,9 @@ impl Nori {
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
     /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id; `imported`: the
-    /// playlist follows the link it was imported from. A browser keeps no downloads.
-    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>, imported: Option<bool>) -> Result<String, JsValue> {
+    /// playlist follows the link it was imported from; `shareable`: the page is a server's album or playlist,
+    /// which the server may share. A browser keeps no downloads.
+    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>, imported: Option<bool>, shareable: Option<bool>) -> Result<String, JsValue> {
         use nori_core::menus::{artist_mix_offered, page_actions, PageKind};
         let kind = match kind.as_str() {
             "Album" => PageKind::Album,
@@ -1363,8 +1373,10 @@ impl Nori {
             "Playlist" => PageKind::Playlist { imported: imported.unwrap_or(false) },
             _ => return Err(error(format!("no page {kind}"))),
         };
-        let mix = artist.is_some_and(|id| artist_mix_offered(&self.rules(), &id));
-        Ok(Value::from(page_actions(kind, songs, 0, false, mix).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
+        let rules = self.rules();
+        let mix = artist.is_some_and(|id| artist_mix_offered(&rules, &id));
+        let shares = rules.share_pages && shareable.unwrap_or(false);
+        Ok(Value::from(page_actions(kind, songs, 0, false, mix, shares).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
     /// The core's motion (`stage::stage`): `{ quickLoadMs, sheenMs, moveMs, moveEase, fadeMs, fadeOutMs,

@@ -16,6 +16,7 @@ use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
 use nori_core::numbers::{self, POINT};
 use nori_core::client::{NetResult, Starrable};
+use nori_core::share::ShareKind;
 use nori_core::transfers::DownloadFailure;
 use nori_core::transport::{HttpStatus, NetError};
 use nori_core::menus::{download_entries, page_actions, playlist_edits, DownloadAct, PageAction, PageKind, PlaylistEdit, SongDownload};
@@ -1721,7 +1722,9 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, id: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let artist = (kind == PAGE_ARTIST).then(|| ItemRef::taken(&c_text(id)).id);
+        let it = ItemRef::taken(&c_text(id));
+        let shared = page_shared(kind, &it).is_some();
+        let artist = (kind == PAGE_ARTIST).then_some(it.id);
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
@@ -1738,7 +1741,7 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
             let done = states.iter().filter(|(_, done)| *done).count();
             let rules = s.rules();
             let mix = artist.is_some_and(|id| nori_core::menus::artist_mix_offered(&rules, &id));
-            owned(&Value::from(head_actions(kind, songs.len(), missing, done, rules.downloads, mix)))
+            owned(&Value::from(head_actions(kind, songs.len(), missing, done, rules.downloads, mix, rules.share_pages && shared)))
         })
         .unwrap_or(std::ptr::null_mut())
     })
@@ -1749,9 +1752,40 @@ pub(crate) fn list_playlist(list: u64) -> Option<Playlist> {
     lock(&LISTS).iter().find(|l| l.id == list)?.editable.clone()
 }
 
+/// What a page of `kind` showing `it` shares: a server's album, or a playlist kept in one place.
+fn page_shared(kind: i32, it: &ItemRef) -> Option<ShareKind> {
+    match kind {
+        PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Some(ShareKind::Album),
+        PAGE_PLAYLIST | PAGE_DOWNLOADED_PLAYLIST if !it.mixed => Some(ShareKind::Playlist),
+        _ => None,
+    }
+}
+
+/// A public link to what the page of `kind` named by `id` shows ([`crate::menu::share`]), to free; NULL
+/// when it could not be made. Blocks.
+///
+/// # Safety
+/// `id` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, lasts: i32, downloads: i32) -> *mut c_char {
+    nori_core::door::door(|| {
+        let it = ItemRef::taken(&c_text(id));
+        let Some(shared) = page_shared(kind, &it) else { return std::ptr::null_mut() };
+        crate::menu::share(it.source, shared, it.id, lasts, downloads)
+    })
+}
+
+/// The answer to [`crate::session::REPORT_DOWNLOAD_ASK`]: 1 downloads what it asked about.
+#[no_mangle]
+pub extern "C" fn nori_ios_download_answer(yes: i32) {
+    nori_core::door::door(|| {
+        with_session(|s| s.download_answered(yes != 0));
+    })
+}
+
 /// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded and `done` downloaded.
-fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downloads: bool, mix: bool) -> Vec<Value> {
-    page_actions(kind, songs as u32, missing as u32, downloads, mix)
+fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downloads: bool, mix: bool, shares: bool) -> Vec<Value> {
+    page_actions(kind, songs as u32, missing as u32, downloads, mix, shares)
         .into_iter()
         .map(|a| match a {
             PageAction::Download { act } => {
@@ -1768,6 +1802,7 @@ fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downl
             PageAction::Edit => json!({ "a": 4 }),
             PageAction::InstantMix => json!({ "a": 5 }),
             PageAction::Update => json!({ "a": 6 }),
+            PageAction::Share => json!({ "a": 7 }),
         })
         .collect()
 }
@@ -2911,12 +2946,21 @@ mod tests {
 
     #[test]
     fn a_pages_head_offers_its_glyphs_with_what_each_takes() {
-        let lines = head_actions(PageKind::Album, 8, 3, 5, true, false);
-        assert_eq!(lines, [json!({ "a": 0, "act": 1, "n": 3 }), json!({ "a": 2 })]);
-        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 4, true, false);
+        let lines = head_actions(PageKind::Album, 8, 3, 5, true, false, true);
+        assert_eq!(lines, [json!({ "a": 0, "act": 1, "n": 3 }), json!({ "a": 2 }), json!({ "a": 7 })]);
+        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 4, true, false, false);
         assert_eq!(mix, [json!({ "a": 3 }), json!({ "a": 0, "act": 2, "n": 4 }), json!({ "a": 2 })]);
-        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false, false), [json!({ "a": 2 })]);
-        assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, false, true), [json!({ "a": 2 }), json!({ "a": 5 })]);
+        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false, false, false), [json!({ "a": 2 })]);
+        assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, false, true, false), [json!({ "a": 2 }), json!({ "a": 5 })]);
+    }
+
+    #[test]
+    fn a_page_shares_an_album_or_a_playlist_kept_in_one_place() {
+        let it = |mixed| ItemRef { id: "p".into(), source: None, mixed };
+        assert_eq!(page_shared(PAGE_ALBUM, &it(false)), Some(ShareKind::Album));
+        assert_eq!(page_shared(PAGE_DOWNLOADED_PLAYLIST, &it(false)), Some(ShareKind::Playlist));
+        assert_eq!(page_shared(PAGE_PLAYLIST, &it(true)), None);
+        assert_eq!(page_shared(PAGE_ARTIST, &it(false)), None);
     }
 
     #[test]

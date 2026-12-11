@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
@@ -508,7 +509,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalHiddenBars provides hiddenBars,
         ) {
             PairingRequest()
-            MobileDownloadQuestion(actions)
+            DownloadQuestion(actions)
+            ShareSheet(actions)
             RemoveDownloadsQuestion(actions)
             AnalysisOfferQuestion(actions)
             val route = controller.currentBackStackEntryAsState().value?.destination?.route
@@ -1052,16 +1054,20 @@ private fun AnalysisOfferQuestion(actions: ActionsViewModel) {
     }
 }
 
-/** Songs asked for while on mobile data download only after a yes. */
+/** Songs asked for that are many, big, or would come over mobile data download only after a yes. */
 @Composable
-private fun MobileDownloadQuestion(actions: ActionsViewModel) {
-    val songs by actions.mobileDownload.collectAsStateWithLifecycle()
-    NoriDialog(songs, { actions.downloadOnMobileData(false) }) {
+private fun DownloadQuestion(actions: ActionsViewModel) {
+    val asked by actions.downloadQuestion.collectAsStateWithLifecycle()
+    NoriDialog(asked, { actions.downloadAnswered(false) }) { q ->
         AlertCard(
-            title = { androidx.compose.material3.Text(words(dev.nori.music.app.R.string.download_mobile_title)) },
-            text = { androidx.compose.material3.Text(words(dev.nori.music.app.R.string.download_mobile_text)) },
-            confirmButton = { TextAction(words(dev.nori.music.app.R.string.download_mobile_yes), { actions.downloadOnMobileData(true) }) },
-            dismissButton = { TextAction(words(dev.nori.music.app.R.string.cancel), { actions.downloadOnMobileData(false) }) },
+            title = {
+                androidx.compose.material3.Text(
+                    q.ask?.let { say.downloadAskTitle(it.songs.toInt()) } ?: words(dev.nori.music.app.R.string.download_mobile_title),
+                )
+            },
+            text = { androidx.compose.material3.Text(say.downloadAskText(q.ask, q.mobile)) },
+            confirmButton = { TextAction(words(dev.nori.music.app.R.string.download_mobile_yes), { actions.downloadAnswered(true) }, Modifier.testTag("download-ask-yes")) },
+            dismissButton = { TextAction(words(dev.nori.music.app.R.string.cancel), { actions.downloadAnswered(false) }) },
         )
     }
 }

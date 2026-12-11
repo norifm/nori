@@ -216,6 +216,15 @@ pub enum Cmd {
     SupportMonthly { stop: bool },
     /// Reads back the downloads an analysis was offered for (`Session::analyse_downloads`).
     AnalyseDownloads,
+    /// The answer to a big download's ask (`Session::download_answered`).
+    DownloadAnswered(bool),
+    /// Stops downloading these songs: out of the queue, or a failed one let go.
+    DownloadStop(Vec<nori_core::ItemKey>),
+    DownloadStopAll,
+    /// Every failed download queued again.
+    DownloadRetryFailed,
+    /// A share link made as the share sheet set it (`Client::share_link`).
+    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, lasts: nori_core::share::ShareLasts, downloads: bool },
     Mouse(bool),
     Images(bool),
     Paint(bool),
@@ -1578,6 +1587,10 @@ pub enum Overlay {
     NewPlaylist { text: String, songs: Vec<Song> },
     /// The jam's invite: its link and QR code.
     Invite { link: String },
+    /// The share sheet: how long its link works and whether whoever opens it may download.
+    Share(Box<ShareDraft>),
+    /// A share link made: its QR code and the link.
+    ShareLink { link: String },
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
     JamSettings,
@@ -2923,6 +2936,18 @@ impl App {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
             }
+            Msg::DownloadAsk(ask) => {
+                let (title, note) = crate::text::download_ask(&ask);
+                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
+            }
+            Msg::Shared(link) => match (link, &mut self.overlay) {
+                (Some(link), Some(Overlay::Share(_))) => self.overlay = Some(Overlay::ShareLink { link }),
+                (None, Some(Overlay::Share(d))) => {
+                    d.busy = false;
+                    self.say(crate::text::share_failed(), true);
+                }
+                _ => self.dirty = false,
+            },
             // The runner read the devices into `devices`, the settings in effect, and the rules.
             Msg::Remote | Msg::Overridden | Msg::Rules => {}
             Msg::Jam(Ok(())) => {
@@ -3256,7 +3281,7 @@ impl App {
             (Req::DownloadProgress { .. }, Ok(Data::DownloadProgress(s, failures))) => {
                 if let Load::Ready(d) = &mut self.downloads {
                     let s = *s;
-                    (d.active, d.queued, d.failed, d.failures) = (s.active, s.queued, s.failed, failures);
+                    (d.active, d.saved, d.queued, d.queued_more, d.failed, d.failed_more, d.failures) = (s.active, s.saved, s.queued, s.queued_more, s.failed, s.failed_more, failures);
                     self.downloads_at = d.refresh_at();
                 }
             }
@@ -4338,7 +4363,23 @@ impl App {
                 }
             }
             Overlay::Invite { .. } if k.code == KeyCode::Char('s') => self.overlay = Some(Overlay::JamSettings),
-            Overlay::Invite { .. } | Overlay::Thanks { .. } => self.overlay = None,
+            Overlay::Share(d) => match k.code {
+                KeyCode::Left | KeyCode::Char('h') if !d.busy => d.lasts = d.lasts.saturating_sub(1),
+                KeyCode::Right | KeyCode::Char('l') if !d.busy => d.lasts = (d.lasts + 1).min(nori_core::share::ShareLasts::ALL.len() - 1),
+                KeyCode::Char(' ') | KeyCode::Char('d') if !d.busy => d.downloads = !d.downloads,
+                KeyCode::Enter if !d.busy => {
+                    d.busy = true;
+                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), lasts: d.lasts(), downloads: d.downloads };
+                    self.cmds.push(cmd);
+                }
+                KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
+                _ => self.dirty = false,
+            },
+            Overlay::ShareLink { link } if k.code == KeyCode::Char('c') => {
+                let link = link.clone();
+                self.cmds.push(Cmd::CopyLink(link));
+            }
+            Overlay::Invite { .. } | Overlay::ShareLink { .. } | Overlay::Thanks { .. } => self.overlay = None,
             Overlay::JamSettings => match k.code {
                 KeyCode::Char('l') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
@@ -4788,10 +4829,16 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
+            // A song on its way stops, a failed one is let go, a downloaded one is asked about.
             Action::Remove if self.focus == Focus::Main && self.view == View::Downloads => {
-                if let Some(Item::Song(songs, i)) = self.selected() {
-                    let id = nori_core::Keyed::key(&songs[i]);
-                    self.ask_remove(vec![id]);
+                let queued = self.downloads.ready().and_then(|d| match d.rows().get(self.downloads_sel.at) {
+                    Some(DownloadRow::Queued(songs, i) | DownloadRow::Song(songs, i, Some(_))) => Some(nori_core::Keyed::key(&songs[*i])),
+                    _ => None,
+                });
+                match (queued, self.selected()) {
+                    (Some(id), _) => self.cmds.push(Cmd::DownloadStop(vec![id])),
+                    (None, Some(Item::Song(songs, i))) => self.ask_remove(vec![nori_core::Keyed::key(&songs[i])]),
+                    _ => self.dirty = false,
                 }
             }
             Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
@@ -4831,6 +4878,7 @@ impl App {
             Action::Undo if self.queue_in_focus() => self.cmds.push(Cmd::Undo),
             Action::Undo => self.dirty = false,
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
+            Action::Clear if self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() => self.stop_all_downloads(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
             Action::Clear | Action::Keep => self.dirty = false,
             Action::MoveUp | Action::MoveDown if self.view == View::Settings && !self.queue_in_focus() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
@@ -5253,8 +5301,8 @@ impl App {
                     DownloadRow::Album(a) => Some(Item::DownloadedAlbum((*a).clone())),
                     DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
                     DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
-                    DownloadRow::Song(songs, i, _) => Some(Item::Song(songs.to_vec(), *i)),
-                    DownloadRow::Header(_) => None,
+                    DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song(songs.to_vec(), *i)),
+                    DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
                 }
             }
             _ => None,
@@ -5329,6 +5377,12 @@ impl App {
         }
         if a == Action::Open && self.search_browsed() {
             return;
+        }
+        if a == Action::Open && self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() {
+            let retry = self.downloads.ready().is_some_and(|d| matches!(d.rows().get(self.downloads_sel.at), Some(DownloadRow::RetryAll)));
+            if retry {
+                return self.cmds.push(Cmd::DownloadRetryFailed);
+            }
         }
         let Some(item) = self.selected() else { return };
         if a == Action::Open {
@@ -5807,7 +5861,8 @@ impl App {
         let songs = page.songs().unwrap_or_default();
         let missing = self.page_missing();
         let mix = matches!(page, Page::Artist { id, .. } if nori_core::menus::artist_mix_offered(&self.rules, id));
-        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, self.rules.downloads, mix)
+        let shares = self.rules.share_pages && self.page_share().is_some();
+        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, self.rules.downloads, mix, shares)
     }
 
     /// How many of the page's songs are not downloaded.
@@ -5852,6 +5907,11 @@ impl App {
             PageAction::Refresh => {
                 if let Some(Page::Mix { id, .. }) = self.page() {
                     self.cmds.push(Cmd::RedrawMix(id.clone()));
+                }
+            }
+            PageAction::Share => {
+                if let Some(d) = self.page_share() {
+                    self.overlay = Some(Overlay::Share(Box::new(d)));
                 }
             }
             PageAction::Update => {
@@ -6121,6 +6181,33 @@ impl App {
         if let Some(link) = self.devices.jam.as_ref().and_then(|j| j.link.clone()) {
             self.overlay = Some(Overlay::Invite { link });
         }
+    }
+
+    /// Stops every unfinished download, asking first when there are several (the core's `stop_all_asks`).
+    fn stop_all_downloads(&mut self) {
+        let unfinished = self.downloads.ready().map_or(0, |d| d.unfinished());
+        if unfinished == 0 {
+            self.dirty = false;
+        } else if nori_core::menus::stop_all_asks(unfinished) {
+            let (title, note) = crate::text::stop_all(unfinished);
+            self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![note], yes: crate::text::stop_all_button().into(), cmd: Box::new(Cmd::DownloadStopAll) });
+        } else {
+            self.cmds.push(Cmd::DownloadStopAll);
+        }
+    }
+
+    /// What the page's Share links to: an album, or a playlist a server keeps, with its name.
+    pub(crate) fn page_share(&self) -> Option<ShareDraft> {
+        use nori_core::share::ShareKind;
+        let album = |detail: &Load<Box<AlbumDetail>>| detail.ready().map(|d| (d.album.name.clone(), d.album.artist.clone())).unwrap_or_default();
+        let playlist = |detail: &Load<Box<PlaylistDetail>>| detail.ready().map(|d| (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default())).unwrap_or_default();
+        let (kind, source, id, (title, line)) = match self.page()? {
+            Page::Album { id, source, detail, .. } | Page::DownloadedAlbum { id, source, detail, .. } => (ShareKind::Album, source.clone(), id.clone(), album(detail)),
+            Page::Playlist { id, at: PlaylistAt::Source { source }, detail, .. } => (ShareKind::Playlist, source.clone(), id.clone(), playlist(detail)),
+            Page::DownloadedPlaylist { id, source, mixed: false, detail, .. } => (ShareKind::Playlist, source.clone(), id.clone(), playlist(detail)),
+            _ => return None,
+        };
+        Some(ShareDraft::new(kind, source, id, title, line))
     }
 
     /// Asks for an invite link, to join someone's jam.
@@ -6620,21 +6707,43 @@ impl Downloads {
         (!self.active.is_empty() || !self.queued.is_empty()).then(|| Instant::now() + Duration::from_secs(1))
     }
 
-    /// Downloads page rows, narrowed by `self.kind` when picked.
+    /// Songs not downloaded yet: downloading, waiting or failed, listed or not.
+    pub fn unfinished(&self) -> u32 {
+        (self.active.len() + self.queued.len() + self.failed.len()) as u32 + self.queued_more + self.failed_more
+    }
+
+    /// Downloads page rows, narrowed by `self.kind` when picked: the queue (each list cut short, with how
+    /// many more it holds, and Retry all over the failed songs), then what is kept.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
         use nori_core::library::DownloadKind;
         let mut out = Vec::new();
         match self.kind {
             None => {
-                for (title, list, failures) in [(tr("Downloading"), &self.active, None), (tr("Waiting"), &self.queued, None), (tr("Failed"), &self.failed, Some(&self.failures)), (tr("Songs"), &self.stored.songs, None)] {
+                // Those saved already are songs kept, which d asks to remove, not songs to stop.
+                for (title, list, more, saved) in [(tr("Downloading"), &self.active, 0, self.saved as usize), (tr("Waiting"), &self.queued, self.queued_more, 0)] {
                     if list.is_empty() {
                         continue;
                     }
-                    out.push(DownloadRow::Header(format!("{title} ({})", list.len())));
-                    for i in 0..list.len() {
-                        let failure = failures.map(|f| f.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other));
-                        out.push(DownloadRow::Song(list, i, failure));
+                    out.push(DownloadRow::Header(format!("{title} ({})", list.len() as u32 + more)));
+                    out.extend((0..list.len()).map(|i| if i < saved { DownloadRow::Song(list, i, None) } else { DownloadRow::Queued(list, i) }));
+                    if more > 0 {
+                        out.push(DownloadRow::More(more));
                     }
+                }
+                if !self.failed.is_empty() {
+                    out.push(DownloadRow::Header(format!("{} ({})", tr("Failed"), self.failed.len() as u32 + self.failed_more)));
+                    out.push(DownloadRow::RetryAll);
+                    for i in 0..self.failed.len() {
+                        let failure = self.failures.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other);
+                        out.push(DownloadRow::Song(&self.failed, i, Some(failure)));
+                    }
+                    if self.failed_more > 0 {
+                        out.push(DownloadRow::More(self.failed_more));
+                    }
+                }
+                if !self.stored.songs.is_empty() {
+                    out.push(DownloadRow::Header(format!("{} ({})", tr("Songs"), self.stored.songs.len())));
+                    out.extend((0..self.stored.songs.len()).map(|i| DownloadRow::Song(&self.stored.songs, i, None)));
                 }
                 if !self.stored.playlists.is_empty() {
                     out.push(DownloadRow::Header(format!("{} ({})", tr("Playlists"), self.stored.playlists.len())));
@@ -6658,9 +6767,15 @@ impl Downloads {
     }
 }
 
-/// A downloads page row: a heading, album, artist, playlist, or song in its list.
+/// A downloads page row: a heading, album, artist, playlist, or song in its list (a failed one with why).
 pub enum DownloadRow<'a> {
     Header(String),
+    /// A song downloading or waiting.
+    Queued(&'a [Song], usize),
+    /// How many more a list cut short holds.
+    More(u32),
+    /// Queues every failed song again.
+    RetryAll,
     Album(&'a Album),
     Artist(&'a Artist),
     Playlist(&'a Playlist),
@@ -6675,3 +6790,30 @@ const WORK_EVERY: Duration = Duration::from_secs(1);
 /// How long a pressed transport button or a stamped seal shows reversed.
 pub const FLASH: Duration = Duration::from_millis(230);
 
+/// The share sheet's item and choices: what it shares (its kind, source and id), named `title` over
+/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `busy` while the
+/// server makes the link.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShareDraft {
+    pub kind: nori_core::share::ShareKind,
+    pub source: Option<String>,
+    pub id: String,
+    pub title: String,
+    pub line: String,
+    pub lasts: usize,
+    pub downloads: bool,
+    pub busy: bool,
+}
+
+impl ShareDraft {
+    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default.
+    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String) -> ShareDraft {
+        use nori_core::share::ShareLasts;
+        let lasts = ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0);
+        ShareDraft { kind, source, id, title, line, lasts, downloads: false, busy: false }
+    }
+
+    pub fn lasts(&self) -> nori_core::share::ShareLasts {
+        nori_core::share::ShareLasts::ALL.get(self.lasts).copied().unwrap_or_default()
+    }
+}

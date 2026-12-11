@@ -128,8 +128,7 @@ function seal(s: Song, on: boolean): Item {
   };
 }
 
-/** What a song menu's action is, or null for one a browser has nothing for (downloads, sharing,
- * details). */
+/** What a song menu's action is, or null for one a browser has nothing for (downloads, details). */
 function item(a: MenuAction, s: Song): Item | null {
   switch (a.action) {
     case "Favourite":
@@ -150,6 +149,8 @@ function item(a: MenuAction, s: Song): Item | null {
       return { label: W.radio, icon: "sparks", run: () => player.radio(s) };
     case "SleepTimer":
       return { label: W.sleepTimer, icon: "half-moon", run: sleepMenu };
+    case "Share":
+      return { label: W.share, icon: "share-ios", run: () => (ui.sharing = { kind: "Song", id: s.id, source: s.source ?? undefined, title: s.title, line: s.line || s.artist, cover: s.cover ?? "" }) };
     default:
       return null;
   }

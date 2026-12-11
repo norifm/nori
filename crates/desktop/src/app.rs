@@ -38,7 +38,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -624,6 +624,10 @@ pub struct App {
     /// How many of this session's downloads were done when the Downloads page read what is downloaded:
     /// it reads that again only once more are.
     downloads_finished: Option<usize>,
+    /// The songs of the Downloads page's queue lines, by the place their buttons send.
+    download_keys: Vec<nori_core::ItemKey>,
+    /// What the share sheet is open on: its kind, source and id.
+    sharing: Option<(nori_core::share::ShareKind, Option<String>, String)>,
     downloads_stored: Option<nori_core::library::DownloadedLibrary>,
     downloads_kinds: Vec<nori_core::library::DownloadKind>,
     downloads_kind: Option<nori_core::library::DownloadKind>,
@@ -1207,6 +1211,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             shelf_songs: Vec::new(),
             card_song: None,
             downloads_finished: None,
+            download_keys: Vec::new(),
+            sharing: None,
             downloads_stored: None,
             downloads_kinds: Vec::new(),
             downloads_kind: None,
@@ -1370,6 +1376,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
         a.compositor.set_focus_source(move || lyrics_focus(&weak.upgrade()?));
+        let weak = ui.as_weak();
+        a.compositor.set_raised_source(move || weak.upgrade().map_or_else(Vec::new, |ui| over_page(&ui)));
         // Plugins reach the web before a session opens, over the active profile's connections; the session's own take over.
         a.kinds().set_transport(a.root.http());
         let tx = a.tx.clone();
@@ -1410,21 +1418,25 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
+/// What stands over the page while it shows: an open dialog's pane, the downloads' card.
+fn over_page(ui: &AppWindow) -> Vec<Raised> {
+    let over = ui.global::<crate::OverPage>();
+    let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
+    [ui.get_dialog_open().then(|| raised(over.get_dialog())), ui.get_working().then(|| raised(over.get_work()))].into_iter().flatten().collect()
+}
+
 /// Where Now Playing's synced lyrics are sharp: the band of the line they are scrolled to, the next one before the
-/// first is sung and the last once all are, and an open dialog's pane. None while they are not shown or scrolled
-/// by hand.
+/// first is sung and the last once all are. None while they are not shown or scrolled by hand.
 fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     if !ui.get_full_player() || ui.get_full_panel() != Panel::Lyrics || ui.get_lyrics_lines().row_count() == 0 || !ui.get_lyrics_synced() || ui.get_full_lyrics_browsed() {
         return None;
     }
-    let pane = ui.global::<crate::DialogPane>().get_at();
-    let raised = ui.get_dialog_open().then_some(Raised { rect: [pane.x, pane.y, pane.width, pane.height], radius: pane.radius });
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let x = size.width / 2.0;
     // Clear of the volume pill above and the lyrics/queue pill below.
     // The band where the line sung is now, moving with it as the lyrics scroll; a step a line of 44 px
     // text and its 36 px gap.
-    Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: raised.into_iter().collect() })
+    Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
 /// Menu bar items do what the window's buttons and keys do.
@@ -1906,6 +1918,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
+    on!(ui.on_downloads_stop_all, h, |a| a.stop_all_downloads());
+    on!(ui.on_downloads_retry_all, h, |a| a.on_session(|s| s.downloads_retry_failed()));
+    on!(ui.on_download_line_act, h, |a, at, retry| a.download_line_act(at, retry));
+    on!(ui.on_share_made, h, |a| a.share_made());
     on!(ui.on_remove_queued, h, |a, i| a.remove_queued(i.max(0) as usize));
     on!(ui.on_move_queued, h, |a, from, to| {
         a.on_session(|s| s.move_song(from.max(0) as usize, to.max(0) as usize));
@@ -1975,6 +1991,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_setting_typed, h, |a, name, text| match (crate::settings::PluginAct::of(&name), crate::settings::Act::of(&name)) {
         _ if name == words::REMOVE_DOWNLOADS => a.remove_asked(),
+        _ if name == words::DOWNLOAD_ASK => a.on_session(|s| s.download_answered(true)),
+        _ if name == words::STOP_ALL => a.on_session(|s| s.downloads_stop_all()),
         _ if name == crate::settings::GROUP_NAME => a.group_made(&text),
         _ if name == crate::settings::GROUPING_NAME => a.profiles_grouped(&text),
         _ if name == crate::settings::EMPTYING_GROUP => a.group_emptied(),
@@ -3042,12 +3060,12 @@ impl App {
                 show_stats(&ui, &page, self.stats_server);
             }
             Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
-                download_sections_shown(&ui, &d.sections, failures);
-                self.downloads_finished = Some(d.sections.finished.len());
+                self.download_keys = download_sections_shown(&ui, &d.sections, &failures);
+                self.downloads_finished = Some(d.sections.finished_count());
                 self.downloads_stored = Some(d.stored);
                 self.show_downloads();
             }
-            Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => download_sections_shown(&ui, &s, failures),
+            Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => self.download_keys = download_sections_shown(&ui, &s, &failures),
             Data::Page(PageGot::Genre { songs, cover }) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
                 ui.set_page_title(name.as_str().into());
@@ -3091,7 +3109,8 @@ impl App {
         let missing = s.download_states(&ids).iter().filter(|d| **d != SongDownload::Done).count();
         let rules = s.rules();
         let mix = matches!(&self.page_fetch, Some(Fetch::Artist(id, _)) if artist_mix_offered(&rules, id));
-        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, rules.downloads, mix)
+        let shares = rules.share_pages && self.page_shared().is_some();
+        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, rules.downloads, mix, shares)
             .into_iter()
             .filter_map(|a| match a {
                 PageAction::Download { act: DownloadAct::All } => Some(0),
@@ -3102,6 +3121,7 @@ impl App {
                 PageAction::Refresh => Some(5),
                 PageAction::InstantMix => Some(6),
                 PageAction::Update => Some(7),
+                PageAction::Share => Some(8),
                 PageAction::Edit => None,
             })
             .collect();
@@ -3127,6 +3147,14 @@ impl App {
             4 => self.enqueue_page(),
             5 => self.redraw_mix(),
             7 => return self.sync_playlist(),
+            8 => {
+                if let Some((kind, source, id)) = self.page_shared() {
+                    let ui = self.ui();
+                    let (title, line, cover) = (ui.get_page_title(), ui.get_page_sub(), ui.get_page_art());
+                    self.ask_share(kind, source, id, &title, &line, &cover);
+                }
+                return;
+            }
             6 => {
                 if let Fetch::Artist(id, source) = fetch {
                     self.on_session(|s| s.play_later(Fetch::ArtistRadio(id, source), false));
@@ -3138,6 +3166,17 @@ impl App {
             self.page_head();
         }
         self.mark_playing();
+    }
+
+    /// What the page's Share links to: an album, or a playlist a server keeps.
+    fn page_shared(&self) -> Option<(nori_core::share::ShareKind, Option<String>, String)> {
+        use nori_core::share::ShareKind;
+        match self.page_fetch.as_ref()? {
+            Fetch::Album(id, source) | Fetch::DownloadedAlbum(id, source) => Some((ShareKind::Album, source.clone(), id.clone())),
+            Fetch::Playlist(id, nori_core::sources::PlaylistAt::Source { source }) => Some((ShareKind::Playlist, source.clone(), id.clone())),
+            Fetch::DownloadedPlaylist { id, source, mixed: false } => Some((ShareKind::Playlist, source.clone(), id.clone())),
+            _ => None,
+        }
     }
 
     /// The list head's glyphs again, after the page's downloads changed.
@@ -4444,7 +4483,7 @@ impl App {
                     self.say(if how == 12 { words::excluded_from_mixes() } else { words::back_in_mixes() }, false);
                 }
             }
-            13 => self.share(one.source, one.id),
+            13 => self.ask_share(nori_core::share::ShareKind::Song, one.source.clone(), one.id.clone(), &one.title, &one.artist, &one.cover_art.clone().unwrap_or_default()),
             14 => {
                 let one = match &self.session {
                     Some(s) => s.song_shown(one),
@@ -4534,19 +4573,6 @@ impl App {
                 ui.set_lyrics_waiting(false);
             }
         }
-    }
-
-    /// Asks song `id`'s source (None: the profile's own) for a link to it, copied when it comes.
-    fn share(&self, source: Option<String>, id: String) {
-        let Some(client) = self.session.as_ref().map(|s| s.client.clone()) else { return };
-        let tx = self.tx.clone();
-        nori_host::spawn("nori-share", move || {
-            let link = match nori_core::transport::block_on(client.read_now_in(source, nori_core::cache_policy::Read::ShareLink { id })) {
-                Ok(nori_core::cache_policy::Page::ShareUrl { v }) => Some(v),
-                _ => None,
-            };
-            tx.send(Msg::Shared(link));
-        });
     }
 
     /// Opens the playlist picker for `songs`: the core is asked which playlists they may go into and what
@@ -5601,6 +5627,62 @@ impl App {
         self.mark_playing();
     }
 
+    /// Stops every unfinished download, asking first when there are several (the core's `stop_all_asks`).
+    fn stop_all_downloads(&self) {
+        let Some(s) = &self.session else { return };
+        let unfinished = s.core.download_queue_counts().map_or(0, |c| c.waiting + c.failed);
+        if nori_core::menus::stop_all_asks(unfinished) {
+            let (title, note) = words::stop_all(unfinished);
+            self.ask_sheet(title, &note, words::STOP_ALL, words::stop_all_button(), None, false);
+        } else {
+            s.downloads_stop_all();
+        }
+    }
+
+    /// A queue line's button: a failed song tried again, or any song stopped and let go.
+    fn download_line_act(&mut self, at: i32, retry: bool) {
+        let Some(id) = usize::try_from(at).ok().and_then(|at| self.download_keys.get(at)).cloned() else { return };
+        let Some(s) = &self.session else { return };
+        if retry {
+            if let Some(song) = s.core.download_song(&id) {
+                s.download(vec![song]);
+            }
+        } else {
+            s.downloads_stop(&[id]);
+        }
+    }
+
+    /// Opens the share sheet on the `kind` `id` of `source`, shown as `title` over `line` beside `cover`.
+    fn ask_share(&mut self, kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: &str, line: &str, cover: &str) {
+        use nori_core::share::ShareLasts;
+        self.sharing = Some((kind, source, id));
+        let ui = self.ui();
+        ui.set_share_title(title.into());
+        ui.set_share_line(line.into());
+        ui.set_share_cover(cover.into());
+        ui.set_share_caption(words::share_lasts().to_uppercase().into());
+        let lasts: Vec<SharedString> = ShareLasts::ALL.iter().map(|l| words::share_lasts_choice(*l).into()).collect();
+        ui.set_share_lasts(ModelRc::new(VecModel::from(lasts)));
+        ui.set_share_last(ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0) as i32);
+        ui.set_share_downloads(false);
+        ui.set_share_busy(false);
+        ui.set_share_open(true);
+    }
+
+    /// The share sheet's link, made as it is set; copied when it comes, and the sheet closes.
+    fn share_made(&self) {
+        let (Some((kind, source, id)), Some(client)) = (self.sharing.clone(), self.session.as_ref().map(|s| s.client.clone())) else { return };
+        let ui = self.ui();
+        let lasts = nori_core::share::ShareLasts::ALL.get(ui.get_share_last().max(0) as usize).copied().unwrap_or_default();
+        let downloads = ui.get_share_downloads();
+        ui.set_share_busy(true);
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-share", move || {
+            let link = nori_core::transport::block_on(client.share_link(source, kind, id, lasts, downloads)).ok();
+            tx.send(Msg::Shared(link));
+        });
+    }
+
     /// Asks before `act` is done: the sheet's button sends it back to [`App::plugin_typed`].
     fn confirm(&self, title: &str, note: &str, button: &str, act: crate::settings::PluginAct) {
         self.ask_sheet(title, note, &act.name(), button, None, false);
@@ -5960,9 +6042,9 @@ impl App {
     fn work_shown(&mut self) {
         let progress = self.session.as_ref().and_then(|s| s.progress());
         let ui = self.ui();
-        match progress {
+        match &progress {
             Some(p) => {
-                ui.set_work(work_card(&p));
+                ui.set_work(work_card(p));
                 ui.set_working(true);
             }
             None => {
@@ -5970,6 +6052,22 @@ impl App {
                 ui.set_working(false);
             }
         }
+        // The Downloads page's head: the song in flight of how many while songs arrive, what most saved ones
+        // wait for while they are worked on; its pace and how far it is.
+        use nori_core::transfers::Progress;
+        let (running, pace, permille) = match &progress {
+            Some(Progress::Fetching(n)) => (words::done_of(n.position, n.total), words::pace(n.speed_bps, n.eta_s), n.permille),
+            Some(p @ Progress::Processing { work, .. }) => {
+                let [title, _, left] = words::progress(p);
+                (title, left, work.permille)
+            }
+            None => (String::new(), String::new(), -1),
+        };
+        ui.set_downloads_stoppable(matches!(progress, Some(Progress::Fetching(_))));
+        ui.set_downloads_working(matches!(progress, Some(Progress::Processing { .. })));
+        ui.set_downloads_done_of(running.into());
+        ui.set_downloads_pace(pace.into());
+        ui.set_downloads_permille(permille);
         // The Downloads page follows them, read from this computer's store: what is downloaded only once
         // more is.
         if ui.get_view() == View::Downloads {
@@ -6334,7 +6432,10 @@ impl App {
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
-            Msg::Shared(Some(link)) => self.copy(link, words::link_copied()),
+            Msg::Shared(Some(link)) => {
+                self.ui().set_share_open(false);
+                self.copy(link, words::link_copied());
+            }
             Msg::Choices(songs, choices) => {
                 let ui = self.ui();
                 if ui.get_picker_open() && ui.get_picker_loading() && self.picking == songs {
@@ -6354,7 +6455,14 @@ impl App {
                 self.offer.found(offer, here, playing);
                 self.offer_shown();
             }
-            Msg::Shared(None) => self.say(words::share_failed(), true),
+            Msg::Shared(None) => {
+                self.ui().set_share_busy(false);
+                self.say(words::share_failed(), true);
+            }
+            Msg::DownloadAsk(ask) => {
+                let (title, note) = words::download_ask(&ask);
+                self.ask_sheet(&title, &note, words::DOWNLOAD_ASK, words::download(), None, false);
+            }
             Msg::Ask { text, action } => self.ask(&text, &action, Asked::Curve),
             Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
             Msg::AnalysisOffer(offer) => {
@@ -8178,11 +8286,40 @@ impl App {
     }
 }
 
-/// The Downloads page's line and failed songs, as the downloads stand.
-fn download_sections_shown(ui: &AppWindow, s: &nori_core::transfers::DownloadSections, failures: Vec<Option<nori_core::transfers::DownloadFailure>>) {
-    ui.set_downloads_line(words::download_queue(s.active.len() + s.queued.len(), s.failed.len()).into());
-    let failed: Vec<SharedString> = s.failed.iter().zip(failures).map(|(song, why)| format!("{} · {}", song.title, words::download_failure(why)).into()).collect();
-    ui.set_failed_downloads(ModelRc::new(VecModel::from(failed)));
+/// The Downloads page's line and queue, as the downloads stand; the songs of its lines, in order.
+fn download_sections_shown(ui: &AppWindow, s: &nori_core::transfers::DownloadSections, failures: &[Option<nori_core::transfers::DownloadFailure>]) -> Vec<nori_core::ItemKey> {
+    let failed = s.failed.len() + s.failed_more as usize;
+    ui.set_downloads_line(words::download_queue(s.unfinished() as usize - failed, failed).into());
+    ui.set_downloads_unfinished(s.unfinished() > 0);
+    ui.set_downloads_waiting(s.unfinished() as usize > failed);
+    ui.set_downloads_failed(failed > 0);
+    let (lines, keys) = download_lines(s, failures);
+    ui.set_download_lines(ModelRc::new(VecModel::from(lines)));
+    keys
+}
+
+/// The queue's lines: downloading, waiting and failed, each under its name and with how many more it has
+/// than it lists; and their songs, by the place their buttons send.
+fn download_lines(s: &nori_core::transfers::DownloadSections, failures: &[Option<nori_core::transfers::DownloadFailure>]) -> (Vec<DownloadLine>, Vec<nori_core::ItemKey>) {
+    let (mut lines, mut keys) = (Vec::new(), Vec::new());
+    let sections: [(&str, &[Song], u32, i32); 3] = [(words::downloading_now(), &s.active, 0, 0), (words::waiting(), &s.queued, s.queued_more, 1), (words::failed(), &s.failed, s.failed_more, 2)];
+    // Those downloading but saved already (3) have nothing left to stop.
+    let phase_of = |phase: i32, i: usize| if phase == 0 && i < s.saved as usize { 3 } else { phase };
+    for (title, songs, more, phase) in sections {
+        if songs.is_empty() {
+            continue;
+        }
+        lines.push(DownloadLine { kind: 0, title: title.into(), ..Default::default() });
+        for (i, song) in songs.iter().enumerate() {
+            let line = if phase == 2 { words::download_failure(failures.get(i).copied().flatten()).to_string() } else { song.artist.clone() };
+            lines.push(DownloadLine { kind: 1, title: song.title.clone().into(), line: line.into(), phase: phase_of(phase, i), at: keys.len() as i32 });
+            keys.push(nori_core::Keyed::key(song));
+        }
+        if more > 0 {
+            lines.push(DownloadLine { kind: 2, title: words::downloads_more(more).into(), ..Default::default() });
+        }
+    }
+    (lines, keys)
 }
 
 fn position_shown(ui: &AppWindow, player: Option<&PlayerBar>, position_ms: i32) {
@@ -9579,11 +9716,15 @@ pub(crate) mod tests {
         assert_eq!(band(6), Some(first), "once all are over, the last line is aimed at and the rest stay blurred");
         ui.set_details_open(true);
         assert_eq!(band(2), Some(first), "under a dialog the lyrics stay in focus");
-        let raised = lyrics_focus(&ui).unwrap().raised;
-        // Details' pane: 440 px wide, centered, 80 px down, with its 30 px corners.
-        assert!(matches!(raised[..], [Raised { rect: [420.0, _, 440.0, h], radius: 30.0 }] if h > 0.0), "the dialog's pane stays sharp: {raised:?}");
+        let raised = over_page(&ui);
+        // Details' pane: 440 px wide, centered, 80 px down, its corners a cover's and its padding.
+        assert!(matches!(raised[..], [Raised { rect: [420.0, _, 440.0, h], radius: 24.0 }] if h > 0.0), "the dialog's pane stays sharp: {raised:?}");
         ui.set_details_open(false);
-        assert_eq!(lyrics_focus(&ui).unwrap().raised, [], "a closed dialog leaves nothing sharp");
+        assert_eq!(over_page(&ui), [], "a closed dialog leaves nothing sharp");
+        ui.set_working(true);
+        ui.window().take_snapshot().unwrap();
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [12.0, y, w, 64.0], radius: 18.0 }] if y > 0.0 && w > 0.0), "the downloads' card stays clear: {raised:?}");
     }
 
     #[test]

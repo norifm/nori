@@ -33,6 +33,10 @@
 "%lld%%" = "%lld%%";
 "%lld-bit" = "%lld bits";
 "/s" = "/s";
+"A day" = "Un día";
+"A month" = "Un mes";
+"A week" = "Una semana";
+"A year" = "Un año";
 "API key" = "Clave de API";
 "About" = "Acerca de";
 "Accepts this server’s own certificate. Not needed for installed certificates." = "Acepta el certificado propio de este servidor. No hace falta para certificados instalados.";
@@ -61,6 +65,7 @@
 "All devices" = "Todos los dispositivos";
 "All pass" = "Paso total";
 "All time" = "Todo el tiempo";
+"Allow downloads" = "Permitir descargas";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Autoriza nori en %@ desde Safari, vuelve y pulsa Listo.";
 "Already in sync" = "Ya está sincronizada";
 "Amount" = "Cantidad";
@@ -279,6 +284,7 @@
 "Liked Songs" = "Canciones que te gustan";
 "Limiter" = "Limitador";
 "Link copied" = "Enlace copiado";
+"Link works for" = "El enlace dura";
 "Listen Here" = "Escuchar aquí";
 "Listen again" = "Volver a escuchar";
 "Listening" = "Escuchando";
@@ -460,7 +466,8 @@
 "Server URL" = "URL del servidor";
 "Server not found. Check the address." = "No se encuentra el servidor. Comprueba la dirección.";
 "Settings" = "Ajustes";
-"Share link" = "Enlace compartido";
+"Share" = "Compartir";
+"Share link" = "Compartir enlace";
 "Shared playlists" = "Listas compartidas";
 "Shared secret" = "Secreto compartido";
 "Show profiles" = "Mostrar perfiles";
@@ -564,6 +571,9 @@
 "The sound curve has no usable filters." = "La curva de sonido no tiene filtros utilizables.";
 "The support service didn't answer" = "El servicio de apoyo no respondió";
 "Theme, colors, size" = "Tema, colores, tamaño";
+"They take about %@, more than the %@ free on this iPod." = "Ocupan unos %@, más que los %@ libres en este iPod.";
+"They take about %@." = "Ocupan unos %@.";
+"They take about %@; this iPod has %@ free." = "Ocupan unos %@; este iPod tiene %@ libres.";
 "Thinking" = "Pensando";
 "This account cannot download this song." = "Esta cuenta no puede descargar esta canción.";
 "This certificate is encrypted in a way nori doesn’t read." = "Este certificado está encriptado de forma que nori no lee.";

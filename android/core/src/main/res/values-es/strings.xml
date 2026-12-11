@@ -46,8 +46,6 @@
         <item quantity="one">%d por detectar el ritmo</item>
         <item quantity="other">%d por detectar el ritmo</item>
     </plurals>
-    <string name="downloads_active">%1$d en descarga</string>
-    <string name="downloads_waiting">%1$d esperando</string>
     <string name="downloads_failed">%1$d falló</string>
     <string name="downloads_nothing">Nada descargando</string>
     <string name="eta_seconds">%1$d s izquierda</string>

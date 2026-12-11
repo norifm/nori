@@ -563,6 +563,9 @@ pub struct Downloader {
     store: Arc<Store>,
     analyses: Arc<Analyses>,
     work: Mutex<Work>,
+    /// Some song being fetched was stopped ([`Work::stopped`]): read on every chunk, so the lock is taken
+    /// only then.
+    stopping: AtomicBool,
 }
 
 #[derive(Default)]
@@ -571,6 +574,8 @@ struct Work {
     /// Being fetched, and failed this run (tried again only when asked again).
     busy: HashSet<ItemKey>,
     failed: HashSet<ItemKey>,
+    /// Being fetched when they were stopped ([`Downloader::stop`]): they end at their next chunk.
+    stopped: HashSet<ItemKey>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -609,7 +614,23 @@ impl Downloader {
     pub fn new(client: Arc<Client>, bytes: Arc<dyn ByteSource>, store: Arc<Store>, analyses: Arc<Analyses>) -> Arc<Downloader> {
         settle_names(client.core(), &store);
         analyses.install(Box::new(StoreShelf { analyses: Arc::downgrade(&analyses), store: store.clone() }));
-        Arc::new(Downloader { client, bytes, store, analyses, work: Mutex::new(Work::default()) })
+        Arc::new(Downloader { client, bytes, store, analyses, work: Mutex::new(Work::default()), stopping: AtomicBool::new(false) })
+    }
+
+    /// Stops fetching `ids`, whose rows are already gone: one arriving ends at its next chunk, its part
+    /// kept for a later try; the others are no longer in the queue.
+    pub fn stop(&self, ids: &[ItemKey]) {
+        let mut w = self.work.lock();
+        let arriving: Vec<ItemKey> = ids.iter().filter(|id| w.busy.contains(*id)).cloned().collect();
+        if !arriving.is_empty() {
+            w.stopped.extend(arriving);
+            self.stopping.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether `id` was stopped while it was fetched.
+    fn stopped(&self, id: &ItemKey) -> bool {
+        self.stopping.load(Ordering::Relaxed) && self.work.lock().stopped.contains(id)
     }
 
     fn core(&self) -> &Arc<Core> {
@@ -675,12 +696,21 @@ impl Downloader {
             // The writer's lock is held until the row says the song finished: a writer waiting for it then
             // finds the row done.
             let result = self.fetch(&id).and_then(|_writing| {
+                if self.stopped(&id) {
+                    return Err((transfers::DownloadFailure::Other, "Stopped".into()));
+                }
                 self.probe_saved(core, &id);
                 core.download_settle(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
             });
             let now = nori_core::db::now_ms();
             let mut w = self.work.lock();
             w.busy.remove(&id);
+            // Stopped: its row is gone, so there is nothing to settle, and its slot and mark go.
+            if w.stopped.remove(&id) {
+                self.stopping.store(!w.stopped.is_empty(), Ordering::Relaxed);
+                core.transfers().with(|t| _ = t.forget(&id));
+                continue;
+            }
             if let Err((reason, detail)) = result {
                 nori_core::alog::info(&format!("download {id}: {detail}"));
                 w.failed.insert(id.clone());
@@ -777,6 +807,9 @@ impl Downloader {
                         }
                         at += n as u64;
                         core.transfers().with(|t| t.note(slot, body.len.unwrap_or(0) as i64, at as i64, nori_core::db::now_ms()));
+                        if self.stopped(id) {
+                            return Err((Failure::Other, "Stopped".into()));
+                        }
                     }
                     Err(e) => break Some(e),
                 }

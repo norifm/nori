@@ -177,6 +177,8 @@ struct Shared {
     occluded: Cell<bool>,
     /// Queried each frame for the lyrics focus blur.
     focus: RefCell<Option<FocusSource>>,
+    /// Queried each frame for what the app raises over the page (a dialog's pane, a card).
+    raised: RefCell<Option<RaisedSource>>,
     menu: MenuBar,
     /// Run as the event loop ends, however it ends: on macOS the app menu's and the Dock's Quit, and logging
     /// out, end the process from inside the loop, which never returns to the caller of `run`.
@@ -320,6 +322,7 @@ impl SystemClipboard {
 }
 
 type FocusSource = Box<dyn Fn() -> Option<Focus>>;
+type RaisedSource = Box<dyn Fn() -> Vec<Raised>>;
 
 /// The time a frame shows, for its animations: the display's next refresh, on a grid of its period from
 /// when nori started. A frame starts when the last one is done, which is anywhere within a refresh, so an
@@ -400,7 +403,7 @@ pub struct Focus {
     pub band_h: f32,
     /// A line and the gap after it: each step further from the band blurs a point more.
     pub pitch: f32,
-    /// What sits over the page there (a dialog's pane, the page's menus): left sharp and out of the blur.
+    /// What sits over the page there: left sharp and out of the blur. [`Shared::focus`] fills it.
     pub raised: Vec<Raised>,
 }
 
@@ -463,15 +466,22 @@ impl Shared {
         self.sidebar.get().at(self.clock.now())
     }
 
-    /// The lyrics focus blur to draw this frame, with the page's open menus raised over it.
-    fn focus(&self) -> Option<Focus> {
-        let mut focus = self.focus.borrow().as_ref().and_then(|f| f())?;
+    /// What stands over the page this frame: what the app raises and the page's open menus. The fades under
+    /// the pills leave it out, and so does the lyrics focus blur.
+    fn raised(&self) -> Vec<Raised> {
+        let mut raised = self.raised.borrow().as_ref().map_or_else(Vec::new, |f| f());
         for (layer, role) in self.layers.borrow().iter() {
             if role.get() == Some(Role::Page) {
-                focus.raised.extend(popups(&layer.window));
+                raised.extend(popups(&layer.window));
             }
         }
-        Some(focus)
+        raised
+    }
+
+    /// The lyrics focus blur to draw this frame, with `raised` over it.
+    fn focus(&self, raised: &[Raised]) -> Option<Focus> {
+        let focus = self.focus.borrow().as_ref().and_then(|f| f())?;
+        Some(Focus { raised: raised.to_vec(), ..focus })
     }
 }
 
@@ -567,6 +577,7 @@ pub fn install() -> Result<Compositor, String> {
         page_colour: Cell::new([0.0; 3]),
         occluded: Cell::new(false),
         focus: RefCell::new(None),
+        raised: RefCell::new(None),
         menu: MenuBar::default(),
         on_exit: RefCell::new(None),
         on_wake: RefCell::new(None),
@@ -663,6 +674,10 @@ impl Compositor {
 
     pub fn set_focus_source(&self, f: impl Fn() -> Option<Focus> + 'static) {
         *self.0.focus.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn set_raised_source(&self, f: impl Fn() -> Vec<Raised> + 'static) {
+        *self.0.raised.borrow_mut() = Some(Box::new(f));
     }
 
     /// The pills' x and width (logical pixels), top then player, for the page's popovers.

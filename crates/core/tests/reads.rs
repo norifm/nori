@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use nori_core::cache_policy::{Page, Read};
+use nori_core::share::ShareKind;
 use nori_core::client::{Client, NetProfile};
 use nori_core::transport::{block_on, Exchange, Transport, TransportError, TransportResponse};
 use nori_core::Core;
@@ -119,7 +120,7 @@ fn every_read_makes_page_and_index() {
         (Read::MusicFolders, "folders Music", (0, 0, 0)),
         (Read::Ping, "status 1.16.1 navidrome 0.53 true", (0, 0, 0)),
         (Read::Search { query: id(), songs: 5, albums: 5, artists: 5 }, "found ar1 al1,al2 s1,ext-deezer-song-2", (1, 1, 1)),
-        (Read::ShareLink { id: id() }, "share http://share/1", (0, 0, 0)),
+        (Read::ShareLink { kind: ShareKind::Song, id: id(), expires: 0, downloadable: false }, "share http://share/1", (0, 0, 0)),
         (Read::PullQueue, "queue s1,ext-deezer-song-2 at 1 1234 ms", (0, 0, 0)),
         // A server has no feed of its own.
         (Read::HomeFeed, "feed ", (0, 0, 0)),
@@ -140,7 +141,7 @@ fn an_empty_share_is_no_share() {
     let core = Core::new(String::new(), "reads".into(), Default::default()).unwrap();
     let client = Client::new(core, Arc::new(Answer(r#"{"subsonic-response":{"status":"ok","shares":{"share":[{"url":""}]}}}"#.into())), Default::default());
     client.set_profile(NetProfile { url: "http://h".into(), ..Default::default() });
-    assert!(block_on(client.read_now(Read::ShareLink { id: "s".into() })).is_err());
+    assert!(block_on(client.read_now(Read::ShareLink { kind: ShareKind::Song, id: "s".into(), expires: 0, downloadable: false })).is_err());
 }
 
 #[test]

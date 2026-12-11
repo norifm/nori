@@ -1881,7 +1881,7 @@ fn downloads_refresh_in_sight_with_progress_only() {
     a.tick(due);
     assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::DownloadProgress { finished: 0 }))), "a tick reads progress, not the stored library");
 
-    let sections = Box::new(DownloadSections { active: vec![], queued: vec![song.clone()], failed: vec![], finished: vec![] });
+    let sections = Box::new(DownloadSections { queued: vec![song.clone()], ..Default::default() });
     a.cmds.clear();
     a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![]))));
     assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "progress shown, the next tick set");
@@ -2571,7 +2571,7 @@ fn page_heads_offer_what_the_core_says() {
     let lines: Vec<&str> = s.lines().map(str::trim).collect();
     let at = lines.iter().position(|l| l.starts_with("Record")).unwrap_or_else(|| panic!("{s}"));
     assert!(lines[at + 1].starts_with("Someone") && lines[at + 1].ends_with("Play   Shuffle"), "{s}");
-    assert!(lines[at + 2].starts_with("2001 · 3 songs") && lines[at + 2].ends_with("Download   Add to queue"), "{s}");
+    assert!(lines[at + 2].starts_with("2001 · 3 songs") && lines[at + 2].ends_with("Download   Add to queue   Share link"), "{s}");
     assert!(!s.contains("ALBUM"), "no caption over the title:\n{s}");
     // One of three downloaded: the others; all three: their removal.
     a.knows_downloads(vec![ItemKey::own("1")], vec![SongDownload::Done]);
@@ -5230,7 +5230,7 @@ fn downloads_show_the_reason_for_each_failed_song() {
     a.view = View::Downloads;
     a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
     let failed = [("1", "Blue"), ("2", "Rain")].into_iter().map(|(id, title)| Song { id: id.into(), title: title.into(), ..Default::default() }).collect();
-    let sections = Box::new(DownloadSections { active: vec![], queued: vec![], failed, finished: vec![] });
+    let sections = Box::new(DownloadSections { failed, ..Default::default() });
     a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
     let drawn = draw(&mut a, 120, 30);
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
@@ -5585,4 +5585,48 @@ fn a_crash_is_offered_for_a_report_once() {
     key(&mut a, KeyCode::Char('B'));
     let reports: Vec<&Cmd> = a.cmds.iter().filter(|c| matches!(c, Cmd::ReportCrash(_))).collect();
     assert_eq!(reports, [&Cmd::ReportCrash("Rust panic at crates/x.rs:1:1".into())]);
+}
+
+/// The queue lists its head and counts the rest; d stops a waiting song, c asks before stopping several,
+/// and Retry all queues the failed ones again.
+#[test]
+fn downloads_stop_and_retry_from_the_queue() {
+    let mut a = app();
+    a.view = View::Downloads;
+    a.focus = Focus::Main;
+    let song = |id: &str| Song { id: id.into(), title: format!("Song {id}"), ..Default::default() };
+    let d = crate::backend::Downloads { queued: vec![song("w1"), song("w2")], queued_more: 380, failed: vec![song("f1")], ..Default::default() };
+    a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::new(d)))));
+    let drawn = draw(&mut a, 120, 30);
+    assert!(drawn.contains("Waiting (382)") && drawn.contains("380 more") && drawn.contains("Retry all"), "{drawn}");
+    let row = |a: &App, f: &dyn Fn(&crate::app::DownloadRow) -> bool| a.downloads.ready().unwrap().rows().iter().position(f).unwrap();
+    a.downloads_sel.at = row(&a, &|r| matches!(r, crate::app::DownloadRow::Queued(_, 0)));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('d'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::DownloadStop(ids)) if ids == &[ItemKey { source: None, id: "w1".into() }]), "{:?}", a.cmds);
+    a.downloads_sel.at = row(&a, &|r| matches!(r, crate::app::DownloadRow::RetryAll));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::DownloadRetryFailed)));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('c'));
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, .. }) if matches!(**cmd, Cmd::DownloadStopAll)), "383 songs ask first");
+    assert!(a.cmds.is_empty());
+}
+
+/// The share sheet sets how long its link works and whether it lets people download; the link made shows.
+#[test]
+fn a_share_link_is_made_as_the_sheet_sets_it() {
+    use nori_core::share::{ShareKind, ShareLasts};
+    let mut a = app();
+    a.overlay = Some(Overlay::Share(Box::new(crate::app::ShareDraft::new(ShareKind::Album, None, "al1".into(), "Blue".into(), "Joni".into()))));
+    key(&mut a, KeyCode::Left);
+    key(&mut a, KeyCode::Char(' '));
+    key(&mut a, KeyCode::Enter);
+    assert!(
+        matches!(a.cmds.last(), Some(Cmd::Share { kind: ShareKind::Album, id, lasts: ShareLasts::Month, downloads: true, .. }) if id == "al1"),
+        "{:?}",
+        a.cmds.last()
+    );
+    a.handle(Msg::Shared(Some("https://music.example/share/x".into())));
+    assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://music.example/share/x"));
 }

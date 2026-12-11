@@ -44,7 +44,7 @@ pub enum MenuAct {
 
 /// Song actions this client has no screen or work for: they are not listed.
 fn offered(a: &SongAction) -> bool {
-    !matches!(a, SongAction::StopDownload | SongAction::AddToLibrary | SongAction::Share | SongAction::Details)
+    !matches!(a, SongAction::AddToLibrary | SongAction::Details)
 }
 
 impl App {
@@ -102,16 +102,11 @@ impl App {
         let lyrics = self.lyrics.found().is_some_and(|l| !l.pick.lyrics.lines.is_empty()) && self.song.as_ref().is_some_and(|s| nori_core::Keyed::key(s) == nori_core::Keyed::key(song));
         let r = &self.rules;
         let items = nori_core::menus::song_menu(song.clone(), starred, self.excluded.contains(&nori_core::Keyed::key(song)), download, player, lyrics, r.stars, r.account, r.shares, r.playlists, r.downloads, r.radio, self.guest(), page);
-        let mut lines = Vec::with_capacity(items.len() + 1);
-        let mut more = false;
-        for i in items.into_iter().filter(|i| offered(&i.action) && i.enabled) {
-            if i.more && !more {
-                lines.push(MenuLine::More);
-                more = true;
-            }
-            lines.push(MenuLine::Act(MenuAct::Song(i.action)));
-        }
-        lines
+        // The lines most used first and the rest under More, each in the core's order.
+        let (folded, shown): (Vec<_>, Vec<_>) = items.into_iter().filter(|i| offered(&i.action) && i.enabled).partition(|i| i.more);
+        let act = |i: nori_core::menus::SongMenuItem| MenuLine::Act(MenuAct::Song(i.action));
+        let more = (!folded.is_empty()).then_some(MenuLine::More);
+        shown.into_iter().map(act).chain(more).chain(folded.into_iter().map(act)).collect()
     }
 
     /// The actions plugins add to the menus of `kind`, shown on `items`.
@@ -238,7 +233,12 @@ impl App {
             SongAction::Radio => self.cmds.push(Cmd::PlayFetch(Fetch::Radio(s.id, s.source), false)),
             SongAction::ExcludeFromMixes { on } => self.cmds.push(Cmd::ExcludeFromMixes(nori_core::Keyed::key(&s), on)),
             SongAction::SleepTimer => self.pick_sleep(),
-            SongAction::StopDownload | SongAction::AddToLibrary | SongAction::Share | SongAction::Details => {}
+            SongAction::StopDownload => self.cmds.push(Cmd::DownloadStop(vec![nori_core::Keyed::key(&s)])),
+            SongAction::Share => {
+                let draft = crate::app::ShareDraft::new(nori_core::share::ShareKind::Song, s.source.clone(), s.id.clone(), s.title.clone(), s.artist.clone());
+                self.overlay = Some(Overlay::Share(Box::new(draft)));
+            }
+            SongAction::AddToLibrary | SongAction::Details => {}
         }
     }
 

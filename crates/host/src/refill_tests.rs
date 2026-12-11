@@ -429,3 +429,42 @@ fn a_profile_saved_is_taken_in_place_playing_on() {
         s.close();
     }
 }
+
+/// A download of more than 200 songs waits for the user's answer: no queues nothing, yes all of them.
+#[test]
+fn a_big_download_waits_for_the_users_yes() {
+    let dir = nori_testdir::TempDir::new("host-ask");
+    let url = playlist_server(&["b"]);
+    let (s, _) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
+    let many: Vec<Song> = (0..201).map(|i| Song { id: format!("m{i}"), duration: 1, ..Default::default() }).collect();
+    let pending = || s.core.download_counts().pending;
+    s.download(many.clone());
+    assert_eq!(pending(), 0, "asked first");
+    s.download_answered(false);
+    s.download_answered(true);
+    assert_eq!(pending(), 0, "no is the answer to that ask");
+    s.download(many);
+    s.download_answered(true);
+    assert_eq!(pending(), 201);
+}
+
+/// Stop takes the songs it names out of the queue and Stop all every one left.
+#[test]
+fn stopped_downloads_leave_the_queue() {
+    let dir = nori_testdir::TempDir::new("host-stop");
+    let url = playlist_server(&["b"]);
+    let (s, _) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
+    let songs: Vec<Song> = (0..3).map(|i| Song { id: format!("s{i}"), duration: 1, ..Default::default() }).collect();
+    let unfinished = || s.core.download_ids(false).unwrap().len();
+    s.download(songs);
+    assert_eq!(unfinished(), 3);
+    s.downloads_stop(&[nori_core::ItemKey { source: None, id: "s1".into() }]);
+    assert_eq!(unfinished(), 2);
+    // A song saved while its lyrics are still looked for is kept.
+    let saved = nori_core::ItemKey { source: None, id: "s0".into() };
+    s.core.download_settle(vec![saved.clone()], vec![true]).unwrap();
+    s.downloads_stop(std::slice::from_ref(&saved));
+    assert_eq!(s.core.transfers().held().state(&saved), nori_core::transfers::HeldState::Done);
+    s.downloads_stop_all();
+    assert_eq!(unfinished(), 0);
+}

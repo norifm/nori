@@ -203,6 +203,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         feed: r.feed,
         mixes: r.account && !guest,
         shares: false,
+        share_pages: false,
     };
     if guest {
         shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
@@ -521,8 +522,10 @@ impl PluginProvider {
         if matches!(read, Read::StarredItems) && self.rules.read().as_ref().is_some_and(|(r, _)| r.stars_here) {
             return Ok(None);
         }
-        if let Read::ShareLink { id } = &read {
-            return Ok(self.song_link.as_ref().and_then(|l| l.of(id)).map(|v| Answer::Page(Box::new(Page::ShareUrl { v }))));
+        if let Read::ShareLink { kind, id, .. } = &read {
+            // A plugin names the address of a song only.
+            let link = (*kind == crate::share::ShareKind::Song).then(|| self.song_link.as_ref().and_then(|l| l.of(id))).flatten();
+            return Ok(link.map(|v| Answer::Page(Box::new(Page::ShareUrl { v }))));
         }
         let Some(asked) = request(&read) else { return Ok(None) };
         let call = move |s: &mut Store, x: &nori_plugins::wit::Plugin| x.nori_plugin_provider().call_read(s, &asked);

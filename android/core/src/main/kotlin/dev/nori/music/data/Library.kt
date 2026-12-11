@@ -419,9 +419,9 @@ class Library(
     suspend fun createRadio(name: String, streamUrl: String) = write(Write.CreateRadio(name, streamUrl))
     suspend fun deleteRadio(id: String) = write(Write.DeleteRadio(id))
 
-    /** A public link to a song or album; the server must have sharing enabled. */
-    /** The link that shares song [key], made by its source. */
-    suspend fun share(key: ItemKey): String = withContext(Dispatchers.IO) { (lifted { client.readNowIn(key.source, Read.ShareLink(key.id)) } as Page.ShareUrl).v }
+    /** A public link to the [kind] [key], made by its source and open for [lasts]; [downloads] lets whoever opens it download. */
+    suspend fun share(kind: dev.nori.music.ffi.ShareKind, key: ItemKey, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean): String =
+        withContext(Dispatchers.IO) { lifted { client.shareLink(key.source, kind, key.id, lasts, downloads) } }
 
     // ---- queue hand-off between devices ----
 

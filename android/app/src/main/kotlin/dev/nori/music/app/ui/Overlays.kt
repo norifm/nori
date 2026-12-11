@@ -224,9 +224,14 @@ fun <T : Any> DeleteQuestion(named: T?, name: (T) -> String, onDelete: (T) -> Un
 
 /**
  * The card of an alert dialog, drawn in place inside a [NoriDialog] rather than in a window of its own:
- * raised on the surface with a hairline edge and the sheet's corners, no shadow. 280 to 560 dp wide, 24 dp
- * in, the title over the text over the buttons ([TextAction]s) at the end.
+ * raised on the surface with a hairline edge, no shadow. 280 to 560 dp wide, [DIALOG_PAD] in on every side,
+ * the title over the text over the buttons ([TextAction]s) at the end.
  */
+/** A dialog's padding, the same on every side. */
+internal val DIALOG_PAD = 16.dp
+/** Concentric with a cover in the dialog's corner: the cover's radius plus the padding round it. */
+internal val DialogShape = RoundedCornerShape(Radius.cover + DIALOG_PAD)
+
 @Composable
 fun AlertCard(
     confirmButton: @Composable () -> Unit,
@@ -238,11 +243,11 @@ fun AlertCard(
     val scheme = MaterialTheme.colorScheme
     Surface(
         modifier.sizeIn(minWidth = 280.dp, maxWidth = 560.dp),
-        shape = RoundedCornerShape(Radius.sheet), color = scheme.surfaceContainer, contentColor = scheme.onSurface,
+        shape = DialogShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface,
         border = hairlineBorder(),
     ) {
-        // The buttons' words line up with the text's edge; their own padding is the card's at the foot.
-        Column(Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 10.dp)) {
+        // The buttons' words line up with the text's edge; their own padding makes up the foot's.
+        Column(Modifier.padding(start = DIALOG_PAD, top = DIALOG_PAD, end = DIALOG_PAD, bottom = DIALOG_PAD - 10.dp)) {
             title?.let {
                 ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)) {
                     Box(Modifier.padding(bottom = 12.dp)) { it() }

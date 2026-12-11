@@ -61,6 +61,9 @@ pub enum Said {
     Pictured,
     /// What an update check found ([`Handle::update_check`]).
     Update(UpdateFound),
+    /// A download big enough to ask first (`Core::download_ask`): the client asks, and answers through
+    /// [`Handle::download_answered`].
+    DownloadAsk(nori_core::transfers::DownloadAsk),
     /// Downloaded songs to offer an analysis: AutoMix was turned on, or an update changed the analysis
     /// ([`Handle::analysis_offer`]). The client asks, and answers yes through [`Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
@@ -383,6 +386,8 @@ pub struct Parts {
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
+    /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
+    download_asked: parking_lot::Mutex<Option<AskedDownload>>,
     /// The sound pages in sight ([`Parts::sound_page`]).
     pub(crate) tuning: nori_core::tuning::SoundTuning,
     pub(crate) tasks: Arc<dyn Tasks>,
@@ -393,6 +398,12 @@ pub struct Parts {
     /// The output the engine last said it plays on, for the plugins.
     #[cfg(feature = "desktop")]
     pub(crate) output: parking_lot::Mutex<String>,
+}
+
+/// Songs to download once the user says yes: a playlist's, which then stays downloaded as it changes.
+struct AskedDownload {
+    songs: Vec<Song>,
+    playlist: Option<String>,
 }
 
 /// What a session opened its profile's account and members with, to open one again in place.
@@ -573,6 +584,7 @@ impl Session {
             analyses,
             covers,
             covers_kept: Arc::default(),
+            download_asked: parking_lot::Mutex::default(),
             bytes,
             level,
             search: SearchSession::new(),
@@ -1239,11 +1251,73 @@ impl Handle {
         self.core.download_progress(self.offline, nori_core::db::now_ms())
     }
 
-    /// Queues `songs` for download (their covers kept too) and starts the downloader.
+    /// Queues `songs` for download (their covers kept too) and starts the downloader; one big enough asks
+    /// first ([`Said::DownloadAsk`]).
     pub fn download(&self, songs: Vec<Song>) {
+        if !self.asks_first(&songs, None) {
+            self.download_now(songs);
+        }
+    }
+
+    fn download_now(&self, songs: Vec<Song>) {
         self.note(queue_downloads(&self.core, songs));
         self.keep_download_covers();
         self.start_downloads();
+    }
+
+    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first.
+    fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
+        let free = self.store.as_ref().and_then(|s| crate::free_bytes(s.dir()));
+        let Some(ask) = self.core.download_ask(songs.to_vec(), free) else { return false };
+        *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string) });
+        (self.out)(Said::DownloadAsk(ask));
+        true
+    }
+
+    /// The answer to [`Said::DownloadAsk`]: yes downloads what it asked about.
+    pub fn download_answered(&self, yes: bool) {
+        let Some(asked) = self.download_asked.lock().take().filter(|_| yes) else { return };
+        match asked.playlist {
+            Some(id) => self.download_playlist_now(id, asked.songs),
+            None => self.download_now(asked.songs),
+        }
+    }
+
+    /// Stops downloading `ids`: those waiting leave the queue, a failed one is let go, and one arriving
+    /// stops where it is.
+    pub fn downloads_stop(&self, ids: &[ItemKey]) {
+        // A song saved already is kept: removing it is Remove download's, not Stop's.
+        let ids: Vec<ItemKey> = {
+            let held = self.core.transfers().held();
+            ids.iter().filter(|id| held.state(id) != nori_core::transfers::HeldState::Done).cloned().collect()
+        };
+        let ids = &ids[..];
+        for id in ids {
+            let _ = self.core.download_remove(id.clone());
+        }
+        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.forget(id)));
+        if let Some(d) = &self.downloader {
+            d.stop(ids);
+        }
+        (self.out)(Said::Working);
+    }
+
+    /// Stops every download not finished yet.
+    pub fn downloads_stop_all(&self) {
+        let ids = self.core.download_cancel_all().unwrap_or_default();
+        if let Some(d) = &self.downloader {
+            d.stop(&ids);
+        }
+        (self.out)(Said::Working);
+    }
+
+    /// Every failed download queued again, listed on the screen or not.
+    pub fn downloads_retry_failed(&self) {
+        match self.core.download_failed() {
+            Ok(songs) if !songs.is_empty() => self.download_now(songs),
+            Ok(_) => {}
+            Err(e) => self.note(Note::DownloadFailed(e)),
+        }
     }
 
     /// Keeps the covers of the profile's downloads and lets go of the others, on a thread of its own: a
@@ -1271,6 +1345,12 @@ impl Handle {
     /// Downloads playlist `id`, all of whose `songs` are given, and keeps it downloaded as it changes
     /// (`Core::download_playlist`).
     pub fn download_playlist(&self, id: String, songs: Vec<Song>) {
+        if !self.asks_first(&songs, Some(&id)) {
+            self.download_playlist_now(id, songs);
+        }
+    }
+
+    fn download_playlist_now(&self, id: String, songs: Vec<Song>) {
         match self.core.download_playlist(id, songs) {
             Ok(change) => {
                 self.note(Note::Downloading(change.queued.fresh.len() + change.queued.again.len()));

@@ -402,6 +402,17 @@ export struct IdentityLine {
     chosen: bool,
 }
 
+// A line of the downloads' queue: a section's name (`kind` 0), a song (1) in `phase` 0 downloading, 1 waiting,
+// 2 failed or 3 saved and still worked on, or how many more its section holds (2); `at` is the song's place,
+// which its buttons send.
+export struct DownloadLine {
+    kind: int,
+    title: string,
+    line: string,
+    phase: int,
+    at: int,
+}
+
 // What the downloads are doing: the words, the cover of the song in flight, and the bar, `stages` long with
 // `stage` of them done and the next `permille` along.
 export struct WorkCard {
@@ -1936,10 +1947,13 @@ global SupportSlot {
     in-out property <length> middle;
 }
 
-// Where the dialog shown last has its pane, for the compositor (app.rs reads it while a dialog is open): the
-// lyrics' focus blur leaves it sharp.
-export global DialogPane {
-    in-out property <Pane> at;
+// What stands over the page, for the compositor (app.rs reads each while it shows): the lyrics' focus blur and
+// the fades under the pills leave it sharp.
+export global OverPage {
+    // The pane of the dialog shown last.
+    in-out property <Pane> dialog;
+    // The downloads' card in the window's corner.
+    in-out property <Pane> work;
 }
 
 // A dialog over the dimmed page: its title, then what it holds (groups, a field, its buttons at the end).
@@ -1953,9 +1967,11 @@ component Dialog inherits Rectangle {
     in property <length> middle: -1px;
     callback dismissed;
     callback went-back;
+    // The same on every side.
+    property <length> pad: 16px;
     property <Pane> pane: { x: sheet.absolute-position.x, y: sheet.absolute-position.y, width: sheet.width, height: sheet.height, radius: sheet.border-radius };
-    init => { DialogPane.at = self.pane; }
-    changed pane => { DialogPane.at = self.pane; }
+    init => { OverPage.dialog = self.pane; }
+    changed pane => { OverPage.dialog = self.pane; }
     background: Theme.ground.with-alpha(0.6);
     // It takes the keys as it opens; a field in it takes them after and passes Escape up to here.
     FocusScope {
@@ -1971,6 +1987,8 @@ component Dialog inherits Rectangle {
             clicked => { root.dismissed(); }
         }
         sheet := MenuSheet {
+            // Concentric with an 8 px cover in its corner: the cover's radius plus the padding round it.
+            border-radius: 8px + root.pad;
             x: root.middle < 0 ? (parent.width - self.width) / 2 : clamp(root.middle - root.absolute-position.x - self.width / 2, 16px, parent.width - self.width - 16px);
             // In the middle of the window, as a sheet.
             y: (parent.height - self.height) / 2;
@@ -1978,7 +1996,7 @@ component Dialog inherits Rectangle {
             height: min(body.preferred-height, parent.height - 120px);
             TouchArea {}
             body := VerticalLayout {
-                padding: 16px;
+                padding: root.pad;
                 spacing: 12px;
                 if root.title != "" || root.back: HorizontalLayout {
                     spacing: 8px;
@@ -9599,7 +9617,35 @@ export component AppWindow inherits Window {
     // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
     // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
     in property <string> downloads-line;
-    in property <[string]> failed-downloads;
+    // The queue while anything is unfinished: the song in flight of how many ("34 of 412", empty while
+    // nothing arrives), its pace, how far all of it is (-1: no bar), and its lines, each list cut short.
+    in property <bool> downloads-unfinished;
+    // Songs are still to arrive; saved ones are being worked on (lyrics, analysis, beats).
+    in property <bool> downloads-waiting;
+    in property <bool> downloads-working;
+    // Some song is still to download (not only the work on saved ones): the work card offers to stop.
+    in property <bool> downloads-stoppable;
+    in property <bool> downloads-failed;
+    in property <string> downloads-done-of;
+    in property <string> downloads-pace;
+    in property <int> downloads-permille: -1;
+    in property <[DownloadLine]> download-lines;
+    callback downloads-stop-all();
+    callback downloads-retry-all();
+    // The share sheet: what it shares, how long its link works (`share-lasts`, `share-last` the one picked,
+    // under `share-caption`) and whether whoever opens it may download; `share-busy` while the server makes it.
+    in-out property <bool> share-open;
+    in property <string> share-title;
+    in property <string> share-line;
+    in property <string> share-cover;
+    in property <string> share-caption;
+    in property <[string]> share-lasts;
+    in-out property <int> share-last;
+    in-out property <bool> share-downloads;
+    in property <bool> share-busy;
+    callback share-made();
+    // A queue line's button: `retry` its failed song, else stop or let it go.
+    callback download-line-act(int, bool);
     in property <[string]> downloads-chips;
     in property <int> downloads-chip;
     in property <int> downloads-picked: -1;
@@ -9904,11 +9950,11 @@ export component AppWindow inherits Window {
     out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
     // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
     // decades', or the gutter.
-    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import ? Frame.column-x(self.page-w) : root.page-gutter;
+    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0);
+    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12426,12 +12472,15 @@ export component AppWindow inherits Window {
                 }
 
                 // What is kept on this computer, as Android's page: what is on its way, the albums, then the songs.
+                // On a wide window it stands in the column an album's page does, the gutters inside it.
                 if root.view == View.downloads: Fade {
                     push: true;
                     downloads-flick := Remembered {
+                        property <length> inset: max(0px, Frame.column-x(self.width) - root.page-gutter);
                         content-height: kept.preferred-height;
                         kept := VerticalLayout {
-                            width: parent.width;
+                            x: downloads-flick.inset;
+                            width: parent.width - 2 * downloads-flick.inset;
                             padding-bottom: 100px;
                             VerticalLayout {
                                 padding-left: root.page-gutter + Frame.back-room;
@@ -12447,10 +12496,72 @@ export component AppWindow inherits Window {
                                     font-weight: 700;
                                     letter-spacing: -0.5px;
                                 }
-                                Text {
+                                if !root.downloads-unfinished: Text {
                                     text: root.downloads-line;
                                     color: Theme.dim;
                                     font-size: 13px;
+                                }
+                            }
+                            // How far the queue is, and Stop all and Retry all.
+                            if root.downloads-picked < 0 && root.downloads-unfinished: VerticalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                padding-bottom: 20px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.downloads-done-of != "" ? root.downloads-done-of : root.downloads-line;
+                                        color: Theme.text;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.downloads-pace;
+                                        color: Theme.dim;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                // The seek bar's track and fill.
+                                if root.downloads-permille >= 0: Rectangle {
+                                    height: 4px;
+                                    border-radius: 2px;
+                                    background: Theme.text.with-alpha(0.22);
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * clamp(root.downloads-permille / 1000, 0, 1);
+                                        border-radius: 2px;
+                                        background: Theme.text;
+                                        animate width { duration: Motion.reduced ? 0ms : 900ms; }
+                                    }
+                                }
+                                if root.downloads-done-of != "" && root.downloads-failed: Text {
+                                    text: root.downloads-line;
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    padding-top: 4px;
+                                    // Stopping is for songs still to arrive, not for the work on saved ones.
+                                    if root.downloads-waiting && !root.downloads-working: Capsule {
+                                        text: L10n.t("Stop all");
+                                        icon: Icons.xmark;
+                                        ink: Theme.plate;
+                                        label: Theme.plate-ink;
+                                        clicked => { root.downloads-stop-all(); }
+                                    }
+                                    if root.downloads-failed: Capsule {
+                                        text: L10n.t("Retry all");
+                                        icon: Icons.refresh;
+                                        ink: Theme.plate;
+                                        label: Theme.plate-ink;
+                                        clicked => { root.downloads-retry-all(); }
+                                    }
                                 }
                             }
                             if root.downloads-chips.length > 0: HorizontalLayout {
@@ -12465,26 +12576,67 @@ export component AppWindow inherits Window {
                                     clicked => { root.downloads-chip-picked(i); }
                                 }
                             }
-                            if root.downloads-picked < 0 && root.failed-downloads.length > 0: failures := Rectangle {
-                                property <length> seen-from: -downloads-flick.content-y - self.y;
-                                property <length> seen-to: self.seen-from + downloads-flick.height;
-                                height: 34px + root.failed-downloads.length * 32px;
-                                SectionTitle {
-                                    x: root.page-gutter;
-                                    text: L10n.t("Failed");
-                                    height: 26px;
-                                }
-                                for line[i] in root.failed-downloads: Rectangle {
-                                    y: 26px + i * 32px;
-                                    height: 32px;
-                                    if self.y + self.height > failures.seen-from && self.y < failures.seen-to: Text {
+                            // Downloading, waiting and failed: each song with its stop (and a failed one's retry).
+                            if root.downloads-picked < 0 && root.download-lines.length > 0: VerticalLayout {
+                                padding-bottom: 20px;
+                                for l in root.download-lines: Rectangle {
+                                    height: l.kind == 0 ? 34px : l.kind == 2 ? 26px : 44px;
+                                    if l.kind == 0: SectionTitle {
                                         x: root.page-gutter;
-                                        width: parent.width - 2 * self.x;
+                                        width: parent.width - 2 * root.page-gutter;
+                                        text: l.title;
+                                    }
+                                    if l.kind == 2: Text {
+                                        x: root.page-gutter;
                                         height: parent.height;
-                                        text: line;
+                                        text: l.title;
                                         color: Theme.dim;
+                                        font-size: 12px;
                                         vertical-alignment: center;
-                                        overflow: elide;
+                                    }
+                                    if l.kind == 1: HorizontalLayout {
+                                        padding-left: root.page-gutter;
+                                        padding-right: root.page-gutter - 6px;
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text {
+                                                text: l.title;
+                                                color: Theme.text;
+                                                font-size: 13px;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: l.line;
+                                                color: Theme.dim;
+                                                font-size: 12px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if l.phase == 2: IconButton {
+                                            y: (parent.height - self.height) / 2;
+                                            glyph: Icons.refresh;
+                                            icon: 18px;
+                                            clicked => { root.download-line-act(l.at, true); }
+                                        }
+                                        if l.phase != 3: IconButton {
+                                            y: (parent.height - self.height) / 2;
+                                            glyph: Icons.xmark;
+                                            icon: 18px;
+                                            quiet: true;
+                                            clicked => { root.download-line-act(l.at, false); }
+                                        }
+                                        // Saved already, still worked on: the downloaded mark, in the stop's place.
+                                        if l.phase == 3: Rectangle {
+                                            width: 32px;
+                                            Icon {
+                                                glyph: Icons.check-circle;
+                                                colour: Theme.dim;
+                                                width: 16px;
+                                                height: 16px;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -12785,7 +12937,7 @@ export component AppWindow inherits Window {
                                                 }
                                                 for a in root.page-acts: IconButton {
                                                     y: (parent.height - self.height) / 2;
-                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
+                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
                                                     quiet: true;
                                                     size: 44px;
                                                     icon: 24px;
@@ -12840,7 +12992,7 @@ export component AppWindow inherits Window {
                                         }
                                         for a in root.page-acts: IconButton {
                                             y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : Icons.download;
+                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
                                             quiet: true;
                                             size: 44px;
                                             icon: 24px;
@@ -13389,22 +13541,33 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // What the downloads are doing, over the page's foot at the player pill's start: the song in flight
-            // and its cover, what is left, and a bar of the stages (the bytes, then the work on the songs).
-            if root.working: Glass {
-                x: max(16px, Chrome.player-x);
-                y: parent.height - Chrome.bottom-room - self.height - 4px;
-                width: min(340px, parent.width - 32px);
-                height: 66px;
+            // What the downloads are doing, in the window's corner beside the player pill (above it where the
+            // pill leaves too little room): the song in flight and its cover, what is left, and a bar of the
+            // stages (the bytes, then the work on the songs). A click opens Downloads; its × stops them all.
+            property <length> work-beside: Chrome.player-x - 24px;
+            if root.working: work-card := Glass {
+                property <Pane> pane: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height, radius: self.radius };
+                init => { OverPage.work = self.pane; }
+                changed pane => { OverPage.work = self.pane; }
+                x: 12px;
+                y: work-beside >= 240px ? parent.height - 12px - self.height : parent.height - Chrome.bottom-room - self.height - 4px;
+                width: work-beside >= 240px ? min(340px, work-beside) : min(340px, parent.width - 24px);
+                height: 64px;
                 radius: 18px;
                 accessible-role: progress-indicator;
                 accessible-label: root.work.title;
                 accessible-value: root.work.line;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.go(View.downloads); }
+                }
                 HorizontalLayout {
                     padding: 10px;
-                    padding-right: 14px;
+                    padding-left: work-card.width >= 320px ? 10px : 16px;
+                    padding-right: 8px;
                     spacing: 12px;
-                    Rectangle {
+                    // Narrow beside the player pill, the words keep the room; the title still says what moves.
+                    if work-card.width >= 320px: Rectangle {
                         width: 46px;
                         height: 46px;
                         border-radius: 10px;
@@ -13437,7 +13600,7 @@ export component AppWindow inherits Window {
                                 font-weight: 600;
                                 overflow: elide;
                             }
-                            if root.work.header != "": Text {
+                            if root.work.header != "" && work-card.width >= 320px: Text {
                                 text: root.work.header;
                                 color: Theme.dim;
                                 font-size: 11px;
@@ -13464,6 +13627,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    if root.downloads-stoppable: IconButton {
+                        y: (parent.height - self.height) / 2;
+                        glyph: Icons.xmark;
+                        icon: 18px;
+                        quiet: true;
+                        clicked => { root.downloads-stop-all(); }
                     }
                 }
             }
@@ -14902,6 +15072,86 @@ export component AppWindow inherits Window {
                     clicked => {
                         root.ask-open = root.ask-stays;
                         root.setting-typed(root.ask-name, root.ask-text);
+                    }
+                }
+            }
+        }
+
+        if root.share-open: Dialog {
+            sheet-width: 400px;
+            dismissed => { root.share-open = false; }
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 8px;
+                    background: Theme.raised;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.art(root.share-cover, 0, root.covers-rev);
+                        image-fit: cover;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: root.share-title;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    if root.share-line != "": Text {
+                        text: root.share-line;
+                        color: Theme.dim;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+            Caption {
+                text: root.share-caption;
+            }
+            // The choices span the dialog's width, as the plate and the buttons under them do.
+            lasts := HorizontalLayout {
+                spacing: 6px;
+                for t[i] in root.share-lasts: Chip {
+                    width: (lasts.width - (root.share-lasts.length - 1) * 6px) / root.share-lasts.length;
+                    text: t;
+                    lit: i == root.share-last;
+                    clicked => { root.share-last = i; }
+                }
+            }
+            DialogGroup {
+                HorizontalLayout {
+                    padding: 8px;
+                    ToggleLine {
+                        title: L10n.t("Allow downloads");
+                        on: root.share-downloads;
+                        toggled(on) => { root.share-downloads = on; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Cancel");
+                    clicked => { root.share-open = false; }
+                }
+                Capsule {
+                    text: L10n.t("Copy link");
+                    icon: Icons.copy;
+                    opacity: root.share-busy ? 0.5 : 1;
+                    clicked => {
+                        if !root.share-busy {
+                            root.share-made();
+                        }
                     }
                 }
             }

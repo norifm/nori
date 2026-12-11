@@ -602,6 +602,8 @@ final class Core {
             askCurve(text, offered: flag != 0)
         case NORI_REPORT_ANALYSIS_OFFER:
             askAnalysis(songs: Int(count), minutes: Int(ms), changed: flag != 0)
+        case NORI_REPORT_DOWNLOAD_ASK:
+            askDownload(songs: Int(count), bytes: Int(ms), free: Int(text), fits: flag != 0)
         default:
             break
         }
@@ -627,6 +629,17 @@ final class Core {
         let ask = UIAlertController(title: Say.analysisOfferTitle(songs), message: Say.analysisOfferText(minutes: minutes, changed: changed), preferredStyle: .alert)
         ask.addAction(UIAlertAction(title: Say.analysisOfferNo, style: .cancel))
         ask.addAction(UIAlertAction(title: Say.analysisOfferYes, style: .default) { _ in nori_ios_analyse_downloads() })
+        shown.present(ask, animated: true)
+    }
+
+    /// A download of many or big songs: how many, what they take and the room for them; Download starts it.
+    private func askDownload(songs: Int, bytes: Int, free: Int?, fits: Bool) {
+        var top = UIApplication.shared.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let shown = top else { return }
+        let ask = UIAlertController(title: Say.downloadAskTitle(songs), message: Say.downloadAskText(bytes: bytes, free: free, fits: fits), preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel) { _ in nori_ios_download_answer(0) })
+        ask.addAction(UIAlertAction(title: Say.download, style: .default) { _ in nori_ios_download_answer(1) })
         shown.present(ask, animated: true)
     }
 

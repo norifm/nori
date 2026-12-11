@@ -10,6 +10,7 @@ use nori_core::client::{NetResult, Starrable};
 use nori_host::session::{PlaylistChange, PlaylistChanged};
 use nori_core::menus::{row_swipe, saved_mix_name, sleep_choices, song_menu, PlaylistEdit, RowSwipeAct, SongAction, SongDownload, SongMenuItem};
 use nori_core::browse::ProfileRules;
+use nori_core::share::{ShareKind, ShareLasts};
 use nori_core::{PageOrigin, Song};
 use serde_json::{json, Value};
 
@@ -178,8 +179,12 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
                 s.enqueue(vec![song.clone()], action == 1);
                 1
             }
-            4 | 5 => {
+            4 => {
                 s.downloads_remove(&[song.key()]);
+                1
+            }
+            5 => {
+                s.downloads_stop(&[song.key()]);
                 1
             }
             6 => {
@@ -197,20 +202,27 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
     })
 }
 
-/// A link to song `index` of list `list` from the server, to free; NULL when it could not be made.
-/// Blocks.
+/// A public link to song `index` of list `list` from its server, open for `lasts` ([`share`]), to free;
+/// NULL when it could not be made. Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_share(list: u64, index: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
         };
-        let Some((client, _)) = server() else { return std::ptr::null_mut() };
-        match nori_core::transport::block_on(client.read_now_in(song.source, Read::ShareLink { id: song.id })) {
-            Ok(Page::ShareUrl { v }) => CString::new(v).map_or(std::ptr::null_mut(), CString::into_raw),
-            _ => std::ptr::null_mut(),
-        }
+        share(song.source, ShareKind::Song, song.id, lasts, downloads)
     })
+}
+
+/// A public link to `kind` `id` of `source`, open for `lasts` (an index into [`ShareLasts::ALL`]),
+/// `downloads` (1) letting whoever opens it download, to free; NULL when it could not be made. Blocks.
+pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, lasts: i32, downloads: i32) -> *mut c_char {
+    let lasts = usize::try_from(lasts).ok().and_then(|i| ShareLasts::ALL.get(i).copied()).unwrap_or_default();
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
+    match nori_core::transport::block_on(client.share_link(source, kind, id, lasts, downloads != 0)) {
+        Ok(link) => CString::new(link).map_or(std::ptr::null_mut(), CString::into_raw),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// The playlists offered for song `index` of list `list`, or for the queue when `index` is negative.

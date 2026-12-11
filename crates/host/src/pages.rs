@@ -508,7 +508,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
 /// The Downloads page as the downloads go on, after it read what is downloaded with `finished` songs of
 /// this session done: what is on its way, and what is downloaded (`stored`) only once more are done.
 fn download_progress(sections: DownloadSections, finished: usize, stored: impl FnOnce() -> Result<DownloadedLibrary, CoreError>) -> Result<PageGot, CoreError> {
-    if sections.finished.len() == finished {
+    if sections.finished_count() == finished {
         return Ok(PageGot::DownloadProgress(Box::new(sections)));
     }
     Ok(PageGot::Downloads(Box::new(Downloads { stored: stored()?, sections })))
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn downloads_are_read_again_only_once_more_are_done() {
         let song = |id: &str| Song { id: id.into(), ..Default::default() };
-        let sections = |finished: Vec<Song>| DownloadSections { active: vec![song("on-its-way")], queued: vec![], failed: vec![], finished };
+        let sections = |finished: Vec<Song>| DownloadSections { active: vec![song("on-its-way")], finished, ..Default::default() };
         let read = std::cell::Cell::new(0);
         let stored = || {
             read.set(read.get() + 1);

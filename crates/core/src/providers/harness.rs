@@ -10,6 +10,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::cache_policy::{Page, Read, Stored};
+use crate::share::ShareKind;
 use crate::client::{Client, NetResult};
 use crate::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
 use crate::{Album, Artist, Song};
@@ -258,7 +259,7 @@ fn asked_reads() -> Vec<Read> {
         Read::AlbumSongs { id: "al1".into() },
         Read::PlaylistSongs { id: "p1".into() },
         Read::NowPlaying { id: "s1".into() },
-        Read::ShareLink { id: "s1".into() },
+        Read::ShareLink { kind: ShareKind::Song, id: "s1".into(), expires: 1_700_000_000_000, downloadable: true },
         Read::PullQueue,
     ]
 }

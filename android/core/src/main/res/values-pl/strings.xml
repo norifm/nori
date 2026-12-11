@@ -60,8 +60,6 @@
         <item quantity="many">Do wykrycia rytmu: %d</item>
         <item quantity="other">Do wykrycia rytmu: %d</item>
     </plurals>
-    <string name="downloads_active">W trakcie pobierania: %1$d</string>
-    <string name="downloads_waiting">Oczekuje: %1$d</string>
     <string name="downloads_failed">Nieudane: %1$d</string>
     <string name="downloads_nothing">Brak trwających pobrań</string>
     <string name="eta_seconds">Pozostało %1$d s</string>

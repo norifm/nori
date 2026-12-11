@@ -31,7 +31,7 @@
     "playlist",
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked, shown: (part: Shown) => void): Promise<Shown> => {
-      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, null, d.imported && !!d.playlist.editable)) as string[];
+      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, null, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote)) as string[];
       // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
       // once the whole has come.
       let whole = false;
@@ -156,7 +156,7 @@
       {/snippet}
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
-        {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} />{/if}
+        {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>

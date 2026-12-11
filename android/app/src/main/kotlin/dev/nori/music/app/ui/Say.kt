@@ -1100,7 +1100,7 @@ class Say(private val r: Resources) {
     val instantMix: String = r.getString(R.string.menu_radio)
     private val menuExclude: String = r.getString(R.string.menu_exclude_from_mixes)
     private val menuInclude: String = r.getString(R.string.menu_include_in_mixes)
-    private val menuShare: String = r.getString(R.string.menu_share_link)
+    val menuShare: String = r.getString(R.string.menu_share_link)
 
     /** A line of the song menu, by what it does (`menus::song_menu`). */
     fun songAction(a: SongAction): String = when (a) {
@@ -1594,6 +1594,38 @@ class Say(private val r: Resources) {
     val discard: String get() = r.getString(R.string.discard)
     val keepEditing: String get() = r.getString(R.string.keep_editing)
     fun stopAllText(unfinished: Int): String = r.getQuantityString(R.plurals.stop_all_text, unfinished, unfinished)
+    /** "34 of 412": the song in flight of the batch's. */
+    fun downloadPosition(position: Int, total: Int): String = r.getString(R.string.download_position, position, total)
+    fun downloadsToGo(n: Int): String = r.getString(R.string.downloads_to_go, n)
+    fun downloadsFailedCount(n: Int): String = r.getString(dev.nori.music.core.R.string.downloads_failed, n)
+    /** Under a list cut short: "380 more". */
+    fun downloadsMore(n: Int): String = r.getQuantityString(R.plurals.downloads_more, n, n)
+    fun downloadAskTitle(songs: Int): String = r.getQuantityString(R.plurals.download_ask_title, songs, songs)
+    /** What [ask]'s songs take and the room for them, then, [mobile], that they come over mobile data. */
+    fun downloadAskText(ask: dev.nori.music.ffi.transfers.DownloadAsk?, mobile: Boolean): String {
+        val size = ask?.let { a ->
+            val bytes = dev.nori.music.text.Fmt.bytes(a.bytes.toLong())
+            val free = a.freeBytes?.let { dev.nori.music.text.Fmt.bytes(it.toLong()) }
+            when {
+                free == null -> r.getString(R.string.download_ask_size, bytes)
+                a.fits -> r.getString(R.string.download_ask_free, bytes, free)
+                else -> r.getString(R.string.download_ask_full, bytes, free)
+            }
+        }
+        val data = if (mobile) r.getString(if (ask == null) R.string.download_mobile_text else R.string.download_ask_mobile) else null
+        return listOfNotNull(size, data).joinToString(" ")
+    }
+    val shareLastsLabel: String get() = r.getString(R.string.share_lasts)
+    fun shareLasts(l: dev.nori.music.ffi.ShareLasts): String = r.getString(
+        when (l) {
+            dev.nori.music.ffi.ShareLasts.DAY -> R.string.share_day
+            dev.nori.music.ffi.ShareLasts.WEEK -> R.string.share_week
+            dev.nori.music.ffi.ShareLasts.MONTH -> R.string.share_month
+            dev.nori.music.ffi.ShareLasts.YEAR -> R.string.share_year
+        },
+    )
+    val shareDownloads: String get() = r.getString(R.string.share_downloads)
+    val shareLinkButton: String get() = r.getString(R.string.share_link_button)
     fun removeDownloadsTitle(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_title, n, n)
     fun removeDownloadsText(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_text, n, n)
 

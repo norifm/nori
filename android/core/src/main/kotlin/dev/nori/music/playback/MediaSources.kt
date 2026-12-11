@@ -127,7 +127,9 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     val database = StandaloneDatabaseProvider(context)
     val streamEvictor = ResizableEvictor(settings.effective.value.cacheMb * 1024L * 1024L, ::added)
     val streamCache = SimpleCache(File(context.cacheDir, "stream"), streamEvictor, database)
-    val downloadCache = SimpleCache(File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads"), Arrivals(::added), database)
+    /** Where downloads are kept. */
+    val downloadDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
+    val downloadCache = SimpleCache(downloadDir, Arrivals(::added), database)
 
     private val motionDir = File(context.cacheDir, "motion")
 

@@ -380,6 +380,87 @@ pub fn installed_on() -> &'static str {
 /// The name the ask sheet sends back when a removal of downloads is confirmed.
 pub const REMOVE_DOWNLOADS: &str = "remove-downloads";
 
+/// The name the ask sheet sends back when stopping every download is agreed to.
+pub const STOP_ALL: &str = "stop-all-downloads";
+
+/// Asks before stopping `unfinished` downloads, and what that does.
+pub fn stop_all(unfinished: u32) -> (&'static str, String) {
+    let note = tr_plural(
+        "stop_all_text",
+        unfinished as u64,
+        "%d song that has not finished downloading leaves the queue. Songs already downloaded stay.",
+        "%d songs that have not finished downloading leave the queue. Songs already downloaded stay.",
+    );
+    (tr("Stop all downloads?"), note)
+}
+
+pub fn stop_all_button() -> &'static str {
+    tr("Stop all")
+}
+
+/// The name the ask sheet sends back when a big download is agreed to.
+pub const DOWNLOAD_ASK: &str = "download-ask";
+
+/// Asks before downloading many or big songs: how many, what they take and the room for them.
+pub fn download_ask(a: &nori_core::transfers::DownloadAsk) -> (String, String) {
+    let title = tr_plural("download_ask_title", a.songs as u64, "Download %d song?", "Download %d songs?");
+    let bytes = numbers::bytes(a.bytes as i64, ".");
+    let note = match a.free_bytes.map(|f| numbers::bytes(f as i64, ".")) {
+        None => tr("They take about {size}.").replace("{size}", &bytes),
+        Some(free) if a.fits => tr("They take about {size}; this computer has {free} free.").replace("{size}", &bytes).replace("{free}", &free),
+        Some(free) => tr("They take about {size}, more than the {free} free on this computer.").replace("{size}", &bytes).replace("{free}", &free),
+    };
+    (title, note)
+}
+
+/// The button that says yes to [`download_ask`].
+pub fn download() -> &'static str {
+    tr("Download")
+}
+
+/// The downloads queue's sections.
+pub fn downloading_now() -> &'static str {
+    tr("Downloading")
+}
+
+pub fn waiting() -> &'static str {
+    tr("Waiting")
+}
+
+pub fn failed() -> &'static str {
+    tr("Failed")
+}
+
+/// Under a list cut short: "380 more".
+pub fn downloads_more(n: u32) -> String {
+    tr_plural("downloads_more", n as u64, "%d more", "%d more")
+}
+
+/// The song in flight of the batch's: "34 of 412".
+pub fn done_of(position: i32, total: i32) -> String {
+    message(tr("{value1} of {value2}"), &[("value1", position.to_string()), ("value2", total.to_string())])
+}
+
+/// A batch's pace: "3.2 MB/s · 12:34 left".
+pub fn pace(speed_bps: i64, eta_s: i64) -> String {
+    [numbers::speed(speed_bps, "."), time_left(eta_s)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Over the share sheet's choices of how long its link works.
+pub fn share_lasts() -> &'static str {
+    tr("Link works for")
+}
+
+pub fn share_lasts_choice(l: nori_core::share::ShareLasts) -> &'static str {
+    use nori_core::share::ShareLasts;
+    match l {
+        ShareLasts::Day => tr("A day"),
+        ShareLasts::Week => tr("A week"),
+        ShareLasts::Month => tr("A month"),
+        ShareLasts::Year => tr("A year"),
+    }
+}
+
 /// Asks before removing `n` downloads, and what that does.
 pub fn remove_downloads(n: usize) -> (String, &'static str) {
     let title = tr_plural("remove_downloads_title", n as u64, "Remove the download?", "Remove %d downloads?");

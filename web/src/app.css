@@ -89,6 +89,7 @@
   --r-card: 12px;
   --r-tile: 18px;
   --r-sheet: 26px;
+  --pad-dialog: 16px;
   --hairline: 0.5px;
   /* The side margin every page shares (a phone's; a wide window keeps the web's wider one), and the gaps:
      tight, row, section. */
@@ -490,10 +491,13 @@ dialog.sheet .handle {
 
 /* A dialog: a card on the surface over the scrim, a hairline edge and the sheet's corners, no shadow. Its
    title, what it says (groups of rows too), then its buttons at the end, words in ink in line with the text. */
+/* --pad-dialog on every side, but --pad-foot under a row of text actions: 6 px, their own padding making up
+   the rest. Its corners are concentric with a cover in its corner: the cover's radius plus the padding. */
 dialog.card {
-  padding: 18px 20px 10px;
+  --pad-foot: 6px;
+  padding: var(--pad-dialog) var(--pad-dialog) var(--pad-foot);
   border: var(--hairline) solid var(--hair);
-  border-radius: var(--r-sheet);
+  border-radius: calc(var(--r-cover) + var(--pad-dialog));
   background: var(--surface);
   color: var(--ink);
   width: min(400px, calc(100vw - 32px));
@@ -918,8 +922,9 @@ input[type="range"].range::-moz-range-thumb {
     width: min(380px, calc(100vw - 32px));
     margin: 80px auto auto;
     max-height: calc(100dvh - 120px);
-    padding: 16px;
-    border-radius: 30px;
+    --pad-foot: var(--pad-dialog);
+    padding: var(--pad-dialog);
+    border-radius: calc(var(--r-cover) + var(--pad-dialog));
   }
   dialog.card[open],
   dialog.card > form.body {

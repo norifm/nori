@@ -72,6 +72,10 @@ pub enum Msg {
     Volume(f32),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
+    /// Downloading some songs asks first (`Said::DownloadAsk`).
+    DownloadAsk(nori_core::transfers::DownloadAsk),
+    /// The share sheet's link, or None when the server made none.
+    Shared(Option<String>),
     /// What syncing the imported playlist did.
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
     /// Imported playlists synced by themselves.
@@ -179,6 +183,8 @@ impl Msg {
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),
             Msg::Volume(v) => format!("volume {v}"),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
+            Msg::DownloadAsk(a) => format!("download ask {a:?}"),
+            Msg::Shared(link) => format!("shared: {}", link.is_some()),
             Msg::Starred => "star marks".into(),
             Msg::Synced(..) => "playlist synced".into(),
             Msg::Imported => "imported playlists synced".into(),
@@ -313,8 +319,13 @@ pub enum Data {
 #[derive(Default)]
 pub struct Downloads {
     pub active: Vec<Song>,
+    /// The first `saved` of `active` are downloaded, still worked on (`DownloadSections`).
+    pub saved: u32,
     pub queued: Vec<Song>,
+    /// How many more wait, and failed, than the lists hold (`DownloadSections`).
+    pub queued_more: u32,
     pub failed: Vec<Song>,
+    pub failed_more: u32,
     pub failures: Vec<Option<nori_core::transfers::DownloadFailure>>,
     pub stored: nori_core::library::DownloadedLibrary,
     /// Active kind filter on the Downloads page; None for All.
@@ -575,6 +586,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Volume(v) => Msg::Volume(v),
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
+        Said::DownloadAsk(a) => Msg::DownloadAsk(a),
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
             UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),
@@ -643,7 +655,18 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         PageGot::Downloads(d) => {
             let nori_host::pages::Downloads { sections, stored } = *d;
             let failures = core.download_failures(sections.failed.iter().map(nori_core::Keyed::key).collect());
-            Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, failures, stored, kind: None }))
+            Data::Downloads(Box::new(Downloads {
+                finished: sections.finished_count(),
+                active: sections.active,
+                saved: sections.saved,
+                queued: sections.queued,
+                queued_more: sections.queued_more,
+                failed: sections.failed,
+                failed_more: sections.failed_more,
+                failures,
+                stored,
+                kind: None,
+            }))
         }
         PageGot::DownloadProgress(s) => {
             let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());

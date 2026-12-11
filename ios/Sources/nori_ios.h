@@ -81,6 +81,9 @@ typedef struct NoriReport {
 #define NORI_REPORT_MIX_OUT 28
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 #define NORI_REPORT_IMPORTED 29
+/// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag 1
+/// when they fit. nori_ios_download_answer answers it.
+#define NORI_REPORT_DOWNLOAD_ASK 30
 
 typedef void (*NoriReportFn)(const NoriReport *report);
 
@@ -534,6 +537,8 @@ void nori_ios_device_forget(const char *output);
 void nori_ios_curve_answer(void);
 /// The yes to the last NORI_REPORT_ANALYSIS_OFFER: the downloads are read back.
 void nori_ios_analyse_downloads(void);
+/// The answer to the last NORI_REPORT_DOWNLOAD_ASK: 1 downloads what it asked about.
+void nori_ios_download_answer(int32_t yes);
 
 /// The AutoEQ list's hits, JSON to free: {short, count, hits: [{name, source, form, target, path}]}.
 char *nori_ios_autoeq_browse(const char *query);
@@ -553,8 +558,11 @@ uint64_t nori_ios_keep_now(uint64_t token);
 char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
 /// Radio blocks and answers the songs played (-1 failed); otherwise 1 done. -1 when it failed.
 int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t on);
-/// The server's link to the song, to free; NULL when none. Blocks.
-char *nori_ios_song_share(uint64_t list, int32_t index);
+/// A public link to the song from its server, open for `lasts` (0 a day, 1 a week, 2 a month, 3 a year),
+/// `downloads` 1 letting whoever opens it download, to free; NULL when none. Blocks.
+char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads);
+/// The same for the album or playlist a page of `kind` named by `id` shows.
+char *nori_ios_page_share(int32_t kind, const char *id, int32_t lasts, int32_t downloads);
 /// Picker rows for song `index` of list `list`, or the whole queue if `index` is negative. Blocks.
 char *nori_ios_playlist_choices(uint64_t list, int32_t index);
 /// Playlist edits; a playlist is named by its item's `ref`. Block; JSON action result to free.

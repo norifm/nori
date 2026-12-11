@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use nori_core::cache_policy::{Page, Read};
+use nori_core::share::ShareKind;
 use nori_core::client::Client;
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::settings_store::Settings;
@@ -32,10 +33,11 @@ fn a_plugins_library_lists_its_artists_and_songs_and_shares_a_song() {
     assert_eq!(page.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["two", "three"], "from the offset asked, in the plugin's order");
     assert!(page.exhausted, "fewer than a page: the list ends there");
 
-    let shared = |id: &str| match block_on(client.read_now(Read::ShareLink { id: id.into() })) {
+    let shared = |kind: ShareKind, id: &str| match block_on(client.read_now(Read::ShareLink { kind, id: id.into(), expires: 0, downloadable: false })) {
         Ok(Page::ShareUrl { v }) => Some(v),
         _ => None,
     };
-    assert_eq!(shared("test-two").as_deref(), Some("https://songs.example/two"), "a song is shared at the address its manifest names");
-    assert_eq!(shared("other"), None);
+    assert_eq!(shared(ShareKind::Song, "test-two").as_deref(), Some("https://songs.example/two"), "a song is shared at the address its manifest names");
+    assert_eq!(shared(ShareKind::Song, "other"), None);
+    assert_eq!(shared(ShareKind::Album, "test-two"), None, "it names addresses of songs only");
 }

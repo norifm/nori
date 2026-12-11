@@ -1390,7 +1390,16 @@ fn about(f: &mut Frame, area: Rect, a: &nori_core::pages::ArtistAbout, whole: bo
 }
 
 fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
-    let mut body = heading(f, area, View::Downloads.name(), tr("D on a song, an album or a playlist downloads it"), t);
+    // While songs arrive, how far they are; while saved ones are worked on, on what; otherwise how to download.
+    let head = match app.work.as_deref() {
+        Some(nori_core::transfers::Progress::Fetching(n)) => crate::text::downloads_head(n),
+        Some(p) => {
+            let (what, left) = crate::text::progress(p);
+            [what, left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+        }
+        None => tr("D on a song, an album or a playlist downloads it").into(),
+    };
+    let mut body = heading(f, area, View::Downloads.name(), &head, t);
     match &app.downloads {
         Load::Failed(e) => return failed(f, body, t, &e.clone()),
         Load::Ready(_) => {}
@@ -1438,11 +1447,13 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
             let title = fit(&title, w.saturating_sub(failure.width() + 5).max(8));
             Line::from(vec![Span::styled(format!("  {title}"), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
         }
-        crate::app::DownloadRow::Song(list, i, None) => {
+        crate::app::DownloadRow::Song(list, i, None) | crate::app::DownloadRow::Queued(list, i) => {
             let mut line = item_line(&Item::Song(list.to_vec(), *i), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
+        crate::app::DownloadRow::More(n) => Line::from(Span::styled(format!("  {}", crate::text::downloads_more(*n)), t.dim())),
+        crate::app::DownloadRow::RetryAll => Line::from(Span::styled(format!("  ↻ {}", crate::text::retry_all()), Style::default().fg(t.ink))),
     });
 }
 
@@ -2980,6 +2991,39 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let r = centred(area, 24, lines.len() as u16 + 3);
             let inner = popup(f, r, Span::raw(""), t);
             put(f, Paragraph::new(lines).alignment(Alignment::Center), inner);
+        }
+        Overlay::Share(d) => {
+            let w = 60.min(area.width);
+            let lasts = crate::text::share_lasts_choice(d.lasts());
+            let mut lines = vec![
+                Line::from(Span::styled(d.title.clone(), bold().fg(t.ink))),
+                Line::from(Span::styled(d.line.clone(), t.dim())),
+                Line::from(""),
+                Line::from(vec![Span::styled(format!("{}  ", crate::text::share_lasts()), t.dim()), Span::styled(format!("‹ {lasts} ›"), Style::default().fg(t.ink))]),
+                Line::from(vec![Span::styled(if d.downloads { "[x] " } else { "[ ] " }, Style::default().fg(t.ink)), Span::styled(crate::text::share_downloads(), Style::default().fg(t.ink))]),
+                Line::from(""),
+            ];
+            lines.push(Line::from(Span::styled(if d.busy { tr("Making the link…") } else { crate::text::share_keys() }, t.dim())));
+            let r = centred(area, w, lines.len() as u16 + 3);
+            let inner = popup(f, r, Span::styled(format!(" {} ", crate::text::share_title()), bold().fg(t.ink)), t);
+            put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
+        }
+        Overlay::ShareLink { link } => {
+            let code = nori_core::remote::qr_code(link.clone());
+            let qr = code.as_ref().map(qr_lines).unwrap_or_default();
+            let qr_w = qr.first().map_or(0, |l| l.width() as u16);
+            let fits = qr_w + 4 <= area.width && qr.len() as u16 + 7 <= area.height;
+            let w = (qr_w.max(link.width() as u16) + 6).min(area.width);
+            let mut lines: Vec<Line> = Vec::new();
+            if fits {
+                lines.extend(qr);
+                lines.push(Line::from(""));
+            }
+            lines.extend(wrap(link, w.saturating_sub(4) as usize).into_iter().map(|l| Line::from(Span::styled(l, Style::default().fg(t.ink)))));
+            lines.push(Line::from(Span::styled(crate::text::share_link_keys(), t.dim())));
+            let r = centred(area, w, lines.len() as u16 + 4);
+            let inner = popup(f, r, Span::styled(format!(" {} ", crate::text::share_title()), bold().fg(t.ink)), t);
+            put(f, Paragraph::new(lines).alignment(Alignment::Center), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner });
         }
         Overlay::Invite { link } => {
             let code = nori_core::remote::qr_code(link.clone());

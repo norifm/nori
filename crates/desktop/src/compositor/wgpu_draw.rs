@@ -412,7 +412,8 @@ impl Draw {
         };
         self.stage(GpuStage::FrameRendered);
         let (w, h) = (self.config.width as f32, self.config.height as f32);
-        let focus = s.focus().filter(|_| !self.software);
+        let raised = s.raised();
+        let focus = s.focus(&raised).filter(|_| !self.software);
         let glass_needed = !self.software && (s.seen(Role::Top) > 0.0 || s.seen(Role::Player) > 0.0 || focus.is_some());
         if glass_needed {
             self.glass.blur_page(&mut enc, &page, self.size(), focus.as_ref().map_or(&[], |f| &f.raised), scale);
@@ -432,9 +433,7 @@ impl Draw {
             // How much of the pill, its glass and its fade is left out as it fades.
             let gone = [0.0, 0.0, 0.0, 1.0 - seen];
             let py = pyramid.as_ref().unwrap_or(&page);
-            let f = fade_of(role, win, corner, sidebar);
-            let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [red, green, blue, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], gone);
-            draws.push((&g.fade, g.group(&u, &page, py)));
+            draws.push(g.fade_draw(&fade_of(role, win, corner, sidebar), [red, green, blue], &raised, &page, [w, h], scale, gone));
             let (rect, radius) = (pill_rect(role, win, corner, sidebar).scaled(scale), pill_radius(role) * scale);
             if self.software {
                 draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h], gone));
@@ -575,6 +574,13 @@ impl Glass {
     fn plate_draw(&self, rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], page: &wgpu::TextureView, [w, h]: [f32; 2], gone: [f32; 4]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
         let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], gone);
         (&self.plate, self.group(&u, page, page))
+    }
+
+    /// The page's colour over what runs out under a pill, leaving out what is `raised` over the page.
+    #[allow(clippy::too_many_arguments)] // the fade's uniforms, laid out in one place
+    fn fade_draw(&self, f: &Fade, [r, g, b]: [f32; 3], raised: &[Raised], page: &wgpu::TextureView, [w, h]: [f32; 2], scale: f32, gone: [f32; 4]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
+        let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [r, g, b, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], gone);
+        (&self.fade, self.group(&with_raised(u, raised, scale), page, page))
     }
 
     /// The lyrics' focus over the page, on a `view` sized target.
@@ -1173,6 +1179,51 @@ mod tests {
         }
         for (x, y) in [(4, 16), (32, 4), (8, 8), (55, 23), (60, 28)] {
             assert_eq!(at(x, y), [0, 0, 0, 255], "the page outside and in the corners at ({x}, {y})");
+        }
+    }
+
+    /// The fade under the player pill leaves a card raised over the page in the window's corner as it is, and
+    /// fades the page beside it.
+    #[test]
+    fn the_fade_leaves_what_is_raised_over_the_page_clear() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (w, h) = (128u32, 64u32);
+        let made = |label, usage| d.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label), size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT, usage, view_formats: &[],
+        });
+        // A black page fading into white paper over its whole height, the window's edge at the bottom; a card in
+        // the corner.
+        let page = made("page", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        q.write_texture(page.as_image_copy(), &[0, 0, 0, 255].repeat((w * h) as usize), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, page.size());
+        let page = page.create_view(&Default::default());
+        let target = made("target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let glass = Glass::new(&d, &q);
+        let size = [w as f32, h as f32];
+        let fade = Fade { strip: Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, at: 0.2, top: false };
+        let card = Raised { rect: [4.0, 24.0, 48.0, 36.0], radius: 8.0 };
+        let draws = [glass.copy_draw(&page, &page, size), glass.fade_draw(&fade, [1.0; 3], &[card], &page, size, 1.0, [0.0; 4])];
+        let mut enc = d.create_command_encoder(&Default::default());
+        pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        }, target.size());
+        q.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let drawn = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        let at = |x: u32, y: u32| -> [u8; 4] { drawn[((y * w + x) * 4) as usize..][..4].try_into().unwrap() };
+        for (x, y) in [(28, 42), (8, 56), (48, 28)] {
+            assert_eq!(at(x, y), [0, 0, 0, 255], "the card as it is at ({x}, {y})");
+        }
+        // Beside the card, and in its rounded corner, near the window's edge: mostly paper.
+        for (x, y) in [(90, 56), (60, 56), (5, 59)] {
+            assert!(at(x, y)[1] > 180, "faded at ({x}, {y}): {:?}", at(x, y));
         }
     }
 

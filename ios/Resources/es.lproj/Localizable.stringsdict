@@ -50,6 +50,38 @@
       <string>%1$d canciones</string>
     </dict>
   </dict>
+  <key>download_ask_title</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>¿Descargar %d canción?</string>
+      <key>other</key>
+      <string>¿Descargar %d canciones?</string>
+    </dict>
+  </dict>
+  <key>downloads_more</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d más</string>
+      <key>other</key>
+      <string>%d más</string>
+    </dict>
+  </dict>
   <key>extra_header_count</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

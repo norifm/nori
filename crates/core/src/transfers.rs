@@ -595,8 +595,28 @@ impl Core {
             let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!(), " AND done=1"), crate::db::items::SONG))?;
             recent.iter().filter_map(|id| st.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).ok()).collect()
         };
-        let [active, queued, failed, finished] = self.downloads.with(|t| t.sections(&pending, &done, Keyed::key));
-        Ok(DownloadSections { active, queued, failed, finished })
+        let lists = self.downloads.with(|t| t.sections(&pending, &done, Keyed::key));
+        // The saved songs still worked on lead the songs downloading.
+        let saved = lists[0].iter().take_while(|s| done.iter().any(|d| d.key() == s.key())).count() as u32;
+        Ok(DownloadSections::shown(lists, saved))
+    }
+
+    /// Every failed download, listed on the screen or not: what Retry all queues again.
+    pub fn download_failed(&self) -> crate::Result<Vec<crate::Song>> {
+        let pending = self.downloads(false)?;
+        let [_, _, failed, _] = self.downloads.with(|t| t.sections(&pending, &[], Keyed::key));
+        Ok(failed)
+    }
+
+    /// Whether downloading `songs` asks first ([`nori_transfers::transfers::download_ask`]): those not downloaded or on
+    /// their way yet, sized at the download quality, with `free_bytes` left where they go (None: unknown).
+    pub fn download_ask(&self, songs: Vec<crate::Song>, free_bytes: Option<u64>) -> Option<DownloadAsk> {
+        let kbps = self.download_kbps();
+        let held = self.downloads.held();
+        let mut seen = HashSet::new();
+        let new: Vec<&crate::Song> = songs.iter().filter(|s| held.state(&s.key()) == HeldState::Absent && seen.insert(s.key())).collect();
+        let bytes = new.iter().map(|s| nori_transfers::transfers::expected_bytes(s.size as i64, s.duration as i64, kbps).max(0) as u64).sum();
+        nori_transfers::transfers::download_ask(new.len() as u32, bytes, free_bytes)
     }
 
     /// [`Core::download_sections`]' counts, without reading the songs.
@@ -957,6 +977,42 @@ mod tests {
         }
     }
 
+    /// The screen lists the head of a big queue and counts the rest; Retry all still gets every failed song.
+    #[test]
+    fn a_big_queue_shows_its_head_and_counts_the_rest() {
+        let core = core();
+        let ids: Vec<String> = (0..60).map(|i| format!("s{i:02}")).collect();
+        core.download_queue(ids.iter().map(|i| song(i)).collect()).unwrap();
+        core.downloads.with(|t| {
+            t.followed(&ItemKey::own("s00"), DOWNLOADING, 0);
+            for i in &ids[1..26] {
+                t.followed(&ItemKey::own(i), FAILED, 0);
+            }
+        });
+        let s = core.download_sections().unwrap();
+        assert_eq!((s.active.len(), s.queued.len(), s.queued_more, s.failed.len(), s.failed_more), (1, 20, 14, 20, 5));
+        assert_eq!([s.queued[0].id.as_str(), s.queued[1].id.as_str()], ["s26", "s27"], "in queue order");
+        assert_eq!(s.unfinished(), 60);
+        assert_eq!(core.download_failed().unwrap().len(), 25);
+    }
+
+    /// Only a download that is many songs, big, or bigger than the room left asks first; songs already
+    /// downloaded or on their way count for nothing.
+    #[test]
+    fn a_download_asks_first_only_when_big() {
+        let core = core();
+        let sized = |id: &str, mb: u64| Song { id: id.into(), size: mb << 20, ..Default::default() };
+        let many: Vec<Song> = (0..201).map(|i| sized(&format!("m{i}"), 1)).collect();
+        let ask = core.download_ask(many.clone(), None).expect("201 songs ask");
+        assert_eq!((ask.songs, ask.bytes, ask.fits), (201, 201 << 20, true));
+        assert_eq!(core.download_ask(many[..200].to_vec(), None), None, "an album or a playlist of 200 starts");
+        assert!(core.download_ask(vec![sized("big", 6_000)], None).is_some(), "over 5 GB");
+        let tight = core.download_ask(vec![sized("a", 50), sized("b", 50)], Some(60 << 20)).expect("no room");
+        assert!(!tight.fits);
+        core.download_queue(many[..150].to_vec()).unwrap();
+        assert_eq!(core.download_ask(many, None), None, "150 of them already on their way");
+    }
+
     #[test]
     fn queue_counts_are_the_sections_sizes() {
         let core = core();
@@ -973,6 +1029,7 @@ mod tests {
         assert_eq!(core.download_waiting().unwrap(), s.active.iter().chain(&s.queued).map(crate::Keyed::key).collect());
         // "a" downloading, "e" saved and processed, "c" and "d" queued.
         assert_eq!(counts, DownloadQueueCounts { waiting: 4, failed: 1 });
+        assert_eq!((s.saved, s.active[0].id.as_str()), (1, "e"), "the saved song leads, with nothing left to stop");
     }
 
     #[test]

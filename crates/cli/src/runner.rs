@@ -1456,6 +1456,26 @@ impl Runner {
                 s.downloads_remove(&ids);
                 s.load(crate::backend::Req::Downloads);
             }
+            Cmd::DownloadAnswered(yes) => s.download_answered(yes),
+            Cmd::DownloadStop(ids) => {
+                s.downloads_stop(&ids);
+                s.load(crate::backend::Req::Downloads);
+            }
+            Cmd::DownloadStopAll => {
+                s.downloads_stop_all();
+                s.load(crate::backend::Req::Downloads);
+            }
+            Cmd::DownloadRetryFailed => {
+                s.downloads_retry_failed();
+                s.load(crate::backend::Req::Downloads);
+            }
+            Cmd::Share { kind, source, id, lasts, downloads } => {
+                let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
+                nori_host::spawn("nori-share", move || {
+                    let link = block_on(client.share_link(source, kind, id, lasts, downloads)).ok();
+                    let _ = tx.send(Msg::From(at, Box::new(Msg::Shared(link))));
+                });
+            }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
             Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
             Cmd::Pin(id, at, on) => s.core.pin_playlist(id, at, on),

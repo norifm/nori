@@ -504,7 +504,7 @@ fn time_left(download_s: Option<f64>, a: &After) -> f64 {
 }
 
 /// Expected download size: duration at the transcode bitrate, or the file size at original quality.
-fn expected_bytes(size_bytes: i64, duration_s: i64, bitrate_kbps: i32) -> i64 {
+pub fn expected_bytes(size_bytes: i64, duration_s: i64, bitrate_kbps: i32) -> i64 {
     if bitrate_kbps > 0 && duration_s > 0 { duration_s * bitrate_kbps as i64 * 125 } else { size_bytes }
 }
 
@@ -1256,6 +1256,17 @@ impl Tracker {
         &self.notice
     }
 
+    /// A batch's bytes arrive: some song of it is still open.
+    pub fn fetching(&self) -> bool {
+        !self.batch.open.is_empty()
+    }
+
+    /// [`Tracker::processing_at`] the platform's clock now; None before it has one.
+    pub fn processing_now(&mut self) -> Option<Processing> {
+        let now = self.platform_now()?;
+        self.processing_at(now)
+    }
+
     /// What the downloads are doing at the platform's `now` (`listed` more queued, `waiting` for a network):
     /// the batch's bytes while any song of it is open, then the work on the saved songs; None once all is done.
     pub fn progress(&mut self, listed: i32, waiting: bool, now: i64) -> Option<Progress> {
@@ -1724,15 +1735,80 @@ pub struct DownloadRecovery {
     pub unfinished: bool,
 }
 
-/// The downloads screen's lists, in queue order.
-#[derive(Debug, Clone)]
+/// The downloads screen's lists, in queue order, each the first of its songs ([`SHOWN`], [`SHOWN_DONE`])
+/// and how many more it has: a big batch shows the head of its queue, not a thousand rows.
+#[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DownloadSections {
     pub active: Vec<Song>,
+    /// The first `saved` of `active` are downloaded already, their lyrics or analysis still to come:
+    /// nothing of them is left to stop.
+    pub saved: u32,
     pub queued: Vec<Song>,
+    pub queued_more: u32,
     pub failed: Vec<Song>,
+    pub failed_more: u32,
     /// This session's finished songs, newest first.
     pub finished: Vec<Song>,
+    pub finished_more: u32,
+}
+
+/// How many waiting or failed songs the downloads screen lists.
+pub const SHOWN: usize = 20;
+/// How many of this session's finished songs it lists.
+pub const SHOWN_DONE: usize = 10;
+
+impl DownloadSections {
+    /// The screen's sections of `lists` (downloading, waiting, failed, finished), each cut to what it shows;
+    /// `saved` of those downloading are downloaded already.
+    pub fn shown([active, queued, failed, finished]: [Vec<Song>; 4], saved: u32) -> DownloadSections {
+        let cut = |mut songs: Vec<Song>, n: usize| {
+            let more = songs.len().saturating_sub(n) as u32;
+            songs.truncate(n);
+            (songs, more)
+        };
+        let ((queued, queued_more), (failed, failed_more), (finished, finished_more)) = (cut(queued, SHOWN), cut(failed, SHOWN), cut(finished, SHOWN_DONE));
+        DownloadSections { active, saved, queued, queued_more, failed, failed_more, finished, finished_more }
+    }
+
+    /// This session's finished songs, listed or not.
+    pub fn finished_count(&self) -> usize {
+        self.finished.len() + self.finished_more as usize
+    }
+
+    /// The songs downloading, waiting or failed, listed or not: what Stop all stops.
+    pub fn unfinished(&self) -> u32 {
+        (self.active.len() + self.queued.len() + self.failed.len()) as u32 + self.queued_more + self.failed_more
+    }
+}
+
+/// [`DownloadSections::unfinished`], for a client holding the record.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn downloads_unfinished(sections: DownloadSections) -> u32 {
+    sections.unfinished()
+}
+
+/// More songs than this ask before they download ([`download_ask`]).
+const ASK_SONGS: u32 = 200;
+/// More bytes than this (5 GB) ask before they download.
+const ASK_BYTES: u64 = 5_000_000_000;
+
+/// What downloading some songs asks first: how many aren't downloaded yet, about how many bytes they take,
+/// the room left where they go (None: unknown), and whether they fit in it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct DownloadAsk {
+    pub songs: u32,
+    pub bytes: u64,
+    pub free_bytes: Option<u64>,
+    pub fits: bool,
+}
+
+/// The ask before downloading `songs` new songs of about `bytes` with `free_bytes` left; None when they
+/// are few and small enough to start at once.
+pub fn download_ask(songs: u32, bytes: u64, free_bytes: Option<u64>) -> Option<DownloadAsk> {
+    let fits = free_bytes.is_none_or(|free| bytes <= free);
+    (songs > ASK_SONGS || bytes > ASK_BYTES || !fits).then_some(DownloadAsk { songs, bytes, free_bytes, fits })
 }
 
 /// The sizes of [`DownloadSections`]' queue: downloading or queued, and failed.

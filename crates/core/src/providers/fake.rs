@@ -35,7 +35,7 @@ struct Fake {
 
 /// Signed out, its favorites are kept on this device.
 fn rules(signed_in: bool) -> ProfileRules {
-    ProfileRules { account: false, playlists: signed_in, indexed: false, remote: false, stars: true, stars_here: !signed_in, scrobbles: signed_in, feed: true, mixes: signed_in, shares: false, ..profile_rules(false) }
+    ProfileRules { account: false, playlists: signed_in, indexed: false, remote: false, stars: true, stars_here: !signed_in, scrobbles: signed_in, feed: true, mixes: signed_in, shares: false, share_pages: false, ..profile_rules(false) }
 }
 
 fn song(id: &str, title: &str) -> Song {

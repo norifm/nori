@@ -365,35 +365,52 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     private val _shares = Channel<String>(Channel.BUFFERED)
     /** Links ready to hand to the system share sheet. */
     val shares = _shares.receiveAsFlow()
-    fun share(key: dev.nori.music.ffi.model.ItemKey) = attempt(null) { _shares.send(nori.library.share(key)) }
 
-    private val _mobileDownload = MutableStateFlow<List<Song>?>(null)
-    /** Songs asked for on mobile data, waiting for a yes before they download. */
-    val mobileDownload: StateFlow<List<Song>?> = _mobileDownload.asStateFlow()
-    /** The playlist [mobileDownload] is, when it is one. */
-    private var mobilePlaylist: String? = null
+    private val _sharing = MutableStateFlow<ShareItem?>(null)
+    /** What the share sheet is open on. */
+    val sharing: StateFlow<ShareItem?> = _sharing.asStateFlow()
+    private val _shareMaking = MutableStateFlow(false)
+    /** The server is making the share sheet's link. */
+    val shareMaking: StateFlow<Boolean> = _shareMaking.asStateFlow()
+
+    fun askShare(item: ShareItem) { _sharing.value = item }
+    fun closeShare() { _sharing.value = null }
+
+    /** A link to [item] made as the sheet set it, handed to the system share sheet; the sheet closes once it is. */
+    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean) = attempt(null) {
+        _shareMaking.value = true
+        try {
+            _shares.send(nori.library.share(item.kind, item.key, lasts, downloads))
+            if (_sharing.value == item) _sharing.value = null
+        } finally {
+            _shareMaking.value = false
+        }
+    }
+
+    private val _downloadQuestion = MutableStateFlow<DownloadQuestion?>(null)
+    /** Songs waiting for a yes before they download: many, big, or over mobile data. */
+    val downloadQuestion: StateFlow<DownloadQuestion?> = _downloadQuestion.asStateFlow()
 
     /**
-     * Downloads [songs]; all of [playlist]'s, when given, which is then kept downloaded as it changes. On mobile
-     * data it asks first; with no network at all they wait for one, as on Wi-Fi.
+     * Downloads [songs]; all of [playlist]'s, when given, which is then kept downloaded as it changes. A big
+     * download (the core's `download_ask`) and one on mobile data ask first; with no network at all they
+     * wait for one, as on Wi-Fi.
      */
     fun download(songs: List<Song>, playlist: String? = null) {
         // [downloadNow] has its failure in its result.
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { nori.http.onMobileData }) {
-                mobilePlaylist = playlist
-                _mobileDownload.value = songs
-            } else downloadNow(songs, playlist)
+            val (mobile, ask) = withContext(Dispatchers.IO) { nori.http.onMobileData to nori.core.downloadAsk(songs, nori.downloads.freeBytes()?.toULong()) }
+            if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(songs, playlist, ask, mobile)
+            else downloadNow(songs, playlist)
         }
     }
 
-    /** The answer to downloading [mobileDownload] over mobile data. */
-    fun downloadOnMobileData(yes: Boolean) {
-        val songs = _mobileDownload.value ?: return
-        _mobileDownload.value = null
-        val playlist = mobilePlaylist
+    /** The answer to [downloadQuestion]. */
+    fun downloadAnswered(yes: Boolean) {
+        val q = _downloadQuestion.value ?: return
+        _downloadQuestion.value = null
         // [downloadNow] has its failure in its result.
-        if (yes) viewModelScope.launch { downloadNow(songs, playlist) }
+        if (yes) viewModelScope.launch { downloadNow(q.songs, q.playlist) }
     }
 
     private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
@@ -469,6 +486,11 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     // The submission has its failure in its result.
     fun retryDownloads(songs: List<Song>) = viewModelScope.launch {
         tellDownloadSubmission(nori.downloads.download(songs))
+    }
+    /** Every failed download again, those the screen lists and those it only counts. */
+    fun retryFailedDownloads() = viewModelScope.launch {
+        val failed = withContext(Dispatchers.IO) { runCatching { nori.core.downloadFailed() }.getOrDefault(emptyList()) }
+        if (failed.isNotEmpty()) tellDownloadSubmission(nori.downloads.download(failed))
     }
     fun cancelDownloads(songs: List<Song>) = nori.downloads.cancel(songs.map { it.key })
     fun cancelAllDownloads() = nori.downloads.cancelAll()
@@ -551,3 +573,9 @@ sealed interface CardItem {
     data class OfArtist(val artist: Artist) : CardItem
     data class OfMix(val mix: MixCard) : CardItem
 }
+
+/** What a share sheet is about: the [kind] [key], shown as [title] over [line] beside [cover]. */
+data class ShareItem(val kind: dev.nori.music.ffi.ShareKind, val key: ItemKey, val title: String, val line: String, val cover: String?)
+
+/** Songs asked for that wait for a yes: [ask] when they are many or big, [mobile] when they'd come over mobile data. */
+data class DownloadQuestion(val songs: List<Song>, val playlist: String?, val ask: dev.nori.music.ffi.transfers.DownloadAsk?, val mobile: Boolean)

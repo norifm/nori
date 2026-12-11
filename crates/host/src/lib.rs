@@ -50,6 +50,33 @@ pub fn store_build() -> bool {
 }
 
 /// The database shared by all profiles and the settings.
+/// Bytes free to this user on the disk holding `dir`; None when the system can't say.
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: all zeros is a valid `statvfs`, which the call fills.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` ends in NUL and `st` outlives the call.
+        (unsafe { libc::statvfs(path.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: `path` ends in NUL; the totals not wanted are null, which the call allows.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(not(any(unix, all(windows, feature = "desktop"))))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 pub fn db_path(data: &Path) -> String {
     data.join(nori_core::db::DB_FILE).to_string_lossy().into_owned()
 }

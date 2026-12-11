@@ -223,6 +223,11 @@ impl Store {
         self.dir.join(STREAM).join(file_name(key))
     }
 
+    /// The folder it keeps its files in.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     /// The path of the finished download saved under `name`, the name its row keeps
     /// (`Core::download_name`).
     pub fn download_path(&self, name: &str) -> PathBuf {

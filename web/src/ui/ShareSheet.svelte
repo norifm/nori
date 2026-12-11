@@ -1,0 +1,111 @@
+<script lang="ts">
+  // A public link to a song, album or playlist, made by its server (`share_link`): how long it stays open and
+  // whether whoever opens it may download, then the link, copied.
+  import { ask } from "../rpc";
+  import { ui } from "../state/ui.svelte";
+  import { W } from "../words";
+  import Cover from "./Cover.svelte";
+
+  const LASTS = ["Day", "Week", "Month", "Year"];
+  let dialog = $state<HTMLDialogElement>();
+  const s = $derived(ui.sharing!);
+  let lasts = $state("Year");
+  let downloads = $state(false);
+  let busy = $state(false);
+  // The dialog itself takes the first focus, so no choice opens looking pressed.
+  $effect(() => {
+    dialog?.showModal();
+    dialog?.focus();
+  });
+  const close = () => (ui.sharing = null);
+
+  async function share() {
+    busy = true;
+    try {
+      const link = await ask<string>("share_link", s.source ?? null, s.kind, s.id, lasts, downloads);
+      await navigator.clipboard.writeText(link).then(
+        () => ui.say(W.linkCopied),
+        () => ui.say(W.copyLinkFailed),
+      );
+      close();
+    } catch {
+      ui.say(W.shareFailed);
+      busy = false;
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<dialog class="card" id="share" tabindex="-1" bind:this={dialog} onclose={close} onclick={(e) => e.target === dialog && close()} aria-label={W.share}>
+  <header class="head">
+    <span class="art"><Cover src={s.cover || undefined} /></span>
+    <span class="words">
+      <span class="title clip">{s.title}</span>
+      {#if s.line}<span class="sub clip">{s.line}</span>{/if}
+    </span>
+  </header>
+  <h3 class="group-label label">{W.shareLasts}</h3>
+  <div class="lasts">
+    {#each LASTS as l (l)}
+      <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}>{W.shareLastsChoice[l]}</button>
+    {/each}
+  </div>
+  <div class="group">
+    <label class="group-row">
+      <span class="words">{W.shareDownloads}</span>
+      <input type="checkbox" class="switch" id="share-downloads" bind:checked={downloads} />
+    </label>
+  </div>
+  <div class="end">
+    <button type="button" class="text-action" onclick={close}>{W.cancel}</button>
+    <button type="button" class="pill small" id="share-link" disabled={busy} onclick={() => void share()}>{W.copyLink}</button>
+  </div>
+</dialog>
+
+<style>
+  /* Holding the first focus, the card itself draws no ring. */
+  #share:focus-visible {
+    outline: none;
+  }
+  /* Everything shares the card's edges. Blocks stand 16 px apart (the card's 10 px gap and 6), a label
+     8 px over its choices. */
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+  .art {
+    width: 52px;
+    flex: none;
+  }
+  .words {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .title {
+    font-weight: 600;
+  }
+  .label {
+    margin: 0 0 -2px;
+  }
+  .lasts {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .lasts .chip {
+    justify-content: center;
+  }
+  /* Under a pill the card keeps its full padding, which a row of text actions would make up itself. */
+  .end {
+    align-items: center;
+    margin: 6px 0 calc(var(--pad-dialog) - var(--pad-foot));
+  }
+  /* As tall as the pill beside it, so the row is the pill's height. */
+  .end .text-action {
+    min-height: 34px;
+  }
+</style>

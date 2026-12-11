@@ -627,6 +627,89 @@ pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str,
     }
 }
 
+/// Asks before downloading many or big songs: how many, what they take and the room for them.
+pub fn download_ask(a: &nori_core::transfers::DownloadAsk) -> (String, String) {
+    let title = tr_plural("download_ask_title", a.songs as u64, "Download %d song?", "Download %d songs?");
+    let bytes = numbers::bytes(a.bytes as i64, POINT);
+    let note = match a.free_bytes.map(|f| numbers::bytes(f as i64, POINT)) {
+        None => tr("They take about {size}.").replace("{size}", &bytes),
+        Some(free) if a.fits => tr("They take about {size}; this computer has {free} free.").replace("{size}", &bytes).replace("{free}", &free),
+        Some(free) => tr("They take about {size}, more than the {free} free on this computer.").replace("{size}", &bytes).replace("{free}", &free),
+    };
+    (title, note)
+}
+
+/// The button that says yes to [`download_ask`].
+pub fn download() -> &'static str {
+    tr("Download")
+}
+
+/// Asks before stopping `unfinished` downloads, and what that does.
+pub fn stop_all(unfinished: u32) -> (&'static str, String) {
+    let note = tr_plural(
+        "stop_all_text",
+        unfinished as u64,
+        "%d song that has not finished downloading leaves the queue. Songs already downloaded stay.",
+        "%d songs that have not finished downloading leave the queue. Songs already downloaded stay.",
+    );
+    (tr("Stop all downloads?"), note)
+}
+
+pub fn stop_all_button() -> &'static str {
+    tr("Stop all")
+}
+
+/// The Downloads page's line while songs arrive: "34 of 412 · 3.2 MB/s · 12:34 left · c stops all".
+pub fn downloads_head(n: &nori_core::transfers::Notice) -> String {
+    let of = message(tr("{value1} of {value2}"), &[("value1", n.position.to_string()), ("value2", n.total.to_string())]);
+    [of, numbers::speed(n.speed_bps, POINT), time_left(n.eta_s), tr("c stops all").into()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Under a list cut short: "380 more".
+pub fn downloads_more(n: u32) -> String {
+    tr_plural("downloads_more", n as u64, "%d more", "%d more")
+}
+
+pub fn retry_all() -> &'static str {
+    tr("Retry all")
+}
+
+/// The share sheet: its title, how long its link works, and whether whoever opens it may download.
+pub fn share_title() -> &'static str {
+    tr("Share link")
+}
+
+pub fn share_lasts() -> &'static str {
+    tr("Link works for")
+}
+
+pub fn share_lasts_choice(l: nori_core::share::ShareLasts) -> &'static str {
+    use nori_core::share::ShareLasts;
+    match l {
+        ShareLasts::Day => tr("A day"),
+        ShareLasts::Week => tr("A week"),
+        ShareLasts::Month => tr("A month"),
+        ShareLasts::Year => tr("A year"),
+    }
+}
+
+pub fn share_downloads() -> &'static str {
+    tr("Allow downloads")
+}
+
+/// The share sheet's keys, and the link's once made.
+pub fn share_keys() -> &'static str {
+    tr("← → how long · space downloads · enter makes the link")
+}
+
+pub fn share_link_keys() -> &'static str {
+    tr("c copies the link · any other key closes")
+}
+
+pub fn share_failed() -> &'static str {
+    tr("The server made no link")
+}
+
 /// Asks before removing `n` downloads, and what that does.
 pub fn remove_downloads(n: usize) -> (String, &'static str) {
     let title = tr_plural("remove_downloads_title", n as u64, "Remove the download?", "Remove %d downloads?");
@@ -1854,6 +1937,7 @@ pub fn page_action(a: nori_core::menus::PageAction, missing: usize) -> String {
         PageAction::Refresh => tr("New mix").into(),
         PageAction::Edit => tr("Edit").into(),
         PageAction::Update => tr("Sync").into(),
+        PageAction::Share => tr("Share link").into(),
     }
 }
 

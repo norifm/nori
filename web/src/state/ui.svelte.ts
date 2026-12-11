@@ -70,6 +70,8 @@ class Ui {
   joining = $state(false);
   /** Adding `songs` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
   picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null } | null>(null);
+  /** The share sheet: what it makes a link to (`kind` the core's `ShareKind`), as its head shows it. */
+  sharing = $state.raw<{ kind: "Song" | "Album" | "Playlist"; id: string; source?: string; title: string; line: string; cover: string } | null>(null);
   /** The full player, and what it shows beside the cover (on a phone: in its place). Open, it is a step in
    * the browser's history, so Back closes it rather than leaving the page under it. */
   #full = $state(false);
@@ -229,6 +231,7 @@ class Ui {
     this.confirming?.done(false);
     this.joining = false;
     this.picking = null;
+    this.sharing = null;
   }
 
   /** Shows `pane`: on a wide screen in the full player when it is open, else in the side sheet (closed

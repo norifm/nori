@@ -27,7 +27,7 @@
     () => ({ kind: "album", id, source }),
     async (asked) => {
       const d = await read<{ album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null }>(asked);
-      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length)) as string[] };
+      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length, null, null, !d.album.remote)) as string[] };
     },
   );
   const data = $derived(page.data);
@@ -55,7 +55,7 @@
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
         {#if data}
-          <PageTools tools={data.tools} {songs} />
+          <PageTools tools={data.tools} {songs} share={{ kind: "Album", id: data.album.id, source: data.album.source ?? undefined, title: data.album.name, line: data.album.artist, cover: data.album.cover ?? "" }} />
           <button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>
         {/if}
       {/snippet}

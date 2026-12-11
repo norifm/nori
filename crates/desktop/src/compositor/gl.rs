@@ -697,7 +697,8 @@ impl Draw {
             return Ok(());
         };
         let (w, h) = (self.size.width as f32, self.size.height as f32);
-        let focus = shared.focus().filter(|_| !self.software);
+        let raised = shared.raised();
+        let focus = shared.focus(&raised).filter(|_| !self.software);
         if !self.software && (shared.seen(Role::Top) > 0.0 || shared.seen(Role::Player) > 0.0 || focus.is_some()) {
             self.blur_page(page, focus.as_ref().map_or(&[], |f| &f.raised), scale)?;
         }
@@ -762,6 +763,7 @@ impl Draw {
                 [f.at, f.top as u8 as f32, 0.0, 0.0],
                 gone,
             );
+            let u = with_raised(u, &raised, scale);
             self.pass(target, &self.fade, &u, [page, pyramid], false, true);
             let rect = pill_rect(role, win, corner, sidebar).scaled(scale);
             let (program, face) = if self.software {

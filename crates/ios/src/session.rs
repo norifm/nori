@@ -90,6 +90,9 @@ pub const REPORT_SUPPORT: i32 = 27;
 pub const REPORT_MIX_OUT: i32 = 28;
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 pub const REPORT_IMPORTED: i32 = 29;
+/// A download asks first: [`Report::index`] songs of about [`Report::ms`] bytes, [`Report::text`] the bytes
+/// free (empty: not known), `flag` 1 when they fit. `nori_ios_download_answer` answers it.
+pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -273,6 +276,13 @@ fn pack(said: Said) -> Packed {
             p.index = o.songs as i32;
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed);
+        }
+        Said::DownloadAsk(a) => {
+            p.kind = REPORT_DOWNLOAD_ASK;
+            p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
+            p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
+            p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
+            p.flag = i32::from(a.fits);
         }
         Said::Curve(n) => {
             p.kind = REPORT_CURVE;
@@ -1750,7 +1760,7 @@ mod tests {
         let free = |p: *mut std::ffi::c_char| unsafe { crate::nori_ios_free(p) };
         type Door = Box<dyn FnOnce() + Send>;
         let doors: [(&str, Door); 4] = [
-            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0)))),
+            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0)))),
             ("getMusicFolders", Box::new(move || free(crate::pages::nori_ios_music_folders()))),
             ("getPlayQueue", Box::new(move || free(crate::offer::nori_ios_queue_offer()))),
             ("search3", Box::new(|| {

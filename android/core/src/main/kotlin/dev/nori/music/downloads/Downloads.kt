@@ -691,6 +691,9 @@ class Downloads(
      * Queues what is not downloaded yet. Which songs are new and which are asked for again is the core's
      * (`download_queue`); one asked again that media3 is still working on is left to it.
      */
+    /** The room left where downloads are kept; null when it can't be read. */
+    fun freeBytes(): Long? = runCatching { android.os.StatFs(sources.downloadDir.path).availableBytes }.getOrNull()
+
     suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
         if (playlist == null) queued(core.downloadQueue(songs)) else applyKept(core.downloadPlaylist(playlist, songs))
     }
@@ -1013,11 +1016,7 @@ class Downloads(
      */
     private fun workingNotification(p: dev.nori.music.ffi.transfers.Processing, id: Int, now: Long): Notification {
         val res = language.words
-        val title = when {
-            p.lyrics > 0 -> res.getQuantityString(R.plurals.summary_finding_lyrics, p.lyrics, p.lyrics)
-            p.analysing > 0 -> res.getQuantityString(R.plurals.summary_analysing, p.analysing, p.analysing)
-            else -> res.getQuantityString(R.plurals.summary_detecting_beats, p.beats, p.beats)
-        }
+        val title = workTitle(res, p.lyrics, p.analysing, p.beats)
         val text = StringBuilder()
         if (p.lyrics > 0 && p.analysing > 0) text.part { it.append(res.getQuantityString(R.plurals.processing_analysing, p.analysing, p.analysing)) }
         if ((p.lyrics > 0 || p.analysing > 0) && p.beats > 0) text.part { it.append(res.getQuantityString(R.plurals.processing_beats, p.beats, p.beats)) }
@@ -1169,6 +1168,7 @@ internal object DownloadsJni {
  */
 object DownloadLines {
     private val facts = LongArray(4)
+    private val batchFacts = LongArray(6)
     private val out = StringBuilder(64)
 
     /** A song's second line: its artist, then, while it runs, "45% · 2.1 MB/s · 1:20 left". */
@@ -1183,20 +1183,39 @@ object DownloadLines {
         return out.toString()
     }
 
-    /** "2 downloading · 14 waiting · 1 failed · 3.2 MB/s · 12:34 left", or "Nothing downloading". */
-    fun summary(res: Resources, active: Int, queued: Int, failed: Int): String {
-        out.setLength(0)
-        if (active > 0) out.append(res.getString(R.string.downloads_active, active))
-        if (queued > 0) out.part { it.append(res.getString(R.string.downloads_waiting, queued)) }
-        if (failed > 0) out.part { it.append(res.getString(R.string.downloads_failed, failed)) }
-        if (active > 0) {
-            DownloadFacts.speedEta(DownloadsJni.h, facts)
-            out.part { it.append(Fmt.speed(facts[0])) }
-            out.part { appendEta(res, it, facts[1]) }
-        }
-        if (out.isEmpty()) return res.getString(R.string.downloads_nothing)
-        return out.toString()
+    /** What the downloads are doing, for the Downloads page's head; [fraction] how far it is (0..1), [pace] its speed and time left. */
+    sealed class Head(val fraction: Float, val pace: String) {
+        /** A batch's songs arrive: the one in flight (from 1) of [total]. */
+        class Fetching(val position: Int, val total: Int, fraction: Float, pace: String) : Head(fraction, pace)
+        /** Saved songs are worked on: [title] says what most of them wait for ("Finding lyrics for 3 songs…"). */
+        class Working(val title: String, fraction: Float, pace: String) : Head(fraction, pace)
     }
+
+    /** The head now ([DownloadFacts.batch]); null while nothing runs. */
+    fun head(res: Resources): Head? {
+        val f = batchFacts
+        DownloadFacts.batch(DownloadsJni.h, f)
+        out.setLength(0)
+        return when (f[0]) {
+            1L -> {
+                out.append(Fmt.speed(f[1]))
+                out.part { appendEta(res, it, f[2]) }
+                Head.Fetching(f[3].toInt(), f[4].toInt(), f[5] / 1000f, out.toString())
+            }
+            2L -> {
+                appendEta(res, out, f[4])
+                Head.Working(workTitle(res, f[1].toInt(), f[2].toInt(), f[3].toInt()), f[5] / 1000f, out.toString())
+            }
+            else -> null
+        }
+    }
+}
+
+/** What most of the saved songs being worked on wait for: "Finding lyrics for 3 songs…", "Analysing 2 songs…", "Detecting beats for 5 songs…". */
+fun workTitle(res: Resources, lyrics: Int, analysing: Int, beats: Int): String = when {
+    lyrics > 0 -> res.getQuantityString(R.plurals.summary_finding_lyrics, lyrics, lyrics)
+    analysing > 0 -> res.getQuantityString(R.plurals.summary_analysing, analysing, analysing)
+    else -> res.getQuantityString(R.plurals.summary_detecting_beats, beats, beats)
 }
 
 /** Adds `" · "` and what [f] writes, or nothing when it writes nothing (the first part has no dot). */
@@ -1223,8 +1242,8 @@ internal object DownloadFacts {
 
     /** A song's artist (null when the id is null), and `[running, percent, speed_bps, eta_s]` into [out]. */
     @JvmStatic @FastNative external fun row(h: Long, source: String?, id: String, out: LongArray): String?
-    /** The batch's `[speed_bps, eta_s]` into [out]. */
-    @JvmStatic @FastNative external fun speedEta(h: Long, out: LongArray)
+    /** `[1, speed_bps, eta_s, position, total, permille]` while a batch arrives, `[2, lyrics, analysing, beats, eta_s, permille]` while saved songs are worked on, else `[0, …]`, into [out]. */
+    @JvmStatic @FastNative external fun batch(h: Long, out: LongArray)
 }
 
 /** Asks the app to open on its downloads screen. The activity answers it; the core only names it. */

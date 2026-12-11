@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
@@ -100,20 +101,21 @@ internal fun SongListPage(
 /**
  * The glyphs of a page's list head: what the core's `page_actions` offers [kind], in its order. Download and
  * Add to queue are done here ([artistId]: the artist's own songs; [playlistId]: the playlist, downloaded whole
- * and kept so); [own] answers the ones only the page can do (Refresh, Edit) and a page without an answer
- * shows no glyph for them.
+ * and kept so); Share opens [share]'s sheet, offered where the profile shares pages; [own] answers the ones
+ * only the page can do (Refresh, Edit) and a page without an answer shows no glyph for them.
  */
 @Composable
 internal fun PageActionGlyphs(
     kind: PageKind, songs: List<Song>, done: Set<dev.nori.music.ffi.model.ItemKey>, actions: ActionsViewModel, artist: Artist? = null,
-    playlistId: String? = null, own: (PageAction) -> (() -> Unit)? = { null },
+    playlistId: String? = null, share: dev.nori.music.app.vm.ShareItem? = null, own: (PageAction) -> (() -> Unit)? = { null },
 ) {
     val rules = LocalRules.current
     val downloads = rules.downloads
     val missing = remember(songs, done) { songs.filterNot { it.key in done } }
     val mix = remember(rules, artist?.id) { artist != null && dev.nori.music.ffi.library.artistMixOffered(rules, artist.id) }
-    val offered = remember(kind, songs.size, missing.size, downloads, mix) {
-        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), downloads, mix)
+    val shares = rules.sharePages && share != null
+    val offered = remember(kind, songs.size, missing.size, downloads, mix, shares) {
+        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), downloads, mix, shares)
     }
     for (a in offered) when (a) {
         is PageAction.Download -> GlyphButton(
@@ -128,6 +130,7 @@ internal fun PageActionGlyphs(
         PageAction.Refresh -> own(a)?.let { GlyphButton(Iconoir.Refresh, say.newMix, quiet = true, onClick = it) }
         PageAction.Edit -> own(a)?.let { GlyphButton(Iconoir.EditPencil, say.edit, onClick = it) }
         PageAction.Update -> own(a)?.let { GlyphButton(Iconoir.RefreshDouble, say.sync, quiet = true, onClick = it) }
+        PageAction.Share -> share?.let { s -> GlyphButton(Iconoir.ShareIos, say.menuShare, quiet = true, modifier = Modifier.testTag("page-share")) { actions.askShare(s) } }
     }
 }
 
@@ -304,7 +307,10 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
             if (stars) FavoriteButton(albumStarred) { actions.starAlbum(album, !albumStarred) }
         },
         headLabel = head,
-        headActions = { PageActionGlyphs(PageKind.Album, detail?.songs.orEmpty(), list.downloaded, actions) },
+        headActions = {
+            val share = dev.nori.music.app.vm.ShareItem(dev.nori.music.ffi.ShareKind.ALBUM, dev.nori.music.ffi.model.ItemKey(album.source, album.id), album.name, album.artist, actions.cover(album.coverArt, CoverSize.ROW))
+            PageActionGlyphs(PageKind.Album, detail?.songs.orEmpty(), list.downloaded, actions, share = share)
+        },
     ) {
         when {
             detail != null -> {
@@ -570,6 +576,10 @@ private fun PlaylistPage(
             val nav = LocalNav.current
             PageActionGlyphs(
                 PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
+                // nori's own playlists live on this phone: no server makes them a link.
+                share = if (playlist.mixed) null else dev.nori.music.app.vm.ShareItem(
+                    dev.nori.music.ffi.ShareKind.PLAYLIST, dev.nori.music.ffi.model.ItemKey(playlist.source, id), playlist.name, playlist.owner.orEmpty(), vm.cover(playlist.coverArt, CoverSize.ROW),
+                ),
                 own = { if (it == PageAction.Update) ({ actions.syncImported(detail?.playlist ?: playlist, nav::playlistImport) }) else null },
             )
         },

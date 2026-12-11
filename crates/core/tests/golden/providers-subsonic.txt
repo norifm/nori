@@ -427,14 +427,14 @@ page status ServerInfo { version: "1.16.1", server_type: "", server_version: "",
 ended: ok
 asked scrobble&id=s1&submission=false
 asked scrobble&id=s1&submission=false
-read_now ShareLink { id: "s1" }
+read_now ShareLink { kind: Song, id: "s1", expires: 1700000000000, downloadable: true }
 page share http://share/1 #e47869551e8ab265
-stored ShareLink { id: "s1" }: none digest=false fresh=false
-read_each ShareLink { id: "s1" }
+stored ShareLink { kind: Song, id: "s1", expires: 1700000000000, downloadable: true }: none digest=false fresh=false
+read_each ShareLink { kind: Song, id: "s1", expires: 1700000000000, downloadable: true }
 page share http://share/1 #e47869551e8ab265
 ended: ok
-asked createShare&id=s1
-asked createShare&id=s1
+asked createShare&id=s1&expires=1700000000000&downloadable=true
+asked createShare&id=s1&expires=1700000000000&downloadable=true
 read_now PullQueue
 page queue [s1/200,s2*/180] at 1 1234 ms by "web" #c8005a43004a2ce4
 stored PullQueue: none digest=false fresh=false
