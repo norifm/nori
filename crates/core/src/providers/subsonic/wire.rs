@@ -299,6 +299,16 @@ pub(crate) struct Response {
     indexes: Option<Artists>,
     directory: Option<DirectoryWire>,
     token_info: Option<TokenInfo>,
+    scan_status: Option<ScanStatus>,
+}
+
+/// A `getScanStatus` answer. gonic counts its songs; Navidrome counts and says when it last scanned.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ScanStatus {
+    scanning: bool,
+    count: u64,
+    last_scan: String,
 }
 
 #[derive(Deserialize)]
@@ -334,6 +344,19 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
         return Err(CoreError::Api { code: e.code, reason: e.reason() });
     }
     Ok(r)
+}
+
+/// What a `getScanStatus` answer says of the library: None while the server scans, else a summary that
+/// changes with what it holds.
+pub(super) fn scan_summary(body: &[u8]) -> Result<Option<String>> {
+    let s = parse(body)?.scan_status.unwrap_or_default();
+    Ok((!s.scanning).then(|| format!("{} {}", s.count, s.last_scan)))
+}
+
+/// The first album of a `getAlbumList2` answer, its id and when it was added; empty when there is none.
+pub(super) fn newest_album(body: &[u8]) -> Result<String> {
+    let album = parse(body)?.album_list2.unwrap_or_default().album.into_iter().next();
+    Ok(album.map(|a| format!("{} {}", a.id, a.created.unwrap_or_default())).unwrap_or_default())
 }
 
 /// Whose API key a `tokenInfo` answer says it is.

@@ -37,6 +37,9 @@ pub(crate) struct Controls {
     errors: ErrorRun,
     /// The last playback error, until music plays again.
     last_error: Option<PlaybackError>,
+    /// A song would not play from its source since the offline index was last checked: the index may name
+    /// songs the server no longer has.
+    index_doubted: bool,
     pub(crate) sleep: crate::sleep::Sleep,
 }
 
@@ -86,12 +89,18 @@ impl Session {
         let has_next = self.playlist(|p| p.next().is_some());
         let mut c = self.controls.lock();
         c.last_error = Some(kind);
+        c.index_doubted |= matches!(kind, PlaybackError::Source | PlaybackError::MissingFile);
         c.errors.failed(kind, offload_refused, bridge && bridge_ready, has_next)
     }
 
     /// The offline bridge took a network failure over: ends the error run.
     pub fn bridged(&self) {
         self.controls.lock().played();
+    }
+
+    /// Whether a song failed from its source since this was last asked, so the index is checked at once.
+    pub fn index_doubted(&self) -> bool {
+        std::mem::take(&mut self.controls.lock().index_doubted)
     }
 
 
@@ -292,6 +301,16 @@ pub fn volume_fraction(step: i32, max: i32) -> f32 {
 mod tests {
     use super::*;
     use crate::playlist::tests::{ids, plain, session};
+
+    #[test]
+    fn a_song_failing_from_its_source_puts_the_index_in_doubt() {
+        let s = session(&["d1", "d2"], 0);
+        for (kind, doubted) in [(PlaybackError::Network, false), (PlaybackError::Audio, false), (PlaybackError::Source, true), (PlaybackError::MissingFile, true)] {
+            s.error(kind, false, false);
+            assert_eq!(s.index_doubted(), doubted, "{kind:?}");
+            assert!(!s.index_doubted(), "asked once: {kind:?}");
+        }
+    }
 
     #[test]
     fn precache_choice() {

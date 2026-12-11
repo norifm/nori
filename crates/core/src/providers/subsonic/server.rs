@@ -8,6 +8,7 @@ use rusqlite::params;
 use super::wire;
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
+use crate::providers::LibraryState;
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
 /// Ping timeout for the first address before falling back to the second.
@@ -283,6 +284,15 @@ impl Client {
             kept.extend(rows);
             offset += page;
         }
+    }
+
+    /// The server's library now: its scan status, and the newest album. gonic dates an album by its
+    /// files' creation, so files copied in or moved from another disk make a new newest album where the
+    /// count of songs stays the same; a folder moved within one disk keeps its date and goes unseen.
+    pub(crate) async fn subsonic_library_state(&self) -> NetResult<LibraryState> {
+        let Some(scan) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok(LibraryState::Scanning) };
+        let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
+        Ok(LibraryState::At(format!("{scan} {newest}")))
     }
 
     /// `params` plus the music folders, for endpoints that take them.
@@ -877,11 +887,57 @@ mod tests {
     }
 
     const EMPTY_PAGE: &str =r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+    const SCANNING: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":2}}}"#;
+
+    /// The server's answers to what its library is now: scanned, `newest` the album added last.
+    fn library_now(fake: &Fake, newest: &str) {
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2}}}"#);
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N","created":"2026-12-09T17:27:45Z"}}]}}}}}}"#));
+    }
+
+    #[test]
+    fn a_sync_is_due_once_the_servers_library_changes() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let doubt = || c.core.session.error(crate::model::PlaybackError::Source, false, false);
+        library_now(&fake, "al1");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+
+        library_now(&fake, "al1");
+        assert!(!block(c.sync_due()), "the library is as the index last synced it");
+        let asked = fake.asked().len();
+        assert!(!block(c.sync_due()));
+        assert_eq!(fake.asked().len(), asked, "the server is asked at most once an hour");
+
+        doubt();
+        library_now(&fake, "al2");
+        assert!(block(c.sync_due()), "a song failed: asked at once, and the newest album is another");
+
+        doubt();
+        fake.answer(SCANNING);
+        assert!(!block(c.sync_due()), "a server still scanning is asked again later");
+
+        // A sync while the server scans keeps no state: the next check finds the index behind.
+        fake.answer(SCANNING);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+        doubt();
+        library_now(&fake, "al2");
+        assert!(block(c.sync_due()));
+
+        *fake.metered.lock() = true;
+        doubt();
+        let asked = fake.asked().len();
+        assert!(!block(c.sync_due()), "a changed library waits off a metered network");
+        assert_eq!(fake.asked().len(), asked);
+    }
 
     #[test]
     fn sync_drops_what_the_server_no_longer_has() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let sync = |page: &str| {
+            library_now(&fake, "al1");
             fake.answer(page);
             fake.answer(EMPTY_PAGE);
             block(c.sync_library()).unwrap();
@@ -896,11 +952,13 @@ mod tests {
         assert_eq!(c.core.index_size().unwrap().songs, 1);
 
         // A walk cut short drops nothing.
+        library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"c","title":"Blue three"}]}}}"#);
         fake.fail(FailureKind::Connect);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
         // So does an answer without its list (a proxy's status-only answer).
+        library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok"}}"#);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
@@ -909,12 +967,13 @@ mod tests {
     #[test]
     fn sync_pages_until_empty() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"ar1","name":"A"}],
             "album":[{"id":"al1","name":"B"},{"id":"al2","name":"C"}],"song":[{"id":"s1","title":"x"},{"id":"s2","title":"y"},{"id":"s3","title":"z"}]}}}"#);
         fake.answer(EMPTY_PAGE);
         let total = block(c.sync_library()).unwrap();
         assert_eq!((total.artists, total.albums, total.songs), (1, 2, 3));
-        let asked = fake.asked();
+        let asked = &fake.asked()[2..];
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
         assert_eq!(asked.len(), 2);
@@ -923,17 +982,19 @@ mod tests {
     #[test]
     fn sync_ends_at_a_page_with_nothing_new() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"},{"id":"b","title":"y"}]}}}"#);
         fake.answer(EMPTY_PAGE);
         block(c.sync_library()).unwrap();
         // The server now ignores the offset: its first page again and again. What it no longer lists is
         // unknown, so nothing is dropped.
+        library_now(&fake, "al1");
         for _ in 0..3 {
             fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
         }
         let asked = fake.asked().len();
         block(c.sync_library()).unwrap();
-        assert_eq!(fake.asked().len() - asked, 2);
+        assert_eq!(fake.asked().len() - asked, 4, "the library's state, then two pages");
         assert_eq!(c.core.index_size().unwrap().songs, 2);
     }
 }
