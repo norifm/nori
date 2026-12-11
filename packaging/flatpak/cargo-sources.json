@@ -4266,19 +4266,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/i-slint-core/i-slint-core-1.19.1.crate",
-    "sha256": "8764dedbc051cd5813c320dfe91e0c5be99169f171e1385c6fc183ae7e1b90ba",
-    "dest": "cargo/vendor/i-slint-core-1.19.1"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"8764dedbc051cd5813c320dfe91e0c5be99169f171e1385c6fc183ae7e1b90ba\", \"files\": {}}",
-    "dest": "cargo/vendor/i-slint-core-1.19.1",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/i-slint-core-macros/i-slint-core-macros-1.19.1.crate",
     "sha256": "c3321045008b1322dec5101fb5de8ebd32b28862ebefe4ef65ab30b6096e09ac",
     "dest": "cargo/vendor/i-slint-core-macros-1.19.1"

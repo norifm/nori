@@ -1,0 +1,23 @@
+# Slint scrolling
+
+This is i-slint-core 1.19.1 from crates.io. The upstream licenses are in LICENSES.
+The root manifest patches crates.io and excludes this copy from the workspace.
+
+When fingers rest on a touchpad, each list under the pointer waits for a swipe.
+A page that takes the release leaves its nested shelf waiting. The shelf then
+swallows the next hover and click. In `items/flickable.rs`, the page passes the
+release or cancellation to the shelf. See [Slint #15481](https://github.com/slint-ui/slint/pull/15481).
+
+On Linux, wheel events carry the Wayland sample time. The display clock can
+put several samples on the same frame. The touchpad tracker in
+`items/flickable/velocity_tracker/gtk.rs` averages motion over the last 150 ms
+through lift-off, as GTK does in `scroll_history_finish`. Without usable times,
+the list follows the fingers and stops on release.
+
+The glide in `animations/simulations/gtk.rs` uses GTK's exponential decay and
+momentum rule for successive swipes. It stops at the list edge or settles at
+the endpoint when less than a quarter of a physical pixel remains. Pointer
+drags and other platforms keep Slint's physics. See [Slint #15482](https://github.com/slint-ui/slint/issues/15482).
+
+When upgrading Slint, run `cargo test -j4 -p nori-desktop compositor::` on
+Linux and macOS. Remove each patch when upstream passes its tests.

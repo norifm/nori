@@ -539,7 +539,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, focused: false };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, wheel: WheelGesture::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -1039,11 +1039,13 @@ struct Runner {
     /// Layer under the pointer, and the layer a button was pressed in (captures until release).
     over: Option<Role>,
     held: Option<Role>,
+    wheel: WheelGesture,
     /// A press that closed another layer's menus: it and its release go nowhere.
     swallowed: bool,
     /// The window edge under the pointer, which a press resizes from (where nori draws the title bar).
     edge: Option<winit::window::ResizeDirection>,
     modifiers: winit::keyboard::ModifiersState,
+    /// Wayland window activation, wheel timestamps and touchpad holds.
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Wayland>,
     /// The window has the keyboard.
@@ -1101,6 +1103,14 @@ impl Runner {
         }
         if let Some(l) = self.layer(to) {
             l.window.dispatch_event(event(self.local(to, self.pointer)));
+        }
+    }
+
+    fn cancel_wheel(&mut self) {
+        if let Some((role, position)) = self.wheel.start.take() {
+            if let Some(layer) = self.layer(role) {
+                layer.window.dispatch_event(wheel_event(position, 0., 0., winit::event::TouchPhase::Cancelled, None));
+            }
         }
     }
 
@@ -1194,7 +1204,31 @@ fn wheel_steps(dx: f32, dy: f32, phase: winit::event::TouchPhase) -> impl Iterat
     start.into_iter().chain(std::iter::once((dx, dy, if split { Moved } else { phase })))
 }
 
-fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event::TouchPhase) -> WindowEvent {
+/// Keep the gesture on the layer and shelf where it began, even if the cursor moves.
+#[derive(Default)]
+struct WheelGesture {
+    start: Option<(Role, LogicalPosition)>,
+}
+
+impl WheelGesture {
+    fn target(&mut self, phase: winit::event::TouchPhase, at: (Role, LogicalPosition)) -> (Role, LogicalPosition) {
+        use winit::event::TouchPhase::*;
+        match phase {
+            Started => *self.start.insert(at),
+            Moved => self.start.unwrap_or(at),
+            Ended | Cancelled => self.start.take().unwrap_or(at),
+        }
+    }
+
+    /// The Wayland hold queue drains after wheel events. A swipe may already be underway.
+    #[cfg(any(target_os = "linux", test))]
+    fn hold(&self) -> impl Iterator<Item = winit::event::TouchPhase> + use<> {
+        use winit::event::TouchPhase::*;
+        self.start.is_none().then_some([Started, Ended]).into_iter().flatten()
+    }
+}
+
+fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event::TouchPhase, event_time: Option<Duration>) -> WindowEvent {
     use i_slint_core::input::{BackendMouseEvent, TouchPhase};
     let phase = match phase {
         winit::event::TouchPhase::Started => TouchPhase::Started,
@@ -1204,6 +1238,7 @@ fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event:
     };
     WindowEvent::internal(BackendMouseEvent::Wheel {
         position: i_slint_core::lengths::logical_point_from_api(position), delta_x: dx, delta_y: dy, phase,
+        event_time: event_time.map(Into::into),
     })
 }
 
@@ -1440,6 +1475,7 @@ impl Runner {
         self.first_frame = None;
         self.over = None;
         self.held = None;
+        self.cancel_wheel();
         self.edge = None;
         set_occluded(&self.shared, true);
         #[cfg(target_os = "linux")]
@@ -1533,6 +1569,9 @@ impl ApplicationHandler<Wake> for Runner {
             E::ScaleFactorChanged { .. } => redraw(&self.shared),
             E::Focused(on) => {
                 self.focused = on;
+                if !on {
+                    self.cancel_wheel();
+                }
                 for role in [Role::Page, Role::Top] {
                     if let Some(l) = self.layer(role) {
                         l.window.dispatch_event(WindowEvent::WindowActiveChanged(on));
@@ -1600,8 +1639,17 @@ impl ApplicationHandler<Wake> for Runner {
             E::MouseWheel { delta, phase, .. } => {
                 let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor()) as f32;
                 let (dx, dy) = scroll_distance(delta, self.shared.size.get().height as f32 / scale, scale);
-                for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
-                    self.pointer(|position| wheel_event(position, dx, dy, phase));
+                #[cfg(target_os = "linux")]
+                let time = self.wayland.as_mut().and_then(|h| h.wheel_time(phase));
+                #[cfg(not(target_os = "linux"))]
+                let time = None;
+                let role = self.held.unwrap_or_else(|| self.under(self.pointer));
+                let at = (role, self.local(role, self.pointer));
+                let (role, position) = self.wheel.target(phase, at);
+                if let Some(layer) = self.layer(role) {
+                    for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
+                        layer.window.dispatch_event(wheel_event(position, dx, dy, phase, time));
+                    }
                 }
             }
             E::ModifiersChanged(m) => self.modifiers = m.state(),
@@ -1663,7 +1711,9 @@ impl ApplicationHandler<Wake> for Runner {
         #[cfg(target_os = "linux")]
         if self.wayland.as_mut().is_some_and(|h| h.began()) {
             // Fingers on the pad: a scroll still gliding stops where it is.
-            self.pointer(|position| wheel_event(position, 0.0, 0.0, winit::event::TouchPhase::Started));
+            for phase in self.wheel.hold() {
+                self.pointer(|position| wheel_event(position, 0.0, 0.0, phase, None));
+            }
         }
         slint::platform::update_timers_and_animations();
         self.shared.menu.poll();
@@ -1919,8 +1969,8 @@ mod tests {
             in property <bool> shelves;
             out property <length> scroll-y: flick.content-y;
             flick := Flickable {
-                content-height: 100000px;
-                Rectangle { height: 100000px; }
+                content-height: 10000000px;
+                Rectangle { height: 10000000px; }
                 // Rows that scroll sideways, as the home page's shelves do, under the pointer wherever the page is.
                 if root.shelves: VerticalLayout {
                     for i in 1000: Flickable { height: 100px; content-width: 1000px; Rectangle { width: 1000px; } }
@@ -1931,7 +1981,7 @@ mod tests {
 
     fn touchpad(ui: &GlideWindow, dx: f32, dy: f32, phase: winit::event::TouchPhase) {
         for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
-            ui.window().dispatch_event(wheel_event(LogicalPosition::new(50.0, 50.0), dx, dy, phase));
+            ui.window().dispatch_event(wheel_event(LogicalPosition::new(50.0, 50.0), dx, dy, phase, Some(i_slint_core::animations::current_tick().into())));
         }
     }
 
@@ -1986,11 +2036,223 @@ mod tests {
         let gliding = ui.get_scroll_y();
         tick(50);
         assert!(ui.get_scroll_y() < gliding, "a fling glides on (shelves: {shelves})");
-        // A hold (wayland.rs) is a gesture's start with no motion.
-        touchpad(&ui, 0.0, 0.0, Started);
+        for phase in WheelGesture::default().hold() {
+            touchpad(&ui, 0.0, 0.0, phase);
+        }
         let held = ui.get_scroll_y();
         tick(500);
         assert_eq!(ui.get_scroll_y(), held, "the glide stops where the fingers landed (shelves: {shelves})");
+    }
+
+    /// A swipe's start and end, and its motion: its events' times and distances, in ms and px.
+    #[cfg(target_os = "linux")]
+    struct Swipe {
+        start: f64,
+        end: f64,
+        moves: Vec<(f64, f32)>,
+    }
+
+    /// A recorded touchpad (swipes.txt) replayed as nori runs: Slint's clock on the frame clock of a 60 Hz
+    /// display, frames at each refresh, and each event with the time it came. The times and list positions
+    /// of the frames, and each swipe's start, end and motion.
+    #[cfg(target_os = "linux")]
+    fn replay_swipes() -> (Vec<(f64, f32)>, Vec<Swipe>) {
+        use slint::ComponentHandle;
+        use winit::event::TouchPhase;
+        let ui = GlideWindow::new().unwrap();
+        ui.show().unwrap();
+        let clock = FrameClock::new();
+        clock.set_refresh(Some(60_000));
+        let start: Duration = i_slint_core::animations::current_tick().into();
+        // Moves Slint's clock to `to` ms in. The mock clock counts whole milliseconds.
+        let mut clock_ms = 0;
+        let mut set_clock = |to: f64| {
+            let to = to.round() as u64;
+            if to > clock_ms {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(to - clock_ms));
+                clock_ms = to;
+            }
+        };
+        let (mut frames, mut swipes) = (Vec::new(), Vec::new());
+        let mut next_frame = 0.0;
+        let mut frames_until = |time: f64, frames: &mut Vec<(f64, f32)>, set_clock: &mut dyn FnMut(f64)| {
+            while next_frame <= time {
+                set_clock(next_frame);
+                slint::platform::update_timers_and_animations();
+                frames.push((next_frame, ui.get_scroll_y()));
+                next_frame += 1000.0 / 60.0;
+            }
+        };
+        // FrameClock's reading `time` ms in: the next refresh.
+        let refresh = |time: f64| clock.at(clock.origin + Duration::from_secs_f64(time / 1000.0)).duration_since(clock.origin).as_secs_f64() * 1000.0;
+        let at = LogicalPosition::new(50.0, 50.0);
+        let mut last = 0.0;
+        let mut wheel = WheelGesture::default();
+        for line in include_str!("compositor/swipes.txt").lines().filter(|l| !l.starts_with('#')) {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let time: f64 = fields[0].parse().unwrap();
+            frames_until(time, &mut frames, &mut set_clock);
+            set_clock(refresh(time));
+            last = time;
+            let came = Some(start + Duration::from_secs_f64(time / 1000.0));
+            let (phase, dy) = match fields[1] {
+                "hold" => {
+                    for phase in wheel.hold() {
+                        ui.window().dispatch_event(wheel_event(at, 0.0, 0.0, phase, came));
+                    }
+                    continue;
+                }
+                "Started" => (TouchPhase::Started, 0.0),
+                "Moved" => (TouchPhase::Moved, fields[2].parse().unwrap()),
+                _ => (TouchPhase::Ended, 0.0),
+            };
+            match phase {
+                TouchPhase::Started => swipes.push(Swipe { start: time, end: f64::NAN, moves: Vec::new() }),
+                TouchPhase::Moved => swipes.last_mut().unwrap().moves.push((time, dy)),
+                _ => swipes.last_mut().unwrap().end = time,
+            }
+            let (_, position) = wheel.target(phase, (Role::Page, at));
+            let before = ui.get_scroll_y();
+            ui.window().dispatch_event(wheel_event(position, 0.0, dy, phase, came));
+            if phase == TouchPhase::Moved && swipes.last().unwrap().moves.len() > 1 {
+                assert!((ui.get_scroll_y() - before - dy).abs() < 0.1, "delayed motion at {time} ms");
+            }
+        }
+        frames_until(last + 100.0, &mut frames, &mut set_clock);
+        (frames, swipes)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_touchpad_flings_and_adds_flings_up_as_gtk_does() {
+        testing_platform();
+        let (frames, swipes) = replay_swipes();
+        // The list's speed over the frame before `time`, or the one after it.
+        let speed = |time: f64, after: bool| {
+            let i = frames.iter().position(|(t, _)| *t > time).unwrap();
+            let ((t0, y0), (t1, y1)) = if after { (frames[i], frames[i + 1]) } else { (frames[i - 2], frames[i - 1]) };
+            (y1 - y0).abs() / ((t1 - t0) / 1000.0) as f32
+        };
+        // GTK's speed for a swipe: its motion in the 150 ms before the fingers lift, over the time from its
+        // first motion then to the lift.
+        let Swipe { end, moves, .. } = &swipes[0];
+        let recent: Vec<_> = moves.iter().filter(|(t, _)| *t >= end - 150.0).collect();
+        let gtk = recent.iter().map(|(_, dy)| dy.abs()).sum::<f32>() / ((end - recent[0].0) / 1000.0) as f32;
+        let first = speed(*end, true);
+        assert!(first > 0.8 * gtk && first < 1.05 * gtk, "a swipe from still glides at GTK's speed: {first} against {gtk}");
+        // And slows down as GTK's glide, its speed falling by e every quarter second, till the next swipe.
+        let at = |time: f64| *frames.iter().find(|(t, _)| *t > time).unwrap();
+        let ((t0, y0), (t1, y1)) = (at(*end), at(swipes[1].start - 17.0));
+        let decay = |t: f64| (-4.0 * (t - end) / 1000.0).exp() as f32;
+        let (glided, gtk_glide) = ((y1 - y0).abs(), gtk / 4.0 * (decay(t0) - decay(t1)));
+        assert!((glided / gtk_glide - 1.0).abs() < 0.1, "it glides as far as GTK's: {glided} against {gtk_glide}");
+        for (i, swipe) in swipes.iter().enumerate() {
+            let (before, after) = (speed(swipe.start, false), speed(swipe.end, true));
+            assert!(after > 1000.0 && after > before, "swipe {}: the list glides on faster, {before} px/s before, {after} after", i + 1);
+        }
+    }
+
+    /// How far a swipe of `step` px a frame moves the list once its glide is over: from still, or landing
+    /// on the glide of a quick swipe before it, the fingers resting `rest` ms between the two.
+    fn swipe_travel(during_glide: bool, rest: u64, step: f32) -> f32 {
+        use winit::event::TouchPhase::*;
+        use slint::ComponentHandle;
+        let ui = GlideWindow::new().unwrap();
+        ui.set_shelves(true);
+        ui.show().unwrap();
+        let swipe = |step: f32| {
+            touchpad(&ui, 0.0, -step, Started);
+            for _ in 0..5 {
+                tick(8);
+                touchpad(&ui, 0.0, -step, Moved);
+            }
+            tick(8);
+            touchpad(&ui, 0.0, 0.0, Ended);
+        };
+        if during_glide {
+            swipe(40.0);
+            tick(100);
+        }
+        for phase in WheelGesture::default().hold() {
+            touchpad(&ui, 0.0, 0.0, phase);
+        }
+        tick(rest);
+        let start = ui.get_scroll_y();
+        swipe(step);
+        tick(5000);
+        start - ui.get_scroll_y()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn successive_swipes_use_the_native_momentum_policy() {
+        testing_platform();
+        let alone = swipe_travel(false, 8, 40.0);
+        let repeated = swipe_travel(true, 8, 40.0);
+        assert!((repeated - alone).abs() < 1.0, "{repeated} vs {alone}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_on_a_glide_adds_its_speed_as_gtk_does() {
+        testing_platform();
+        let alone = swipe_travel(false, 8, 40.0);
+        for rest in [8, 500] {
+            let added = swipe_travel(true, rest, 40.0);
+            assert!(added > alone * 1.2, "a swipe {rest} ms after the fingers stopped a glide goes further: {added} against {alone}");
+        }
+        // GTK adds the speed the stopped glide would have slowed to by the swipe's end: none two seconds on.
+        let late = swipe_travel(true, 2000, 40.0);
+        assert!((late / alone - 1.0).abs() < 0.01, "a swipe long after the fingers stopped a glide goes as far as from still: {late} against {alone}");
+        let (gentle, gentle_alone) = (swipe_travel(true, 8, 4.0), swipe_travel(false, 8, 4.0));
+        assert!((gentle - gentle_alone).abs() < 1.0, "a swipe far slower than the glide adds nothing: {gentle} against {gentle_alone}");
+    }
+
+    slint::slint! {
+        #[edition = "1.19"]
+        export component ShelfWindow inherits Window {
+            width: 100px; height: 100px;
+            out property <bool> hovered: tile.has-hover;
+            out property <int> clicks;
+            Flickable {
+                content-height: 1000px;
+                Flickable {
+                    y: 0;
+                    height: 50px;
+                    content-width: 1000px;
+                    tile := TouchArea { x: 0; width: 50px; clicked => { root.clicks += 1; } }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fingers_resting_on_the_pad_leave_a_shelf_clickable() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        testing_platform();
+        use slint::ComponentHandle;
+        use winit::event::TouchPhase::*;
+        let start = (Role::Page, LogicalPosition::new(60.0, 20.0));
+        for (role, y, end) in [(Role::Page, 20., Ended), (Role::Page, 80., Ended), (Role::Player, 80., Cancelled)] {
+            let ui = ShelfWindow::new().unwrap();
+            ui.show().unwrap();
+            let mut wheel = WheelGesture::default();
+            ui.window().dispatch_event(PointerMoved { position: start.1 });
+            let (_, position) = wheel.target(Started, start);
+            ui.window().dispatch_event(wheel_event(position, 0., 0., Started, None));
+            let away = LogicalPosition::new(60., y);
+            ui.window().dispatch_event(PointerMoved { position: away });
+            let (layer, position) = wheel.target(end, (role, away));
+            assert_eq!(layer, Role::Page);
+            ui.window().dispatch_event(wheel_event(position, 0., 0., end, None));
+            let at = LogicalPosition::new(20., 20.);
+            ui.window().dispatch_event(PointerMoved { position: at });
+            assert!(ui.get_hovered(), "the tile under the pointer is hovered");
+            ui.window().dispatch_event(PointerPressed { position: at, button: Left });
+            tick(30);
+            ui.window().dispatch_event(PointerReleased { position: at, button: Left });
+            assert_eq!(ui.get_clicks(), 1, "the first click opens the tile");
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2026,15 +2288,62 @@ mod tests {
         use slint::ComponentHandle;
         let ui = ScrollWindow::new().unwrap();
         ui.show().unwrap();
-        let event = wheel_event(LogicalPosition::new(50.0, 50.0), 0.0, -60.0, winit::event::TouchPhase::Moved);
+        let event = wheel_event(LogicalPosition::new(50.0, 50.0), 0.0, -60.0, winit::event::TouchPhase::Moved, None);
         ui.window().dispatch_event(event);
         assert!(ui.get_scroll_y() > -60.0, "a wheel notch starts an animation instead of jumping");
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(60));
         slint::platform::update_timers_and_animations();
         assert!(ui.get_scroll_y() < 0.0 && ui.get_scroll_y() > -60.0);
-        ui.window().dispatch_event(wheel_event(LogicalPosition::new(50.0, 50.0), 0.0, -60.0, winit::event::TouchPhase::Moved));
+        ui.window().dispatch_event(wheel_event(LogicalPosition::new(50.0, 50.0), 0.0, -60.0, winit::event::TouchPhase::Moved, None));
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
         slint::platform::update_timers_and_animations();
         assert!((ui.get_scroll_y() + 120.0).abs() < 0.1, "successive notches keep their full distance");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreliable_times_move_the_list_without_a_fling() {
+        use slint::ComponentHandle;
+        use winit::event::TouchPhase::*;
+        testing_platform();
+        for interval in [None, Some(0), Some(100)] {
+            let ui = GlideWindow::new().unwrap();
+            ui.show().unwrap();
+            for (i, (phase, dy)) in [(Started, 0.), (Moved, -30.), (Moved, -30.), (Ended, 0.)].into_iter().enumerate() {
+                let time = interval.map(|us| Duration::from_micros(i as u64 * us));
+                ui.window().dispatch_event(wheel_event(LogicalPosition::new(50., 50.), 0., dy, phase, time));
+            }
+            let start = ui.get_scroll_y();
+            assert!(start < -30.);
+            tick(3000);
+            assert_eq!(ui.get_scroll_y(), start);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pointer_released_after_a_pause_stays_put() {
+        use slint::ComponentHandle;
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        testing_platform();
+        let ui = GlideWindow::new().unwrap();
+        ui.show().unwrap();
+        let at = |y| LogicalPosition::new(50., y);
+        ui.window().dispatch_event(PointerPressed {
+            position: at(95.),
+            button: Left,
+        });
+        for y in [75., 55., 35., 15.] {
+            tick(10);
+            ui.window().dispatch_event(PointerMoved { position: at(y) });
+        }
+        tick(80);
+        ui.window().dispatch_event(PointerReleased {
+            position: at(15.),
+            button: Left,
+        });
+        let start = ui.get_scroll_y();
+        tick(3000);
+        assert_eq!(ui.get_scroll_y(), start, "a paused pointer should stay put");
     }
 }
