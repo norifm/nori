@@ -125,6 +125,7 @@ class Say(private val r: Resources) {
     val pause: String = r.getString(R.string.pause)
     val shuffle: String = r.getString(R.string.shuffle)
     val repeat: String = r.getString(R.string.repeat)
+    val autoplay: String = r.getString(R.string.queue_autoplay)
     val queue: String = r.getString(R.string.queue)
     /** Where what plays next comes from: its album. */
     fun queueFrom(album: String): String = r.getString(R.string.queue_from, album)

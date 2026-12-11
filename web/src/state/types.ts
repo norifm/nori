@@ -100,6 +100,9 @@ export type Now = {
   current: number;
   /** Where what plays next comes from: the album every song after the one heard shares, if they do. */
   from: string | null;
+  /** How many songs play after the one heard, and how long they take, seconds (`QueueRows::next_songs`). */
+  nextSongs: number;
+  nextSeconds: number;
   reorderable: boolean;
   shuffle: boolean;
   repeat: number;

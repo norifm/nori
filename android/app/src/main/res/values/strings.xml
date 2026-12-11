@@ -15,7 +15,7 @@
     <string name="settings_group_servers">Profiles</string>
     <string name="settings_group_servers_summary">Accounts and music folder</string>
     <string name="settings_group_playing">Playback</string>
-    <string name="settings_group_playing_summary">Crossfade, AutoMix, queue</string>
+    <string name="settings_group_playing_summary">Crossfade, Automix, queue</string>
     <string name="settings_group_sound">Sound</string>
     <string name="settings_group_sound_summary">Equalizer, volume, output</string>
     <string name="settings_group_look">Appearance</string>
@@ -50,10 +50,10 @@
     <string name="settings_section_queue">Queue</string>
     <string name="settings_held_by_dac">Off in bit-perfect mode.</string>
     <string name="settings_crossfade">Crossfade</string>
-    <string name="settings_automix">AutoMix</string>
+    <string name="settings_automix">Automix</string>
     <string name="settings_automix_smooth">Smooth</string>
     <string name="settings_automix_dj">DJ</string>
-    <!-- Under AutoMix while on: the beat model it downloads once and runs on the upcoming songs. -->
+    <!-- Under Automix while on: the beat model it downloads once and runs on the upcoming songs. -->
     <string name="settings_beat_model_cost">Uses more battery while songs are measured</string>
     <string name="settings_beat_model_downloading">Downloading the beat model (about %1$d MB)…</string>
     <string name="settings_beat_model_network">the network failed</string>
@@ -64,6 +64,7 @@
     <string name="settings_beat_model_failed">The beat model\'s download didn\'t work (%1$s). It tries again at the next song.</string>
     <string name="settings_keep_albums">Keep albums gapless</string>
     <string name="settings_skip_explicit">Skip explicit songs</string>
+    <string name="queue_autoplay">Autoplay</string>
     <string name="settings_auto_fill">When the queue ends</string>
     <string name="settings_auto_fill_stop">Stop</string>
     <string name="settings_auto_fill_songs">Add songs</string>
@@ -503,13 +504,13 @@
     <string name="pair_failed_timed_out">%1$s didn’t answer in time.</string>
     <string name="pair_failed_incompatible">%1$s uses an incompatible pairing protocol. Update nori on both devices.</string>
     <string name="pair_failed_refused">%1$s turned the code down. Scan the one it shows now.</string>
-    <!-- Downloaded songs offered an analysis, when AutoMix is turned on or an update changed it. -->
+    <!-- Downloaded songs offered an analysis, when Automix is turned on or an update changed it. -->
     <plurals name="analysis_offer_title">
         <item quantity="one">Analyze %d downloaded song?</item>
         <item quantity="other">Analyze %d downloaded songs?</item>
     </plurals>
-    <string name="analysis_offer_turned_on">AutoMix mixes songs best once they\'re analyzed. Otherwise each is analyzed when it plays.</string>
-    <string name="analysis_offer_changed">AutoMix\'s analysis changed in this update. Otherwise each is analyzed again when it plays.</string>
+    <string name="analysis_offer_turned_on">Automix mixes songs best once they\'re analyzed. Otherwise each is analyzed when it plays.</string>
+    <string name="analysis_offer_changed">Automix\'s analysis changed in this update. Otherwise each is analyzed again when it plays.</string>
     <string name="analysis_offer_time">Time</string>
     <string name="analysis_offer_under_a_minute">Under a minute</string>
     <string name="analysis_offer_minutes">About %1$d min</string>

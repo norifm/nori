@@ -12,11 +12,13 @@
   import type { Item } from "../state/ui.svelte";
 
   const m = $derived(ui.open!);
+  const profiles = $derived(m.groups.some((g) => g.some((it) => it.mark)));
   let menu = $state<HTMLElement>();
   let place = $state("visibility:hidden");
   const EDGE = 8;
   // Placed once drawn: below a button and level with its right edge, or with its top left at the pointer;
-  // turned up or left where the window ends.
+  // turned up or left where the window ends. In a row marked `data-menu-row` (the queue's pills, in the
+  // sidebar), from the button's left edge, as Android's, or at the row's end where that runs out of it.
   $effect(() => {
     if (!menu) return;
     const { width: w, height: h } = menu.getBoundingClientRect();
@@ -25,6 +27,7 @@
     let y = a.point ? a.top : a.bottom + 4;
     if (a.point && x + w > innerWidth - EDGE) x = a.left - w;
     if (y + h > innerHeight - EDGE) y = a.point ? a.top - h : a.top - h - 4;
+    if (a.rowEnd !== undefined) x = a.left + w > a.rowEnd ? a.rowEnd - w : a.left;
     x = Math.min(Math.max(EDGE, x), innerWidth - w - EDGE);
     y = Math.min(Math.max(EDGE, y), innerHeight - h - EDGE);
     place = `left:${x}px;top:${y}px`;
@@ -70,7 +73,7 @@
   >
 {/snippet}
 
-<div class="popover drop" class:wide={m.groups.some((g) => g.some((it) => it.mark))} role="menu" aria-label={m.head?.title} bind:this={menu} style={place}>
+<div class="popover drop" class:wide={profiles} class:fit={!m.head && !m.tools.length && !profiles} role="menu" aria-label={m.head?.title} bind:this={menu} style={place}>
   {#if m.head}
     <div class="head">
       {#if m.head.cover !== undefined}<span class="art"><Cover src={m.head.cover || undefined} radius="var(--inner)" /></span>{/if}
@@ -96,6 +99,12 @@
   /* With profiles: the desktop's 300 px, each a 48 px line. */
   .drop.wide {
     width: 300px;
+  }
+  /* Choices or actions alone, as Android's popover: as wide as its rows, 160 to 280 px. */
+  .drop.fit {
+    width: max-content;
+    min-width: 160px;
+    max-width: 280px;
   }
   .profile {
     min-height: 48px;

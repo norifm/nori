@@ -15,6 +15,8 @@ export type AutoLogin = {
 type RawHostConfig = {
   navidromeUi?: boolean;
   autoLogin?: Partial<AutoLogin>;
+  skipSetup?: boolean;
+  settings?: string;
 };
 
 class HostConfig {
@@ -27,6 +29,10 @@ class HostConfig {
   shown = $state<{ id: string; own: boolean } | null>(null);
   /** Optional credentials supplied by NORI_DANGEROUS_AUTO_LOGIN. */
   autoLogin: AutoLogin | null = null;
+  /** Whether NORI_SKIP_SETUP has the first run skip its questions, their settings left as they are. */
+  skipSetup = false;
+  /** The settings NORI_SETTINGS (`name=value,…`) sets in a browser's first run, by name as Settings has them. */
+  settings: [string, string][] = [];
   private loaded: Promise<void> | null = null;
 
   load(): Promise<void> {
@@ -39,6 +45,13 @@ class HostConfig {
         if (!ct.includes("json")) return;
         const raw = (await res.json()) as RawHostConfig;
         this.navidromeUi = raw.navidromeUi === true;
+        this.skipSetup = raw.skipSetup === true;
+        if (typeof raw.settings === "string") {
+          this.settings = raw.settings
+            .split(",")
+            .map((pair) => pair.split("=").map((s) => s.trim()))
+            .filter((p): p is [string, string] => p.length === 2 && !!p[0] && !!p[1]);
+        }
         if (typeof raw.autoLogin?.user === "string" && raw.autoLogin.user && typeof raw.autoLogin?.password === "string" && raw.autoLogin.password) {
           this.autoLogin = {
             url: typeof raw.autoLogin.url === "string" && raw.autoLogin.url ? raw.autoLogin.url : undefined,

@@ -7272,8 +7272,13 @@ impl App {
         };
         ui.set_playing_on(there.as_deref().map_or_else(String::new, words::playing_on).into());
         let moved = there.is_some() != self.there().is_some();
+        let here = matches!(playback, Playback::Here);
+        let was_here = matches!(self.playback, Playback::Here);
         self.playback = playback;
         self.output_shown();
+        if here != was_here {
+            self.queue_settings_shown();
+        }
         if moved {
             self.queue = None;
             ui.set_buffering(false);
@@ -7316,12 +7321,19 @@ impl App {
         }
     }
 
+    /// AutoMix and autofill over the queue, as Settings has them; none while another device plays it.
+    fn queue_settings_shown(&self) {
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        self.ui().set_queue_settings(crate::settings::queue_settings(prefs, !matches!(self.playback, Playback::Here)));
+    }
+
     /// Redraws the settings or equalizer page from the current settings.
     fn settings_shown(&mut self) {
         self.repaint();
         self.title_bar();
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        self.queue_settings_shown();
         self.devices_shown();
         self.profiles_shown();
         let today = crate::look::Today::now();
@@ -8267,6 +8279,8 @@ impl App {
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
+            ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
+            self.queue_settings_shown();
             // The server dropped and the queue went on with the downloads.
             if q.view.bridging && !self.queue.as_ref().is_some_and(|q| q.view.bridging) {
                 self.say(words::bridging(), false);
@@ -10884,13 +10898,13 @@ pub(crate) mod tests {
         let pointer = |e| ui.window().dispatch_event(e);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         let at = |y: f32| slint::LogicalPosition::new(1100.0, y);
-        pointer(PointerMoved { position: at(211.0) });
-        pointer(PointerPressed { position: at(211.0), button: Left });
-        for y in (211..=323).step_by(8) {
+        pointer(PointerMoved { position: at(251.0) });
+        pointer(PointerPressed { position: at(251.0), button: Left });
+        for y in (251..=363).step_by(8) {
             pointer(PointerMoved { position: at(y as f32) });
             pass(16);
         }
-        pointer(PointerReleased { position: at(323.0), button: Left });
+        pointer(PointerReleased { position: at(363.0), button: Left });
         pass(60);
         assert!(moves.borrow().is_empty(), "still gliding into its slot");
         pass(100);
@@ -11193,7 +11207,8 @@ pub(crate) mod tests {
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui.show().unwrap();
         ui.set_inspector(Panel::Queue);
-        ui.set_queue(ModelRc::new(VecModel::from(vec![SongRow { title: "Song".into(), playing: true, ..Default::default() }])));
+        // Clear stands on the "Playing next" line, so a song follows the one playing.
+        ui.set_queue(ModelRc::new(VecModel::from(vec![SongRow { title: "Song".into(), playing: true, ..Default::default() }, SongRow { title: "Next".into(), index: 1, ..Default::default() }])));
         for (clearable, keepable) in [(false, false), (true, false), (false, true), (true, true)] {
             ui.set_queue_clearable(clearable);
             ui.set_queue_keepable(keepable);

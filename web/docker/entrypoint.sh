@@ -82,6 +82,12 @@ if [ "$AUTO_LOGIN" = "true" ]; then
   echo "nori-web: WARNING: NORI_DANGEROUS_AUTO_LOGIN is enabled for user '$AUTO_USER'. Anyone who can reach this URL will be signed in automatically. Use only on a private network, VPN, or behind SSO." >&2
 fi
 
+SKIP_SETUP="$(parse_bool NORI_SKIP_SETUP "${NORI_SKIP_SETUP:-false}")"
+SETTINGS="${NORI_SETTINGS:-}"
+if [ -n "$SETTINGS" ] && ! printf '%s' "$SETTINGS" | grep -Eq '^[A-Za-z0-9_]+=[^,=]+(,[A-Za-z0-9_]+=[^,=]+)*$'; then
+  fail "NORI_SETTINGS must be name=value pairs separated by commas (for example autoMix=DJ,theme=DARK)"
+fi
+
 CFG_DIR="/tmp/nori-cfg"
 mkdir -p "$CFG_DIR" /tmp/caddy-config /tmp/caddy-data
 chmod 700 "$CFG_DIR"
@@ -101,6 +107,12 @@ if [ "$AUTO_LOGIN" = "true" ]; then
   else
     config_parts="\"autoLogin\":{$auto_json}"
   fi
+fi
+if [ "$SKIP_SETUP" = "true" ]; then
+  config_parts="${config_parts:+$config_parts,}\"skipSetup\":true"
+fi
+if [ -n "$SETTINGS" ]; then
+  config_parts="${config_parts:+$config_parts,}\"settings\":$(json_quote "$SETTINGS")"
 fi
 umask 077
 printf '{%s}\n' "$config_parts" > "$CFG_DIR/nori-config.json"

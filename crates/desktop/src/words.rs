@@ -323,7 +323,7 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
     use nori_core::setup::SetupAnswer as A;
     match answer {
         A::NoMixing => (tr("No mixing"), tr("Songs play whole, one after another")),
-        A::AutoMix => ("AutoMix", tr("Blends each song into the next, on the beat")),
+        A::AutoMix => ("Automix", tr("Blends each song into the next, on the beat")),
         A::AutoMixDj => ("DJ", tr("Loops, tempo bends and drops, like a DJ")),
         A::Original => (tr("Original quality"), tr("Files as they are on your server")),
         A::High => (tr("High quality"), tr("192 kbps, about 1.4 MB a minute")),
@@ -1076,6 +1076,15 @@ pub fn known_caption(kind: i32, year: i32, n: i32, seconds: i32) -> String {
     parts.join(" · ")
 }
 
+/// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+pub fn queue_next(songs: u32, seconds: u64) -> String {
+    match (songs, seconds) {
+        (0, _) => String::new(),
+        (n, 0) => self::songs(n as usize),
+        (n, s) => songs_caption(n as usize, s),
+    }
+}
+
 pub fn songs_caption(n: usize, seconds: u64) -> String {
     format!("{} · {}", songs(n), numbers::clock(seconds as i64, false))
 }
@@ -1175,7 +1184,7 @@ pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
         E::WrongFile => tr("The downloaded file did not pass verification."),
         E::Storage => tr("The file could not be saved."),
     };
-    tr("Could not download the AutoMix beat model. {why} nori will try again at the next song.").replace("{why}", why)
+    tr("Could not download the Automix beat model. {why} nori will try again at the next song.").replace("{why}", why)
 }
 
 pub fn net_error(e: &NetError) -> String {
@@ -1989,8 +1998,8 @@ pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, &'stati
     use nori_core::automix::AnalysisReason;
     let title = tr_plural("analysis_offer_title", o.songs as u64, "Analyze %d downloaded song?", "Analyze %d downloaded songs?");
     let why = match o.reason {
-        AnalysisReason::TurnedOn => tr("AutoMix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays."),
-        AnalysisReason::Changed => tr("AutoMix's analysis changed in this update. Otherwise each is analyzed again when it plays."),
+        AnalysisReason::TurnedOn => tr("Automix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays."),
+        AnalysisReason::Changed => tr("Automix's analysis changed in this update. Otherwise each is analyzed again when it plays."),
     };
     (title, why, about(o.minutes))
 }
@@ -2164,7 +2173,7 @@ pub fn about_facts(version: &str, debug: bool, os: &str, arch: &str) -> AboutFac
     let parts = [
         (tr("Playback"), tr("Symphonia decodes, cpal plays · equalizer, crossfeed and limiter in the Rust core")),
         (tr("Library and search"), tr("SQLite with full-text search through rusqlite · the Rust core, built in")),
-        ("AutoMix", tr("Beat and key analysis on this computer with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust")),
+        ("Automix", tr("Beat and key analysis on this computer with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust")),
         (tr("Interface"), tr("Slint, drawn by Skia on wgpu · covers fetched, kept and decoded by the Rust core")),
     ];
     let report = std::iter::once(format!("{title} ({build})")).chain(parts.iter().map(|(what, line)| format!("{what}: {line}"))).collect::<Vec<_>>().join("\n");
@@ -2297,7 +2306,7 @@ mod tests {
         use nori_core::automix::{AnalysisOffer, AnalysisReason};
         let (title, why, time) = analysis_offer(&AnalysisOffer { songs: 1, reason: AnalysisReason::TurnedOn, minutes: 80 });
         assert_eq!((title.as_str(), time.as_str()), ("Analyze 1 downloaded song?", "About 1 h 20 min"));
-        assert!(why.starts_with("AutoMix mixes"));
+        assert!(why.starts_with("Automix mixes"));
         assert_eq!([about(0), about(5), about(60)], ["Under a minute", "About 5 min", "About 1 h"]);
         assert_eq!([known_caption(0, 2019, 12, 2890), known_caption(0, 0, 0, 0), known_caption(1, 0, 14, 0), known_caption(2, 0, 3, 0)], ["2019 · 12 songs · 48:10", "", "14 releases", "3 songs"]);
     }
@@ -2308,7 +2317,7 @@ mod tests {
         assert_eq!((f.title.as_str(), f.build.as_str()), ("nori 1.2.0", "Desktop release · Linux x86_64"));
         let lines: Vec<&str> = f.report.lines().collect();
         assert_eq!(lines[0], "nori 1.2.0 (Desktop release · Linux x86_64)");
-        assert_eq!(lines[1..].iter().map(|l| l.split(": ").next().unwrap()).collect::<Vec<_>>(), ["Playback", "Library and search", "AutoMix", "Interface"]);
+        assert_eq!(lines[1..].iter().map(|l| l.split(": ").next().unwrap()).collect::<Vec<_>>(), ["Playback", "Library and search", "Automix", "Interface"]);
         assert_eq!(about_facts("1.2.0", true, "macos", "aarch64").build, "Desktop debug · macOS aarch64");
     }
 
@@ -2418,7 +2427,7 @@ mod tests {
         use i_slint_backend_testing::{AccessibleRole, ElementQuery};
         use slint::ComponentHandle;
         let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
-        // The English the catalog turns into other words: names it keeps (AutoMix, nori) are no sign.
+        // The English the catalog turns into other words: names it keeps (Automix, nori) are no sign.
         let english: std::collections::HashSet<&str> = es["strings"].as_object().unwrap().iter().filter(|(en, tr)| tr.as_str() != Some(en.as_str()) && en.chars().filter(|c| c.is_alphabetic()).count() > 2).map(|(en, _)| en.as_str()).collect();
         // Every word the Spanish catalog uses: a drawn word outside it is a literal no entry translates.
         fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {

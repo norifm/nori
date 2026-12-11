@@ -292,13 +292,16 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
     use nori_core::setup::SetupAnswer as A;
     match answer {
         A::NoMixing => (tr("No mixing"), tr("Songs play whole, one after another")),
-        A::AutoMix => ("AutoMix", tr("Blends each song into the next, on the beat")),
+        A::AutoMix => ("Automix", tr("Blends each song into the next, on the beat")),
         A::AutoMixDj => ("DJ", tr("Loops, tempo bends and drops, like a DJ")),
         A::Original => (tr("Original quality"), tr("Files as they are on your server")),
         A::High => (tr("High quality"), tr("192 kbps, about 1.4 MB a minute")),
         A::SaveData => (tr("Save data"), tr("128 kbps, about 1 MB a minute")),
     }
 }
+
+/// The keys of the queue's settings (`App::queue_settings`), in their order.
+pub const QUEUE_SETTING_KEYS: [char; 2] = ['e', 'y'];
 
 /// A first-run page's keys: the look's move and pick, a question's pick, continue and skip; back where
 /// there is a page before.
@@ -1151,6 +1154,15 @@ pub fn queue_from(album: &str) -> String {
     tr("From {album}").replace("{album}", album)
 }
 
+/// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+pub fn queue_next(songs: u32, seconds: u64) -> String {
+    match (songs, seconds) {
+        (0, _) => String::new(),
+        (n, 0) => count(n as u64, "song", "songs"),
+        (n, s) => songs_caption(n, s),
+    }
+}
+
 pub fn songs_caption(count: u32, seconds: u64) -> String {
     format!("{} · {}", self::count(count as u64, "song", "songs"), numbers::clock(seconds as i64, false))
 }
@@ -1376,8 +1388,8 @@ pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, Vec<Str
     use nori_core::automix::AnalysisReason;
     let title = tr_plural("analysis_offer_title", o.songs as u64, "Analyze %d downloaded song?", "Analyze %d downloaded songs?");
     let why = match o.reason {
-        AnalysisReason::TurnedOn => tr("AutoMix mixes songs best once they are analyzed."),
-        AnalysisReason::Changed => tr("AutoMix's analysis changed in this update."),
+        AnalysisReason::TurnedOn => tr("Automix mixes songs best once they are analyzed."),
+        AnalysisReason::Changed => tr("Automix's analysis changed in this update."),
     };
     let cost = tr("It takes {value} and uses a lot of battery, so it is best while charging.").replace("{value}", &about(o.minutes));
     (title, vec![why.into(), cost, tr("Otherwise each is analyzed when it plays.").into()])
@@ -1487,7 +1499,7 @@ pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
         E::WrongFile => tr("The downloaded file did not pass verification."),
         E::Storage => tr("The file could not be saved."),
     };
-    tr("Could not download the AutoMix beat model. {why} nori will try again at the next song.").replace("{why}", why)
+    tr("Could not download the Automix beat model. {why} nori will try again at the next song.").replace("{why}", why)
 }
 
 /// A server or network failure in actionable words.
@@ -1622,6 +1634,10 @@ pub fn shuffle() -> &'static str {
 }
 pub fn clear() -> &'static str {
     tr("Clear")
+}
+/// The queue's autofill pill.
+pub fn autoplay() -> &'static str {
+    tr("Autoplay")
 }
 /// In the queue's head: the whole queue into a playlist.
 pub fn save() -> &'static str {
@@ -2730,7 +2746,7 @@ mod tests {
         use nori_core::automix::{AnalysisOffer, AnalysisReason};
         let (title, lines) = analysis_offer(&AnalysisOffer { songs: 240, reason: AnalysisReason::Changed, minutes: 80 });
         assert_eq!(title, "Analyze 240 downloaded songs?");
-        assert_eq!(lines[..2], ["AutoMix's analysis changed in this update.", "It takes about 1 h 20 min and uses a lot of battery, so it is best while charging."]);
+        assert_eq!(lines[..2], ["Automix's analysis changed in this update.", "It takes about 1 h 20 min and uses a lot of battery, so it is best while charging."]);
         assert_eq!([about(0), about(5), about(60)], ["under a minute", "about 5 min", "about 1 h"]);
     }
 

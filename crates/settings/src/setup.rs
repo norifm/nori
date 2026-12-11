@@ -62,6 +62,25 @@ pub fn setup_answers(step: SetupStep) -> Vec<SetupAnswer> {
     }
 }
 
+/// The settings `step` asks about, by name: a host that sets all of them beforehand skips it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn setup_asks(step: SetupStep) -> Vec<String> {
+    let names: &[&str] = match step {
+        SetupStep::Listening => &["autoMix"],
+        SetupStep::Data => &["mobile"],
+        // The switches of every client's page (`SetupOnline`); a phone's and the desktop's add AutoEQ's.
+        SetupStep::Online => &["lyricsOnline", "similarListenBrainz"],
+        SetupStep::Look => &["theme", "season"],
+    };
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+/// The questions of `steps` still to ask once the settings named in `preset` are set beforehand: those
+/// with a setting left unset.
+pub fn setup_unset(steps: Vec<SetupStep>, preset: &[&str]) -> Vec<SetupStep> {
+    steps.into_iter().filter(|s| !setup_asks(*s).iter().all(|n| preset.contains(&n.as_str()))).collect()
+}
+
 /// The settings `answer` sets, each to be changed by name.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn setup_settings(answer: SetupAnswer) -> Vec<SettingPick> {
@@ -111,6 +130,28 @@ mod tests {
         assert_eq!(saving.mobile, SavedQuality { bit_rate: 128, format: "opus".into() });
         assert_eq!(answered(&saving, SetupAnswer::High).mobile, SavedQuality { bit_rate: 192, format: "opus".into() });
         assert_eq!(answered(&saving, SetupAnswer::Original).mobile, SavedQuality::default());
+    }
+
+    #[test]
+    fn a_question_asks_what_its_answers_set() {
+        for step in setup_steps(true) {
+            for answer in setup_answers(step) {
+                assert!(setup_settings(answer).iter().all(|s| setup_asks(step).contains(&s.name)), "{answer:?} sets what {step:?} asks");
+            }
+        }
+        let fresh = StoredPrefs::default();
+        for step in setup_steps(true) {
+            assert!(setup_asks(step).iter().all(|n| crate::settings_model::value_of(&fresh, n).is_some()), "{step:?} asks settings that exist");
+        }
+    }
+
+    #[test]
+    fn a_question_set_beforehand_is_not_asked() {
+        let steps = || setup_steps(false);
+        assert_eq!(setup_unset(steps(), &[]), [SetupStep::Listening, SetupStep::Online, SetupStep::Look]);
+        assert_eq!(setup_unset(steps(), &["autoMix", "lyricsOnline"]), [SetupStep::Online, SetupStep::Look], "ListenBrainz is still asked");
+        assert_eq!(setup_unset(steps(), &["theme", "lyricsOnline", "similarListenBrainz"]), [SetupStep::Listening, SetupStep::Look], "the season is still asked");
+        assert!(setup_unset(steps(), &["autoMix", "lyricsOnline", "similarListenBrainz", "theme", "season"]).is_empty());
     }
 
     #[test]

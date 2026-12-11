@@ -199,6 +199,10 @@ pub struct QueueRows {
     pub now: i32,
     /// Where what plays next comes from: the album every song after the current one shares, if they do.
     pub from: Option<String>,
+    /// How many songs play after the current one.
+    pub next_songs: u32,
+    /// How long they play, seconds; a song of unknown length adds none.
+    pub next_seconds: u64,
 }
 
 impl QueueRows {
@@ -208,10 +212,13 @@ impl QueueRows {
         self.order.get(from..).unwrap_or_default()
     }
 
-    /// These rows with [`QueueRows::from`] read from `song`, the song at each list index.
+    /// These rows with what plays next ([`QueueRows::from`] and its size) read from `song`, the song at
+    /// each list index.
     pub fn from_songs<'a>(self, song: impl Fn(u32) -> Option<&'a Song>) -> QueueRows {
-        let from = shared_album(self.upcoming().iter().map(|&i| song(i)));
-        QueueRows { from, ..self }
+        let next = self.upcoming();
+        let from = shared_album(next.iter().map(|&i| song(i)));
+        let next_seconds = next.iter().filter_map(|&i| song(i)).map(|s| u64::from(s.duration)).sum();
+        QueueRows { from, next_songs: next.len() as u32, next_seconds, ..self }
     }
 }
 
@@ -248,7 +255,7 @@ fn rows(order: Option<Vec<u32>>, len: u32, shuffle: bool, shown: i32, current: O
     let mut kept: Vec<u32> = u32::try_from(shown).ok().into_iter().chain(current.map(|c| c as u32)).filter(|&i| i < len).collect();
     kept.dedup();
     let now = u32::try_from(shown).ok().and_then(|s| order.iter().position(|&i| i == s)).map_or(-1, |p| p as i32);
-    QueueRows { order, reorderable: !shuffle, kept, now, from: None }
+    QueueRows { order, reorderable: !shuffle, kept, now, from: None, next_songs: 0, next_seconds: 0 }
 }
 
 #[cfg(test)]
@@ -282,8 +289,8 @@ mod tests {
 
     #[test]
     fn queue_rows() {
-        assert_eq!(rows(Some(vec![2, 0, 1]), 3, true, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: false, kept: vec![2], now: 0, from: None });
-        assert_eq!(rows(None, 3, false, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None });
+        assert_eq!(rows(Some(vec![2, 0, 1]), 3, true, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: false, kept: vec![2], now: 0, from: None, next_songs: 0, next_seconds: 0 });
+        assert_eq!(rows(None, 3, false, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None, next_songs: 0, next_seconds: 0 });
 
         // Now is position in play order.
         assert_eq!(rows(None, 5, false, 2, Some(2)).now, 2);
@@ -327,6 +334,25 @@ mod tests {
         // A song not known shares nothing.
         assert_eq!(rows(None, 2, false, -1, None).from_songs(|i| (i == 0).then_some(&a)).from, None);
         assert_eq!(mirrored_queue_rows(vec![b.clone(), a.clone(), a.clone()], false, 0).from, blue);
+    }
+
+    #[test]
+    fn what_plays_next_is_counted_and_timed() {
+        let song = |duration| Song { duration, ..Default::default() };
+        let (one, two, three) = (song(60), song(200), song(0));
+        let songs = [&one, &two, &three];
+        let next = |order: Option<Vec<u32>>, shown: i32, known: u32| {
+            let r = rows(order, 3, false, shown, None).from_songs(|i| (i < known).then(|| songs[i as usize]));
+            (r.next_songs, r.next_seconds)
+        };
+        // After the song playing, in play order; one of unknown length counts but adds no time.
+        assert_eq!(next(None, 0, 3), (2, 200));
+        assert_eq!(next(Some(vec![1, 0, 2]), 1, 3), (2, 60));
+        // Nothing playing: every song. A song not known still counts.
+        assert_eq!(next(None, -1, 3), (3, 260));
+        assert_eq!(next(None, -1, 1), (3, 60));
+        // Nothing after the last.
+        assert_eq!(next(None, 2, 3), (0, 0));
     }
 
     #[test]

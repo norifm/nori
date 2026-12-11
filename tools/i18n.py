@@ -215,7 +215,7 @@ def web_word_literals() -> set[str]:
     found = scan_code_keys([path], WEB_T_RE)
     # Match object property string values (`key: "Value"`), skipping non-translatable technical keys.
     skip = {
-        "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "AutoMix",
+        "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "Automix",
         "MP3", "Opus", "DJ", "English", "Español", "Polski", "EUR", "USD", "GBP", "PLN",
         "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/nori/jam#…",
         "user/repo or https://…/index.json",

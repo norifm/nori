@@ -85,10 +85,10 @@
 "AutoEQ curves" = "Curvas AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ no tiene curva para ese, así que se queda fuera de la lista de ahora en adelante.";
 "AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod." = "AutoEQ mide auriculares y publica una curva de corrección para cada: 850 kB de github.com, luego buscado en este iPod.";
-"AutoMix" = "AutoMix";
-"AutoMix mixes songs best once they're analyzed." = "AutoMix mezcla las canciones mejor una vez que se analizan.";
-"AutoMix's analysis changed in this update." = "El análisis de AutoMix cambió en esta actualización.";
 "Automatic" = "Automático";
+"Automix" = "Automix";
+"Automix mixes songs best once they're analyzed." = "Automix mezcla las canciones mejor una vez que se analizan.";
+"Automix's analysis changed in this update." = "El análisis de Automix cambió en esta actualización.";
 "Autumn" = "Otoño";
 "BPM" = "BPM";
 "Back" = "Atrás";
@@ -153,7 +153,7 @@
 "Create playlist" = "Crear lista";
 "Created %@" = "Creado %@";
 "Crossfade (seconds)" = "Fundido entre canciones (segundos)";
-"Crossfade, AutoMix, queue" = "Fundido, AutoMix, cola";
+"Crossfade, Automix, queue" = "Fundido, Automix, cola";
 "Currency" = "Moneda";
 "Czech Koruna" = "Corona checa";
 "DJ" = "DJ";

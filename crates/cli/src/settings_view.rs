@@ -93,7 +93,7 @@ macro_rules! settings_groups {
 
 settings_groups! {
     (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folder")),
-    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, AutoMix, queue")),
+    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, Automix, queue")),
     (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, volume, output")),
     (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme, colors, size")),
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
@@ -863,6 +863,21 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
     sections
 }
 
+/// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as Settings'
+/// choice rows, each with whether it is on.
+pub fn queue_settings(p: &StoredPrefs, elsewhere: bool) -> Vec<(Row, bool)> {
+    let state = settings_model::state(p, settings_model::Output::default(), &Default::default());
+    settings_model::queue_settings(p.clone(), elsewhere)
+        .into_iter()
+        .map(|q| {
+            let options: Vec<(String, String)> = q.spec.options.iter().map(|v| (option_words(&q.spec.name, v), v.clone())).collect();
+            let shown = options.iter().find(|o| o.1 == q.value).map_or_else(|| q.value.clone(), |o| o.0.clone());
+            let title = setting_words(&q.spec.name, &state).0;
+            (Row::Choice { target: Target::Setting(q.spec.name), title, options, shown, enabled: true, chips: false }, q.on)
+        })
+        .collect()
+}
+
 /// The first run's look: the Look page's season and theme sections, as Settings draws them for the
 /// profile's `rules`; `dark`: the interface is dark.
 pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::browse::ProfileRules, today: Day) -> Vec<Section> {
@@ -1412,7 +1427,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
                 BeatModel::Downloading => tr("Downloading the beat model (about {name} MB)…").replace("{name}", &s.beat_model_mb.to_string()),
                 BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
             };
-            return ("AutoMix".into(), state);
+            return ("Automix".into(), state);
         }
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),

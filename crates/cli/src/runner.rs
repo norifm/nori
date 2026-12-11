@@ -952,6 +952,7 @@ impl Runner {
             let q = s.queue_shown(self.queue.as_ref());
             app.queue_now(nori_core::playlist::PlaylistView { songs: q.songs.to_vec(), ..q.view.clone() });
             app.queue_from = q.rows.from.clone();
+            app.queue_next = (q.rows.next_songs, q.rows.next_seconds);
             self.queue = Some(q);
         }
         let here = matches!(self.playback, Playback::Here);

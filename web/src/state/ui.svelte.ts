@@ -14,7 +14,17 @@ export type Pane = "lyrics" | "queue" | "devices";
  * its format ("FLAC 16/44.1"), said on the line of glyphs under it. */
 export type Head = { title: string; line?: string; cover?: string; glyphs?: Item[]; quality?: string };
 /** Where a menu opens: beside a button's box, or at the pointer (`point`, a box of no size). */
-export type Anchor = { left: number; top: number; right: number; bottom: number; point: boolean; /** The modal dialog the button is in: the page outside it takes no input, so its menu is drawn inside it. */ within?: HTMLDialogElement };
+export type Anchor = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  point: boolean;
+  /** The modal dialog the button is in: the page outside it takes no input, so its menu is drawn inside it. */
+  within?: HTMLDialogElement;
+  /** Where the row marked `data-menu-row` the button is in ends, inside its padding: its menu stays short of it. */
+  rowEnd?: number;
+};
 /** A menu: `head` what it is about, `tools` bare glyphs on a line under it, then its rows in groups. */
 export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor };
 
@@ -22,13 +32,17 @@ export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor };
 export const beside = (e: MouseEvent): Anchor => {
   const button = e.currentTarget as HTMLElement;
   const r = button.getBoundingClientRect();
-  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, point: false, within: button.closest<HTMLDialogElement>("dialog:modal") ?? undefined };
+  const row = button.closest<HTMLElement>("[data-menu-row]");
+  const rowEnd = row ? row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight) : undefined;
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, point: false, within: button.closest<HTMLDialogElement>("dialog:modal") ?? undefined, rowEnd };
 };
 
 /** At the pointer, for a right click. */
 export const pointer = (e: MouseEvent): Anchor => ({ left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, point: true });
 
 class Ui {
+  /** Counts settings changed on this page, for what shows one of them elsewhere (the queue's pills). */
+  settingsRev = $state(0);
   toast = $state("");
   /** The toast's button: what it says and does; none on a plain line. */
   toastAction = $state.raw<{ label: string; run: () => void } | null>(null);

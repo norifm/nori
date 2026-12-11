@@ -224,6 +224,21 @@
     busy = false;
   }
 
+  /** The first run's questions, unless the host skips them (`NORI_SKIP_SETUP`): their settings stay as they
+   * are. A question whose settings the host set (`NORI_SETTINGS`) goes unasked. */
+  async function questions() {
+    if (hostConfig.skipSetup) return;
+    const steps = JSON.parse(await ask<string>("setup_steps", hostConfig.settings.map(([name]) => name).join(","))) as { step: string; answers: string[] }[];
+    if (steps.length) setup = steps;
+  }
+
+  /** The settings the host sets in a browser's first run (`NORI_SETTINGS`), each as Settings changes it. */
+  async function hostSettings() {
+    for (const [name, value] of hostConfig.settings) {
+      if (!(await ask<boolean>("setting", name, value))) console.warn(`NORI_SETTINGS: no setting ${name}=${value}`);
+    }
+  }
+
   /** A profile of `source` is in: the app opens, its questions over it once the welcome is done; with
    * several sources the list shows again until Continue. */
   async function addedSource(source: string) {
@@ -233,7 +248,7 @@
         connecting = null;
         return;
       }
-      if (w.then === "questions") setup = JSON.parse(await ask<string>("setup_steps"));
+      if (w.then === "questions") await questions();
     }
     enter();
   }
@@ -246,7 +261,7 @@
 
   /** Several sources' list: Continue, once one is in. */
   async function signedIns() {
-    if ((await welcomeOn({ kind: "continue" })).then === "questions") setup = JSON.parse(await ask<string>("setup_steps"));
+    if ((await welcomeOn({ kind: "continue" })).then === "questions") await questions();
     enter();
   }
 
@@ -284,6 +299,7 @@
       own = await isServer(location.origin);
       if (own) url = location.origin;
       first = await ask<boolean>("first_run");
+      if (first) await hostSettings();
       const auto = hostConfig.autoLogin;
       const autoUrl = (auto?.url || (own ? location.origin : "")).replace(/\/$/, "");
       if (first && auto && autoUrl) {

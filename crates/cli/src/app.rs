@@ -1921,6 +1921,8 @@ pub enum Button {
     Repeat,
     Clear,
     Keep,
+    /// The queue's setting at this place (`App::queue_settings`).
+    QueueSetting(usize),
     Panel(Panel),
     Full,
     PlayAll,
@@ -2042,6 +2044,8 @@ pub struct App {
     pub queue: Option<PlaylistView>,
     /// Where what plays next comes from (`QueueRows::from`).
     pub queue_from: Option<String>,
+    /// How many songs play next and how long they take, seconds (`QueueRows::next_songs`).
+    pub queue_next: (u32, u64),
     pub queue_sel: Sel,
     pub downloads: Load<Box<Downloads>>,
     pub downloads_sel: Sel,
@@ -4880,7 +4884,8 @@ impl App {
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
             Action::Clear if self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() => self.stop_all_downloads(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
-            Action::Clear | Action::Keep => self.dirty = false,
+            Action::QueueSetting(i) if self.queue_in_focus() => self.queue_setting(i),
+            Action::Clear | Action::Keep | Action::QueueSetting(_) => self.dirty = false,
             Action::MoveUp | Action::MoveDown if self.view == View::Settings && !self.queue_in_focus() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
                 Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
                 None => match self.settings.move_here(a == Action::MoveUp) {
@@ -5992,6 +5997,19 @@ impl App {
         }
     }
 
+    /// AutoMix and autofill as the queue offers them, with whether each is on; none for a jam guest.
+    pub fn queue_settings(&self) -> Vec<(crate::settings_view::Row, bool)> {
+        crate::settings_view::queue_settings(&self.prefs, self.guest())
+    }
+
+    /// The choice of the queue's setting `i`, as Settings opens it.
+    fn queue_setting(&mut self, i: usize) {
+        match self.queue_settings().into_iter().nth(i).and_then(|(row, _)| crate::settings_view::open_row(row, 0)) {
+            Some(Opened::Overlay(o)) => self.overlay = Some(o),
+            _ => self.dirty = false,
+        }
+    }
+
     fn queue_in_focus(&self) -> bool {
         self.focus == Focus::Panel && self.panel == Panel::Queue
     }
@@ -6588,6 +6606,7 @@ impl App {
             Button::Repeat => self.do_action(Action::Repeat),
             Button::Clear => self.clear_queue(),
             Button::Keep => self.keep_queue(),
+            Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
             Button::Full => self.toggle_full(),
             Button::PlayAll => self.play_all(false),

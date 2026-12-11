@@ -316,7 +316,7 @@ enum Say {
         [
             (L("Playback"), [
                 ("crossfadeSec", L("Crossfade (seconds)")),
-                ("autoMix", L("AutoMix")),
+                ("autoMix", L("Automix")),
                 ("crossfadeKeepAlbums", L("Keep albums gapless")),
             ]),
             (L("Queue"), [
@@ -556,7 +556,7 @@ enum Say {
     static func setupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {
         case "NoMixing": return (L("No mixing"), L("Songs play whole, one after another"))
-        case "AutoMix": return (L("AutoMix"), L("Blends each song into the next, on the beat"))
+        case "AutoMix": return (L("Automix"), L("Blends each song into the next, on the beat"))
         default: return (L("DJ"), L("Loops, tempo bends and drops, like a DJ"))
         }
     }
@@ -678,7 +678,7 @@ enum Say {
 
     // The settings' groups, from Android's strings.xml (settings_group_*).
     static var groupPlaying: String { L("Playback") }
-    static var groupPlayingSummary: String { L("Crossfade, AutoMix, queue") }
+    static var groupPlayingSummary: String { L("Crossfade, Automix, queue") }
     static var groupSoundSummary: String { L("Equalizer, volume, output") }
     static var lookSummary: String { L("Theme, colors, size") }
     static var groupLyricsSummary: String { L("Display and sources") }
@@ -745,6 +745,11 @@ enum Say {
     static var history: String { L("History") }
     static var upNext: String { L("Playing next") }
     static func queueFrom(_ album: String) -> String { LF("From %@", album) }
+    /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
+    static func queueNext(_ n: Int, seconds: Int) -> String? {
+        guard n > 0 else { return nil }
+        return seconds > 0 ? "\(songs(n)) · \(Fmt.clock(ms: seconds * 1000))" : songs(n)
+    }
     static var clear: String { L("Clear") }
     static var remove: String { L("Remove") }
     static var undo: String { L("Undo") }
@@ -980,7 +985,7 @@ enum Say {
     static func analysisOfferTitle(_ n: Int) -> String { LP("analysis_offer_title", n, "Analyze %d downloaded song?", "Analyze %d downloaded songs?") }
     /// Why, then the time (the core rounds it) and the battery it takes.
     static func analysisOfferText(minutes: Int, changed: Bool) -> String {
-        let why = changed ? L("AutoMix's analysis changed in this update.") : L("AutoMix mixes songs best once they're analyzed.")
+        let why = changed ? L("Automix's analysis changed in this update.") : L("Automix mixes songs best once they're analyzed.")
         let time = minutes == 0 ? L("under a minute") : minutes < 60 ? LF("about %lld min", minutes) : minutes % 60 == 0 ? LF("about %lld h", minutes / 60) : LF("about %lld h %lld min", minutes / 60, minutes % 60)
         return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }

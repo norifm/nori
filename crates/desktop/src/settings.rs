@@ -443,7 +443,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
                 BeatModel::Failed { why } => words::beat_failure(*why),
                 BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
             };
-            return ("AutoMix".into(), detail);
+            return ("Automix".into(), detail);
         }
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
@@ -1019,6 +1019,28 @@ pub fn rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts
 /// Home's rows' page, opened from Look.
 pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
+}
+
+/// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as choice rows
+/// in Settings' words, `on` while each is lit.
+pub fn queue_settings(p: StoredPrefs, elsewhere: bool) -> ModelRc<SettingRow> {
+    let state = settings_model::state(&p, settings_model::Output::default(), &Default::default());
+    let rows: Vec<SettingRow> = settings_model::queue_settings(p, elsewhere)
+        .into_iter()
+        .map(|q| {
+            let options: Vec<SharedString> = q.spec.options.iter().map(|v| option_words(&q.spec.name, v).into()).collect();
+            SettingRow {
+                name: q.spec.name.as_str().into(),
+                title: setting_words(&q.spec.name, &state).0.into(),
+                chosen: q.spec.options.iter().position(|v| *v == q.value).map_or(-1, |i| i as i32),
+                options: ModelRc::new(VecModel::from(options)),
+                on: q.on,
+                enabled: true,
+                ..Default::default()
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
 }
 
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
@@ -2418,7 +2440,7 @@ mod tests {
         assert_eq!((version.kind, version.title.as_str(), version.button.as_str()), (FACT, concat!("nori ", env!("CARGO_PKG_VERSION")), words::copy_it()));
         assert!(version.detail.starts_with("Desktop "), "the client and platform under it: {}", version.detail);
         assert_eq!(Act::of(&version.name), Some(Act::CopyReport));
-        assert_eq!(about[2].1.len(), 4, "playback, library, AutoMix and the interface");
+        assert_eq!(about[2].1.len(), 4, "playback, library, Automix and the interface");
         let open = &about[3].1;
         assert_eq!((open[0].title.as_str(), open[0].button.as_str()), (words::free_software(), "AGPL-3.0"));
         assert_eq!((open[1].kind, Act::of(&open[1].name)), (PAGE, Some(Act::Licences)));

@@ -19,7 +19,7 @@ the same JSON structure:
 - `android_overrides` (optional): per-Android-resource-name override when two Android resources
   share the same English string but need different translations in context.
 
-Keep `nori` lowercase, leave proper nouns (`AutoMix`, `AutoEQ`, `OpenSubsonic`, `Navidrome`,
+Keep `nori` lowercase, leave proper nouns (`Automix`, `AutoEQ`, `OpenSubsonic`, `Navidrome`,
 `octo-fiesta`, `ListenBrainz`, `Libre.fm`, `Last.fm`, `ReplayGain`, `FLAC`, `Opus`, `MP3`, `好`)
 unchanged, and match nori's short, plain tone.
 

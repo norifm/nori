@@ -72,7 +72,7 @@
   const still = () => document.documentElement.classList.contains("still");
 </script>
 
-<div class="full tinted recolors" class:wide={ui.wide} class:paned={!!pane} role="dialog" aria-modal="true" aria-label={s.title} id="full" style={look?.vars ?? worn.vars}>
+<div class="full tinted recolors" class:wide={ui.wide} class:paned={!!pane} class:queued={pane === "queue"} role="dialog" aria-modal="true" aria-label={s.title} id="full" style={look?.vars ?? worn.vars}>
   <!-- The next song's wash fades in over the last one's, as the desktop's two layers cross; the same
        cover's dyed on new paper crosses as the colors do. -->
   {#key look?.wash}{#if look?.wash}<canvas class="wash" use:paint={look.wash} transition:fade={{ duration: still() ? 0 : recolored ? RECOLOR_MS : 800 }} aria-hidden="true"></canvas>{/if}{/key}
@@ -104,10 +104,14 @@
       {#if !pane}
         <div class="art" class:held={!player.playing}><Cover src={s.cover} radius="var(--r-card)" /><Sleeve song={s.key} /></div>
       {:else}
-        <div class="small-head">
-          <div class="small-art"><Cover src={s.cover} /></div>
-          <div class="clip"><div class="clip title-s">{s.title}</div><div class="sub clip">{s.artist}</div></div>
-        </div>
+        <!-- The queue shows the song playing as its own first row, and the song's name stays under it, as on
+             Android; another pane keeps the song at its head. -->
+        {#if pane !== "queue"}
+          <div class="small-head">
+            <div class="small-art"><Cover src={s.cover} /></div>
+            <div class="clip"><div class="clip title-s">{s.title}</div><div class="sub clip">{s.artist}</div></div>
+          </div>
+        {/if}
         <div class="pane-phone"><PaneView {pane} /></div>
       {/if}
       <div class="phone-title">
@@ -373,7 +377,7 @@
     margin: 0 calc(-1 * var(--gutter));
     padding: 0 var(--gutter);
   }
-  .paned .phone-title {
+  .paned:not(.queued) .phone-title {
     display: none;
   }
   .phone-title {

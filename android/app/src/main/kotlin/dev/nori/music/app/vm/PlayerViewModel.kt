@@ -91,7 +91,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun queueRows(queue: List<dev.nori.music.ffi.model.Song>, shuffle: Boolean, shown: Int): dev.nori.music.ffi.QueueRows =
         if (state.value.playingOn != null) dev.nori.music.ffi.mirroredQueueRows(queue, shuffle, shown)
         else nori.coreNow?.let { c -> logged("queue rows") { c.queueRows(queue.size.toUInt(), shuffle, shown) } }
-            ?: dev.nori.music.ffi.QueueRows(emptyList(), !shuffle, emptyList(), -1, null)
+            ?: dev.nori.music.ffi.QueueRows(emptyList(), !shuffle, emptyList(), -1, null, 0u, 0uL)
 
     /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
     data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)

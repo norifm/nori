@@ -641,6 +641,17 @@ if (!only || only.includes("recolor")) {
 async function pane(name, p = page) {
   if (!(await p.$(`#side #${name}`))) await p.click(`#bar [data-pane=${name}]`);
   await p.waitForSelector(`#side #${name}`);
+  // Settled: the sidebar slides in, and a press on it meanwhile misses what moves.
+  await p.waitForFunction(
+    (n) => {
+      const x = document.querySelector(`#side #${n}`).getBoundingClientRect().left;
+      const settled = x === window.sideWas;
+      window.sideWas = x;
+      return settled;
+    },
+    { polling: 100 },
+    name,
+  );
 }
 
 /** Closes the side pane a phase left open: it floats over the page's own buttons. */
@@ -764,13 +775,69 @@ if (!only || only.includes("queue")) {
   await page.click(`${later} button[aria-label='Remove']`);
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
+  // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
+  // glyph's ring ends where the pills do.
+  const pills = await page.$$eval(".modes .mode", (b) => b.map((x) => x.dataset.setting ?? x.getAttribute("aria-label")));
+  const shuffled = (await now()).shuffle;
+  await page.click(".modes .mode[aria-label='Shuffle']");
+  await page.waitForFunction(async (was) => JSON.parse(await window.ask("now")).shuffle !== was, { timeout: 5000, polling: 100 }, shuffled).catch(() => {});
+  const shuffles = (await now()).shuffle !== shuffled;
+  await page.click(".modes .mode[aria-label='Shuffle']");
+  const edges = await page.evaluate(() => {
+    const box = (q) => document.querySelector(q).getBoundingClientRect();
+    const ring = box(".keep .icon");
+    const pills = document.querySelectorAll(".modes .mode");
+    return {
+      ring: ring.right - (ring.width * 1.25) / 24,
+      pillsLeft: pills[0].getBoundingClientRect().left,
+      pillsRight: pills[pills.length - 1].getBoundingClientRect().right,
+      cover: box("#queue .row .art").left,
+      buttons: box("#queue .row:not(.current) .tool:last-of-type").right,
+    };
+  });
+  // A lit setting pill's choices drop from its left edge, as Android's, and stay inside the pills' row;
+  // Automix, lit for this and put out again, the one nearer the row's end.
+  const mixOff = !!(await page.$(".modes .mode[data-setting=autoMix][aria-pressed='false']"));
+  if (mixOff) {
+    await page.click(".modes .mode[data-setting=autoMix]");
+    await page.waitForSelector(".modes .mode[data-setting=autoMix][aria-pressed='true']", { timeout: 5000 }).catch(() => {});
+  }
+  const drops = [];
+  for (const q of await page.$$(".modes .mode.wide[aria-pressed='true']")) {
+    const pill = await q.evaluate((b) => b.getBoundingClientRect().left);
+    await q.click();
+    await page.waitForSelector(".popover.drop .popover-item");
+    const at = await page.evaluate(() => {
+      const row = document.querySelector(".modes");
+      const r = row.getBoundingClientRect();
+      const s = getComputedStyle(row);
+      const m = document.querySelector(".popover.drop").getBoundingClientRect();
+      return { left: m.left, right: m.right, rowLeft: r.left + parseFloat(s.paddingLeft), rowRight: r.right - parseFloat(s.paddingRight) };
+    });
+    drops.push({ pill, ...at });
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".popover.drop"), { timeout: 5000 }).catch(() => {});
+  }
+  if (mixOff) {
+    await page.click(".modes .mode[data-setting=autoMix]");
+    await page.waitForSelector(".popover.drop .popover-item");
+    await (await page.$$(".popover.drop .popover-item"))[0].click();
+    await page.waitForSelector(".modes .mode[data-setting=autoMix][aria-pressed='false']", { timeout: 5000 }).catch(() => {});
+  }
   await noPane();
-  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length };
+  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length, pills, shuffles, edges, drops };
   expect(from === "From Second Wind", "the queue says the album what plays next comes from");
   expect(bars.length === 1 && bars[0], "the playing bars are over the song heard's cover alone");
   expect(line === `${before[0].artist} — Second Wind`, "a row's second line is its artist, then its album");
   expect(heardHasNone, "the song heard has no Remove button");
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
+  expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, Automix, shuffle and repeat");
+  expect(shuffles, "the queue's shuffle pill shuffles");
+  expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
+  expect(Math.abs(edges.ring - edges.pillsRight) < 1, "the + glyph's ring ends where the pills do");
+  expect(drops.length > 0 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");
+  expect(drops.some((d) => Math.abs(d.left - d.pill) < 1), "a setting pill's choices drop from its left edge where they fit");
+  expect(drops.every((d) => Math.abs(d.left - d.pill) < 1 || Math.abs(d.right - d.rowRight) < 1), "elsewhere they end where the row does");
   expect(after.length === before.length - 1 && after.filter((s) => s.title === title).length === before.filter((s) => s.title === title).length - 1, "a row's Remove button takes its song out");
 }
 

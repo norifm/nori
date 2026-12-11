@@ -1373,13 +1373,19 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
 /// The queue the player shows (`Handle::queue_shown`): this iPod's, the device's it mirrors (`remote`:
 /// read only but for a tap, which plays that song there), or a jam guest's host's (`jam`), each song
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
-/// queue, by name (`menus::queue_actions`).
+/// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as Settings has them
+/// (`queue_settings`, `[{ name, options, value, on }]`), none for another device's queue.
 fn queue_json(s: &nori_host::session::Session) -> Value {
     let q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
     let mut v = queue_sections(&q.songs, &q.rows, q.view.repeat, q.view.shuffle, shown);
     let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, s.rules().playlists, s.guest);
     v["head"]["offers"] = offers.iter().map(|a| format!("{a:?}")).collect();
+    let prefs = s.core.session.settings.current().unwrap_or_default();
+    v["head"]["settings"] = nori_core::settings_model::queue_settings(prefs, q.mirrored || q.jam)
+        .into_iter()
+        .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
+        .collect();
     if q.mirrored {
         v["head"]["remote"] = json!(true);
     }
@@ -1411,7 +1417,7 @@ fn queue_sections(songs: &[Song], rows: &QueueRows, repeat: u8, shuffle: bool, s
     json!({
         "head": {
             "cur": shown, "repeat": repeat, "shuffle": shuffle, "reorderable": rows.reorderable,
-            "kept": rows.kept, "from": rows.from,
+            "kept": rows.kept, "from": rows.from, "nextSongs": rows.next_songs, "nextSeconds": rows.next_seconds,
         },
         "sections": [
             section("history", false, items(history)),
@@ -2767,7 +2773,7 @@ mod tests {
     #[test]
     fn the_queue_runs_in_play_order_split_at_the_song_playing() {
         let songs: Vec<Song> = ["a", "b", "c", "d"].map(song).to_vec();
-        let rows = QueueRows { order: vec![2, 0, 3, 1], reorderable: false, kept: vec![0], now: 1, from: None };
+        let rows = QueueRows { order: vec![2, 0, 3, 1], reorderable: false, kept: vec![0], now: 1, from: None, next_songs: 0, next_seconds: 0 };
         let v = queue_sections(&songs, &rows, 0, true, 0);
         let ids = |s: usize| -> Vec<String> {
             v["sections"][s]["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect()
