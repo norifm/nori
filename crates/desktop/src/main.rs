@@ -73,9 +73,11 @@ fn run() -> Result<(), String> {
     }
     let usage = || {
         let control = if cfg!(all(feature = "test-control", unix)) { " [--control-socket PATH]" } else { "" };
-        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD]{control}")
+        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD] [--silent-output]{control}")
     };
     let mut data = None;
+    // Plays into nothing at real time and opens no sound card: a test on the computer it runs on.
+    let mut output = None;
     #[cfg(all(feature = "test-control", unix))]
     let mut control_socket = None;
     let (mut url, mut user, mut password) = (None, None, String::new());
@@ -89,6 +91,7 @@ fn run() -> Result<(), String> {
             "--url" => url = Some(v()?),
             "--user" => user = Some(v()?),
             "--password" => password = v()?,
+            "--silent-output" => output = Some(nori_host::desktop::Output::Silent),
             _ => return Err(usage()),
         }
     }
@@ -155,7 +158,7 @@ fn run() -> Result<(), String> {
     let ui = AppWindow::new().inspect_err(|_| alog::crash(CrashEvent::WindowStartFailed)).map_err(|e| e.to_string())?;
     watch::phase(watch::Phase::App);
     // Held for the whole run: the exit hook only has a weak handle.
-    let _app = app::start(&ui, root, compositor, crashed);
+    let _app = app::start(&ui, root, compositor, crashed, output);
     if let Some(held) = &held {
         app::serve_launches(&_app, held, shower);
     }

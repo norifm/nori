@@ -470,6 +470,20 @@ DISPLAY=:0 cargo test -j4 -p nori-desktop layers_resize_without_losing_pixels_or
 
 On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
 
+The window and the tray icon are the system's glue, so they are checked against real display servers:
+X11 in Xvfb and Wayland in a headless sway. Each run gets its own session bus and data folder, and plays
+on the silent output:
+
+```sh
+cargo build -j4 -p nori-desktop
+tools/desktop-window-check.sh                # or: x11, wayland
+```
+
+It closes the window while nori keeps playing, and brings it back with a later launch and with MPRIS's
+Raise. It clicks the tray icon and its menu, restarts the panel's watcher, and checks that a launch's
+activation token brings the window forward on Wayland. It needs Xvfb, xdotool, sway, busctl and
+dbus-run-session.
+
 ### Drive the running desktop app
 
 To drive a running desktop app from a script, build it with the `test-control` feature (Linux and macOS):
@@ -507,7 +521,8 @@ python3 tools/desktop-app.py do pause
 - `login` fills the sign-in form shown and sends it.
 - Each instance needs its own socket and data folder. The app never replaces an existing socket.
 - Playback requests finish after the reply, so wait for the state to change before you assert.
-- Run unattended checks in Xvfb, with a private audio sink, so the owner's desktop and audio stay free.
+- Run unattended checks in Xvfb, with `--silent-output`, so the owner's desktop and sound card stay
+  free. The app then plays into nothing, at real time, as the terminal app does with the same flag.
 
 To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-performance.md).
 

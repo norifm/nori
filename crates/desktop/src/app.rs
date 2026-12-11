@@ -577,6 +577,8 @@ pub struct App {
     mpris: Option<Arc<nori_mpris::Mpris>>,
     /// The icon in the system tray, while the settings show it.
     tray: Option<nori_mpris::Tray>,
+    /// Where sessions play, the command line's; None for the device the settings keep.
+    play_to: Option<nori_host::desktop::Output>,
     /// The queue session over the settings, and the plugins.
     root: Arc<Root>,
     session: Option<Session>,
@@ -1149,8 +1151,9 @@ impl nori_mpris::Window for crate::compositor::Remote {
 
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 /// Starts the app in `ui`; `crashed` is what the run before left of its crash, when this run was started
-/// again after it, offered for a report.
-pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: Option<String>) -> Rc<RefCell<App>> {
+/// again after it, offered for a report. `output`: where sessions play, the command line's; None for the
+/// device the settings keep.
+pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: Option<String>, output: Option<nori_host::desktop::Output>) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
     words::bind(ui.global::<crate::L10n>());
@@ -1192,6 +1195,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             inbox,
             mpris,
             tray: None,
+            play_to: output,
             root,
             session: None,
             art,
@@ -2177,10 +2181,10 @@ impl App {
         }
         let id = Session::next_id();
         self.opening = Some(Opening::new(id, OpenThen { profile: profile.id.clone(), added, view: None }));
-        let (root, tx, mpris) = (self.root.clone(), self.tx.clone(), self.mpris.clone());
+        let (root, tx, mpris, output) = (self.root.clone(), self.tx.clone(), self.mpris.clone(), self.play_to.clone());
         nori_host::spawn("nori-open", move || {
             // A panic opening it is logged by the hook, and leaves the first screen rather than none.
-            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(&root, profile, tx.clone(), mpris, id)));
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(&root, profile, tx.clone(), mpris, output, id)));
             tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
         });
     }
