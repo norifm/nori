@@ -67,11 +67,15 @@ pub fn page_shown(page: &str) {
     }
 }
 
-/// Saves crash diagnostics under `data` for the desktop and terminal clients, and starts the steps a
-/// crash makes the next run skip ([`nori_core::recovery`]). When this run was started again after a
-/// crash, what the journal says of it ([`nori_core::alog::last_run_crash`]), for its report.
+/// Keeps the log under `data` for the desktop and terminal clients (`logs/nori.log`, rotated), with its
+/// crash diagnostics apart, and starts the steps a crash makes the next run skip
+/// ([`nori_core::recovery`]). When this run was started again after a crash, what the crash journal
+/// says of it ([`nori_core::alog::last_run_crash`]), for its report.
 pub fn keep_log(data: &std::path::Path) -> Option<String> {
-    let journaled = nori_core::alog::start_crash_journal(data.join("logs"));
+    let logs = data.join("logs");
+    let offset_min = nori_core::library::local_offset_s(nori_core::db::now_ms() / 1000) / 60;
+    nori_core::alog::alog_persist(logs.to_string_lossy().into_owned(), offset_min as i32);
+    let journaled = nori_core::alog::start_crash_journal(logs);
     nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
     #[cfg(feature = "desktop")]
     let crashed = std::num::NonZeroU32::new(desktop::watch::restarts()).map(|times| {
@@ -631,7 +635,8 @@ mod tests {
             nori_core::alog::crash(nori_core::alog::CrashEvent::DesktopStarted);
             nori_core::alog::info("private.example Authorization: Bearer secret-cookie");
             let _ = std::thread::Builder::new().name("private-user".into()).spawn(|| panic!("private-file.mp3")).unwrap().join();
-            assert!(!nori_core::alog::alog_journal().contains("private-legacy"));
+            nori_core::alog::info("kept-in-the-full-log");
+            assert!(!nori_core::alog::last_run_crash().contains("private-legacy"));
             return;
         }
         let dir = nori_testdir::TempDir::new("host-kept-log");
@@ -652,7 +657,9 @@ mod tests {
         for private in ["private.example", "secret-cookie", "private-user", "private-file.mp3"] {
             assert!(!log.contains(private), "{log}");
         }
-        assert_eq!(std::fs::read_to_string(legacy).unwrap(), "private-legacy");
+        let full = std::fs::read_to_string(legacy).unwrap();
+        assert!(full.starts_with("private-legacy") && full.contains("kept-in-the-full-log"), "the full log goes on beside it: {full}");
+        assert!(!log.contains("kept-in-the-full-log"), "an ordinary line stays out of the crash journal");
     }
 
     /// In a process of its own: recovery marks are process-wide.

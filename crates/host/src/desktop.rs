@@ -509,7 +509,6 @@ impl nori_plugins::Client for Watched {
     fn multicast(&self, _: bool) {}
 
     fn cast(&self, cast: Option<nori_plugins::Cast>) {
-        nori_core::alog::info(&format!("plugins: casting {cast:?}"));
         if let Some(s) = self.session() {
             s.cast_changed(cast.as_ref());
         }

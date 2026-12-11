@@ -880,6 +880,8 @@ struct Schedule {
     engine: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Songs tried, with their bytes on disk then and whether the beat model had them.
     tried: HashMap<ItemKey, (u64, bool)>,
+    /// What the log last said of a round: unmeasured, asked, not on the device yet.
+    said: Option<(usize, usize, usize)>,
 }
 
 /// Tried songs remembered before those no longer asked for are dropped.
@@ -1083,7 +1085,10 @@ impl Measurer {
                     }
                 }
             }
-            nori_core::alog::info(&format!("measuring ahead: {} of {} unmeasured, {waiting} not on the device yet", missing.len(), ids.len()));
+            let round = (missing.len(), ids.len(), waiting);
+            if self.plan.lock().said.replace(round) != Some(round) {
+                nori_core::alog::info(&format!("measuring ahead: {} of {} unmeasured, {waiting} not on the device yet", missing.len(), ids.len()));
+            }
         }
     }
 

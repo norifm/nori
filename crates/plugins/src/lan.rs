@@ -503,6 +503,7 @@ impl Lan {
         }
         let first = i.cast.replace(cast.clone()).is_none();
         drop(i);
+        nori_model::alog::info(&format!("plugin {id}: casting to {} ({kind:?})", cast.device));
         self.gate.active(id, Active::Cast, true);
         if first && kind == CastKind::Target {
             self.card(Card::Elsewhere { playing: None, position_ms: None });
@@ -513,6 +514,9 @@ impl Lan {
     pub(crate) fn report_cast(&self, id: &str, playing: bool, position_ms: u64, volume: Option<u8>) {
         let mut i = self.inner();
         let Some(cast) = i.cast.as_mut().filter(|c| c.plugin == id) else { return };
+        if cast.playing != playing {
+            nori_model::alog::info(&format!("plugin {id}: the cast {}", if playing { "plays" } else { "is paused" }));
+        }
         (cast.playing, cast.position_ms, cast.volume) = (playing, position_ms, volume);
         let cast = cast.clone();
         drop(i);
@@ -526,6 +530,7 @@ impl Lan {
         let mut i = self.inner();
         if let Some(c) = i.cast.take_if(|c| c.plugin == id) {
             drop(i);
+            nori_model::alog::info(&format!("plugin {id}: the cast to {} ends", c.device));
             self.gate.active(id, Active::Cast, false);
             if c.kind == CastKind::Target {
                 self.card(Card::Back);

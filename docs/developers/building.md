@@ -224,10 +224,13 @@ cargo run -j4 --release -p nori-desktop
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
 
-The desktop and terminal apps write `logs/nori-crash.log` under their data folders. It holds
-predefined events, Rust panic locations and stack addresses, and UTC timestamps. The previous
-file is `nori-crash.log.1`. The desktop sends detailed diagnostic messages to standard error.
-Run the terminal app with `--debug` to save those messages in a private `nori.log`.
+Every app with a disk keeps the core's log in `logs/nori.log` under its data folder (Android's under
+its own files), with local timestamps. It rotates at 1 MB into `nori.log.1`, so it never takes more
+than 2 MB. Android's problem report attaches only its newest 32 KB (`alog_journal`). Beside it, the
+desktop and terminal apps write `logs/nori-crash.log`: predefined events, Rust panic locations and
+stack addresses, and UTC timestamps, which their crash reports quote. Its previous file is
+`nori-crash.log.1`. Run the terminal app with `--debug` to save its more detailed messages too, in
+`nori.log` at the top of its data folder.
 
 A crash does not stop the desktop or terminal app for good. On Windows and Linux, and for the
 terminal everywhere, the app runs under a watcher, a second process of the same binary, which starts

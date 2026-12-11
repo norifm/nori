@@ -224,15 +224,19 @@ impl Planner {
         }
         let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (self.unread(&a, &o.id, MixEnd::Outro) || self.unread(&b, &n.id, MixEnd::Intro)), ..p });
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
-        {
+        let planned_before = {
             let mut p = self.state.lock();
             p.none = plan.is_none().then_some((seq, generation, None));
+            let before = p.made.iter().any(|(made, _)| *made == note);
             p.keep(note, plan.clone());
-        }
+            before
+        };
         if let Some(told) = &*self.planned.lock() {
             told();
         }
         match &plan {
+            // A plan made again unchanged is said once.
+            _ if planned_before => {}
             None => alog::info(&format!("planFor: gapless ({})", t.reason)),
             Some(_) => alog::info(&format!(
                 "transition {} -> {}: {} {} ms at {}, tempo x{:.3} ({})",

@@ -157,9 +157,8 @@ cp strings/en.toml package/strings/
    Within a moment, the music plays from the left side only.
 
 If you hear no change, check that the song plays in stereo. Balance passes other formats through.
-If the plugin fails, nori bypasses its stage for that song. Run `nori-cli --debug` to save detailed
-diagnostic messages in `nori.log` in the terminal app's data folder. Look for lines containing
-`plugin com.example.balance:`.
+If the plugin fails, nori bypasses its stage for that song. Read `logs/nori.log` in the app's data
+folder, and look for lines containing `plugin com.example.balance:`.
 
 ## 8. Add a setting and update the plugin
 

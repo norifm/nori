@@ -1,8 +1,9 @@
 //! The core's log: logcat (tag `nori`) on Android, stderr elsewhere. Events only, never per buffer.
 //!
 //! The last [`KEPT`] lines, and any of the last [`KEPT_MS`], are also kept in memory ([`recent`]), since
-//! logcat's shared buffer rotates quickly. [`alog_persist`] keeps ordinary lines on disk for Android
-//! and iOS. [`start_crash_journal`] keeps typed crash events on disk for the desktop and terminal.
+//! logcat's shared buffer rotates quickly. [`alog_persist`] keeps ordinary lines on disk on every
+//! platform with one; [`start_crash_journal`] keeps typed crash events beside them, apart, for the
+//! desktop's and the terminal's crash reports.
 //!
 //! The statics are global because every thread logs without a handle.
 
@@ -35,8 +36,11 @@ const KEPT_MOST: usize = 5_000;
 /// Latest lines, oldest first, with wall clock ms.
 static LINES: Mutex<VecDeque<(i64, String)>> = Mutex::new(VecDeque::new());
 
-/// Size at which the journal rotates.
+/// Size at which a journal rotates: each kind keeps at most twice this on disk.
 pub(crate) const JOURNAL_BYTES: u64 = 1 << 20;
+
+/// The most of the journal a report attaches ([`alog_journal`]): its newest lines.
+pub const REPORTED_BYTES: usize = 32 * 1024;
 
 /// The on-disk log file.
 struct Journal {
@@ -48,12 +52,13 @@ struct Journal {
     kind: JournalKind,
 }
 
-static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+/// The open journals, by [`JournalKind`].
+static JOURNALS: Mutex<[Option<Journal>; 2]> = Mutex::new([None, None]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JournalKind {
-    Full,
-    Crash,
+    Full = 0,
+    Crash = 1,
 }
 
 impl JournalKind {
@@ -128,11 +133,9 @@ fn journal(kind: JournalKind, ms: i64, message: &str) {
 }
 
 fn journal_now(kind: JournalKind, ms: i64, message: &str) {
-    let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut journals = JOURNALS.lock().unwrap_or_else(|e| e.into_inner());
+    let j = &mut journals[kind as usize];
     let Some(journal) = j.as_mut() else { return };
-    if journal.kind != kind {
-        return;
-    }
     let line = format!("{} {message}\n", local_time(ms, journal.offset_min));
     if journal.bytes + line.len() as u64 > JOURNAL_BYTES {
         let Journal { dir, file, offset_min, kind, .. } = j.take().expect("matched");
@@ -198,7 +201,7 @@ pub fn start_crash_journal(dir: PathBuf) -> bool {
 fn start_journal(dir: PathBuf, offset_min: i64, kind: JournalKind) -> bool {
     let _ = std::fs::create_dir_all(&dir);
     let Some((file, bytes)) = open_journal(&dir.join(kind.names().0)) else { return false };
-    *JOURNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Journal { dir, file, bytes, offset_min, kind });
+    JOURNALS.lock().unwrap_or_else(|e| e.into_inner())[kind as usize] = Some(Journal { dir, file, bytes, offset_min, kind });
     true
 }
 
@@ -338,7 +341,7 @@ pub fn crash(event: CrashEvent<'_>) {
 /// fault, where it left one) on the first line, then its last lines. Read as a run starts, before it
 /// journals its own start.
 pub fn last_run_crash() -> String {
-    run_crash(&alog_journal())
+    run_crash(&journal_text(JournalKind::Crash))
 }
 
 /// [`last_run_crash`] of the crash journal's text `journal`.
@@ -358,13 +361,29 @@ fn message(line: &str) -> &str {
     if b.len() > 24 && b[4] == b'-' && b[23] == b' ' { &line[24..] } else { line }
 }
 
-/// Both journal files' contents, oldest first; empty without a journal. Read under the lock, so no
-/// rotation comes between the two.
+/// The log's newest whole lines, at most [`REPORTED_BYTES`] of them, oldest first: what a report attaches.
+/// Empty without a journal.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn alog_journal() -> String {
-    let j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(j) = j.as_ref() else { return String::new() };
-    let (active, previous) = j.kind.names();
+    newest(journal_text(JournalKind::Full), REPORTED_BYTES)
+}
+
+/// `text`'s last whole lines, at most `bytes` of them.
+fn newest(text: String, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text;
+    }
+    let cut = text.len() - bytes;
+    let from = text[cut..].find('\n').map_or(text.len(), |at| cut + at + 1);
+    text[from..].to_string()
+}
+
+/// Both files of journal `kind`, oldest first; empty when it is not open. Read under the lock, so no
+/// rotation comes between the two.
+fn journal_text(kind: JournalKind) -> String {
+    let journals = JOURNALS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(j) = journals[kind as usize].as_ref() else { return String::new() };
+    let (active, previous) = kind.names();
     let read = |name: &str| std::fs::read(j.dir.join(name)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     read(previous) + &read(active)
 }
@@ -459,7 +478,7 @@ mod tests {
         keep("stream https://user:password@private.example/track?apiKey=secret failed\nproxy socks5h://user:password@private.example:1080");
         let last = recent().last().unwrap().1.clone();
         assert_eq!(last, "stream [URL removed] failed\nproxy [URL removed]");
-        let all = alog_journal();
+        let all = journal_text(JournalKind::Full);
         assert!(all.contains(&last));
         assert!(!all.contains("private.example"));
         let mine: Vec<usize> = all.lines().filter_map(|l| l.split("journal-test ").nth(1)?.split(' ').next()?.parse().ok()).collect();
@@ -469,6 +488,10 @@ mod tests {
         assert!(std::fs::metadata(dir.join("nori.log")).unwrap().len() <= JOURNAL_BYTES);
         assert!(all.lines().filter(|l| l.contains("journal-test")).all(|l| l.as_bytes().get(4) == Some(&b'-') && l.as_bytes().get(10) == Some(&b' ')), "each with its time");
 
+        let reported = alog_journal();
+        assert!(reported.len() <= REPORTED_BYTES && reported.ends_with(&format!("{last}\n")), "the newest lines");
+        assert!(reported.lines().next().is_some_and(|l| l.as_bytes().get(4) == Some(&b'-')), "whole lines only");
+
         // A rotation that cannot rename does not let the file grow.
         let stuck = nori_testdir::TempDir::new("alog-stuck");
         std::fs::create_dir_all(stuck.join("nori.log.1").join("in the way")).unwrap();
@@ -477,13 +500,13 @@ mod tests {
             keep(&format!("journal-test {k} {long}"));
         }
         assert!(std::fs::metadata(stuck.join("nori.log")).unwrap().len() <= JOURNAL_BYTES);
-        *JOURNAL.lock().unwrap() = None;
+        JOURNALS.lock().unwrap()[JournalKind::Full as usize] = None;
 
         // A crash on a thread inside the journal's write returns, unjournaled.
         let (wrote, returned) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             journaling(|| {
-                let _held = JOURNAL.lock().unwrap();
+                let _held = JOURNALS.lock().unwrap();
                 crash(CrashEvent::NativeException { code: 0xC000_0005, module: None, offset: 0 });
             });
             let _ = wrote.send(());
