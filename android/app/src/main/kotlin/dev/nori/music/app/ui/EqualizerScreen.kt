@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll

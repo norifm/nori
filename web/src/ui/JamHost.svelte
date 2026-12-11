@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The jam in the devices pane, as Android's devices sheet has it: Start a Jam, or Your Jam with Invite
   // (the code and the link), its settings, who is in (admins made and people removed here) and End; and
   // joining someone's. A guest's jam is over its queue. The rules are the core's; this draws them.
@@ -68,7 +69,7 @@
     </label>
     <h4>{W.jamPeople}</h4>
     <ul class="members">
-      {#each guests as m (m.id)}
+      {#each guests as m, ki (keyAt(guests, ki, (m) => m.id))}
         <li>
           <Icon name="user" /><span class="clip who">{m.name}<span class="sub line2">{W.roles[m.role] ?? m.role}</span></span>
           <button class="glyph" class:lit={m.role === "Admin"} aria-pressed={m.role === "Admin"} aria-label={m.role === "Admin" ? W.jamMakeGuest : W.jamMakeAdmin} title={m.role === "Admin" ? W.jamMakeGuest : W.jamMakeAdmin} onclick={act(() => ask("jam_promote", m.id, m.role !== "Admin"))}><Icon name="key" /></button>

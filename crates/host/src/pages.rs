@@ -76,6 +76,21 @@ pub enum PageAsk {
 }
 
 impl PageAsk {
+    /// The page as a crash's journal says it ([`nori_core::alog::CrashEvent::PageShown`]): its kind, and
+    /// the opaque id of what it shows; never a filter's words or a name.
+    pub fn shown(&self) -> String {
+        match self {
+            PageAsk::Album(id, _) | PageAsk::DownloadedAlbum(id, _) => format!("Album {id}"),
+            PageAsk::Artist(id, _) | PageAsk::ArtistAbout(id, _) | PageAsk::DownloadedArtist { id, .. } => format!("Artist {id}"),
+            PageAsk::Playlist(id, _) | PageAsk::DownloadedPlaylist { id, .. } => format!("Playlist {id}"),
+            PageAsk::Mix(id) => format!("Mix {id}"),
+            PageAsk::Decade(start) => format!("Decade {start}"),
+            PageAsk::HomeRow { row, .. } => format!("HomeRow {row:?}"),
+            // The variant's name alone (a list's filter may hold typed words).
+            other => format!("{other:?}").split([' ', '(', '{']).next().unwrap_or_default().to_string(),
+        }
+    }
+
     /// The page this read fills while nothing of it shows yet, for its placeholders (`sketch`): none for
     /// a list's later pages, nor for a read that adds to a page already shown.
     pub fn reading(&self) -> Option<Reading> {

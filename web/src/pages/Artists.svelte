@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Every artist, narrowed by name in the field over them (what it keeps is the core's, `filter_rows`). On
   // a wide window as the desktop's: the names down the left, the one chosen (the first, until another is)
   // on the right with Play, Shuffle and its releases, a double click or its name opening its page. On a
@@ -99,7 +100,7 @@
   {:else if ui.wide}
     <div class="panes">
       <ul class="names" role="listbox" aria-label={W.artists}>
-        {#each shown as a (itemKey(a.id, a))}
+        {#each shown as a, ki (keyAt(shown, ki, (a) => itemKey(a.id, a)))}
           <li>
             <button class="name" class:chosen={a === chosen} role="option" aria-selected={a === chosen} onclick={() => (picked = itemKey(a.id, a))} ondblclick={() => goItem("artist", a.id, a)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
               <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
@@ -128,7 +129,7 @@
     </div>
   {:else}
     <ul class="rows">
-      {#each shown as a (itemKey(a.id, a))}
+      {#each shown as a, ki (keyAt(shown, ki, (a) => itemKey(a.id, a)))}
         <li>
           <a class="row" href={itemHref("artist", a.id, a)}>
             <span class="art big"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found) and, where providers' results are mixed in, the scope chips; on All the top result with the best
   // songs beside it (under it on a phone), then a row of albums, artists and playlists; with a kind picked,
@@ -102,7 +103,7 @@
     {#if browse?.genres.length}
       <SectionTitle title={W.librarySections.Genres} href={href("genres")} />
       <div class="genres">
-        {#each browse.genres as g (g.name)}
+        {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}
           <a class="genre" href={href("genre", g.name)}>
             <span class="art"><Cover src={g.cover} radius="0" /></span>
             <span class="words"><span class="name clip">{g.name}</span><span class="sub clip">{W.songCount(g.songCount)}</span></span>
@@ -161,7 +162,7 @@
             <section class="songs-col">
               <SectionTitle title={W.songs} />
               <ol class="few">
-                {#each songs as i (v.songs[i].key)}
+                {#each songs as i, ki (keyAt(songs, ki, (i) => v.songs[i].key))}
                   {@const s = v.songs[i]}
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>

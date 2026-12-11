@@ -1,0 +1,31 @@
+name: Crash reports
+# The apps' crash reporter opens a new issue titled "Crash: ..." (crates/core/src/report.rs). Labels in
+# the bug report form apply only when GitHub shows the form; a browser or app that drops it leaves the
+# issue bare. This labels it as a bug, and with its client where the form's platform field names one.
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  label:
+    if: startsWith(github.event.issue.title, 'Crash:')
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          labels=bug
+          # The form's "Client and operating system" answer, as the apps fill it in.
+          client=$(printf '%s\n' "$BODY" | awk '/^### Client and operating system/ { on = 1; next } on && NF { print; exit }')
+          case "$client" in
+            Android*) labels="$labels,android" ;;
+            Desktop*) labels="$labels,desktop" ;;
+            Web*) labels="$labels,web" ;;
+            Terminal*) labels="$labels,terminal" ;;
+          esac
+          gh issue edit "$NUMBER" --repo "$REPO" --add-label "$labels"

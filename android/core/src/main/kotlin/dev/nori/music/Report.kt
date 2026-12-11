@@ -24,10 +24,20 @@ object Report {
         val platform = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching { NoriLog.w("crashed on ${thread.name}: ${e.stackTraceToString()}") }
-            runCatching { trace(context).writeText("${e.stackTraceToString()}\non thread ${thread.name}") }
+            runCatching {
+                trace(context).writeText(buildString {
+                    append("${e.stackTraceToString().trimEnd()}\non thread ${thread.name}")
+                    // The page it happened on; not the log's lines, which may name songs and people (the
+                    // report becomes a public issue).
+                    page?.let { append("\n\n## Page open\n$it") }
+                })
+            }
             platform?.uncaughtException(thread, e)
         }
     }
+
+    /** The page on top as the app last showed it (its route, its arguments filled in), for a crash's report. */
+    @Volatile var page: String? = null
 
     /** Where the trace of the crash that ended the process is kept, for the next start's report. */
     private fun trace(context: Context) = context.filesDir.resolve("logs/crash-trace.txt")
@@ -71,7 +81,11 @@ object Report {
         val kept = trace(context).takeIf { last.reason == android.app.ApplicationExitInfo.REASON_CRASH && kotlin.math.abs(it.lastModified() - last.timestamp) < 60_000 }
         val trace = kept?.let { runCatching { it.readText() }.getOrNull() }
         val described = last.description?.takeIf { it.isNotBlank() }?.let { "$what: $it" } ?: what
-        return if (trace != null) "$trace\n\n$described" else described
+        val at = java.time.Instant.ofEpochMilli(last.timestamp).atZone(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss xxx"))
+        // The trace first (its first line is the report's title), then how Android saw the end and when.
+        if (trace == null) return "$described\n\n## Ended\n$at"
+        val (stack, rest) = trace.indexOf("\n\n## ").let { if (it < 0) trace to "" else trace.substring(0, it) to trace.substring(it) }
+        return "$stack\n\n## Ended\n$described, $at$rest"
     }
 
     /**

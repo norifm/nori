@@ -194,7 +194,7 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
                 GroupLabel(say.pluginsUpdates)
                 GroupCard {
                     updates.forEachIndexed { i, o ->
-                        val to = o.versions.first().version
+                        val to = o.versions.firstOrNull()?.version.orEmpty()
                         PluginLine(vm, o.id, o, o.name, null, say.pluginUpdateLine(o.installed.orEmpty(), to), i < updates.lastIndex, Modifier.testTag("update-${o.id}"), { pages.open(o.id) }) {
                             TextAction(if (busy == o.id) say.pluginInstalling else say.pluginUpdate, { vm.previewOffer(o) }, enabled = busy == null)
                         }

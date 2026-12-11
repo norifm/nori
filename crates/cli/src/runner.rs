@@ -426,6 +426,7 @@ impl Runner {
                 let now = Instant::now();
                 terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
                 app.drew(now);
+                nori_host::page_shown(&app.shown());
                 // Request card covers drawing found missing.
                 self.carry_out(app);
                 crate::term::debug!("drew {:?}: {:?} {:?} at {} ms, song {:?}", app.view, app.now.state, self.heard, app.now.position_ms, app.song.as_ref().map(|s| &s.title));

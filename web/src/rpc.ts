@@ -238,7 +238,10 @@ function crashed(w: Worker, why: string) {
   if (w !== worker || restart) return;
   facts.crashes = ((facts.crashes as number) ?? 0) + 1;
   facts.crashed = why;
-  lastCrash = panicked ? `${panicked}\n\n${why}` : why;
+  // The page open: its kind and the opaque id of what it shows; not a search's typed words.
+  const [top = "", arg = ""] = location.hash.replace(/^#\/?/, "").split("/");
+  const page = !top ? "home" : top === "search" || !arg ? top : `${top} ${arg}`;
+  lastCrash = `${panicked ? `${panicked}\n\n${why}` : why}\n\n## Page open\n${page}`;
   panicked = "";
   restart = replace(build, false)
     .then(() => restarted.forEach((f) => f()))

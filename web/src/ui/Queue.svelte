@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The queue in play order: what played (dimmed), the song heard, what plays next. A click plays a
   // song, its button beside takes it out, and a song still to come is dragged anywhere on its row to
   // another place (only while play order is list order). As the desktop's, rows glide to where a move or
@@ -112,7 +113,7 @@
   </div>
 {/if}
 <ol class="queue" id="queue" style:--fade-top="{FADE_TOP}px" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
-  {#each items as item (item.key)}
+  {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
     {@const q = item.q}
     {@const at = item.at}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

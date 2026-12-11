@@ -204,6 +204,9 @@ fn start_journal(dir: PathBuf, offset_min: i64, kind: JournalKind) -> bool {
 
 /// Crash diagnostics contain only program events, build metadata, and panic locations and addresses.
 pub enum CrashEvent<'a> {
+    /// The page now shown, as the client names it from its own pages: their kind and the opaque id
+    /// of what they show (`"Artist 58Zl..."`), never a title or a path.
+    PageShown(&'a str),
     DesktopStarted,
     TerminalStarted,
     SettingsOpenFailed,
@@ -263,6 +266,8 @@ pub enum GpuStage {
 
 /// How a run's first line in the crash journal starts, the desktop's and the terminal's.
 const STARTED: [&str; 2] = ["Desktop started, nori ", "Terminal started, nori "];
+/// How a [`CrashEvent::PageShown`] line begins.
+const PAGE_SHOWN: &str = "Page shown: ";
 /// A crash's journal lines kept for its report, the last ones.
 const CRASH_LINES: usize = 40;
 
@@ -298,6 +303,7 @@ pub fn crash(event: CrashEvent<'_>) {
         GpuStage(stage) => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {stage:?}")),
         GpuFailed { what, error } => return journal(JournalKind::Crash, wall_ms(), &format!("GPU: {what}: {}", redact_urls(error))),
         Restarted(times) => return journal(JournalKind::Crash, wall_ms(), &format!("Restarted after a crash ({times} in a row)")),
+        PageShown(page) => return journal(JournalKind::Crash, wall_ms(), &format!("{PAGE_SHOWN}{page}")),
         Panic { location, backtrace } => {
             use std::fmt::Write as _;
             let site = location.map(|site| {
@@ -341,7 +347,8 @@ fn run_crash(journal: &str) -> String {
     let run = &lines[lines.iter().rposition(|l| STARTED.iter().any(|s| message(l).starts_with(s))).unwrap_or(0)..];
     let ended = run.iter().rev().map(|l| message(l)).find(|m| m.starts_with("Rust panic") || m.starts_with("Native exception"));
     let last = &run[run.len().saturating_sub(CRASH_LINES)..];
-    format!("{}\n\n{}", ended.unwrap_or("nori stopped and was started again"), last.join("\n"))
+    let page = run.iter().rev().find_map(|l| message(l).strip_prefix(PAGE_SHOWN)).map(|p| format!("\n\n## Page open\n{p}")).unwrap_or_default();
+    format!("{}{page}\n\n## Journal\n{}", ended.unwrap_or("nori stopped and was started again"), last.join("\n"))
 }
 
 /// A journal line's message: what follows its local time ("2026-09-28 13:22:05.123 "); a message's
@@ -401,13 +408,23 @@ mod tests {
         let panicked = "2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started Wgpu\n2026-12-09 09:00:02.000 Rust panic at crates/core/src/x.rs:4:2\nstack frame 0x1f\n";
         assert_eq!(
             run_crash(&format!("{earlier}{panicked}")),
-            "Rust panic at crates/core/src/x.rs:4:2\n\n2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started Wgpu\n2026-12-09 09:00:02.000 Rust panic at crates/core/src/x.rs:4:2\nstack frame 0x1f"
+            "Rust panic at crates/core/src/x.rs:4:2\n\n## Journal\n2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started Wgpu\n2026-12-09 09:00:02.000 Rust panic at crates/core/src/x.rs:4:2\nstack frame 0x1f"
         );
         let signalled = "2026-12-09 09:00:00.000 Terminal started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started RestoreQueue\n";
         assert_eq!(
             run_crash(&format!("{earlier}{signalled}")),
-            "nori stopped and was started again\n\n2026-12-09 09:00:00.000 Terminal started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started RestoreQueue"
+            "nori stopped and was started again\n\n## Journal\n2026-12-09 09:00:00.000 Terminal started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Started RestoreQueue"
         );
+    }
+
+    /// The page open when the run ended is said apart from the journal, the last one shown in that run.
+    #[test]
+    fn a_crash_says_the_page_it_happened_on() {
+        let earlier = "2026-12-08 10:00:00.000 Desktop started, nori 1.3.1 (UTC)\n2026-12-08 10:00:01.000 Page shown: Album old\n";
+        let run = "2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n2026-12-09 09:00:01.000 Page shown: Album a1\n2026-12-09 09:00:02.000 Page shown: Artist ar1\n2026-12-09 09:00:03.000 Rust panic at crates/x.rs:1:1\n";
+        let crash = run_crash(&format!("{earlier}{run}"));
+        assert!(crash.starts_with("Rust panic at crates/x.rs:1:1\n\n## Page open\nArtist ar1\n\n## Journal\n"), "{crash}");
+        assert!(!run_crash(&format!("{earlier}2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n")).contains("## Page open"), "an earlier run's page is not this one's");
     }
 
     /// A launcher that has exited leaves stderr a pipe nobody reads.

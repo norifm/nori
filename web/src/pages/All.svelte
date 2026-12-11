@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The Library's All view, the page with no chip chosen, as Android's: the playlists and favorite albums and
   // artists as one grid by when they were last played (the core's `library_list`), the pinned first.
   import { read } from "../rpc";
@@ -25,7 +26,7 @@
     <p class="empty"><Icon name="album-list" />{W.nothingKept}</p>
   {:else}
     <Cards>
-      {#each page.data ?? [] as r (key(r))}
+      {#each page.data ?? [] as r, ki (keyAt(page.data ?? [], ki, (r) => key(r)))}
         <div class="cell" animate:settle in:come out:go>
           {#if r.item === "playlist"}
             {@const p = r.playlist}

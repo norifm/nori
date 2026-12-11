@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Adding songs to a playlist, as Spotify's picker: a field that finds a playlist as it is typed in, or
   // names a new one; the playlists under it, each saying what it has of the songs already (the core's
   // `playlist_choices`), a click adding the ones it lacks. One that has them all is checked and takes
@@ -70,7 +71,7 @@
   </div>
   {#if found.length}
     <div class="group list">
-      {#each found as c (itemKey(c.playlist.id, c.playlist))}
+      {#each found as c, ki (keyAt(found, ki, (c) => itemKey(c.playlist.id, c.playlist)))}
         {@const full = c.adds.length === 0}
         <button class="group-row row" disabled={full} onclick={() => void add(c)}>
           <span class="art"><Cover src={c.playlist.cover} mark={sources.mark(c.playlist)} /></span>

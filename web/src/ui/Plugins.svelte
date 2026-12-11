@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Settings › Plugins and the pages it opens, as Android's: the list (updates, what's installed, the switch
   // over them all), the browser (`#/settings/Plugins/get`), a plugin's page (`#/settings/Plugins/<id>`),
   // installed or only offered, and its own pages (`#/settings/Plugins/<id>/<page row>`). What can run here is the core's to say (`web_fit`); a plugin that can't is
@@ -191,7 +192,7 @@
     {#if updates.length > 0}
       <div class="group-label">{W.pluginsUpdates}</div>
       <div class="group">
-        {#each updates as o (o.id)}
+        {#each updates as o, ki (keyAt(updates, ki, (o) => o.id))}
           {@const i = host.find(o.id)}
           <div class="group-row plugin" data-update={o.id}>
             {@render line(o.id, o.name, i?.icon ?? o.icon, null, W.pluginUpdateLine(i?.plugin.version ?? "", o.versions[0].version), {})}
@@ -202,7 +203,7 @@
     {/if}
     <div class="group-label">{W.pluginsInstalled}</div>
     <div class="group" class:off={host.allOff}>
-      {#each host.installed as i (i.plugin.id)}
+      {#each host.installed as i, ki (keyAt(host.installed, ki, (i) => i.plugin.id))}
         <div class="group-row plugin">
           {@render line(i.plugin.id, i.plugin.name, i.icon, null, dotted(W.pluginKinds(i.plugin.points, i.plugin.overrides.length > 0), i.plugin.version), { "data-installed": i.plugin.id })}
           <input type="checkbox" class="switch" aria-label={i.plugin.name} data-plugin-switch disabled={host.allOff} checked={i.on} onchange={(e) => void host!.setOn(i.plugin.id, e.currentTarget.checked)} />
@@ -227,7 +228,7 @@
     <CategoryPages offers={listed} {order}>
       {#snippet page(shown: Offer[])}
         <div class="group">
-          {#each shown as o (o.id)}
+          {#each shown as o, ki (keyAt(shown, ki, (o) => o.id))}
             {@const v = o.versions[0]}
             <div class="group-row plugin" class:off={blocked(o)} data-plugin={o.id} data-fit={o.fit.state}>
               {@render line(o.id, o.name, o.icon, o.about, dotted(v?.version, W.pluginRepoOfficial), {})}
@@ -319,7 +320,7 @@
   {#each groups(i, page) as g}
     {#if g.label}<div class="group-label">{g.label}</div>{:else}<div class="gap"></div>{/if}
     <div class="group">
-      {#each g.rows as r (r.id)}{@render rowOf(i, r)}{/each}
+      {#each g.rows as r, ki (keyAt(g.rows, ki, (r) => r.id))}{@render rowOf(i, r)}{/each}
     </div>
   {/each}
 {/snippet}
@@ -382,7 +383,7 @@
   {#if offer}
     <div class="group-label">{W.pluginVersions}</div>
     <div class="group">
-      {#each offer.versions as v (v.version)}
+      {#each offer.versions as v, ki (keyAt(offer.versions, ki, (v) => v.version))}
         <div class="group-row short">
           <span class="words">{v.version}</span>
           {#if v.released}<span class="value">{v.released}</span>{/if}

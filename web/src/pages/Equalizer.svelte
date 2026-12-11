@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The equalizer, as the desktop's: the curve it plays with a point for each band (drag one, or click it
   // to edit it below: its values typed, or slid; clicking elsewhere adds a parametric band), then presets,
   // pre-amp, the headphones' AutoEQ curves (the list fetched once, then searched here), the sound profiles
@@ -291,7 +292,7 @@
     <div class="group-label">{W.eq.presets}</div>
     <div class="group plate">
       <div class="chips-line wrap">
-        {#each eq.presets as p, i (p)}<button class="chip edged" onclick={() => void send(() => ask<string>("eq_tool", "preset", i))}>{W.eq.presetNames[p] ?? p}</button>{/each}
+        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip edged" onclick={() => void send(() => ask<string>("eq_tool", "preset", i))}>{W.eq.presetNames[p] ?? p}</button>{/each}
       </div>
       <label class="group-row">
         <span class="words"><span>{W.eq.preampAuto}</span></span>
@@ -320,7 +321,7 @@
     <!-- The sound saved under a name, to use again or give a device (Remember sound per device). -->
     <div class="group-label">{W.eq.profiles}</div>
     <div class="group plate" id="sound-profiles">
-      {#each extras.profiles as p (p.name)}
+      {#each extras.profiles as p, ki (keyAt(extras.profiles, ki, (p) => p.name))}
         <div class="profile">
           <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
           <button class="glyph quiet" aria-label={W.eq.removeProfile} title={W.eq.removeProfile} onclick={() => void removeProfile(p.name)}><Icon name="xmark" /></button>

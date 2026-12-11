@@ -68,6 +68,14 @@ class PageNavigator : Navigator<PageNavigator.Destination>(NAME) {
 
     override fun navigate(entries: List<NavBackStackEntry>, navOptions: NavOptions?, navigatorExtras: Extras?) {
         entries.forEach(state::pushWithTransition)
+        noteTop()
+    }
+
+    /** The page now on top, for a crash's report ([dev.nori.music.Report.page]): its route, arguments filled in. */
+    private fun noteTop() {
+        val top = state.backStack.value.lastOrNull() ?: return
+        val args = top.arguments
+        dev.nori.music.Report.page = top.destination.route?.replace(Regex("""\{(\w+)\}""")) { m -> args?.getString(m.groupValues[1]) ?: m.value }
     }
 
     override fun popBackStack(popUpTo: NavBackStackEntry, savedState: Boolean) {
@@ -75,6 +83,7 @@ class PageNavigator : Navigator<PageNavigator.Destination>(NAME) {
         // its stack pops the pages over the tab's own too, and the page on screen is among them.
         state.backStack.value.dropWhile { it != popUpTo }.forEach(state::prepareForTransition)
         state.popWithTransition(popUpTo, savedState)
+        noteTop()
     }
 
     /** [entry], under the page on top, comes on screen (a swipe back starts): started, though not on top. */

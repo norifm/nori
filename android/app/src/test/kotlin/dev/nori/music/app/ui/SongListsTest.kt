@@ -16,7 +16,7 @@ import org.junit.Test
 class SongListsTest {
     private val ui = listOf(File("src/main/kotlin/dev/nori/music/app/ui"), File("android/app/src/main/kotlin/dev/nori/music/app/ui")).first { it.isDirectory }
 
-    private val lazy = Regex("""\b(items|itemsIndexed)\s*\(""")
+    private val lazy = Regex("""\b(items|itemsIndexed|keyedItems|gridItems)\s*\(""")
     private val eager = Regex("""\.forEach(Indexed)?\s*\{|\bitem\s*\(|\brepeat\s*\(|\bfor\s*\(""")
 
     /** A call of `SongRow(`: where it is, and the list construct nearest above it in its function (null: none). */

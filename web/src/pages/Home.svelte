@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Home: a local profile's folder to allow again, when this visit may not read it yet; the queue another
   // device left, offered to carry on here; then "For you", the mixes made from
   // what plays here and the favourites (as the desktop's and Android's Home: at once as last drawn, then
@@ -78,7 +79,7 @@
     <section class="shelf" data-row="ForYou">
       <SectionTitle title={W.forYou} />
       <Shelf count={mixes.length}>
-        {#each mixes as m (m.id)}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
+        {#each mixes as m, ki (keyAt(mixes, ki, (m) => m.id))}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
       </Shelf>
     </section>
   {/if}

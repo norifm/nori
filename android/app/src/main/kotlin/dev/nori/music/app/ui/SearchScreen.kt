@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -194,14 +192,14 @@ private fun WholeKind(kind: dev.nori.music.ffi.library.SearchKind, r: dev.nori.m
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
     ) {
         when (kind) {
-            dev.nori.music.ffi.library.SearchKind.ARTISTS -> items(r.artists.size, key = { r.artists[it].rowKey }) { i ->
+            dev.nori.music.ffi.library.SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { r.artists[it].rowKey }) { i ->
                 androidx.compose.foundation.layout.BoxWithConstraints { FoundArtist(r.artists[i], vm, maxWidth) }
             }
-            dev.nori.music.ffi.library.SearchKind.ALBUMS -> items(r.albums.size, key = { r.albums[it].rowKey }) { i ->
+            dev.nori.music.ffi.library.SearchKind.ALBUMS -> keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
                 val a = r.albums[i]
                 AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 0.dp, { vm.remember(); nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
             }
-            else -> items(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, Modifier.fillMaxWidth(), fill = true) }
+            else -> keyedItems(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, Modifier.fillMaxWidth(), fill = true) }
         }
     }
 }

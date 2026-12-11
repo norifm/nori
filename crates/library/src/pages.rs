@@ -337,10 +337,12 @@ pub fn filter_offered(songs: u32, filtering: bool) -> bool {
 
 const FILTER_FROM: u32 = 12;
 
-/// The similar artists the server can open (last.fm names some it does not have).
+/// The similar artists the server can open (last.fm names some it does not have), each once: Navidrome
+/// lists one artist twice when two of last.fm's names match it.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn similar_artists(similar: Vec<nori_model::Artist>) -> Vec<nori_model::Artist> {
-    similar.into_iter().filter(|a| !a.id.is_empty()).collect()
+    let mut seen = std::collections::HashSet::new();
+    similar.into_iter().filter(|a| !a.id.is_empty() && seen.insert((a.source.clone(), a.id.clone()))).collect()
 }
 
 /// A playlist's note as shown: none when `show` is off, or when it is only Navidrome's import note.
@@ -450,6 +452,9 @@ pub struct ArtistDetail {
 
 impl ArtistDetail {
     pub fn new(artist: Artist, mut albums: Vec<Album>, songs: Vec<Song>) -> Self {
+        // Each release once: a server may list one twice (#264), and its songs would count twice.
+        let mut seen = std::collections::HashSet::new();
+        albums.retain(|a| a.id.is_empty() || seen.insert((a.source.clone(), a.id.clone())));
         // On the artist's own page the cards show only the year.
         for a in &mut albums {
             a.subtitle = nori_model::lines::album_subtitle("", a.year);
@@ -550,12 +555,22 @@ mod tests {
     /// album that does not leaves the count unsaid, not short.
     #[test]
     fn an_artists_songs_are_counted_only_when_every_release_says() {
-        let album = |songs: u32| Album { song_count: songs, ..Album::default() };
+        let album = |id: &str, songs: u32| Album { id: id.into(), song_count: songs, ..Album::default() };
         let count = |albums: Vec<Album>| ArtistDetail::new(Artist::default(), albums, Vec::new()).release_songs;
-        assert_eq!(count(vec![album(10), album(3)]), Some(13));
-        assert_eq!(count(vec![album(1), album(0), album(0)]), None, "a merged page of a library's album and a service's");
+        assert_eq!(count(vec![album("a", 10), album("b", 3)]), Some(13));
+        assert_eq!(count(vec![album("a", 1), album("b", 0), album("c", 0)]), None, "a merged page of a library's album and a service's");
         assert_eq!(count(Vec::new()), Some(0));
-        assert_eq!(count(vec![album(u32::MAX), album(1)]), Some(u32::MAX), "a service's counts past the type's end stop at it");
+        assert_eq!(count(vec![album("a", u32::MAX), album("b", 1)]), Some(u32::MAX), "a service's counts past the type's end stop at it");
+    }
+
+    /// A release the server lists twice (issue #264) is on the page once, on one shelf, counted once.
+    #[test]
+    fn an_artists_release_listed_twice_is_shown_once() {
+        let album = |id: &str, source: Option<&str>| Album { id: id.into(), source: source.map(Into::into), song_count: 4, year: 2001, ..Album::default() };
+        let d = ArtistDetail::new(Artist::default(), vec![album("x", None), album("y", None), album("x", None), album("x", Some("ext"))], Vec::new());
+        assert_eq!(d.albums.iter().map(|a| (a.id.as_str(), a.source.as_deref())).collect::<Vec<_>>(), [("x", None), ("y", None), ("x", Some("ext"))]);
+        assert_eq!(d.groups.iter().map(|g| g.albums.len()).sum::<usize>(), 3);
+        assert_eq!(d.release_songs, Some(12));
     }
 
     #[test]
@@ -674,6 +689,10 @@ mod tests {
         assert_eq!((filter_offered(12, false), filter_offered(13, false), filter_offered(3, true)), (false, true, true));
         let a = |id: &str| nori_model::Artist { id: id.into(), ..Default::default() };
         assert_eq!(similar_artists(vec![a(""), a("x")]).len(), 1);
+        let ids = |v: Vec<nori_model::Artist>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(similar_artists(vec![a("x"), a("y"), a("x")])), ["x", "y"], "an artist the server names twice is listed once");
+        let other = nori_model::Artist { source: Some("ext".into()), ..a("x") };
+        assert_eq!(similar_artists(vec![a("x"), other]).len(), 2, "one id from two sources is two artists");
 
         // A search puts names before descriptions.
         let idx = TextIndex::new(vec![

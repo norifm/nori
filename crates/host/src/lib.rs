@@ -56,6 +56,17 @@ pub fn db_path(data: &Path) -> String {
 
 pub use nori_core::{net_profile as net, server_config as config};
 
+/// Notes in the crash journal that `page` ([`pages::PageAsk::shown`]'s words) is the one shown now, once
+/// each time it changes: a crash's report says the page it happened on.
+pub fn page_shown(page: &str) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != page {
+        page.clone_into(&mut last);
+        nori_core::alog::crash(nori_core::alog::CrashEvent::PageShown(page));
+    }
+}
+
 /// Saves crash diagnostics under `data` for the desktop and terminal clients, and starts the steps a
 /// crash makes the next run skip ([`nori_core::recovery`]). When this run was started again after a
 /// crash, what the journal says of it ([`nori_core::alog::last_run_crash`]), for its report.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The devices, as the desktop's panel: this browser and the account's other devices, each with its
   // kind's glyph in a disc, the one playing lit and ticked; a click moves the music there (through the server's relay: a browser cannot reach
   // devices on its network itself). Under them the jam, as in Android's devices sheet.
@@ -21,7 +22,7 @@
       <PanelRow icon="computer" title={W.thisBrowser} lit={d.here} data-device="" onclick={() => void remote.pick("")}>
         {#snippet end()}{#if d.here}<Icon name="check" />{/if}{/snippet}
       </PanelRow>
-      {#each d.list as x (x.id)}
+      {#each d.list as x, ki (keyAt(d.list, ki, (x) => x.id))}
         <PanelRow icon={kindGlyph[x.kind] ?? "computer"} title={x.name} sub={(x.refused && W.refused[x.refused]) || (x.playing ? (d.active !== x.id ? W.devicePlaying : "") : W.deviceIdle)} lit={d.active === x.id} data-device={x.id} onclick={() => void remote.pick(x.id)}>
           {#snippet end()}{#if d.active === x.id}<Icon name="check" />{/if}{/snippet}
         </PanelRow>

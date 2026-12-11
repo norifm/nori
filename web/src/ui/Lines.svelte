@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Names on the page's paper, each opening what it names, as Android's rows: its count and an arrow at its
   // end, raised under the pointer (Genres, Decades). The words start at the column's edge; the hover reaches
   // 8 px past it.
@@ -8,7 +9,7 @@
 </script>
 
 <ul class="lines">
-  {#each lines as l (l.key)}
+  {#each lines as l, ki (keyAt(lines, ki, (l) => l.key))}
     <li><a href={l.href}><span class="name clip">{l.name}</span><span class="count">{l.count}</span><Icon name="nav-arrow-right" /></a></li>
   {/each}
 </ul>

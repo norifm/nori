@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Every album in the order `sort` (the server's name for it), or with `favorites` the starred ones, read a
   // page after another once the first is in: a grid of cards or, in the Artist order (`artistRows`), a shelf
   // per artist under their name and how many, the name a way to the artist. `filter` keeps those whose
@@ -91,7 +92,7 @@
 {:else if first.data && !albums.length && favorites}<p class="empty"><Icon name="seal" />{W.noFavoriteAlbums}</p>
 {:else if first.data && !albums.length}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>
 {:else if sort === "artistRows"}
-  {#each shelves as row (itemKey(row[0].id, row[0]))}
+  {#each shelves as row, ki (keyAt(shelves, ki, (row) => itemKey(row[0].id, row[0])))}
     <section class="artist">
       {#if row[0].artistId}
         <a class="name" href={itemHref("artist", row[0].artistId, row[0])}><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span><Icon name="nav-arrow-right" /></a>

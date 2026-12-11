@@ -2680,6 +2680,22 @@ impl App {
         self.pages.last()
     }
 
+    /// The page shown as a crash's journal says it (`nori_host::page_shown`): its kind and the opaque id
+    /// of what it shows, else the view under it.
+    pub fn shown(&self) -> String {
+        match self.page() {
+            Some(Page::Album { id, .. } | Page::DownloadedAlbum { id, .. }) => format!("Album {id}"),
+            Some(Page::Artist { id, .. } | Page::DownloadedArtist { id, .. }) => format!("Artist {id}"),
+            Some(Page::Playlist { id, .. } | Page::DownloadedPlaylist { id, .. }) => format!("Playlist {id}"),
+            Some(Page::Mix { id, .. }) => format!("Mix {id}"),
+            Some(Page::Genre { .. }) => "Genre".into(),
+            Some(Page::Decade { start, .. }) => format!("Decade {start}"),
+            Some(Page::Row { row, .. }) => format!("HomeRow {row:?}"),
+            Some(Page::Import { .. }) => "Import".into(),
+            None => format!("{:?}", self.view),
+        }
+    }
+
     fn page_mut(&mut self) -> Option<&mut Page> {
         self.pages.last_mut()
     }

@@ -64,17 +64,54 @@ const NEW_ISSUE: &str = "https://github.com/norifm/nori/issues/new?template=bug-
 const LINK_BYTES: usize = 7000;
 /// A crash's line is cut to this many characters: a whole one of them never crowds out the rest.
 const LINE_CHARS: usize = 300;
+/// A crash's trace keeps at least this many of its lines (what happened and the frames nearest it) where
+/// the link is too short for all, before the sections after it ("## Log before it") lose theirs.
+const TRACE_LINES: usize = 25;
+/// Its first line, what happened, is cut only past this many.
+const HEADLINE_CHARS: usize = 2000;
+/// A crash's title, after "Crash: ", is at most this many characters.
+const TITLE_CHARS: usize = 72;
+
+/// A crash's first line, `headline`, shortened for an issue's title: the exception's name without its
+/// package and the message's first sentence, cut at a word with an ellipsis where it runs long
+/// (`java.lang.IllegalStateException: Key "x" was already used. If you…` → `IllegalStateException: Key
+/// "x" was already used`).
+fn crash_title(headline: &str) -> String {
+    if headline.is_empty() {
+        return "nori closed unexpectedly".into();
+    }
+    let (name, message) = match headline.split_once(": ") {
+        Some((name, message)) if !name.contains(' ') => (name.rsplit(['.', '$']).next().unwrap_or(name), Some(message.trim())),
+        None if !headline.contains(' ') => (headline.rsplit(['.', '$']).next().unwrap_or(headline), None),
+        _ => ("", Some(headline)),
+    };
+    let sentence = message.map(|m| m.find(". ").map_or(m, |end| &m[..end]).trim_end_matches('.'));
+    let whole = match (name, sentence) {
+        ("", Some(m)) => m.to_string(),
+        (n, Some(m)) if !m.is_empty() => format!("{n}: {m}"),
+        (n, _) => n.to_string(),
+    };
+    if whole.chars().count() <= TITLE_CHARS {
+        return whole;
+    }
+    let mut short: String = whole.chars().take(TITLE_CHARS - 1).collect();
+    if let Some(space) = short.rfind(' ').filter(|&at| at > TITLE_CHARS / 2) {
+        short.truncate(space);
+    }
+    format!("{}…", short.trim_end_matches([' ', ',', ':', ';']))
+}
 
 /// The address of a new bug report about a crash, its form filled in: nori's `version`, the `platform`
 /// it ran on, the profile's `source` ([`Core::source_report`]) and the `crash` as the platform told it,
-/// what happened on its first line. The crash's last lines are left out where the link would grow too
-/// long.
+/// what happened on its first line, then its trace and any sections after it ("## Page open"). Where the
+/// link would grow too long, the trace's deeper frames are left out, then the sections' last lines.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn crash_issue_link(version: String, platform: String, source: String, crash: String) -> String {
-    let cut = |line: &str| line.chars().take(LINE_CHARS).collect::<String>();
-    let mut lines: Vec<String> = crash.lines().map(|l| cut(l.trim_end())).collect();
-    let headline = lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("nori closed unexpectedly");
-    let title = format!("Crash: {}", headline.chars().take(100).collect::<String>());
+    let cut = |line: &str, most: usize| line.chars().take(most).collect::<String>();
+    let first = crash.lines().position(|l| !l.trim().is_empty());
+    // What happened stays whole in the details (the title is its short form); the frames are cut.
+    let mut lines: Vec<String> = crash.lines().enumerate().map(|(i, l)| cut(l.trim_end(), if Some(i) == first { HEADLINE_CHARS } else { LINE_CHARS })).collect();
+    let title = format!("Crash: {}", crash_title(first.map_or("", |i| lines[i].trim())));
     let source = source.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
     loop {
         let fields = [("title", title.as_str()), ("version", &version), ("platform", &platform), ("source", &source), ("diagnostics", &lines.join("\n"))];
@@ -83,7 +120,18 @@ pub fn crash_issue_link(version: String, platform: String, source: String, crash
             link.push_str(&format!("&{id}="));
             crate::api::encode(&mut link, value);
         }
-        if link.len() <= LINK_BYTES || lines.pop().is_none() {
+        if link.len() <= LINK_BYTES {
+            return link;
+        }
+        // The trace's deeper frames go first, then the last section's oldest lines (a log's newest are
+        // nearest the crash), then the last lines.
+        let trace_end = lines.iter().position(|l| l.starts_with("## ")).map_or(lines.len(), |at| at.saturating_sub(1));
+        let last_section = lines.iter().rposition(|l| l.starts_with("## ")).filter(|&at| at + 2 < lines.len());
+        if trace_end > TRACE_LINES && trace_end < lines.len() {
+            lines.remove(trace_end - 1);
+        } else if let Some(at) = last_section {
+            lines.remove(at + 1);
+        } else if lines.pop().is_none() {
             return link;
         }
     }
@@ -172,7 +220,7 @@ mod tests {
         let got = fields(&link);
         let want = [
             ("template", "bug-report.yml"),
-            ("title", "Crash: java.lang.IllegalStateException: no queue"),
+            ("title", "Crash: IllegalStateException: no queue"),
             ("version", "1.3.2 (release)"),
             ("platform", "Android 15 (SDK 35), Pixel 8"),
             ("source", "group of 2 profiles; subsonic: navidrome 0.55.2"),
@@ -189,7 +237,49 @@ mod tests {
         let diagnostics = fields(&link).into_iter().find(|(k, _)| k == "diagnostics").unwrap().1;
         let kept: Vec<&str> = diagnostics.lines().collect();
         assert!(kept.len() > 5, "{} lines kept", kept.len());
-        assert!(kept.iter().enumerate().all(|(i, l)| l.starts_with(&format!("frame {i} ")) && l.chars().count() == super::LINE_CHARS));
+        assert!(kept.iter().enumerate().all(|(i, l)| l.starts_with(&format!("frame {i} "))));
+        assert_eq!(kept[0].chars().count(), crash[0].chars().count(), "what happened is whole");
+        assert!(kept[1..].iter().all(|l| l.chars().count() == super::LINE_CHARS), "the frames are cut");
+    }
+
+    #[test]
+    fn a_crashs_title_is_its_short_form_and_its_details_whole() {
+        let headline = "java.lang.IllegalArgumentException: Key \"58ZlnfXYJGlhxT4v9g5Xwe\" was already used. If you are using LazyColumn/Row please make sure you provide a unique key for each item.";
+        let crash = format!("{headline}\n\tat androidx.compose.foundation.lazy.layout.LazyLayoutItemProvider.get(Unknown Source:1)");
+        let got = fields(&super::crash_issue_link("1".into(), "Android".into(), String::new(), crash.clone()));
+        let field = |id: &str| got.iter().find(|(k, _)| k == id).unwrap().1.clone();
+        assert_eq!(field("title"), "Crash: IllegalArgumentException: Key \"58ZlnfXYJGlhxT4v9g5Xwe\" was already used");
+        assert_eq!(field("diagnostics"), crash, "the whole message is in the details");
+
+        let title = super::crash_title;
+        assert_eq!(title(""), "nori closed unexpectedly");
+        assert_eq!(title("kotlin.KotlinNullPointerException"), "KotlinNullPointerException");
+        assert_eq!(title("dev.nori.Outer$Inner: gone"), "Inner: gone");
+        assert_eq!(title("thread 'main' panicked at src/a.rs:1:2"), "thread 'main' panicked at src/a.rs:1:2", "a line with no exception's name stays as it is");
+        let long = title(&format!("java.io.IOException: {}", "word ".repeat(40)));
+        assert!(long.chars().count() <= super::TITLE_CHARS && long.ends_with("word…"), "{long}");
+    }
+
+    #[test]
+    fn a_long_trace_gives_way_to_the_log_after_it() {
+        let frames: Vec<String> = (0..200).map(|i| format!("\tat frame{i}({})", "x".repeat(80))).collect();
+        let log: Vec<String> = (0..40).map(|i| format!("2026-12-11 12:00:{i:02}.000 read getArtistInfo2 {i}")).collect();
+        let crash = format!("java.lang.IllegalStateException: boom\n{}\n\n## Page open\nartist/ar1\n\n## Log before it\n{}", frames.join("\n"), log.join("\n"));
+        let link = super::crash_issue_link("1".into(), "Android".into(), String::new(), crash);
+        assert!(link.len() <= super::LINK_BYTES, "{} bytes", link.len());
+        let diagnostics = fields(&link).into_iter().find(|(k, _)| k == "diagnostics").unwrap().1;
+        let kept: Vec<&str> = diagnostics.lines().collect();
+        assert_eq!(kept[0], "java.lang.IllegalStateException: boom");
+        assert!(kept[1..super::TRACE_LINES].iter().enumerate().all(|(i, l)| l.starts_with(&format!("\tat frame{i}("))), "the nearest frames stay");
+        assert!(diagnostics.contains("## Page open\nartist/ar1"), "{diagnostics}");
+        assert!(diagnostics.contains("## Log before it\n2026-12-11 12:00:00.000"), "the log stays while the trace has more than its share");
+
+        let long_log: Vec<String> = (0..200).map(|i| format!("line {i:03} {}", "y".repeat(60))).collect();
+        let crash = format!("java.lang.IllegalStateException: boom\n{}\n\n## Log before it\n{}", frames[..30].join("\n"), long_log.join("\n"));
+        let diagnostics = fields(&super::crash_issue_link("1".into(), "Android".into(), String::new(), crash)).into_iter().find(|(k, _)| k == "diagnostics").unwrap().1;
+        assert!(diagnostics.ends_with(&long_log[199]), "the newest log line stays");
+        assert!(!diagnostics.contains("line 000"), "the oldest goes");
+        assert_eq!(diagnostics.lines().filter(|l| l.starts_with("\tat frame")).count(), super::TRACE_LINES - 1);
     }
 
     #[test]

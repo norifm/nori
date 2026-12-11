@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // The jam over the queue, as Android has it: a guest's jam (whose it is, Listen here, Leave, its own
   // requests waiting), or the requests to the jam this browser hosts. Hosting is in the devices pane.
   import { ask } from "../rpc";
@@ -30,7 +31,7 @@
     {#if j.listening === "HostOff"}<p class="sub">{W.jamHostOff}</p>{/if}
     {#if mine.length}
       <h4>{W.jamYoursWaiting}</h4>
-      {#each mine as p (p.request)}
+      {#each mine as p, ki (keyAt(mine, ki, (p) => p.request))}
         <div class="request">
           <span class="art"><Cover src={p.song.cover} /></span>
           <div class="text"><span class="clip">{p.song.title}</span><span class="sub clip">{W.jamWaitingForHost}</span></div>
@@ -41,7 +42,7 @@
 {:else if j?.hosting && j.pending.length}
   <div class="jam-head" id="jam">
     <h4>{W.jamRequests}</h4>
-    {#each j.pending as p (p.request)}
+    {#each j.pending as p, ki (keyAt(j.pending, ki, (p) => p.request))}
       <div class="request">
         <span class="art"><Cover src={p.song.cover} /></span>
         <div class="text">

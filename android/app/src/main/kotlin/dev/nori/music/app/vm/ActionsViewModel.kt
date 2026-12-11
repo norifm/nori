@@ -121,7 +121,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val crash = _crash.value?.takeIf { report }
         val version = "${dev.nori.music.app.BuildConfig.VERSION_NAME} (${dev.nori.music.app.BuildConfig.BUILD_TYPE})"
         val platform = "Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}), ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
-        val link = crash?.let { withContext(Dispatchers.IO) { dev.nori.music.ffi.crashIssueLink(version, platform, runCatching { nori.core.sourceReport() }.getOrDefault(""), it) } }
+        val source = crash?.let { withContext(Dispatchers.IO) { runCatching { nori.core.sourceReport() }.getOrDefault("") } }
+        val link = crash?.let { withContext(Dispatchers.IO) { dev.nori.music.ffi.crashIssueLink(version, platform, source.orEmpty(), it) } }
+        // The whole report on the clipboard too: a browser or app that opens the issue without its form
+        // keeps only the title (#264), and the link carries only what fits.
+        if (crash != null) runCatching {
+            val whole = "nori $version\n$platform\n\n## Source\n${source.orEmpty().trim()}\n\n## Crash\n$crash"
+            getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("nori crash report", whole))
+        }
         _crash.value = null
         return link
     }

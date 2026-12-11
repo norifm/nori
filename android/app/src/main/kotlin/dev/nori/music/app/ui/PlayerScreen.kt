@@ -3249,7 +3249,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         state = list,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = QUEUE_LIFT_ROOM, end = QUEUE_LIFT_ROOM, top = QUEUE_FADE_IN),
     ) {
-        items(
+        keyedItems(
             entries.size,
             key = { e -> when (val at = entries[e]) { QUEUE_HISTORY -> "history"; else -> keys[order[at]] } },
             contentType = { e -> if (entries[e] < 0) "caption" else "song" },
@@ -3261,7 +3261,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     Modifier.animateItem(fadeInSpec = null, placementSpec = AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold), fadeOutSpec = null)
                         .padding(top = 4.dp, bottom = 6.dp),
                 )
-                return@items
+                return@keyedItems
             }
             val i = order[at]
             val s = queue[i]

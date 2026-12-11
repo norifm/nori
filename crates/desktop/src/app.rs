@@ -2391,6 +2391,7 @@ impl App {
             };
         }
         ui.set_view(view);
+        nori_host::page_shown(&format!("{view:?}"));
         // The search page's field is the top pill's.
         if let Some(top) = &self.top {
             if view == View::Search { top.invoke_focus_search() } else { top.invoke_end_search() }
@@ -2602,6 +2603,7 @@ impl App {
             PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
             _ => return,
         };
+        nori_host::page_shown(&ask.shown());
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {

@@ -43,7 +43,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import dev.nori.music.ffi.settings.SwipeAction
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -715,7 +714,7 @@ fun LazyListScope.songRows(
     val (onRight, onLeft) = actions.swipes
     val (playingKey, downloaded, selected, menu, rowMenu) = list
     val count = rows?.size ?: songs.size
-    items(
+    keyedItems(
         count,
         key = { k ->
             val at = rows?.get(k)?.toInt() ?: k

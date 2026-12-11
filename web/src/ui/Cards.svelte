@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyAt } from "../state/keys";
   // Albums, artists or playlists as cards: a grid filling the page, or a shelf of one row that scrolls
   // sideways (`Shelf`). An album's line is the core's (`subtitle`: its artist and year). A card opened is
   // kept for its page's head (`known`). Given cells of its own (`children`), it lays those out in its grid.
@@ -27,14 +28,14 @@
 {/if}
 
 {#snippet cells()}
-  {#each artists as a (itemKey(a.id, a))}
+  {#each artists as a, ki (keyAt(artists, ki, (a) => itemKey(a.id, a)))}
     <!-- How many albums: two artists of one name are told apart. -->
     <div class="cell" animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
-  {#each albums as a (itemKey(a.id, a))}
+  {#each albums as a, ki (keyAt(albums, ki, (a) => itemKey(a.id, a)))}
     <div class="cell" animate:settle in:come out:go><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
   {/each}
-  {#each playlists as p (itemKey(p.id, p))}
+  {#each playlists as p, ki (keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
     <div class="cell" animate:settle in:come out:go><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
