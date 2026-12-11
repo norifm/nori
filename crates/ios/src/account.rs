@@ -455,6 +455,7 @@ fn field_key(what: FormField) -> &'static str {
         FormField::ClientCert => "clientCert",
         FormField::Proxy => "proxy",
         FormField::Folders => "folders",
+        FormField::LocalCopy => "localCopy",
     }
 }
 

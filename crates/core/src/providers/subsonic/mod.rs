@@ -42,6 +42,7 @@ impl Provider for Subsonic {
             field(Password, false),
             field(Name, true),
             field(SecondAddress, true),
+            field(LocalCopy, true),
             field(ApiKey, true),
             field(LegacyAuth, true),
             field(SelfSigned, true),

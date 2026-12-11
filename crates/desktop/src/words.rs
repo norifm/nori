@@ -1784,6 +1784,7 @@ pub fn form_option(what: nori_core::providers::FormField) -> [&'static str; 3] {
         ClientCert => [tr("Client certificate"), "", ""],
         Proxy => [tr("Proxy"), "", ""],
         Folders => [tr("Music folders"), "", ""],
+        LocalCopy => [tr("Local copy"), tr("Folders with a copy of this server’s music files. Songs found there play from them."), ""],
     }
 }
 

@@ -156,6 +156,7 @@ pub fn login_label(what: nori_core::providers::FormField) -> &'static str {
         ClientCert => tr("Client certificate"),
         Proxy => tr("Proxy"),
         Folders => tr("Music folders"),
+        LocalCopy => tr("Local copy"),
     }
 }
 
@@ -169,6 +170,7 @@ pub fn login_hint(what: nori_core::providers::FormField) -> &'static str {
         LegacyAuth => tr("Sends the password instead of a token. Set automatically when the server requires it."),
         SelfSigned => tr("Accepts this server’s own certificate. Not needed for installed certificates."),
         WifiOnly => tr("Not over mobile data."),
+        LocalCopy => tr("Folders with a copy of this server’s music files, one per line. Songs found there play from them."),
         Name | Address | User | Password | ClientCert | Proxy | Folders => "",
     }
 }

@@ -1082,6 +1082,8 @@ pub struct Login {
     pub typed: SavedServer,
     /// The extra headers as typed, one per line.
     pub headers: String,
+    /// The folders of the server's local copy as typed, one per line.
+    pub copy: String,
     pub focus: LoginLine,
     /// Its Advanced lines show.
     pub advanced: bool,
@@ -1166,7 +1168,7 @@ pub fn login_option(what: nori_core::providers::FormField) -> LoginOption {
     match what {
         Password => LoginOption::Text { hidden: true },
         Name | Address | User | SecondAddress | ApiKey => LoginOption::Text { hidden: false },
-        Headers => LoginOption::Lines,
+        Headers | LocalCopy => LoginOption::Lines,
         LegacyAuth | SelfSigned | WifiOnly => LoginOption::Switch,
         ClientCert | Proxy | Folders => LoginOption::Entry,
     }
@@ -1185,6 +1187,7 @@ impl Login {
             SecondAddress => &p.alt_url,
             ApiKey => &p.api_key,
             Headers => &self.headers,
+            LocalCopy => &self.copy,
             LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy | Folders => return None,
         })
     }
@@ -1200,6 +1203,7 @@ impl Login {
             SecondAddress => &mut p.alt_url,
             ApiKey => &mut p.api_key,
             Headers => &mut self.headers,
+            LocalCopy => &mut self.copy,
             LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy | Folders => return None,
         })
     }
@@ -4006,6 +4010,7 @@ impl App {
         let Some(saved) = self.prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
         self.login.flow.on(AddEvent::Edit { kind: saved.kind.clone() });
         self.login.headers = nori_core::settings::server_headers_text(saved.headers.clone());
+        self.login.copy = saved.folders.join("\n");
         self.login.typed = saved;
         self.login.editing = Some(id.to_string());
         self.login.on_list = false;
@@ -4019,6 +4024,7 @@ impl App {
         if self.login.typed.kind != info.kind || self.login.typed.id.is_empty() {
             self.login.typed = SavedServer { id: nori_core::settings::new_server_id(), kind: info.kind.clone(), ..Default::default() };
             self.login.headers.clear();
+            self.login.copy.clear();
         }
         self.login.focus = self.login_lines().first().copied().unwrap_or_default();
         if then == AddDo::Connect {
@@ -4224,7 +4230,11 @@ impl App {
                 }
             }
             KeyCode::Enter => match (typing, next_text) {
-                (Some(nori_core::providers::FormField::Headers), _) => self.login.headers.push('\n'),
+                (Some(what @ (nori_core::providers::FormField::Headers | nori_core::providers::FormField::LocalCopy)), _) => {
+                    if let Some(t) = self.login.text_mut(what) {
+                        t.push('\n');
+                    }
+                }
                 (None, _) => {
                     let line = self.login.focus;
                     self.login_line_pressed(line);
@@ -4268,6 +4278,7 @@ impl App {
         let fields = self.login_fields();
         let l = &self.login;
         let mut typed = nori_core::settings::server_from_form(l.typed.clone(), l.headers.clone());
+        typed.folders = l.copy.lines().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect();
         let url = typed.url.trim_end_matches('/');
         typed.url = if url.is_empty() || url.contains("://") { url.to_string() } else { format!("https://{url}") };
         for text in [&mut typed.name, &mut typed.user, &mut typed.api_key] {

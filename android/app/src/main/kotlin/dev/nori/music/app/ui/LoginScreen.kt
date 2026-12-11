@@ -351,7 +351,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 value = p.proxy?.let { dev.nori.music.ffi.settings.proxyAddress(it) } ?: say.proxyNone, chevron = true, divider = divider,
             )
             // Not on a phone, whose local files are its music (`formFields`).
-            Field.FOLDERS -> {}
+            Field.FOLDERS, Field.LOCAL_COPY -> {}
         }
     }
 

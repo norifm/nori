@@ -14,9 +14,9 @@ use slint::{Model, ModelRc, VecModel};
 use crate::{words, AppWindow, FolderLine, FormLine, FormPart};
 
 /// The form's fields by their `FormLine::field`.
-const FIELDS: [FormField; 13] = {
+const FIELDS: [FormField; 14] = {
     use FormField::*;
-    [Name, Address, User, Password, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, WifiOnly, ClientCert, Proxy, Folders]
+    [Name, Address, User, Password, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, WifiOnly, ClientCert, Proxy, Folders, LocalCopy]
 };
 
 fn field_number(what: FormField) -> i32 {
@@ -109,7 +109,7 @@ impl Form {
             SecondAddress => (0, p.alt_url.clone(), false),
             ApiKey => (0, p.api_key.clone(), false),
             Headers => (1, self.headers.clone(), false),
-            Folders => (3, set(!p.folders.is_empty(), folder_names(&p.folders)), false),
+            Folders | LocalCopy => (3, set(!p.folders.is_empty(), folder_names(&p.folders)), false),
             LegacyAuth => (2, String::new(), p.legacy_auth),
             SelfSigned => (2, String::new(), p.allow_self_signed),
             WifiOnly => (2, String::new(), p.wifi_only),
@@ -181,8 +181,9 @@ impl Form {
                 ui.set_login_cert_error("".into());
                 ui.set_login_cert_open(true);
             }
-            Some(FormField::Folders) => {
+            Some(&what @ (FormField::Folders | FormField::LocalCopy)) => {
                 self.folders_drawn(ui);
+                ui.set_login_folders_title(words::form_option(what)[0].into());
                 ui.set_login_folders_open(true);
             }
             _ => {}
@@ -213,6 +214,7 @@ impl Form {
 
     fn folders_changed(&self, ui: &AppWindow) {
         self.redrawn(FormField::Folders);
+        self.redrawn(FormField::LocalCopy);
         self.folders_drawn(ui);
     }
 
@@ -320,7 +322,7 @@ mod tests {
     use crate::app::tests::{press, window};
     use crate::{LoginKind, View};
 
-    const SUBSONIC_ADVANCED: [&str; 8] = ["Name", "Second address", "API key", "Legacy authentication", "Self-signed certificate", "Client certificate", "HTTP headers", "Proxy"];
+    const SUBSONIC_ADVANCED: [&str; 9] = ["Name", "Second address", "Local copy", "API key", "Legacy authentication", "Self-signed certificate", "Client certificate", "HTTP headers", "Proxy"];
 
     fn subsonic() -> ProviderInfo {
         nori_core::providers::Kinds::builtin().providers().into_iter().find(|i| i.kind == ServerKind::Subsonic).unwrap()
@@ -576,6 +578,21 @@ mod tests {
         s.click("Remove Music");
         s.click("Done");
         assert_eq!((s.value("Music folders"), s.draft(Some(saved)).folders), ("rips".to_string(), vec!["/mnt/rips".to_string()]));
+    }
+
+    /// A server's form on a computer names the folders of its local copy through the folders' sheet.
+    #[test]
+    fn a_servers_local_copy_is_named_through_the_folders_sheet() {
+        let data = nori_testdir::TempDir::new("form");
+        let s = Shown::new(subsonic(), SavedServer::default(), true, data.path());
+        s.click("Advanced settings");
+        assert_eq!(s.value("Local copy"), "None");
+        s.press_on(&s.line("Local copy"));
+        assert!(s.ui.get_login_folders_open());
+        assert_eq!(s.ui.get_login_folders_title(), "Local copy");
+        s.form.borrow_mut().folder_added(&s.ui, "/mnt/music".into());
+        s.click("Done");
+        assert_eq!((s.value("Local copy"), s.draft(None).folders), ("music".to_string(), vec!["/mnt/music".to_string()]));
     }
 
     /// A saved profile's Edit page opens Advanced settings on a value set there, its values in their lines

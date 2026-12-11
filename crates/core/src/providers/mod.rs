@@ -445,6 +445,8 @@ pub enum FormField {
     Proxy,
     /// `folders`: where a local profile's music is.
     Folders,
+    /// `folders`: where a server profile's local copy of its music is ([`crate::copies`]).
+    LocalCopy,
 }
 
 /// The part of a form a field sits in, in the order a form shows them.
@@ -472,7 +474,7 @@ impl FormField {
     fn group(self) -> FieldGroup {
         match self {
             FormField::Name => FieldGroup::Profile,
-            FormField::Address | FormField::SecondAddress | FormField::Folders => FieldGroup::Server,
+            FormField::Address | FormField::SecondAddress | FormField::Folders | FormField::LocalCopy => FieldGroup::Server,
             FormField::User | FormField::Password | FormField::ApiKey | FormField::LegacyAuth => FieldGroup::Account,
             FormField::SelfSigned | FormField::ClientCert => FieldGroup::Security,
             FormField::WifiOnly | FormField::Headers | FormField::Proxy => FieldGroup::Network,
@@ -505,7 +507,7 @@ fn field_set(what: FormField, profile: &SavedServer) -> bool {
         FormField::WifiOnly => profile.wifi_only,
         FormField::ClientCert => !profile.client_cert.is_empty(),
         FormField::Proxy => profile.proxy.is_some(),
-        FormField::Folders => !profile.folders.is_empty(),
+        FormField::Folders | FormField::LocalCopy => !profile.folders.is_empty(),
     }
 }
 
@@ -523,9 +525,14 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// Whether a value in `what` does anything here: Wi-Fi only needs a metered network to keep off.
+    /// Whether a value in `what` does anything here: Wi-Fi only needs a metered network to keep off, and a
+    /// local copy is in folders the user names, which only a computer's files are (`Files::place`).
     fn honors(self, what: FormField) -> bool {
-        what != FormField::WifiOnly || self == Platform::Phone
+        match what {
+            FormField::WifiOnly => self == Platform::Phone,
+            FormField::LocalCopy => self == Platform::Computer,
+            _ => true,
+        }
     }
 }
 
@@ -583,7 +590,7 @@ pub fn form_taken(base: SavedServer, typed: &SavedServer, fields: &[FieldSpec]) 
             FormField::WifiOnly => p.wifi_only = typed.wifi_only,
             FormField::ClientCert => (p.client_cert, p.client_cert_password) = (typed.client_cert.clone(), typed.client_cert_password.clone()),
             FormField::Proxy => p.proxy = typed.proxy.clone(),
-            FormField::Folders => p.folders = typed.folders.clone(),
+            FormField::Folders | FormField::LocalCopy => p.folders = typed.folders.clone(),
         }
     }
     p
@@ -1427,22 +1434,23 @@ mod tests {
         ]);
     }
 
-    /// A server's form on each platform: Wi-Fi only only where a metered network can be kept off, a user
-    /// and password only without an API key, a name only on a profile being added.
+    /// A server's form on each platform: Wi-Fi only only where a metered network can be kept off, a local
+    /// copy only on a computer, a user and password only without an API key, a name only on a profile
+    /// being added.
     #[test]
     fn a_form_shows_what_its_platform_honors() {
         use FormField::*;
         let server = subsonic::Subsonic::default().info();
         let keyed = SavedServer { api_key: "k".into(), ..Default::default() };
-        let all = [Address, User, Password, Name, SecondAddress, ApiKey, LegacyAuth, SelfSigned, ClientCert, WifiOnly, Headers, Proxy];
+        let all = [Address, User, Password, Name, SecondAddress, LocalCopy, ApiKey, LegacyAuth, SelfSigned, ClientCert, WifiOnly, Headers, Proxy];
         let without = |gone: &[FormField]| all.iter().copied().filter(|f| !gone.contains(f)).collect::<Vec<_>>();
         for (platform, profile, adding, want) in [
-            (Platform::Phone, SavedServer::default(), true, without(&[])),
+            (Platform::Phone, SavedServer::default(), true, without(&[LocalCopy])),
             (Platform::Computer, SavedServer::default(), true, without(&[WifiOnly])),
-            (Platform::Ipod, SavedServer::default(), true, without(&[WifiOnly])),
-            (Platform::Phone, keyed.clone(), true, without(&[User, Password])),
+            (Platform::Ipod, SavedServer::default(), true, without(&[WifiOnly, LocalCopy])),
+            (Platform::Phone, keyed.clone(), true, without(&[User, Password, LocalCopy])),
             (Platform::Computer, keyed, false, without(&[User, Password, Name, WifiOnly])),
-            (Platform::Phone, SavedServer::default(), false, without(&[Name])),
+            (Platform::Phone, SavedServer::default(), false, without(&[Name, LocalCopy])),
         ] {
             let shown: Vec<FormField> = form_fields(&server, platform, &profile, adding).iter().map(|f| f.what).collect();
             assert_eq!(shown, want, "{platform:?}, adding {adding}");

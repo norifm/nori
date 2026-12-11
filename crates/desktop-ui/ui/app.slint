@@ -10779,6 +10779,7 @@ export component AppWindow inherits Window {
     // A local profile's folders' sheet is over the form, the folders it reads by path; its Add folder asks
     // the system's folder picker (form.rs), a folder's cross takes that one off.
     in-out property <bool> login-folders-open;
+    in property <string> login-folders-title;
     in property <[FolderLine]> login-folders;
     callback folder-add();
     callback folder-removed(int);
@@ -16100,7 +16101,7 @@ export component AppWindow inherits Window {
         }
 
         if root.login-folders-open: Dialog {
-            title: L10n.t("Music folders");
+            title: root.login-folders-title;
             dismissed => { root.login-folders-open = false; }
             if root.login-folders.length > 0: DialogGroup {
                 for folder[i] in root.login-folders: Rectangle {

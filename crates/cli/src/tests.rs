@@ -4096,7 +4096,7 @@ fn the_forms_advanced_settings_hold_every_option() {
     assert!(a.login.focus == LoginLine::Advanced && s.contains("Advanced settings ▸") && !s.contains("Proxy"), "{s}");
     key(&mut a, KeyCode::Enter);
     let shown: Vec<LoginLine> = a.login_lines().into_iter().skip(4).collect();
-    let all = [Name, SecondAddress, ApiKey, LegacyAuth, SelfSigned, ClientCert, Headers, Proxy];
+    let all = [Name, SecondAddress, LocalCopy, ApiKey, LegacyAuth, SelfSigned, ClientCert, Headers, Proxy];
     assert_eq!(shown, all.map(LoginLine::Field), "no Wi-Fi only on a computer");
     let s = draw(&mut a, 100, 48);
     dump("login-advanced-open", &s);
@@ -4108,6 +4108,11 @@ fn the_forms_advanced_settings_hold_every_option() {
     chars(&mut a, "X-Token: t0ken");
     key(&mut a, KeyCode::Enter);
     chars(&mut a, "X-Other: 1");
+    on(&mut a, LocalCopy);
+    chars(&mut a, "/mnt/music");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, " /mnt/more ");
     on(&mut a, SelfSigned);
     key(&mut a, KeyCode::Char(' '));
     on(&mut a, LegacyAuth);
@@ -4184,6 +4189,7 @@ fn the_forms_advanced_settings_hold_every_option() {
     let headers = std::collections::HashMap::from([("X-Token".to_string(), "t0ken".to_string()), ("X-Other".to_string(), "1".to_string())]);
     assert_eq!((p.id.as_str(), p.url.as_str(), p.user.as_str(), p.password.as_str(), p.alt_url.as_str()), (id.as_str(), "https://music.example", "ann", "pw", "http://10.0.0.2:4533"));
     assert_eq!((&p.headers, p.allow_self_signed, p.legacy_auth, &p.proxy, p.client_cert_password.as_str()), (&headers, true, false, &proxy, "secret"));
+    assert_eq!(p.folders, ["/mnt/music", "/mnt/more"], "the local copy's folders, one per line");
 }
 
 /// Local files ask nothing: chosen, the profile is sent at once, to read this computer's Music folder.

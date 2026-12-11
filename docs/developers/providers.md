@@ -637,9 +637,13 @@ grants through the system's picker.
 ### A server's local copy
 
 A server profile can name folders on this computer that hold a copy of its music files: its
-`SavedServer::folders`. The library, favorites, playlists and plays stay
+`SavedServer::folders`, the form's `FormField::LocalCopy`. The library, favorites, playlists and plays stay
 the server's. Only where a song plays from changes: a song with a file in the copy plays from it, with
 the server reachable or not, and is never fetched ahead. `crates/core/src/copies.rs` keeps it.
+
+Only a computer's form asks for it (`Platform::honors`): its files are in folders the user names
+(`MusicPlace::Folders`). Android, the iPod and the web read the device's music as a whole, so they ask
+for no folders.
 
 A scan matches each music file in the folders with the songs of the offline index. A file is a copy of a
 song when its size and format are the song's, and either its path ends in the song's path on the server,
