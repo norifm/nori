@@ -55,6 +55,18 @@ fn children(r: &mut (impl Read + Seek), from: u64, to: u64) -> io::Result<Vec<At
     Ok(out)
 }
 
+/// The first top-level box of `kind`, the boxes after it unread: a fragmented song's are its fragments.
+fn top_level(r: &mut (impl Read + Seek), kind: &[u8; 4], len: u64) -> io::Result<Option<Atom>> {
+    let mut at = 0;
+    while let Some(a) = atom(r, at, len)? {
+        if &a.kind == kind {
+            return Ok(Some(a));
+        }
+        at = a.end;
+    }
+    Ok(None)
+}
+
 fn find<'a>(atoms: &'a [Atom], kind: &[u8; 4]) -> Option<&'a Atom> {
     atoms.iter().find(|a| &a.kind == kind)
 }
@@ -135,8 +147,7 @@ pub fn gapless(r: &mut (impl Read + Seek)) -> io::Result<Option<Gapless>> {
         return Ok(None);
     }
     let len = r.seek(SeekFrom::End(0))?;
-    let top = children(r, 0, len)?;
-    let Some(moov) = find(&top, b"moov") else { return Ok(None) };
+    let Some(moov) = top_level(r, b"moov", len)? else { return Ok(None) };
     let moov = children(r, moov.body, moov.end)?;
     if let Some((delay, padding)) = itunes(r, &moov)? {
         let total = audio_track(r, &moov)?.map_or(0, |t| t.duration);
@@ -234,6 +245,40 @@ mod tests {
         let g = gapless(&mut Cursor::new(file(Some((2200, 1024)), Some(c)))).unwrap();
         assert_eq!(g, Some(Gapless { delay: 0x840, frames: Some(102_400 - 0x840 - 0x1CA), total: 102_400 }));
         assert_eq!(smpb(" 00000000 00000840 000001CA 0000000000059E36"), Some((2112, 458)));
+    }
+
+    /// Reads, remembering the furthest byte any of them reached.
+    struct Furthest(Cursor<Vec<u8>>, u64);
+
+    impl Read for Furthest {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1 = self.1.max(self.0.position());
+            Ok(n)
+        }
+    }
+
+    impl Seek for Furthest {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    /// A fragmented song (`moov` first, then its `moof` and `mdat` pairs) is read no further than its
+    /// `moov`: a song still arriving would ask for each fragment's place on its own.
+    #[test]
+    fn a_fragmented_song_is_read_to_its_moov_alone() {
+        // `file`'s boxes are ftyp (16 bytes), mdat (108), moov: here ftyp and moov alone.
+        let whole = file(Some((2200, 1024)), None);
+        let mut song = [&whole[..16], &whole[124..]].concat();
+        let moov_end = song.len() as u64;
+        for _ in 0..40 {
+            song.extend(boxed(b"moof", &[0u8; 100]));
+            song.extend(boxed(b"mdat", &[0u8; 160_000]));
+        }
+        let mut r = Furthest(Cursor::new(song), 0);
+        assert_eq!(gapless(&mut r).unwrap(), Some(Gapless { delay: 1024, frames: Some(97_020), total: 102_400 }));
+        assert!(r.1 <= moov_end, "read to byte {} of a moov ending at {moov_end}", r.1);
     }
 
     #[test]
