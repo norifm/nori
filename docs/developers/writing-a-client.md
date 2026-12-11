@@ -468,7 +468,13 @@ These rules hold behind the answers:
 - **A paged list has one page on its way at a time.** A page that failed is read again on the next ask,
   so the list does not end.
 - **A search asks the server once typing pauses.** Each keystroke is answered from the offline index,
-  and an ask that newer typing replaced drops its request.
+  and an ask that newer typing replaced drops its request. `SearchSession::ask_each` searches the
+  profile's sources and playlists together. Show the first matches while the rest load. The complete
+  answer replaces them in profile order.
+- **An octo-ytmusic profile can request early matches.** Set `X-Nori-Search: octo-ytmusic` in the
+  profile's extra headers only when octo-fiesta uses that bridge. The core sends a second
+  `search3` query prefixed with `nori-preview:` alongside the ordinary one. Stock octo-fiesta
+  forwards the prefix to the bridge. Only the ordinary response can update the index.
 - **A search becomes a recent search only when it is used.** Enter sends it, or the user opens or plays
   one of its results. A typing pause is neither.
 - **A song found by search plays alone.** The search's results are no album. `Handle::play` with a

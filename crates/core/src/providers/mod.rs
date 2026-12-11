@@ -711,7 +711,7 @@ impl Kinds {
     /// A provider for `kind`; None for a plugin not installed and enabled here.
     pub(crate) fn provider(&self, kind: &ServerKind) -> Option<Arc<dyn Provider>> {
         match kind {
-            ServerKind::Subsonic => Some(Arc::new(subsonic::Subsonic)),
+            ServerKind::Subsonic => Some(Arc::new(subsonic::Subsonic::default())),
             #[cfg(feature = "plugins")]
             ServerKind::Plugin { id } => Some(Arc::new(plugin::PluginProvider::new(id, self.plugins.clone()?)?)),
             #[cfg(not(feature = "plugins"))]
@@ -731,7 +731,7 @@ impl Kinds {
 
     /// `kind`'s provider; a kind missing here reads as a Subsonic server.
     fn or_subsonic(&self, kind: &ServerKind) -> Arc<dyn Provider> {
-        self.provider(kind).unwrap_or_else(|| Arc::new(subsonic::Subsonic))
+        self.provider(kind).unwrap_or_else(|| Arc::new(subsonic::Subsonic::default()))
     }
 
     /// The kinds a profile can be of here, a Subsonic server's first.
@@ -1053,7 +1053,7 @@ pub(crate) struct Installed {
 
 impl Default for Installed {
     fn default() -> Self {
-        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic) }
+        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic::default()) }
     }
 }
 
@@ -1401,7 +1401,7 @@ mod tests {
     fn a_form_comes_in_parts() {
         use FieldGroup::*;
         use FormField::*;
-        let info = subsonic::Subsonic.info();
+        let info = subsonic::Subsonic::default().info();
         let fields = form_fields(&info, Platform::Phone, &SavedServer::default(), true);
         let parts: Vec<(FieldGroup, bool, Vec<FormField>)> = form_sections(&fields).into_iter().map(|s| (s.group, s.advanced, s.fields)).collect();
         assert_eq!(parts, vec![
@@ -1420,7 +1420,7 @@ mod tests {
     #[test]
     fn a_form_shows_what_its_platform_honors() {
         use FormField::*;
-        let server = subsonic::Subsonic.info();
+        let server = subsonic::Subsonic::default().info();
         let keyed = SavedServer { api_key: "k".into(), ..Default::default() };
         let all = [Address, User, Password, Name, SecondAddress, ApiKey, LegacyAuth, SelfSigned, ClientCert, WifiOnly, Headers, Proxy];
         let without = |gone: &[FormField]| all.iter().copied().filter(|f| !gone.contains(f)).collect::<Vec<_>>();
@@ -1457,7 +1457,7 @@ mod tests {
             proxy: proxy.clone(),
             ..Default::default()
         };
-        let fields = form_fields(&subsonic::Subsonic.info(), Platform::Computer, &typed, false);
+        let fields = form_fields(&subsonic::Subsonic::default().info(), Platform::Computer, &typed, false);
         let kept = form_taken(saved.clone(), &typed, &fields);
         let want = SavedServer { name: saved.name.clone(), wifi_only: true, user: String::new(), password: String::new(), id: "p1".into(), alt_max_bit_rate: 128, ..typed.clone() };
         assert_eq!(kept, want, "Name, Wi-Fi only, user and password aren't on this form");
@@ -1467,7 +1467,7 @@ mod tests {
     /// The advanced part opens on a value of its own; one the platform doesn't show doesn't open it.
     #[test]
     fn the_advanced_part_opens_on_a_value_it_shows() {
-        let server = subsonic::Subsonic.info();
+        let server = subsonic::Subsonic::default().info();
         let shown = |p: &SavedServer, platform| advanced_shown(&form_fields(&server, platform, p, false), p);
         assert!(!shown(&SavedServer { url: "https://m".into(), user: "a".into(), ..Default::default() }, Platform::Computer), "only plain fields set");
         assert!(shown(&SavedServer { allow_self_signed: true, ..Default::default() }, Platform::Computer));
