@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
@@ -166,20 +167,22 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
         vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, page.query))
     }
     val (onRight, onLeft) = actions.swipes
-    val songRow: @Composable (Song, Modifier) -> Unit = { s, modifier ->
-        SongRow(
-            s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
-            modifier = modifier.then(cloud.style(s.isExternal)), enabled = cloud.enabled(s.isExternal),
-            downloaded = s.key in downloads.doneIds,
-            swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
-        )
+    fun LazyListScope.searchSongs(songs: List<Song>) {
+        items(songs, key = { "s-" + it.rowKey }, contentType = { "song" }) { s ->
+            SongRow(
+                s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
+                modifier = itemMotion().then(cloud.style(s.isExternal)), enabled = cloud.enabled(s.isExternal),
+                downloaded = s.key in downloads.doneIds,
+                swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
+            )
+        }
     }
     val list = rememberLazyListState()
     val found = rememberSealed(r.songs, actions)
     LaunchedEffect(page.query) { list.requestScrollToItem(0) }
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {
-            items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s, itemMotion()) }
+            searchSongs(found)
             return@LazyColumn
         }
         layout.top?.let { t ->
@@ -201,7 +204,7 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
                 }
             }
             if (kind == SearchKind.SONGS) {
-                items(section.items.map { found[it.toInt()] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s, itemMotion()) }
+                searchSongs(section.items.map { found[it.toInt()] })
             }
         }
     }
