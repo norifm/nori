@@ -57,11 +57,9 @@ pub enum ReleaseKind {
     Soundtrack,
     Remix,
     Other,
-    /// Another type, its shelf named by the server's tag.
-    Tagged,
 }
 
-/// The known kinds by their capitalised type name.
+/// The known kinds by their type name, read in any case.
 const RELEASE_NAMES: [(&str, ReleaseKind); 8] = [
     ("Album", ReleaseKind::Album),
     ("EP", ReleaseKind::Ep),
@@ -73,23 +71,14 @@ const RELEASE_NAMES: [(&str, ReleaseKind); 8] = [
     ("Other", ReleaseKind::Other),
 ];
 
-fn capitalised(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-/// An album's kind: its first known type other than "album", else its first type; without types, a
-/// compilation or an album. The capitalised type must read exactly as a kind ("ep" reads "Ep": Tagged).
-fn release_kind(a: &Album) -> (ReleaseKind, String) {
-    if a.release_types.is_empty() {
-        return (if a.is_compilation { ReleaseKind::Compilation } else { ReleaseKind::Album }, String::new());
-    }
-    let known = a.release_types.iter().find(|t| RELEASE_NAMES.iter().any(|(k, _)| k.eq_ignore_ascii_case(t)) && !t.eq_ignore_ascii_case("Album"));
-    let name = capitalised(known.unwrap_or(&a.release_types[0]));
-    match RELEASE_NAMES.iter().find(|(k, _)| *k == name) {
-        Some((_, kind)) => (*kind, String::new()),
-        None => (ReleaseKind::Tagged, name),
-    }
+/// An album's kind: its first known type other than "album", else "album"; with no known type (a
+/// tagger's own words: "Normal release", "WEB"), a compilation or an album.
+fn release_kind(a: &Album) -> ReleaseKind {
+    let known = || a.release_types.iter().filter_map(|t| RELEASE_NAMES.iter().find(|(k, _)| k.eq_ignore_ascii_case(t)).map(|(_, kind)| *kind));
+    known()
+        .find(|k| *k != ReleaseKind::Album)
+        .or(known().next())
+        .unwrap_or(if a.is_compilation { ReleaseKind::Compilation } else { ReleaseKind::Album })
 }
 
 /// One shelf of an artist's page and the positions of its releases.
@@ -97,23 +86,21 @@ fn release_kind(a: &Album) -> (ReleaseKind, String) {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ReleaseGroup {
     pub kind: ReleaseKind,
-    /// The server's tag for a [`ReleaseKind::Tagged`] shelf; empty for the others.
-    pub tag: String,
     pub albums: Vec<u32>,
 }
 
-/// An artist's releases by kind in [`ReleaseKind`] order (unknown tags last, as first seen), newest
-/// first within each by [`Album::released`], else by year; equal dates in the server's order.
+/// An artist's releases by kind in [`ReleaseKind`] order, newest first within each by
+/// [`Album::released`], else by year; equal dates in the server's order.
 pub fn release_groups(albums: &[Album]) -> Vec<ReleaseGroup> {
     let released = |a: &Album| a.released().unwrap_or(ReleaseDate { year: a.year, month: None, day: None });
     let mut order: Vec<usize> = (0..albums.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(released(&albums[i])));
     let mut groups: Vec<ReleaseGroup> = Vec::new();
     for i in order {
-        let (kind, tag) = release_kind(&albums[i]);
-        match groups.iter_mut().find(|g| g.kind == kind && g.tag == tag) {
+        let kind = release_kind(&albums[i]);
+        match groups.iter_mut().find(|g| g.kind == kind) {
             Some(g) => g.albums.push(i as u32),
-            None => groups.push(ReleaseGroup { kind, tag, albums: vec![i as u32] }),
+            None => groups.push(ReleaseGroup { kind, albums: vec![i as u32] }),
         }
     }
     groups.sort_by_key(|g| g.kind);
@@ -600,19 +587,36 @@ mod tests {
         let a = |year: u32, types: &[&str], comp: bool| Album { year, release_types: types.iter().map(|t| t.to_string()).collect(), is_compilation: comp, ..Default::default() };
         let albums = vec![a(2001, &[], false), a(2010, &["album", "live"], false), a(2005, &["single"], false), a(2003, &["ep"], false), a(2020, &[], false), a(1999, &[], true)];
         let g = release_groups(&albums);
-        let got: Vec<(ReleaseKind, &str, Vec<u32>)> = g.iter().map(|x| (x.kind, x.tag.as_str(), x.albums.clone())).collect();
+        let got: Vec<(ReleaseKind, Vec<u32>)> = g.iter().map(|x| (x.kind, x.albums.clone())).collect();
         assert_eq!(
             got,
             [
-                (ReleaseKind::Album, "", vec![4, 0]),
-                (ReleaseKind::Single, "", vec![2]),
-                (ReleaseKind::Live, "", vec![1]),
-                (ReleaseKind::Compilation, "", vec![5]),
-                (ReleaseKind::Tagged, "Ep", vec![3]),
+                (ReleaseKind::Album, vec![4, 0]),
+                (ReleaseKind::Ep, vec![3]),
+                (ReleaseKind::Single, vec![2]),
+                (ReleaseKind::Live, vec![1]),
+                (ReleaseKind::Compilation, vec![5]),
             ]
         );
-        let upper = release_groups(&[a(2003, &["EP"], false), a(2004, &["mixtape"], false)]);
-        assert_eq!((upper[0].kind, upper[1].kind, upper[1].tag.as_str()), (ReleaseKind::Ep, ReleaseKind::Tagged, "Mixtape"));
+    }
+
+    /// Taggers write their own words; a type nori doesn't know is no shelf of its own.
+    #[test]
+    fn a_release_goes_on_the_shelf_of_its_first_known_type() {
+        for (types, compilation, kind) in [
+            (&["EP"][..], false, ReleaseKind::Ep),
+            (&["ep", "remix"][..], false, ReleaseKind::Ep),
+            (&["Album", "Live"][..], false, ReleaseKind::Live),
+            (&["LP", "Album"][..], false, ReleaseKind::Album),
+            (&["Remastered", "EP"][..], false, ReleaseKind::Ep),
+            (&["Normal release"][..], false, ReleaseKind::Album),
+            (&["ELEAS"][..], false, ReleaseKind::Album),
+            (&["WEB"][..], true, ReleaseKind::Compilation),
+            (&["Album"][..], true, ReleaseKind::Album),
+        ] {
+            let album = Album { release_types: types.iter().map(|t| t.to_string()).collect(), is_compilation: compilation, ..Default::default() };
+            assert_eq!(release_kind(&album), kind, "{types:?}");
+        }
     }
 
     #[test]

@@ -1203,7 +1203,6 @@ class Say(private val r: Resources) {
         ReleaseKind.SOUNDTRACK -> r.getString(R.string.shelf_soundtracks)
         ReleaseKind.REMIX -> r.getString(R.string.shelf_remixes)
         ReleaseKind.OTHER -> r.getString(R.string.shelf_other)
-        ReleaseKind.TAGGED -> if (g.tag.endsWith('s')) g.tag else r.getString(R.string.shelf_tagged, g.tag)
     }
 
     /** One of the album grid's orders. */

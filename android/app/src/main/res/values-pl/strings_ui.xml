@@ -815,7 +815,6 @@
     <string name="shelf_soundtracks">Ścieżki dźwiękowe</string>
     <string name="shelf_remixes">Remiksy</string>
     <string name="shelf_other">Inne</string>
-    <string name="shelf_tagged">%1$s s</string>
     <string name="sort_artist">Wykonawca</string>
     <string name="sort_added">Dodano</string>
     <string name="sort_played">Odtworzono</string>

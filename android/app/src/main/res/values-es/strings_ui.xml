@@ -791,7 +791,6 @@
     <string name="shelf_soundtracks">Bandas sonoras</string>
     <string name="shelf_remixes">Remezclas</string>
     <string name="shelf_other">Otros</string>
-    <string name="shelf_tagged">%1$s s</string>
     <string name="sort_artist">Artista</string>
     <string name="sort_added">Añadido</string>
     <string name="sort_played">Reproducido</string>

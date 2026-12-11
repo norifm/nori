@@ -832,7 +832,6 @@
     <string name="shelf_soundtracks">Soundtracks</string>
     <string name="shelf_remixes">Remixes</string>
     <string name="shelf_other">Others</string>
-    <string name="shelf_tagged">%1$ss</string>
     <!-- The album grid's and the songs list's orders. -->
     <string name="sort_artist">Artist</string>
     <string name="sort_added">Added</string>

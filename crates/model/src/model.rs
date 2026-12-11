@@ -202,7 +202,7 @@ pub struct Song {
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub grouping: Option<String>,
     /// OpenSubsonic `moods` / Vorbis MOOD.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "names", skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub moods: Vec<String>,
     /// The profile's other source it comes from, by that source's saved id; None for the profile's
@@ -441,6 +441,7 @@ pub struct Album {
     /// Set by octo-fiesta for provider items that are not in the library yet.
     pub is_external: bool,
     /// OpenSubsonic: "Album", "EP", "Single", "Compilation", "Live", ... Empty on older servers.
+    #[serde(deserialize_with = "names")]
     pub release_types: Vec<String>,
     pub is_compilation: bool,
     pub user_rating: u8,
@@ -453,7 +454,7 @@ pub struct Album {
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub grouping: Option<String>,
     /// OpenSubsonic `moods` / Vorbis MOOD.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "names", skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub moods: Vec<String>,
     /// OpenSubsonic: when this release came out.
@@ -1340,6 +1341,22 @@ mod tests {
             assert_eq!(album.released(), released, "{wire}");
             let kept: Album = serde_json::from_str(&serde_json::to_string(&album).unwrap()).unwrap();
             assert_eq!(kept, album, "{wire} stored and read back");
+        }
+    }
+
+    /// gonic sends `"releaseTypes":[""]` for an album without the tag.
+    #[test]
+    fn blank_release_types_and_moods_are_dropped() {
+        for (wire, kept) in [
+            (r#""releaseTypes":[""],"moods":[""]"#, &[][..]),
+            (r#""releaseTypes":[" ","EP"],"moods":["","EP"]"#, &["EP"][..]),
+            (r#""releaseTypes":null,"moods":null"#, &[][..]),
+        ] {
+            let album: Album = serde_json::from_str(&format!(r#"{{"id":"1",{wire}}}"#)).unwrap();
+            assert_eq!(album.release_types, kept, "{wire}");
+            assert_eq!(album.moods, kept, "{wire}");
+            let song: Song = serde_json::from_str(&format!(r#"{{"id":"1",{wire}}}"#)).unwrap();
+            assert_eq!(song.moods, kept, "{wire}");
         }
     }
 

@@ -22,7 +22,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source }: { id: string; source?: string } = $props();
-  type Group = { kind: string; tag: string; albums: number[] };
+  type Group = { kind: string; albums: number[] };
   /** The core's `ArtistAbout`. */
   type About = { biography: string | null; lastFm: string | null; musicbrainz: string | null; similar: Artist[] };
   /** The artist the page is of, told from another source's of the same id. */
@@ -50,7 +50,7 @@
   const artistSeal = sealed("artist", () => (data ? [data.artist] : []));
   const albums = $derived(data?.albums ?? []);
   const songs = $derived(data?.songs ?? []);
-  const shelves = $derived((data?.groups ?? []).map((g) => ({ name: W.shelf(g.kind, g.tag), albums: g.albums.map((i) => albums[i]) })));
+  const shelves = $derived((data?.groups ?? []).map((g) => ({ name: W.shelf(g.kind), albums: g.albums.map((i) => albums[i]) })));
   const about = $derived(aboutRead?.of === artistKey ? aboutRead : undefined);
   const links = $derived([about?.lastFm && { name: W.lastFm, url: about.lastFm }, about?.musicbrainz && { name: W.musicBrainz, url: about.musicbrainz }].filter((l) => !!l));
   // The biography four lines long until More, which shows only when there is more.
