@@ -1289,6 +1289,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.p.app.measured() {
             self.replan();
         }
+        self.start_again_if_changed();
         if self.offloading() {
             self.turn_offload(now);
         } else {
@@ -1730,6 +1731,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.go_on();
             self.ramp(Some(0.0), 1.0, HAND_DIP_MS);
             self.set_state(State::Playing);
+        }
+    }
+
+    /// The song played, or jumped to, read from a server whose copy of it changed meanwhile
+    /// ([`crate::source::Loader::changed`]): opened again from scratch where the ear is, before its mixed bytes fail it.
+    fn start_again_if_changed(&mut self) {
+        let Some(i) = self.jumping.map(|j| j.0).or_else(|| self.current()) else { return };
+        if i >= self.p.queue.read(|q| q.len()) {
+            return;
+        }
+        if self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.changed()) {
+            self.start_again("its server's copy changed while it was read");
         }
     }
 

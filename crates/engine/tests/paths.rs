@@ -102,6 +102,8 @@ struct Server {
     /// The song refused until this time, ns, set by [`Server::outage`].
     refusing: Mutex<Option<(String, Option<u16>, i64)>>,
     clock: Mutex<Option<Virtual>>,
+    /// From the song's second request on, its file is this one: the server's copy changed.
+    replaced: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
 }
 
 impl Server {
@@ -129,7 +131,8 @@ impl ByteSource for Server {
         if let Some((_, status, _)) = self.refusing.lock().as_ref().filter(|r| r.0 == url && now_ns < r.2) {
             return Err(status.map_or("the network is gone".into(), nori_engine::OpenError::Status));
         }
-        let f = self.files.lock().iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
+        let replaced = self.replaced.lock().iter().find(|(u, _)| u == url && self.asked(url) > 1).map(|(_, f)| f.clone());
+        let f = replaced.or_else(|| self.files.lock().iter().find(|(u, _)| u == url).map(|(_, f)| f.clone())).ok_or("404")?;
         let len = f.len() as u64;
         let body = Cursor::new(f[from as usize..].to_vec());
         if let Some((_, at, when)) = self.breaks.lock().iter().find(|b| b.0 == url && self.asked(url) == 1).cloned() {
@@ -1709,6 +1712,28 @@ impl App for Ruled {
 /// Stops at every song that will not play.
 fn stopping(_: PlaybackError) -> OnError {
     OnError::Stop
+}
+
+/// A song whose server replaces its file while it plays (octo-fiesta streaming a download, then serving
+/// the tagged copy the library took): it is opened again from scratch on the new copy where it was, never
+/// read on from the old one's bytes, plays to its end and the queue goes on.
+#[test]
+fn a_song_whose_server_copy_changes_is_opened_again() {
+    let (a, tagged, b) = (ramp(30 * 44_100, 16, 3), ramp(31 * 44_100, 16, 7), ramp(3 * 44_100, 16, 5));
+    let server = Arc::new(Server::default());
+    let a = wav(44_100, 16, &a);
+    serve(&server, &[("a", &a), ("b", &wav(44_100, 16, &b))]);
+    server.replaced.lock().push(("a".into(), Arc::new(wav(44_100, 16, &tagged))));
+    server.breaks.lock().push(("a".into(), a.len() as u64 / 3, Duration::from_secs(1)));
+    let songs = vec![("a".into(), "wav".into(), 30_000), ("b".into(), "wav".into(), 3_000)];
+    let rig = Rig::new(server.clone(), songs, app(), None, Settings::default());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait(60, |r| r.heard_song("b")), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    let asked: Vec<u64> = server.asked.lock().iter().filter(|(u, _)| u == "a").map(|(_, from)| *from).collect();
+    assert_eq!(asked.iter().filter(|&&from| from == 0).count(), 2, "asked again from its start: {asked:?}");
+    let errors: Vec<Event> = rig.events.lock().iter().filter(|e| matches!(e, Event::Error { .. })).cloned().collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    rig.engine.stop();
 }
 
 /// On the CPU, the next song refused by its server (a 403, asked twice) while opened ahead in the first

@@ -700,6 +700,8 @@ enum Failure {
     Missing,
     /// The loader itself died (panicked): the song's failure.
     Loader,
+    /// The server's copy changed while it was read ([`Loader::changed`]): the bytes after are another file's.
+    Changed,
 }
 
 #[derive(Default)]
@@ -811,6 +813,15 @@ impl State {
     }
 
     /// The resource ends somewhere before `at`: drops a promised length at or past it.
+    /// Whether an answer saying the song is `promised` bytes long means another file than the one read:
+    /// longer than a length never found to be an estimate, or ending before bytes already held.
+    fn changed_to(&self, promised: Option<u64>) -> bool {
+        match (self.len, promised) {
+            (Some(had), Some(l)) => (l > had && self.shortened == 0) || l < self.end(),
+            _ => false,
+        }
+    }
+
     fn not_at(&mut self, at: u64) {
         self.before = Some(self.before.map_or(at, |b| b.min(at)));
         if self.len.is_some_and(|l| l >= at) {
@@ -1510,6 +1521,12 @@ impl Loader {
         self.0.state.lock().shortened
     }
 
+    /// The server's copy of the song changed while it was read (its file replaced by a tagged copy, say):
+    /// what is held belongs to the old one, and the song is opened again from scratch.
+    pub fn changed(&self) -> bool {
+        matches!(self.0.state.lock().outcome, Outcome::Failed(_, Failure::Changed))
+    }
+
     /// The length in bytes, if known.
     pub fn length(&self) -> Option<u64> {
         self.0.state.lock().len
@@ -1527,7 +1544,7 @@ impl Loader {
         let kind = match by {
             Failure::Network => PlaybackError::Network,
             Failure::Missing => PlaybackError::MissingFile,
-            Failure::Server | Failure::Loader => PlaybackError::Source,
+            Failure::Server | Failure::Loader | Failure::Changed => PlaybackError::Source,
         };
         Some((kind, why.clone()))
     }
@@ -1776,6 +1793,12 @@ impl Loaded {
                 let mut s = self.state.lock();
                 s.first_sized.get_or_insert(len.is_some());
                 let promised = len.filter(|&l| s.before.is_none_or(|b| l < b));
+                if s.changed_to(promised) {
+                    run.let_go(&mut s);
+                    s.outcome = Outcome::Failed("its server's copy changed while it was read".into(), Failure::Changed);
+                    self.wake(&mut s);
+                    return None;
+                }
                 match (s.len, promised) {
                     (None, l) => s.len = l,
                     // An earlier end than first promised: that was an estimate.

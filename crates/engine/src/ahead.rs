@@ -242,7 +242,9 @@ impl Ahead {
         for again in [false, true] {
             let from = entry.written();
             let body = match open_watched(bytes, &song.url, Some(&song.key), from, request) {
-                Ok(b) if b.start == from => b,
+                // Another length than the first answer said: the server's copy changed, and the bytes after are
+                // another file's.
+                Ok(b) if b.start == from && (promised.is_none() || b.len == promised) => b,
                 // Nothing past what the entry holds: complete.
                 Err(OpenError::PastEnd { len }) if from > 0 && len.is_none_or(|l| l == from) => {
                     promised = None;
@@ -608,5 +610,29 @@ mod tests {
         let kept = s.peek("a:0").expect("kept");
         assert_eq!(std::fs::metadata(kept).unwrap().len(), REAL as u64, "the real length");
         assert_eq!(*net.0.lock(), [0, REAL as u64], "asked again where it broke, and told that is the end");
+    }
+
+    /// Breaks after `REAL` bytes of a `LEN` byte song; asked again, answers from a longer copy.
+    struct Replaced(Mutex<Vec<u64>>);
+
+    impl ByteSource for Replaced {
+        fn open(&self, _url: &str, from: u64) -> Result<Body, OpenError> {
+            self.0.lock().push(from);
+            if from == 0 {
+                return Ok(Body { start: 0, len: Some(LEN as u64), reader: Box::new(Short(Cursor::new(vec![5u8; REAL]))) });
+            }
+            let copy = vec![6u8; LEN + 1_000];
+            Ok(Body { start: from, len: Some(copy.len() as u64), reader: Box::new(Cursor::new(copy[from as usize..].to_vec())) })
+        }
+    }
+
+    #[test]
+    fn a_song_whose_copy_changes_mid_fetch_is_not_kept() {
+        let (_dir, s) = store("changed");
+        let net = Arc::new(Replaced(Mutex::new(Vec::new())));
+        s.fetch_ahead(net.clone(), songs(&["a"]), None);
+        s.wait_ahead();
+        assert_eq!(*net.0.lock(), [0, REAL as u64], "asked again where it broke");
+        assert!(s.peek("a:0").is_none(), "two files' bytes are not kept as one song");
     }
 }

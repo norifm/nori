@@ -254,7 +254,9 @@ the same engine. The examples below play a song from an album page.
 5. If the cache does not hold the whole song, a `nori-load` thread fetches it. The bytes go through
    the provider's resolver (`nori_engine::core::resolving`), the session's `Audio` (which refuses when
    offline), and `nori-http`. The loader fills the cache up to its high mark, closes the connection, and
-   sleeps.
+   sleeps. If a later answer gives the song another length, the server's copy changed (octo-fiesta
+   streams a download, then serves the tagged copy in its library). The loader stops taking its bytes,
+   and the engine opens the song again from scratch at the same place.
 6. The engine demuxes with symphonia (`crates/engine/src/demux.rs`) and decodes with
    `nori_player::decode`. `nori_player::pipeline::Player` runs the transitions and the sound chain into
    a lock-free ring (`RingTrack`) that holds 10 s.
