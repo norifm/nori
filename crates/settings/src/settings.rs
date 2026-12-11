@@ -921,6 +921,9 @@ pub struct StoredPrefs {
     pub theme: ThemeMode,
     #[setting("language", PICK, default = Language::System, show = K::Choice(Language::NAMES))]
     pub language: Language,
+    /// The desktop's window takes the system's title bar instead of nori's caption buttons (Windows, Linux).
+    #[setting("systemTitleBar", FLAG, default = false, show = K::Switch)]
+    pub system_title_bar: bool,
     #[setting("hideStatusBarWhen", Flags, default = vec![HideBarWhen::Sideways], name = "hideStatusBar", show = K::Flags(HideBarWhen::NAMES))]
     pub hide_status_bar: Vec<HideBarWhen>,
     #[setting("keepAwakeWhen", Flags, default = Vec::new(), name = "keepAwake", show = K::Flags(AwakeWhen::NAMES))]

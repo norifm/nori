@@ -214,6 +214,8 @@ pub struct PageFacts {
     pub nightly: bool,
     /// A store installed it (F-Droid, Flathub, Nix): its updates come from there, and nori checks for none.
     pub store: bool,
+    /// The window's title bar may be nori's or the system's (the desktop on Windows and Linux).
+    pub title_bar_choice: bool,
 }
 
 /// The pages `client` has, in the order the root lists them; those the profile opens.
@@ -401,6 +403,9 @@ impl Page<'_> {
             theme.push(self.chips("theme"));
         }
         theme.push(self.setting("language"));
+        if self.f.title_bar_choice {
+            theme.push(self.setting("systemTitleBar"));
+        }
         let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows })];
         if !self.phone() {
             return vec![(SectionId::Theme, theme), (SectionId::Home, home)];
@@ -620,7 +625,8 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
         // The equalizer's own screen has these, and the Plugins page its switch.
-        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff"];
+        // The desktop's Look page has its window's title bar.
+        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -685,6 +691,10 @@ mod tests {
         // A nightly build has no beta channel to choose.
         let nightly = PageFacts { nightly: true, ..facts() };
         assert!(!names(&every_row(SettingsClient::Phone, &d, &nightly), false).iter().any(|n| n == "updateBeta"));
+        // Only a window whose title bar nori draws can take the system's instead.
+        let titled = PageFacts { title_bar_choice: true, ..facts() };
+        let title_bar = |client, f: &PageFacts| names(&every_row(client, &d, f), false).iter().any(|n| n == "systemTitleBar");
+        assert!(title_bar(SettingsClient::Desktop, &titled) && !title_bar(SettingsClient::Desktop, &facts()));
         // A store's build checks for no updates of its own.
         let store = PageFacts { store: true, ..facts() };
         for client in [SettingsClient::Phone, SettingsClient::Desktop] {
