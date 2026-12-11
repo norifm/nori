@@ -1,5 +1,5 @@
 // The web client in headless Chrome against the local Navidrome (tools/dev-server.sh) through
-// web/serve.py: sign-in, browsing, the songs' orders, the genres and a long playlist's filter, the listening
+// web/serve.py: sign-in, browsing, an album's cover wash across the page, the songs' orders, the genres and a long playlist's filter, the listening
 // stats, search, a profile's icon picked, a song streamed and played, next and previous, a seek to just before the queue's end played out, a song taken out
 // of the queue, a right click's menu on each kind of item, Back one step out of Now Playing, synced lyrics,
 // a crossfade and an AutoMix transition heard as continuous samples, the seek bar running and holding, a
@@ -265,6 +265,18 @@ if (!only || only.includes("lit")) {
   report.lit = { fromHome, fromAlbums, back };
   expect(fromHome.join() === "#/home" && back.join() === "#/home", "an album opened from Home keeps Home lit, after Back too");
   expect(fromAlbums.join() === "#/albums", "an album opened from Albums lights Albums");
+}
+
+if (!only || only.includes("wash")) {
+  // An album's page stands in a column narrower than the window; its cover's wash still spans the page.
+  await hash(`#/album/${album("Long Album", "Nori E2E")}`, "album");
+  await page.waitForSelector(".head-wash canvas", { timeout: 30000 });
+  const span = await page.evaluate(() => {
+    const r = document.querySelector(".head-wash").getBoundingClientRect();
+    return { left: r.left, right: r.right, page: document.querySelector("#main").clientWidth };
+  });
+  report.wash = span;
+  expect(Math.abs(span.left) < 1 && Math.abs(span.right - span.page) < 1, "an album's cover wash spans the page's whole width");
 }
 
 if (!only || only.includes("lists")) {

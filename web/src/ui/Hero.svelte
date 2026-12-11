@@ -67,12 +67,13 @@
 
 <style>
   /* Across the top of the page that scrolls (main), behind its head: drawn small and stretched, as it is
-     already soft, under the page's paper growing from 15 % to whole. */
+     already soft, under the page's paper growing from 15 % to whole. It spans main's width (`cqw`) from a
+     column centered in it, which may be narrower (the album's). */
   .head-wash {
     position: absolute;
     top: 0;
-    left: 0;
-    width: 100%;
+    left: calc(50% - 50cqw);
+    width: 100cqw;
     height: 440px;
     z-index: -1;
     pointer-events: none;
