@@ -1933,14 +1933,19 @@ else:
     first=$(queue_panel rows | head -1 | awk '{print $NF}')
     on_top() { local top; top=$(queue_panel rows | head -1); [ "${top%% *}" = caption ] && [ "${top##* }" -lt "$first" ]; }
     read -r x y step <<<"$(queue_panel drag)"
+    # The finger stops before it lifts: a swipe let go while moving glides on a few pixels, and the
+    # accessibility tree read below misses that last stretch.
     for _ in $(seq 12); do
       on_top && break
-      adb shell input swipe "$x" "$((y + step))" "$x" "$y" 1500
+      moves=""; for i in 1 2 3 4 5 6 7 8; do moves="$moves input motionevent MOVE $x $((y + step - step * i / 8));"; done
+      adb shell "input motionevent DOWN $x $((y + step)); $moves sleep 0.3; input motionevent UP $x $y"
     done
     check "the caption is the list's first row" on_top
-    # The second song under it: still to come after the next song starts.
-    kept=$(queue_panel rows | sed -n 3p); kept_name=${kept% *}; kept_top=${kept##* }
-    stays() { local now; now=$(queue_panel rows | grep "^$kept_name " | head -1 | awk '{print $NF}'); [ -n "$now" ] && [ $((now - kept_top)) -le 6 ] && [ $((kept_top - now)) -le 6 ]; }
+    # The second song under it: still to come after the next song starts. Its place is read from the
+    # accessibility tree, which keeps the rows where they were a frame or two before the drag ended until the
+    # list's content changes, so it may lag by that much; a jump by the caption's height is far more.
+    kept=$(queue_panel rows | sed -n 3p); kept_name=${kept% *}; kept_top=${kept##* }; slack=$((step / 3))
+    stays() { local now; now=$(queue_panel rows | grep "^$kept_name " | head -1 | awk '{print $NF}'); [ -n "$now" ] && [ $((now - kept_top)) -le "$slack" ] && [ $((kept_top - now)) -le "$slack" ]; }
     was=$(field title); moved_on() { [ "$(field title)" != "$was" ]; }
     "$app" do next >/dev/null
     check "the next song starts" wait_until 10 moved_on
