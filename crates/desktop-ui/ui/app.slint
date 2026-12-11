@@ -4480,8 +4480,10 @@ component OutputLine inherits Rectangle {
 }
 
 // The player pill's content: the song on the left; shuffle, previous, play, next and repeat in the middle with the
-// seek bar and both times under them; on the right the seal, the speaker (the devices; the jam in its place), lyrics,
-// the queue and the volume. A narrow pill drops the volume slider, then the panel buttons.
+// seek bar and both times under them; on the right the seal and the noise control by the transport, as Android's
+// mini player has them beside play, then at the end the speaker (the devices; the jam in its place), lyrics, the
+// queue and the volume. A narrow pill gives way in turn: the volume slider, the transport's place in the middle,
+// the song's words (its cover stays), the seek bar's length, and last lyrics and the queue, but never an open one.
 component PlayerControls inherits Rectangle {
     // The seek bar's width, which paces its steps.
     out property <length> seek-width;
@@ -4545,13 +4547,34 @@ component PlayerControls inherits Rectangle {
 
     // The pill's width, which decides what it can show.
     in property <length> room;
-    property <bool> wide: root.room >= 900px;
-    property <bool> roomy: root.room >= 720px;
     property <int> dragged: -1;
     property <int> shown-ms: root.dragged >= 0 ? root.dragged : root.position-ms;
-    // The transport sits in the middle; the song and the buttons share what is left equally.
-    property <length> transport-w: clamp(root.room * 0.34, 260px, 420px);
-    property <length> side-w: max(120px, (root.room - 18px - 24px - root.transport-w) / 2);
+    // The room for the three parts: the pill less its padding and the gaps between them.
+    property <length> fill: root.room - 18px - 24px;
+    property <length> transport-most: clamp(root.room * 0.34, 260px, 420px);
+    // The transport's buttons, which the seek bar under them never gets narrower than.
+    property <length> transport-least: 216px;
+    property <length> cover-w: 52px;
+    // The song's words with the gap before them, below which they say too little to keep.
+    property <length> words-least: 106px;
+    // The right's buttons, each with its gap: those it always shows, lyrics and the queue (an open one is always
+    // shown), and the volume.
+    property <bool> sealed: root.has-song && !root.guest;
+    property <bool> panel-open: root.inspector == Panel.lyrics || root.inspector == Panel.queue;
+    property <length> right-least: 4px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0) + (root.devices-on ? 44px : 0) + (root.panel-open ? 36px : 0);
+    property <length> panels-w: root.panel-open ? 36px : 72px;
+    property <length> volume-w: 122px;
+    // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
+    // the buttons their room.
+    property <length> even-side: (root.fill - root.transport-most) / 2;
+    property <bool> panels-shown: root.fill - root.cover-w - root.transport-least >= root.right-least + root.panels-w;
+    property <bool> volume-shown: !root.guest && root.even-side >= root.right-least + root.panels-w + root.volume-w;
+    property <length> right-need: root.right-least + (root.panels-shown ? root.panels-w : 0) + (root.volume-shown ? root.volume-w : 0);
+    property <bool> even: root.even-side >= root.right-need;
+    property <length> right-w: root.even ? root.even-side : root.right-need;
+    property <bool> worded: root.fill - root.transport-most - root.right-w >= root.cover-w + root.words-least;
+    property <length> transport-w: root.worded ? root.transport-most : clamp(root.fill - root.right-w - root.cover-w, root.transport-least, root.transport-most);
+    property <length> left-w: root.fill - root.transport-w - root.right-w;
 
     function clock(ms: int) -> string {
         let s = floor(max(0, ms) / 1000);
@@ -4564,7 +4587,8 @@ component PlayerControls inherits Rectangle {
         spacing: 12px;
         // The song: its cover (the player on a click), the title, and the artist and album as links.
         HorizontalLayout {
-            width: root.side-w;
+            width: root.left-w;
+            alignment: start;
             spacing: 10px;
             // 6 px in from the pill on three sides, its corner the pill's less that rim.
             Art {
@@ -4587,8 +4611,8 @@ component PlayerControls inherits Rectangle {
                     }
                 }
             }
-            VerticalLayout {
-                horizontal-stretch: 1;
+            if root.worded: VerticalLayout {
+                width: root.left-w - root.cover-w - 10px;
                 alignment: center;
                 Text {
                     text: root.has-song ? root.now-title : L10n.t("Not playing");
@@ -4754,43 +4778,52 @@ component PlayerControls inherits Rectangle {
                 }
             }
         }
-        // The right, as Android's bar: where the sound goes and the seal, then lyrics, the queue, the volume.
+        // The right: the seal and the noise control by the transport, then at the end where the sound goes, lyrics,
+        // the queue and the volume.
         HorizontalLayout {
-            width: root.side-w;
-            alignment: end;
+            width: root.right-w;
             spacing: 2px;
             // The device glyphs are drawn to the seal's height and line, and both at the size of the icons beside
             // them, so every line in the row is as thick.
-            if root.devices-on: OutputLine {
-                y: (parent.height - self.height) / 2;
-                height: 34px;
-                icon: 20px;
-                idle: root.inspector == Panel.devices ? Theme.accent : Theme.dim;
-                clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
-            }
-            NoiseButton {
-                y: (parent.height - self.height) / 2;
-                on: root.noise-on && root.has-song && !root.guest;
-                mode: root.noise-mode;
-                label: root.noise-label;
-                clicked => { root.noise-next(); }
-            }
-            if root.has-song && !root.guest: Seal {
+            if root.sealed: Seal {
                 y: (parent.height - self.height) / 2;
                 size: 20px;
                 width: 34px;
                 height: 34px;
                 liked: root.now-starred;
                 muted: Theme.dim;
+                accessible-role: button;
+                accessible-label: L10n.t("Favorite");
                 clicked => { root.star(); }
+            }
+            NoiseButton {
+                y: (parent.height - self.height) / 2;
+                on: root.noise-on && root.sealed;
+                mode: root.noise-mode;
+                label: root.noise-label;
+                clicked => { root.noise-next(); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            if root.devices-on: OutputLine {
+                y: (parent.height - self.height) / 2;
+                height: 34px;
+                icon: 20px;
+                idle: root.inspector == Panel.devices ? Theme.accent : Theme.dim;
+                accessible-role: button;
+                accessible-label: L10n.t("Devices");
+                clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
             }
             // Lyrics, the queue and the volume come and go with the pill's room, sliding rather than popping.
             Reveal {
-                shown: root.roomy || root.inspector == Panel.lyrics;
+                shown: root.panels-shown || root.inspector == Panel.lyrics;
                 full: 34px;
                 IconButton {
                     x: 0;
                     y: (parent.height - self.height) / 2;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Lyrics");
                     glyph: Icons.quote-message;
                     lit: root.inspector == Panel.lyrics;
                     quiet: true;
@@ -4799,11 +4832,13 @@ component PlayerControls inherits Rectangle {
                 }
             }
             Reveal {
-                shown: root.roomy || root.inspector == Panel.queue;
+                shown: root.panels-shown || root.inspector == Panel.queue;
                 full: 34px;
                 IconButton {
                     x: 0;
                     y: (parent.height - self.height) / 2;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Queue");
                     glyph: Icons.playlist;
                     lit: root.inspector == Panel.queue;
                     quiet: true;
@@ -4812,7 +4847,7 @@ component PlayerControls inherits Rectangle {
                 }
             }
             Reveal {
-                shown: root.wide && !root.guest;
+                shown: root.volume-shown;
                 full: 34px + 2px + 84px;
                 IconButton {
                     x: 0;
