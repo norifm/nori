@@ -356,7 +356,7 @@ impl Client {
 
 /// `seeds` as a radio's.
 fn similar_seeds(seeds: &[Song]) -> Vec<Seed> {
-    seeds.iter().map(|s| Seed::Song(Box::new(s.clone()))).collect()
+    seeds.iter().map(|s| Seed::Queued(Box::new(s.clone()))).collect()
 }
 
 #[cfg(test)]

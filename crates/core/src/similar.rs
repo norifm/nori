@@ -30,7 +30,10 @@ const LABS_REST_MS: i64 = 3_600_000;
 
 /// What a radio follows on from.
 pub(crate) enum Seed {
+    /// The song a radio is of.
     Song(Box<Song>),
+    /// A song of the queue, which autofill follows on from.
+    Queued(Box<Song>),
     /// An artist of this client's source, by its id.
     Artist(String),
 }
@@ -79,7 +82,8 @@ impl Client {
         let mut n = Neighborhood::default();
         for seed in seeds {
             match seed {
-                Seed::Song(s) => n.seed(s),
+                Seed::Song(s) => n.seed_song(s),
+                Seed::Queued(s) => n.seed(s),
                 Seed::Artist(id) => {
                     n.seed_artist(id);
                     if let Some(s) = self.core.most_played_of_artist(id) {
@@ -117,7 +121,7 @@ impl Client {
                 return Said::default();
             }
             let song = match seed {
-                Seed::Song(s) => Some((**s).clone()),
+                Seed::Song(s) | Seed::Queued(s) => Some((**s).clone()),
                 Seed::Artist(id) => self.core.most_played_of_artist(id),
             };
             match song {
@@ -135,7 +139,7 @@ impl Client {
     /// What the seed's source says is like it.
     async fn source_like(&self, seed: &Seed) -> Said {
         let (key, artist, songs) = match seed {
-            Seed::Song(s) => (s.key(), s.artist_id.clone().filter(|a| !a.is_empty()), Read::SimilarSongs { id: s.id.clone(), count: ASKED }),
+            Seed::Song(s) | Seed::Queued(s) => (s.key(), s.artist_id.clone().filter(|a| !a.is_empty()), Read::SimilarSongs { id: s.id.clone(), count: ASKED }),
             Seed::Artist(id) => (ItemKey::own(id), Some(id.clone()), Read::SimilarToArtist { id: id.clone(), count: ASKED }),
         };
         let source = self.other_source(&key).ok().flatten();
