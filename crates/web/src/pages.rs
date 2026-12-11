@@ -601,7 +601,7 @@ fn page(client: &Client, p: Page) -> Value {
             "artist": artist(core, &v.artist), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs),
             // The picture across the page's head, at the full size.
             "picture": v.artist.cover_art.as_ref().map(|art| cover(core, art, 800)),
-            "groups": v.groups.iter().map(|g| json!({ "kind": format!("{:?}", g.kind), "tag": g.tag, "albums": g.albums })).collect::<Value>(),
+            "groups": v.groups.iter().map(|g| json!({ "kind": format!("{:?}", g.kind), "albums": g.albums })).collect::<Value>(),
             // How many songs the releases hold; null when one does not say.
             "releaseSongs": v.release_songs,
         }),

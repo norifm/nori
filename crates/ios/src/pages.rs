@@ -366,9 +366,8 @@ fn album_json(a: &Album) -> Value {
     })
 }
 
-/// An artist's page: a shelf per kind of release (`pages::release_groups`; `kind` its `ReleaseKind` and
-/// `tag` the server's for a tagged one, for the app to word), then the songs its provider lists, kept for
-/// `token` to play from a tap.
+/// An artist's page: a shelf per kind of release (`pages::release_groups`; `kind` its `ReleaseKind`, for
+/// the app to word), then the songs its provider lists, kept for `token` to play from a tap.
 /// An artist's page, with its about part once read: the biography and the pages to read on first (key
 /// `about`: a `bio` item, then a `link` item each, its address the id and which page its `t`), the similar
 /// artists last (key `similar`).
@@ -386,7 +385,6 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, about: Option<&nori_core
         .map(|g| {
             let mut s = section("release", true, g.albums.iter().filter_map(|&i| v.albums.get(i as usize)).map(album_json).collect());
             s["kind"] = json!(g.kind as u8);
-            s["tag"] = json!(g.tag);
             s
         }));
     if !v.songs.is_empty() {

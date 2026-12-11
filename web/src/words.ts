@@ -256,10 +256,9 @@ export const W = localized({
   sortBy: "Sort by",
   filterArtists: "Filter artists",
   filterAlbums: "Filter albums",
-  /** An artist's shelf, by the core's `ReleaseKind`; a shelf the server tagged by its tag. */
-  shelf: (kind: string, tag: string) =>
-    t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? "") ||
-    (tag.endsWith("s") ? tag : `${tag}s`),
+  /** An artist's shelf, by the core's `ReleaseKind`. */
+  shelf: (kind: string) =>
+    t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? ""),
   releases: (n: number) => tp("releases", n, "%d release", "%d releases"),
   disc: (n: number) => tf("Disc %1$d", n),
   discTitled: (n: number, title: string) => tf("Disc %1$d · %2$s", n, title),

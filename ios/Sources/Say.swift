@@ -197,8 +197,8 @@ enum Say {
     static func releases(_ n: Int) -> String { LP("releases", n, "%d release", "%d releases") }
     /// A list head's "12 songs · 48:10".
     static func listCaption(_ n: Int, _ seconds: Int) -> String { songs(n) + " · " + Fmt.clock(ms: seconds * 1000) }
-    /// An artist's shelf by its `ReleaseKind` code, a tagged one by the server's tag.
-    static func release(_ kind: Int, _ tag: String) -> String {
+    /// An artist's shelf by its `ReleaseKind` code.
+    static func release(_ kind: Int) -> String {
         switch kind {
         case 0: return albumsTitle
         case 1: return L("EPs")
@@ -207,8 +207,7 @@ enum Say {
         case 4: return L("Compilations")
         case 5: return L("Soundtracks")
         case 6: return L("Remixes")
-        case 7: return L("Others")
-        default: return tag.hasSuffix("s") ? tag : tag + "s"
+        default: return L("Others")
         }
     }
     static func albums(_ n: Int) -> String { LP("albums", n, "%d album", "%d albums") }

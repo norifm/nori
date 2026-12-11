@@ -1850,8 +1850,6 @@ pub fn release_shelf(g: &nori_core::pages::ReleaseGroup) -> String {
         ReleaseKind::Soundtrack => tr("Soundtracks").into(),
         ReleaseKind::Remix => tr("Remixes").into(),
         ReleaseKind::Other => tr("Others").into(),
-        ReleaseKind::Tagged if g.tag.ends_with('s') => g.tag.clone(),
-        ReleaseKind::Tagged => format!("{}s", g.tag),
     }
 }
 pub fn continue_label() -> &'static str {

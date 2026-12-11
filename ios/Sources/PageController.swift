@@ -593,7 +593,7 @@ class PageController: TablePage {
         let s = rows[section].section
         if rows.count == 1 && ((headed && !s.grid) || given != nil || (top != nil && s.key != "artistRow")) { return nil }
         if rows.count == 1 && kind != NORI_PAGE_HOME && kind != NORI_PAGE_DOWNLOADS && kind != NORI_PAGE_ALBUMS && kind != NORI_PAGE_ARTIST { return nil }
-        if s.key == "release" { return Say.release(s.raw["kind"] as? Int ?? 0, s.raw["tag"] as? String ?? "") }
+        if s.key == "release" { return Say.release(s.raw["kind"] as? Int ?? 0) }
         let words = s.title.isEmpty ? Say.shelf(s.key) : s.title
         return words.isEmpty ? nil : words
     }

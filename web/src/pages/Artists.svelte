@@ -50,7 +50,7 @@
   let picked = $state<string | null>(null);
   /** The artist on the right: the one picked while it is listed, else the first listed. */
   const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
-  type Group = { kind: string; tag: string; albums: number[] };
+  type Group = { kind: string; albums: number[] };
   let detail = $state.raw<{ of: string; albums: Album[]; groups: Group[] } | null>(null);
   $effect(() => {
     const a = ui.wide ? chosen : undefined;
@@ -63,7 +63,7 @@
     };
   });
   const here = $derived(chosen && detail?.of === itemKey(chosen.id, chosen) ? detail : null);
-  const shelves = $derived((here?.groups ?? []).map((g) => ({ name: W.shelf(g.kind, g.tag), albums: g.albums.map((i) => here!.albums[i]) })));
+  const shelves = $derived((here?.groups ?? []).map((g) => ({ name: W.shelf(g.kind), albums: g.albums.map((i) => here!.albums[i]) })));
   const caption = $derived.by(() => {
     const albums = here?.albums ?? [];
     if (!albums.length) return "";
