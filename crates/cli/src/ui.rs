@@ -1161,6 +1161,12 @@ fn forced_width(f: &mut Frame, area: Rect) {
 }
 
 /// Words that act, from `x` on row `r`, two columns apart; each one clicked is its button.
+/// The part of `r` at its right, where the rows end, that `words` take as [buttons] lays them out.
+fn right_of(r: Rect, words: &[(Span<'static>, Button)]) -> Rect {
+    let w = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>().saturating_sub(3);
+    Rect { x: r.x + r.width.saturating_sub(w), width: w, ..r }
+}
+
 fn buttons(f: &mut Frame, hits: &mut Vec<(Rect, Hit)>, r: Rect, words: &[(Span<'static>, Button)]) {
     let mut x = r.x;
     for (word, b) in words {
@@ -1969,22 +1975,43 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         let from = app.queue_from.as_deref().map(|album| Span::styled(format!("  {}", crate::text::queue_from(album)), t.dim()));
         let left: Vec<_> = [Span::styled(crate::text::up_next(), bold().fg(t.ink))].into_iter().chain(from).chain([Span::styled(format!("  {}", crate::text::songs_caption(q.len, secs)), t.dim())]).collect();
         put(f, Paragraph::new(Line::from(left)), head);
-        // Shuffle and repeat are the queue's, the host's in a jam; before them, what the whole queue offers.
-        if !app.guest() {
-            let (shuffle, repeat) = (q.shuffle, q.repeat);
-            let lit = |on: bool| if on { t.current() } else { t.dim() };
-            let offers = app.queue_offers().into_iter().map(|a| match a {
+        // What the whole queue offers, at the head's right.
+        let offers: Vec<_> = app
+            .queue_offers()
+            .into_iter()
+            .map(|a| match a {
                 nori_core::menus::QueueAction::Clear => (Span::styled(crate::text::clear(), t.dim()), Button::Clear),
                 nori_core::menus::QueueAction::AddToPlaylist => (Span::styled(crate::text::save(), t.dim()), Button::Keep),
-            });
-            let words: Vec<_> = offers
-                .chain([
-                    (Span::styled(crate::text::shuffle(), lit(shuffle)), Button::Shuffle),
-                    (Span::styled(crate::text::repeat_word(repeat), lit(repeat != nori_core::rules::REPEAT_OFF)), Button::Repeat),
-                ])
-                .collect();
-            let w: u16 = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>() - 3;
-            buttons(f, &mut app.hits, Rect { x: head.x + head.width.saturating_sub(w + 1), width: w, ..head }, &words);
+            })
+            .collect();
+        buttons(f, &mut app.hits, right_of(head, &offers), &offers);
+        // Under the head, as Android's pills: autoplay and AutoMix, each lit while on with its key (a click or
+        // the key opens its choice), then shuffle and repeat at the right, the host's in a jam.
+        let lit = |on: bool| if on { t.current() } else { t.dim() };
+        let mut settings: Vec<_> = app
+            .queue_settings()
+            .into_iter()
+            .zip(crate::text::QUEUE_SETTING_KEYS)
+            .enumerate()
+            .filter_map(|(i, ((row, on), key))| match row {
+                crate::settings_view::Row::Choice { target: crate::app::Target::Setting(name), title, .. } => {
+                    let fill = name == "autoFill";
+                    Some((fill, (Span::styled(format!("{key} {}", if fill { crate::text::autoplay() } else { title.as_str() }), lit(on)), Button::QueueSetting(i))))
+                }
+                _ => None,
+            })
+            .collect();
+        settings.sort_by_key(|(fill, _)| !fill);
+        let settings: Vec<_> = settings.into_iter().map(|(_, b)| b).collect();
+        let modes = row_of(area, 1);
+        buttons(f, &mut app.hits, modes, &settings);
+        if !app.guest() {
+            let (shuffle, repeat) = (q.shuffle, q.repeat);
+            let order = [
+                (Span::styled(crate::text::shuffle(), lit(shuffle)), Button::Shuffle),
+                (Span::styled(crate::text::repeat_word(repeat), lit(repeat != nori_core::rules::REPEAT_OFF)), Button::Repeat),
+            ];
+            buttons(f, &mut app.hits, right_of(modes, &order), &order);
         }
     }
     let body = below(area, 2);

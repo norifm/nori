@@ -29,6 +29,8 @@ export const beside = (e: MouseEvent): Anchor => {
 export const pointer = (e: MouseEvent): Anchor => ({ left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, point: true });
 
 class Ui {
+  /** Counts settings changed on this page, for what shows one of them elsewhere (the queue's pills). */
+  settingsRev = $state(0);
   toast = $state("");
   /** The toast's button: what it says and does; none on a plain line. */
   toastAction = $state.raw<{ label: string; run: () => void } | null>(null);

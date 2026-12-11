@@ -67,6 +67,30 @@ pub fn value_of(p: &StoredPrefs, name: &str) -> Option<String> {
     Some(if r.lookups && !p.third_party_lookups { false.to_string() } else { (r.show)(p) })
 }
 
+/// A setting the queue offers beside its list: the choice Settings has for it, and whether it is on.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct QueueSetting {
+    pub spec: SettingSpec,
+    /// One of `spec.options`.
+    pub value: String,
+    pub on: bool,
+}
+
+/// The settings the queue offers, AutoMix then autofill; none while the queue shown plays `elsewhere`
+/// (another device this one controls, or the host of a jam it is a guest in), whose own settings play it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn queue_settings(prefs: StoredPrefs, elsewhere: bool) -> Vec<QueueSetting> {
+    if elsewhere {
+        return Vec::new();
+    }
+    let specs = specs();
+    [("autoMix", prefs.auto_mix.on()), ("autoFill", prefs.auto_fill.is_some())]
+        .into_iter()
+        .filter_map(|(name, on)| Some(QueueSetting { spec: specs.iter().find(|s| s.name == name)?.clone(), value: value_of(&prefs, name)?, on }))
+        .collect()
+}
+
 /// One lyrics service in rank order. Changed by name with `lyricsService:<id>`, `lyricsKey:<id>` (its
 /// key, for one with a [`KeyAction`] or that asks for one), `lyricsPlace` (`<id>:<place>`) and
 /// `lyricsMove` (`<id>:-1`).
@@ -372,6 +396,19 @@ mod tests {
         assert_eq!(toggled("keepAwake", "CHARGING"), "CHARGING");
         assert_eq!(toggled("hideStatusBar", "PROTECTED"), "SIDEWAYS,PROTECTED");
         assert!(flag_on("SIDEWAYS,PROTECTED".into(), "PROTECTED".into()) && !flag_on("SIDEWAYS".into(), "SIDE".into()));
+    }
+
+    #[test]
+    fn the_queue_offers_automix_and_autofill_lit_while_on() {
+        let off = set_by_name(&set_by_name(&StoredPrefs::default(), "autoMix", "OFF").unwrap().prefs, "autoFill", "OFF").unwrap().prefs;
+        let dj = set_by_name(&off, "autoMix", "DJ").unwrap().prefs;
+        let albums = set_by_name(&off, "autoFill", "ALBUMS").unwrap().prefs;
+        let shown = |p: &StoredPrefs| queue_settings(p.clone(), false).into_iter().map(|s| (s.spec.name, s.value, s.on)).collect::<Vec<_>>();
+        let row = |name: &str, value: &str, on| (name.to_string(), value.to_string(), on);
+        assert_eq!(shown(&off), [row("autoMix", "OFF", false), row("autoFill", "OFF", false)]);
+        assert_eq!(shown(&dj), [row("autoMix", "DJ", true), row("autoFill", "OFF", false)]);
+        assert_eq!(shown(&albums), [row("autoMix", "OFF", false), row("autoFill", "ALBUMS", true)]);
+        assert!(queue_settings(dj, true).is_empty(), "another device's queue plays by its own settings");
     }
 
     #[test]

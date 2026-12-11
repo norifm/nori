@@ -764,13 +764,37 @@ if (!only || only.includes("queue")) {
   await page.click(`${later} button[aria-label='Remove']`);
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
+  // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
+  // glyph's ring ends where the pills do.
+  const pills = await page.$$eval(".modes .mode", (b) => b.map((x) => x.dataset.setting ?? x.getAttribute("aria-label")));
+  const shuffled = (await now()).shuffle;
+  await page.click(".modes .mode[aria-label='Shuffle']");
+  await page.waitForFunction(async (was) => JSON.parse(await window.ask("now")).shuffle !== was, { timeout: 5000, polling: 100 }, shuffled).catch(() => {});
+  const shuffles = (await now()).shuffle !== shuffled;
+  await page.click(".modes .mode[aria-label='Shuffle']");
+  const edges = await page.evaluate(() => {
+    const box = (q) => document.querySelector(q).getBoundingClientRect();
+    const ring = box(".keep .icon");
+    const pills = document.querySelectorAll(".modes .mode");
+    return {
+      ring: ring.right - (ring.width * 1.25) / 24,
+      pillsLeft: pills[0].getBoundingClientRect().left,
+      pillsRight: pills[pills.length - 1].getBoundingClientRect().right,
+      cover: box("#queue .row .art").left,
+      buttons: box("#queue .row:not(.current) .tool:last-of-type").right,
+    };
+  });
   await noPane();
-  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length };
+  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length, pills, shuffles, edges };
   expect(from === "From Second Wind", "the queue says the album what plays next comes from");
   expect(bars.length === 1 && bars[0], "the playing bars are over the song heard's cover alone");
   expect(line === `${before[0].artist} — Second Wind`, "a row's second line is its artist, then its album");
   expect(heardHasNone, "the song heard has no Remove button");
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
+  expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, AutoMix, shuffle and repeat");
+  expect(shuffles, "the queue's shuffle pill shuffles");
+  expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
+  expect(Math.abs(edges.ring - edges.pillsRight) < 1, "the + glyph's ring ends where the pills do");
   expect(after.length === before.length - 1 && after.filter((s) => s.title === title).length === before.filter((s) => s.title === title).length - 1, "a row's Remove button takes its song out");
 }
 

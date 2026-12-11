@@ -27,6 +27,9 @@ import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -3045,6 +3049,55 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
 /** How long "MIXING" takes to come and go. */
 private const val MIXING_FADE_MS = 360f
 
+/**
+ * One of the queue's pills: filled in ink while [on], a quiet veil while off, its icon and, given room, its
+ * [label]. [tap] is what a tap does; [hold], when given, is what a long press does.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun QueuePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?, description: String, on: Boolean,
+    modifier: Modifier = Modifier, hold: (() -> Unit)? = null, tap: () -> Unit,
+) {
+    val look = LocalLook.current
+    val ink = androidx.compose.ui.graphics.ColorProducer { look.color(if (on) CoverLook.BACKGROUND else CoverLook.ON) }
+    Row(
+        modifier.height(36.dp).clip(RoundedCornerShape(Radius.card))
+            .drawBehind { drawRect(look.color(if (on) CoverLook.ON else CoverLook.VEIL_10)) }
+            .combinedClickable(onClickLabel = description, role = androidx.compose.ui.semantics.Role.Button, onLongClick = hold, onClick = tap)
+            .semantics { stateDescription = if (on) "on" else "off" }
+            .padding(horizontal = 10.dp),
+        Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        LookIcon(icon, if (label == null) description else null, Modifier.size(19.dp), ink)
+        if (label != null) LookText(
+            label, ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * AutoMix or autoplay as a [QueuePill]: off, a tap puts it on (its first kind); on, a tap opens its kinds, as a
+ * long press always does, Off among them. [pick] takes the value chosen.
+ */
+@Composable
+private fun QueueModePill(
+    q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+    modifier: Modifier, pick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier.testTag("queue-${q.row.name}")) {
+        QueuePill(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = { open = true }) {
+            val first = q.row.options.getOrNull(1)
+            if (!q.on && first != null) pick(first.value) else open = true
+        }
+        NoriPopover(open, { open = false }) {
+            q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.label == q.row.shown) { pick(o.value); open = false } }
+        }
+    }
+}
+
 /** [showPlayer]: the song playing was tapped, which goes back to the player rather than starting it again. */
 @Composable
 internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: () -> Unit) {
@@ -3126,30 +3179,40 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     LookText(remember(album) { say.queueFrom(album) }, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            Row(Modifier, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            // The + glyph's ring sits this far inside its button: half the button around the glyph, then the
+            // ring's outer edge 1.25 of the glyph's 24 units in. Moved out by it, the ring's right edge is the
+            // pills' below, and Clear's words come as close to the ring.
+            val ringInset = 11.dp + 22.dp * 1.25f / 24
+            Row(Modifier.offset(x = ringInset), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
                 // What the whole queue takes (the core's `queue_actions`). Clear, as Apple Music's and
                 // Spotify's queues have it: what plays after the song playing goes at once, and the undo
                 // below puts it back. Into a playlist, as a mix's page keeps itself.
                 val after = if (now >= 0) order.size - now - 1 else 0
                 val playlists = LocalRules.current.playlists
                 val offers = remember(order.size, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists, !edits) }
-                if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() })
+                if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() }, Modifier.offset(x = ringInset))
                 if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.size(44.dp)) {
                     LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(22.dp)) { look.color(CoverLook.ON_VARIANT) }
                 }
-                if (state.offersReorder) {
-                    val shuffleOn = state.shuffle
-                    val repeatOn = state.repeat != Repeat.OFF
-                    IconButton(vm::toggleShuffle, Modifier.size(44.dp)) {
-                        LookIcon(Iconoir.Shuffle, say.shuffle, Modifier.size(22.dp)) { look.color(if (shuffleOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
-                    }
-                    IconButton(vm::cycleRepeat, Modifier.size(44.dp)) {
-                        LookIcon(
-                            if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, say.repeat,
-                            Modifier.size(22.dp),
-                        ) { look.color(if (repeatOn) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
-                    }
-                }
+            }
+        }
+        // How the queue plays on: AutoMix and autofill, worded as Settings words them, each a tap from its choice;
+        // none while another device plays the queue.
+        val settingsVm: SettingsViewModel = viewModel()
+        val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
+        val res = androidx.compose.ui.platform.LocalResources.current
+        val elsewhere = state.playingOn != null || state.jamGuest
+        val modes = remember(prefs, elsewhere, res) { dev.nori.music.app.vm.queueSettings(res, prefs, elsewhere) }
+        // One row of pills, as Apple Music's queue has them: autoplay and AutoMix, then shuffle and repeat at the
+        // right, under the thumb.
+        val mix = modes.firstOrNull { it.row.name == "autoMix" }
+        val fill = modes.firstOrNull { it.row.name == "autoFill" }
+        if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            fill?.let { q -> QueueModePill(q, Iconoir.Sparks, say.autoplay, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+            mix?.let { q -> QueueModePill(q, Iconoir.SineWave, q.row.title, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+            if (state.offersReorder) {
+                QueuePill(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(52.dp), tap = vm::toggleShuffle)
+                QueuePill(if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, null, say.repeat, state.repeat != Repeat.OFF, Modifier.width(52.dp), tap = vm::cycleRepeat)
             }
         }
     // A jam admin moves songs in the host's queue (the songs it plays next).

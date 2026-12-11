@@ -272,6 +272,7 @@ export const W = localized({
   previous: "Previous",
   repeat: "Repeat",
   repeatOne: "Repeat one",
+  autoplay: "Autoplay",
   seek: "Position",
   playNext: "Play next",
   addToQueue: "Add to queue",

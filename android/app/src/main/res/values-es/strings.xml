@@ -48,6 +48,7 @@
     <string name="settings_beat_model_failed">No se pudo descargar el modelo de ritmo (%1$s). Se volverá a intentar con la siguiente canción.</string>
     <string name="settings_keep_albums">Mantenga discos sin espacio</string>
     <string name="settings_skip_explicit">Saltar canciones con contenido explícito</string>
+    <string name="queue_autoplay">Autoplay</string>
     <string name="settings_auto_fill">Al terminar la cola</string>
     <string name="settings_auto_fill_stop">Detener</string>
     <string name="settings_auto_fill_songs">Añadir canciones</string>

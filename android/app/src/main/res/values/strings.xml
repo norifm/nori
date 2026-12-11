@@ -64,6 +64,7 @@
     <string name="settings_beat_model_failed">The beat model\'s download didn\'t work (%1$s). It tries again at the next song.</string>
     <string name="settings_keep_albums">Keep albums gapless</string>
     <string name="settings_skip_explicit">Skip explicit songs</string>
+    <string name="queue_autoplay">Autoplay</string>
     <string name="settings_auto_fill">When the queue ends</string>
     <string name="settings_auto_fill_stop">Stop</string>
     <string name="settings_auto_fill_songs">Add songs</string>

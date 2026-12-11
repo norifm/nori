@@ -300,6 +300,9 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
     }
 }
 
+/// The keys of the queue's settings (`App::queue_settings`), in their order.
+pub const QUEUE_SETTING_KEYS: [char; 2] = ['e', 'y'];
+
 /// A first-run page's keys: the look's move and pick, a question's pick, continue and skip; back where
 /// there is a page before.
 pub fn setup_keys(rows: bool, back: bool) -> String {
@@ -1521,6 +1524,10 @@ pub fn shuffle() -> &'static str {
 }
 pub fn clear() -> &'static str {
     tr("Clear")
+}
+/// The queue's autofill pill.
+pub fn autoplay() -> &'static str {
+    tr("Autoplay")
 }
 /// In the queue's head: the whole queue into a playlist.
 pub fn save() -> &'static str {

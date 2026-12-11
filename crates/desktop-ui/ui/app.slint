@@ -5602,6 +5602,114 @@ component PanelTabs inherits HorizontalLayout {
     }
 }
 
+// Choices in a popover under what opened it, the one chosen checked: a [Chooser]'s, a queue pill's.
+component ChoiceMenu inherits PopupWindow {
+    in property <[string]> options;
+    in property <int> chosen;
+    callback picked(int);
+    width: 240px;
+    close-policy: close-on-click-outside;
+    Popover {
+        VerticalLayout {
+            padding: MenuShape.inset;
+            for o[i] in root.options: Rectangle {
+                height: MenuShape.row;
+                border-radius: MenuShape.inner;
+                background: oa.has-hover ? Theme.hover : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: o;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if i == root.chosen: VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            glyph: Icons.check;
+                            colour: Theme.dim;
+                            width: 18px;
+                            height: 18px;
+                        }
+                    }
+                }
+                oa := TouchArea {
+                    clicked => {
+                        root.picked(i);
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One of the queue's pills, as Android's: filled in ink while `on`, a quiet plate while off, its glyph and,
+// given one, its label.
+component QueuePill inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 30px;
+    border-radius: 9px;
+    background: root.on ? (touch.has-hover ? Theme.text.transparentize(0.12) : Theme.text) : (touch.has-hover ? Theme.hover : Theme.fill);
+    animate background { duration: Motion.reduced ? 0ms : 160ms; }
+    accessible-role: button;
+    accessible-checked: root.on;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.glyph;
+                colour: root.on ? Theme.ground : Theme.text;
+                width: 17px;
+                height: 17px;
+            }
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color: root.on ? Theme.ground : Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// AutoMix or autoplay (a setting `queue_settings` offers) as a [QueuePill]: off, a click puts it on (its first
+// kind); on, a click opens its kinds under it, Off among them.
+component QueueModePill inherits QueuePill {
+    in property <SettingRow> item;
+    callback picked(int);
+    on: root.item.on;
+    accessible-label: root.item.title + ": " + (root.item.chosen >= 0 ? root.item.options[root.item.chosen] : "");
+    clicked => {
+        if root.item.on || root.item.options.length < 2 { menu.show(); } else { root.picked(1); }
+    }
+    menu := ChoiceMenu {
+        x: 0;
+        y: root.height + 4px;
+        options: root.item.options;
+        chosen: root.item.chosen;
+        picked(i) => { root.picked(i); }
+    }
+}
+
 component QueueView inherits Rectangle {
     // Every song in play order: those played (dimmed, under "History", seen by scrolling up), the one playing,
     // then "Playing next" and the rest, as Android's queue.
@@ -5614,6 +5722,14 @@ component QueueView inherits Rectangle {
     // song playing, and keeping it all as a playlist.
     in property <bool> clearable;
     in property <bool> keepable;
+    // AutoMix and autofill as Settings has them (`queue_settings`), each a choice row; one picked.
+    in property <[SettingRow]> settings;
+    callback setting-chosen(string, int);
+    // Shuffle and repeat, as the player has them (repeat: 0 off, 1 one, 2 all); not for a jam's guest.
+    in property <bool> shuffle;
+    in property <int> repeat;
+    callback toggle-shuffle;
+    callback cycle-repeat;
     // Rows move up and down: the list plays in its order (not shuffled).
     in property <bool> movable;
     // "Removed “Song”" or "Cleared 3 songs" for a few seconds after, with Undo beside it.
@@ -5661,6 +5777,8 @@ component QueueView inherits Rectangle {
         triggered => { root.landing = false; }
     }
     // The row of the song playing: songs land after it.
+    // Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first).
+    property <[SettingRow]> settings-left: root.settings.length == 2 ? [root.settings[1], root.settings[0]] : root.settings;
     property <int> playing-row: -1;
     // As Android's queue, rows go soft at both ends: a row scrolled up is gone once 20 px of it are, one
     // going down fades over the last 64 px. `top` is where it is in sight, `h` its height.
@@ -5679,8 +5797,13 @@ component QueueView inherits Rectangle {
         }
         if root.from != "" || root.clearable || root.keepable: HorizontalLayout {
             vertical-stretch: 0;
-            padding-left: 8px;
+            // On the rows' edges: the words where a row's cover starts (7px in), the + glyph's ring where its
+            // buttons end (4px in). The ring sits 4px inside its 26px button (3px around the glyph, then 1.25 of
+            // its 24 units), so the button reaches the edge; Clear's words come as close to the ring.
+            padding-left: 7px;
+            padding-right: 0;
             padding-bottom: 4px;
+            spacing: -4px;
             Text {
                 horizontal-stretch: 1;
                 text: root.from != "" ? L10n.f("From %1$s", root.from) : "";
@@ -5696,11 +5819,43 @@ component QueueView inherits Rectangle {
             }
             if root.keepable: IconButton {
                 y: (parent.height - self.height) / 2;
+                size: 26px;
                 glyph: Icons.plus-circle;
                 quiet: true;
                 accessible-role: button;
                 accessible-label: L10n.t("Add to playlist");
                 clicked => { root.keep(); }
+            }
+        }
+        // One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right.
+        if !Jam.guest || root.settings.length > 0: HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 6px;
+            // On the rows' edges, as the line above: from where a row's cover starts to where its buttons end.
+            padding-left: 7px;
+            padding-right: 4px;
+            padding-top: 2px;
+            padding-bottom: 8px;
+            for q in root.settings-left: QueueModePill {
+                horizontal-stretch: 1;
+                item: q;
+                glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
+                label: q.name == "autoMix" ? q.title : L10n.t("Autoplay");
+                picked(i) => { root.setting-chosen(q.name, i); }
+            }
+            if !Jam.guest: QueuePill {
+                width: 42px;
+                glyph: Icons.shuffle;
+                on: root.shuffle;
+                accessible-label: L10n.t("Shuffle");
+                clicked => { root.toggle-shuffle(); }
+            }
+            if !Jam.guest: QueuePill {
+                width: 42px;
+                glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
+                on: root.repeat != 0;
+                accessible-label: L10n.t("Repeat");
+                clicked => { root.cycle-repeat(); }
             }
         }
         queue-scroll := Flickable {
@@ -5768,7 +5923,7 @@ component QueueView inherits Rectangle {
                 }
                 changed y => { self.follow(); }
                 if qrow.caption != "": Caption {
-                    x: 8px;
+                    x: 7px;
                     y: 10px;
                     height: 20px;
                     text: qrow.caption;
@@ -6004,49 +6159,12 @@ component Chooser inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { menu.show(); }
     }
-    menu := PopupWindow {
+    menu := ChoiceMenu {
         x: root.width - self.width;
         y: root.height + 4px;
-        width: 240px;
-        close-policy: close-on-click-outside;
-        Popover {
-            VerticalLayout {
-                padding: MenuShape.inset;
-                for o[i] in root.options: Rectangle {
-                    height: MenuShape.row;
-                    border-radius: MenuShape.inner;
-                    background: oa.has-hover ? Theme.hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 10px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: o;
-                            color: Theme.text;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        if i == root.chosen: VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                glyph: Icons.check;
-                                colour: Theme.dim;
-                                width: 18px;
-                                height: 18px;
-                            }
-                        }
-                    }
-                    oa := TouchArea {
-                        clicked => {
-                            root.picked(i);
-                            menu.close();
-                        }
-                    }
-                }
-            }
-        }
+        options: root.options;
+        chosen: root.chosen;
+        picked(i) => { root.picked(i); }
     }
 }
 
@@ -10050,6 +10168,8 @@ export component AppWindow inherits Window {
     callback keep-queue();
     in property <bool> queue-clearable;
     in property <bool> queue-keepable;
+    // AutoMix and autofill over the queue (settings.rs `queue_settings`).
+    in property <[SettingRow]> queue-settings;
     // The playing song's menu with the player's own lines, and one chosen.
     callback player-menu() -> [SongGo];
     callback player-act(int, string);
@@ -13699,6 +13819,12 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                settings: root.queue-settings;
+                setting-chosen(name, i) => { root.setting-chosen(name, i); }
+                shuffle: root.shuffle;
+                repeat: root.repeat;
+                toggle-shuffle => { root.toggle-shuffle(); }
+                cycle-repeat => { root.cycle-repeat(); }
                     remove(i) => { root.remove-queued(i); }
                     move(f, t) => { root.move-queued(f, t); }
                     undo => { root.undo-removed(); }
@@ -14420,6 +14546,12 @@ export component AppWindow inherits Window {
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
+                settings: root.queue-settings;
+                setting-chosen(name, i) => { root.setting-chosen(name, i); }
+                shuffle: root.shuffle;
+                repeat: root.repeat;
+                toggle-shuffle => { root.toggle-shuffle(); }
+                cycle-repeat => { root.cycle-repeat(); }
                 remove(i) => { root.remove-queued(i); }
                 move(f, t) => { root.move-queued(f, t); }
                 undo => { root.undo-removed(); }

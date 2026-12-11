@@ -379,6 +379,19 @@ fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s
     return SettingsPage(res.getString(words.first), shown)
 }
 
+/** A setting the queue offers: its choice row as Settings words it, and whether it is on. */
+data class QueueSettingUi(val row: SettingRow.Choice, val on: Boolean)
+
+/** The settings the queue offers for settings [p] (the core's `queue_settings`; none while it plays [elsewhere]), in [res]'s language. */
+fun queueSettings(res: Resources, p: StoredPrefs, elsewhere: Boolean): List<QueueSettingUi> =
+    dev.nori.music.ffi.settings.queueSettings(p, elsewhere).map { q ->
+        val name = q.spec.name
+        val title = SETTING_WORDS[name]?.first?.let(res::getString) ?: name
+        val labels = NAMED[name]
+        val options = q.spec.options.mapIndexed { i, v -> SettingOption(labels?.getOrNull(i)?.let(res::getString) ?: v, v) }
+        QueueSettingUi(SettingRow.Choice(settingKey(title), name, title, options, options.firstOrNull { it.value == q.value }?.label ?: q.value, true), q.on)
+    }
+
 /** One of a DAC's modes, or what is playing: "44.1 kHz / 24 bit" (the rate in the phone's number style). */
 fun dacModeWords(res: Resources, rate: UInt, bits: UInt): String =
     res.getString(R.string.settings_dac_mode, dev.nori.music.text.Fmt.kiloHertz(rate.toInt()), bits.toInt())

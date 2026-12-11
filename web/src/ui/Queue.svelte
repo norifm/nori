@@ -32,6 +32,24 @@
   $effect(() => {
     void ask<string>("queue_actions", rows.length, after, !!remote.jam?.guest).then((j) => (offers = JSON.parse(j) as string[]));
   });
+  /** AutoMix and autofill as Settings has them (the core's `queue_settings`); none while the queue plays on
+   * another device. Asked again after a setting changes (`ui.settingsRev`). */
+  type QueueSetting = { name: string; options: string[]; value: string; on: boolean };
+  let settings = $state<QueueSetting[]>([]);
+  const elsewhere = $derived(!remote.devices.here || !!remote.jam?.guest);
+  $effect(() => {
+    void ui.settingsRev;
+    void ask<string>("queue_settings", elsewhere).then((j) => (settings = JSON.parse(j) as QueueSetting[]));
+  });
+  /** Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first). */
+  const modes = $derived([...settings].sort((a, b) => Number(a.name === "autoMix") - Number(b.name === "autoMix")));
+  const set = (q: QueueSetting, o: string) => void ask("setting", q.name, o).then(() => ui.settingsRev++);
+  /** A setting's pill: off, a tap turns it on at its first choice; on, its choices drop under it. */
+  const choose = (e: MouseEvent, q: QueueSetting) => {
+    if (!q.on && q.options.length > 1) return set(q, q.options[1]);
+    ui.drop(e, q.options.map((o) => ({ label: W.choice(q.name, o), chosen: o === q.value, run: () => set(q, o) })));
+  };
+  const guest = $derived(!!remote.jam?.guest);
   let list = $state<HTMLOListElement>();
   /** A row's glide, ms, on one curve for both ways rows move at once ([cubicOut] in CSS), so they keep step. */
   const GLIDE_MS = 240;
@@ -112,6 +130,18 @@
     {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
   </div>
 {/if}
+{#if !guest || modes.length > 0}
+  <!-- One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
+  <div class="modes">
+    {#each modes as q (q.name)}
+      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label="{W.settingNames[q.name] ?? q.name}: {W.choice(q.name, q.value)}" onclick={(e) => choose(e, q)}><Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} /><span class="clip">{q.name === "autoMix" ? (W.settingNames[q.name] ?? q.name) : W.autoplay}</span></button>
+    {/each}
+    {#if !guest}
+      <button class="mode" class:on={!!n?.shuffle} aria-pressed={!!n?.shuffle} aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
+      <button class="mode" class:on={!!n?.repeat} aria-pressed={!!n?.repeat} aria-label={W.repeat} title={n?.repeat === 1 ? W.repeatOne : W.repeat} onclick={() => void player.control("cycle_repeat")}><Icon name={n?.repeat === 1 ? "repeat-once" : "repeat"} /></button>
+    {/if}
+  </div>
+{/if}
 <ol class="queue" id="queue" style:--fade-top="{FADE_TOP}px" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
   {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
     {@const q = item.q}
@@ -174,9 +204,18 @@
   }
   /* The queue's head: where what plays next comes from, Clear and the glyph that keeps it as a playlist, in
      the quiet ink, as the desktop's. */
+  /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
+   * The ring sits 7px inside its 32px button (6px around the glyph, then 1.25 of its 24 units), so the
+   * button reaches 3px past the edge; Clear's words come as close to the ring. */
   .top {
     display: flex;
     align-items: center;
+  }
+  .keep {
+    margin-right: -3px;
+  }
+  .clear + .keep {
+    margin-left: -7px;
   }
   .from {
     flex: 1;
@@ -208,6 +247,49 @@
   .clear:hover,
   .keep:hover {
     background: var(--hover);
+  }
+  /* The pills: a setting's stretch, shuffle's and repeat's are as wide as Android's; lit in ink while on. */
+  /* On the rows' edges, as the line above: from where a row's cover starts to where its buttons end. */
+  .modes {
+    display: flex;
+    gap: 8px;
+    padding: 2px 4px 10px 8px;
+  }
+  .mode {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: none;
+    width: 52px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--r-card);
+    background: var(--line);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 160ms;
+  }
+  .mode.wide {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .mode.on {
+    background: var(--ink);
+    color: var(--page);
+  }
+  .mode :global(.icon) {
+    flex: none;
+    width: 19px;
+    height: 19px;
+  }
+  .mode:hover {
+    background: color-mix(in srgb, var(--ink) 16%, transparent);
+  }
+  .mode.on:hover {
+    background: color-mix(in srgb, var(--ink) 88%, transparent);
   }
   .undo {
     position: absolute;
@@ -382,15 +464,41 @@
   }
   /* The desktop's measures on a wide window: rows 54 px high, the cover 7 px in, the captions small. */
   @media (min-width: 720px) {
+    /* A row's cover starts 7px in, and the + button is 26px: its ring 4px inside, on the edge. */
     .top {
-      padding: 0 0 4px 8px;
+      padding: 0 0 4px;
+    }
+    .from {
+      padding-left: 7px;
+    }
+    .keep {
+      width: 26px;
+      height: 26px;
+      margin-right: 0;
+    }
+    .clear + .keep {
+      margin-left: -4px;
+    }
+    .modes {
+      gap: 6px;
+      padding: 2px 4px 8px 7px;
+    }
+    .mode {
+      width: 42px;
+      height: 30px;
+      border-radius: 9px;
+      font-size: 12px;
+    }
+    .mode :global(.icon) {
+      width: 17px;
+      height: 17px;
     }
     .clear {
       min-height: 28px;
       padding: 0 10px;
     }
     .head {
-      padding: 10px 8px 4px;
+      padding: 10px 7px 4px;
       font-size: 11px;
       letter-spacing: 0.5px;
     }

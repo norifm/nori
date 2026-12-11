@@ -53,6 +53,11 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// How the queue plays on, under its name: AutoMix and autofill as Settings words them (the core's
+    /// `queue_settings`), each a tap from its choices.
+    private let modes = UIStackView()
+    private var modesHeight: NSLayoutConstraint?
+
     deinit { if token != 0 { Core.shared.forget(token) } }
 
     override func viewDidLoad() {
@@ -65,6 +70,8 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         shuffle.addTarget(self, action: #selector(shuffleTapped), for: .touchUpInside)
         repeatButton.addTarget(self, action: #selector(repeatTapped), for: .touchUpInside)
         let bar = UIStackView(arrangedSubviews: [name, UIView(), shuffle, repeatButton])
+        modesHeight = modes.heightAnchor.constraint(equalToConstant: 0)
+        modesHeight?.isActive = true
         bar.spacing = 4
         bar.alignment = .center
 
@@ -82,7 +89,10 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         table.register(QueueCell.self, forCellReuseIdentifier: QueueCell.id)
         table.contentInset.bottom = 24
 
-        for v in [bar, table] {
+        modes.axis = .horizontal
+        modes.spacing = 14
+        modes.alignment = .center
+        for v in [bar, modes, table] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -93,7 +103,10 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
             bar.heightAnchor.constraint(equalToConstant: 44),
             shuffle.widthAnchor.constraint(equalToConstant: 44),
             repeatButton.widthAnchor.constraint(equalToConstant: 44),
-            table.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 4),
+            modes.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            modes.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Space.gutter),
+            modes.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -8),
+            table.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 4),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -183,6 +196,39 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         repeatButton.accessibilityTraits = n.repeatMode == 0 ? .button : [.button, .selected]
     }
 
+    /// `settings` (`[{ name, options, value, on }]`) as words: the setting's name quiet, its value after it, in
+    /// ink while it is on.
+    private func layModes(_ settings: [[String: Any]]) {
+        modes.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let labels = Dictionary(Say.settings.flatMap { $0.rows }.map { ($0.name, $0.label) }, uniquingKeysWith: { a, _ in a })
+        for q in settings {
+            guard let name = q["name"] as? String else { continue }
+            let on = q["on"] as? Bool ?? false
+            let value = q["value"] as? String ?? ""
+            let label = labels[name] ?? name
+            let words = NSMutableAttributedString(string: label + ": ", attributes: [.font: Fonts.font(12, .regular, .footnote), .foregroundColor: Theme.Card.secondary])
+            words.append(NSAttributedString(string: Say.choice(name, value), attributes: [.font: Fonts.font(12, .semibold, .footnote), .foregroundColor: on ? Theme.Card.label : Theme.Card.secondary]))
+            let button = UIButton(type: .custom)
+            button.setAttributedTitle(words, for: .normal)
+            button.accessibilityTraits = on ? [.button, .selected] : .button
+            button.addAction { [weak self] in self?.choose(name, label, q["options"] as? [String] ?? [], value) }
+            modes.addArrangedSubview(button)
+        }
+        modesHeight?.constant = settings.isEmpty ? 0 : 32
+    }
+
+    /// Setting `name`'s choices in a sheet, as Settings' row opens them; the one picked is set and the queue read again.
+    private func choose(_ name: String, _ label: String, _ options: [String], _ current: String) {
+        let sheet = Sheet(label)
+        for o in options {
+            sheet.add(Say.choice(name, o), checked: o == current) { [weak self] in
+                _ = name.withCString { n in o.withCString { v in nori_ios_set(n, v) } }
+                self?.read()
+            }
+        }
+        sheet.show(from: self)
+    }
+
     private func read() {
         let n = Core.shared.now
         seen = "\(n.index) \(n.length) \(n.shuffle) \(n.repeatMode) \(n.song?.key ?? "")"
@@ -195,6 +241,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         history = part("history")
         now = part("now")
         upcoming = part("next")
+        layModes(a.head["settings"] as? [[String: Any]] ?? [])
         reorderable = a.head["reorderable"] as? Bool ?? false
         kept = Set(a.head["kept"] as? [Int] ?? [])
         mirrored = a.head["remote"] as? Bool ?? false

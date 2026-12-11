@@ -478,6 +478,7 @@
     "AutoMix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays.": "AutoMix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays.",
     "AutoMix's analysis changed in this update.": "AutoMix's analysis changed in this update.",
     "AutoMix's analysis changed in this update. Otherwise each is analyzed again when it plays.": "AutoMix's analysis changed in this update. Otherwise each is analyzed again when it plays.",
+    "AutoMix, or what plays when the queue ends": "AutoMix, or what plays when the queue ends",
     "AutoMix: beat-matched mix": "AutoMix: beat-matched mix",
     "AutoMix: cut": "AutoMix: cut",
     "AutoMix: echo out": "AutoMix: echo out",

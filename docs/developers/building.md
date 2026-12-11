@@ -359,6 +359,13 @@ with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxyin
   `NORI_DANGEROUS_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
   credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
   LAN, or SSO.
+- `NORI_SKIP_SETUP=true`: a browser's first sign-in skips the first-run questions (AutoMix, appearance),
+  leaving those settings at their defaults. Each can still be changed in Settings.
+- `NORI_SETTINGS` (for example `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`): settings a browser
+  takes on its first visit, by the names and values Settings uses. Each person can still change them
+  afterwards. A first-run question whose settings are all set here is not asked: `autoMix` for the
+  AutoMix question, `theme` and `season` for the appearance one. An unknown name or value is logged in
+  the browser's console and skipped.
 
 To copy only the static files into another image, build with `--target files`.
 

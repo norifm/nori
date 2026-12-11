@@ -1021,6 +1021,28 @@ pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &
     self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
 }
 
+/// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as choice rows
+/// in Settings' words, `on` while each is lit.
+pub fn queue_settings(p: StoredPrefs, elsewhere: bool) -> ModelRc<SettingRow> {
+    let state = settings_model::state(&p, settings_model::Output::default(), &Default::default());
+    let rows: Vec<SettingRow> = settings_model::queue_settings(p, elsewhere)
+        .into_iter()
+        .map(|q| {
+            let options: Vec<SharedString> = q.spec.options.iter().map(|v| option_words(&q.spec.name, v).into()).collect();
+            SettingRow {
+                name: q.spec.name.as_str().into(),
+                title: setting_words(&q.spec.name, &state).0.into(),
+                chosen: q.spec.options.iter().position(|v| *v == q.value).map_or(-1, |i| i as i32),
+                options: ModelRc::new(VecModel::from(options)),
+                on: q.on,
+                enabled: true,
+                ..Default::default()
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
 pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)

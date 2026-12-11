@@ -655,10 +655,12 @@ impl Nori {
     }
 
     /// The first run's questions in order, each with its answers (`setup_steps`, `setup_answers`):
-    /// `[{ step, answers }]` by name. A browser streams over no mobile data of its own.
-    pub fn setup_steps(&self) -> String {
-        use nori_core::setup::{setup_answers, setup_steps};
-        let steps: Vec<Value> = setup_steps(false)
+    /// `[{ step, answers }]` by name. A browser streams over no mobile data of its own; `preset`: the
+    /// settings the host set beforehand (`NORI_SETTINGS`), comma-separated, whose questions go unasked.
+    pub fn setup_steps(&self, preset: String) -> String {
+        use nori_core::setup::{setup_answers, setup_steps, setup_unset};
+        let preset: Vec<&str> = preset.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+        let steps: Vec<Value> = setup_unset(setup_steps(false), &preset)
             .into_iter()
             .map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>() }))
             .collect();
@@ -1350,6 +1352,17 @@ impl Nori {
     /// of which `upcoming` follow the one playing; `guest`: a jam guest's.
     pub fn queue_actions(&self, songs: u32, upcoming: u32, guest: bool) -> String {
         Value::from(nori_core::menus::queue_actions(songs, upcoming, self.rules().playlists, guest).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The settings the queue offers (`settings_model::queue_settings`; none while it plays `elsewhere`):
+    /// `[{ name, options, value, on }]`.
+    pub fn queue_settings(&self, elsewhere: bool) -> String {
+        let prefs = self.app.settings.current().unwrap_or_default();
+        let shown: Vec<Value> = nori_core::settings_model::queue_settings(prefs, elsewhere)
+            .into_iter()
+            .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
+            .collect();
+        Value::from(shown).to_string()
     }
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`

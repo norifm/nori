@@ -48,6 +48,7 @@
     <string name="settings_beat_model_failed">Nie udało się pobrać modelu rytmu (%1$s). nori spróbuje ponownie przy następnym utworze.</string>
     <string name="settings_keep_albums">Odtwarzaj albumy bez przerw</string>
     <string name="settings_skip_explicit">Pomijaj utwory z oznaczeniem treści dla dorosłych</string>
+    <string name="queue_autoplay">Autoplay</string>
     <string name="settings_auto_fill">Po zakończeniu kolejki</string>
     <string name="settings_auto_fill_stop">Zatrzymaj</string>
     <string name="settings_auto_fill_songs">Dodaj utwory</string>

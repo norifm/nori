@@ -1041,7 +1041,7 @@ fn queue_panel_editing() {
     key(&mut a, KeyCode::Char('Q'));
     assert_eq!((a.full, a.panel, a.focus), (true, Panel::Queue, Focus::Panel));
     let s = draw(&mut a, 160, 30);
-    assert!(s.contains("▶ Song 1") && s.contains("Playing next  5 songs") && s.contains("Clear   Save   Shuffle   Repeat") && s.contains("c clear") && s.contains("w save"), "{s}");
+    assert!(s.contains("▶ Song 1") && s.contains("Playing next  5 songs") && s.contains("Clear   Save") && s.contains("Shuffle   Repeat") && s.contains("c clear") && s.contains("w save"), "{s}");
     dump("queue", &s);
     a.queue_from = Some("Blue".into());
     let s = draw(&mut a, 160, 30);
@@ -1085,6 +1085,34 @@ fn queue_clear_needs_songs_after() {
     let sent = a.cmds.len();
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.cmds.len(), sent, "nothing after the song playing");
+}
+
+/// Autoplay and AutoMix head the queue as Android's pills, lit while on; e and y open their choices, as
+/// Settings does, and a jam guest has neither.
+#[test]
+fn queue_offers_automix_and_autofill() {
+    use nori_core::settings::{AutoFillKind, AutoMixMode};
+    let mut a = app();
+    let p = StoredPrefs { auto_mix: AutoMixMode::Off, auto_fill: Some(AutoFillKind::Songs), ..a.prefs.clone() };
+    a.prefs_changed(p.clone(), p);
+    a.queue = Some(queue_of(3, 0));
+    key(&mut a, KeyCode::Char('Q'));
+    let s = draw(&mut a, 160, 30);
+    dump("queue-settings", &s);
+    assert!(s.contains("y Autoplay   e AutoMix") && s.contains("Shuffle   Repeat"), "{s}");
+    key(&mut a, KeyCode::Char('e'));
+    let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
+    assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SMOOTH", "DJ"]);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("autoMix".into(), "SMOOTH".into())));
+    key(&mut a, KeyCode::Char('y'));
+    let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
+    assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SONGS", "ALBUMS"]);
+    key(&mut a, KeyCode::Esc);
+    a.rules.asks = true;
+    let s = draw(&mut a, 160, 30);
+    assert!(!s.contains("e AutoMix"), "a guest's queue is the host's:\n{s}");
 }
 
 /// A song without an album's name is called a single when it has a release to open, else nothing.

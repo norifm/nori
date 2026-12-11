@@ -1372,13 +1372,19 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
 /// The queue the player shows (`Handle::queue_shown`): this iPod's, the device's it mirrors (`remote`:
 /// read only but for a tap, which plays that song there), or a jam guest's host's (`jam`), each song
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
-/// queue, by name (`menus::queue_actions`).
+/// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as Settings has them
+/// (`queue_settings`, `[{ name, options, value, on }]`), none for another device's queue.
 fn queue_json(s: &nori_host::session::Session) -> Value {
     let q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
     let mut v = queue_sections(&q.songs, &q.rows, q.view.repeat, q.view.shuffle, shown);
     let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, s.rules().playlists, s.guest);
     v["head"]["offers"] = offers.iter().map(|a| format!("{a:?}")).collect();
+    let prefs = s.core.session.settings.current().unwrap_or_default();
+    v["head"]["settings"] = nori_core::settings_model::queue_settings(prefs, q.mirrored || q.jam)
+        .into_iter()
+        .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
+        .collect();
     if q.mirrored {
         v["head"]["remote"] = json!(true);
     }

@@ -750,6 +750,7 @@ mod tests {
         let s = state(&d, Output::default(), &model());
         let windowed = ["lyricsOnline", "autoEqDownload", "similarListenBrainz"];
         let others = ["lyricsOnline", "similarListenBrainz"];
+        assert_eq!(crate::setup::setup_asks(crate::setup::SetupStep::Online), others, "the first run's question asks every client's switches");
         for (client, want) in [(SettingsClient::Phone, &windowed[..]), (SettingsClient::Desktop, &windowed), (SettingsClient::Terminal, &others), (SettingsClient::Web, &others)] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::SetupOnline), "{client:?}: not a category of its own");
             let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, client, &d, &s, &facts()).into_iter().flat_map(|s| s.rows).collect();

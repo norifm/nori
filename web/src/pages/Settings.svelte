@@ -64,6 +64,7 @@
     if (setting === "season" || setting === "theme" || setting === "motion") await refreshTheme();
     if (setting === "language") await refreshLanguage();
     rev++;
+    ui.settingsRev++;
   }
 
   const profiles = $derived(page.data?.profiles);
