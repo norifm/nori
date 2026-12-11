@@ -26,8 +26,8 @@ pub trait Controls: Send + Sync + 'static {
 
 /// The app's window, for the system's controls that show it or quit the app, called on their thread.
 pub trait Window: Send + Sync + 'static {
-    /// Shows the window, raised and focused.
-    fn show(&self);
+    /// Shows the window, raised and focused, with the system's `activation` token where it gave one.
+    fn show(&self, activation: Option<String>);
     fn quit(&self);
 }
 
@@ -176,7 +176,7 @@ mod bus {
     impl Root {
         fn raise(&self) {
             if let Some(w) = &self.window {
-                w.show();
+                w.show(None);
             }
         }
         fn quit(&self) {
@@ -486,7 +486,7 @@ mod bus {
         }
 
         impl Window for Asked {
-            fn show(&self) {
+            fn show(&self, _: Option<String>) {
                 self.ask("show".into());
             }
             fn quit(&self) {

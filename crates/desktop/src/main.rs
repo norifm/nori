@@ -107,12 +107,14 @@ fn run() -> Result<(), String> {
     // ends. `held` keeps the directory until main returns; where files cannot be locked, nothing does.
     // A server given on the command line is added if new, and made active, here or in the running app.
     let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
+    // A running app's window comes forward with this launch's token; this one's own takes it at its making.
+    let handed = nori_host::desktop::instance::Given { server: given.clone(), activation: std::env::var("XDG_ACTIVATION_TOKEN").ok() };
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+    let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, &handed);
     // A nori that holds the folder but is hung: on Windows the user may end it, and this launch goes on.
     #[cfg(windows)]
     if matches!(claimed, Ok(Claim::Unanswered | Claim::Stuck)) && nori_host::desktop::instance::end_stuck_if_asked() {
-        claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+        claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, &handed);
     }
     let (held, unlocked) = match claimed {
         Ok(Claim::Held(held)) => (Some(held), None),

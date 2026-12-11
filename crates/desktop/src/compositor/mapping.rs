@@ -2,6 +2,8 @@
 //! with a null buffer and mapped again by a commit without one. The surface is kept, as the GL
 //! context and every texture made in it belong to it.
 //!
+//! A window comes forward with the system's activation token (xdg-activation), once it has a buffer.
+//!
 //! Unmapped, a toplevel loses what it was told (its title, app id, least size, maximized): it is told
 //! again before it is mapped.
 //!
@@ -15,8 +17,10 @@
 use std::ffi::c_void;
 
 use wayland_client::backend::{Backend, ObjectId};
-use wayland_client::protocol::{wl_callback::{self, WlCallback}, wl_surface::WlSurface};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::{wl_callback::{self, WlCallback}, wl_registry::WlRegistry, wl_surface::WlSurface};
+use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 
 pub(super) struct Mapping {
@@ -24,9 +28,13 @@ pub(super) struct Mapping {
     queue: EventQueue<Synced>,
     surface: WlSurface,
     toplevel: XdgToplevel,
+    /// None where the compositor brings no window forward.
+    activation: Option<XdgActivationV1>,
     told: Told,
     step: Step,
     synced: Synced,
+    /// The token to come forward with once the surface has a buffer again.
+    forward: Option<String>,
 }
 
 /// What the toplevel is told when made, and again each time it is mapped.
@@ -70,8 +78,9 @@ impl Mapping {
         let (surface, toplevel) = unsafe { (ObjectId::from_ptr(WlSurface::interface(), surface.cast()), ObjectId::from_ptr(XdgToplevel::interface(), toplevel.cast())) };
         let surface = WlSurface::from_id(&connection, surface.ok()?).ok()?;
         let toplevel = XdgToplevel::from_id(&connection, toplevel.ok()?).ok()?;
-        let queue = connection.new_event_queue();
-        Some(Self { connection, queue, surface, toplevel, told, step: Step::Mapped, synced: Synced::default() })
+        let (globals, queue) = registry_queue_init::<Synced>(&connection).ok()?;
+        let activation = globals.bind(&queue.handle(), 1..=1, ()).ok();
+        Some(Self { connection, queue, surface, toplevel, activation, told, step: Step::Mapped, synced: Synced::default(), forward: None })
     }
 
     /// Takes the surface off screen once the next frame is drawn and shown.
@@ -104,13 +113,15 @@ impl Mapping {
         }
     }
 
-    /// Puts the surface back on screen, `maximized` or not; true when it can be drawn at once, else
-    /// [`Mapping::poll`] says when.
-    pub(super) fn map(&mut self, maximized: bool) -> bool {
+    /// Puts the surface back on screen, `maximized` or not, brought forward with `activation`; true
+    /// when it can be drawn at once, else [`Mapping::poll`] says when.
+    pub(super) fn map(&mut self, maximized: bool, activation: Option<String>) -> bool {
+        self.forward = activation;
         match self.step {
             // Never taken off.
             Step::Mapped | Step::Hiding | Step::LastFrameDrawn => {
                 self.step = Step::Mapped;
+                self.drawn();
                 true
             }
             Step::Mapping(_) => false,
@@ -131,6 +142,17 @@ impl Mapping {
         }
     }
 
+    /// Called after each frame: a surface with a buffer again comes forward.
+    pub(super) fn drawn(&mut self) {
+        if self.step != Step::Mapped {
+            return;
+        }
+        if let (Some(token), Some(activation)) = (self.forward.take(), &self.activation) {
+            activation.activate(token, &self.surface);
+            let _ = self.connection.flush();
+        }
+    }
+
     /// Called once winit has handled what it read: true when the surface was mapped again and can be
     /// drawn.
     pub(super) fn poll(&mut self) -> bool {
@@ -145,6 +167,12 @@ impl Mapping {
         }
     }
 }
+
+impl Dispatch<WlRegistry, GlobalListContents> for Synced {
+    fn event(_: &mut Self, _: &WlRegistry, _: wayland_client::protocol::wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+delegate_noop!(Synced: XdgActivationV1);
 
 impl Dispatch<WlCallback, u32> for Synced {
     fn event(synced: &mut Self, _: &WlCallback, event: wl_callback::Event, asked: &u32, _: &Connection, _: &QueueHandle<Self>) {

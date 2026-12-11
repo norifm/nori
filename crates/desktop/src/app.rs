@@ -1136,9 +1136,9 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
 /// The window as the system's controls reach it, from their threads: `0` shows it.
 struct SystemWindow<F>(F);
 
-impl<F: Fn() + Send + Sync + 'static> nori_mpris::Window for SystemWindow<F> {
-    fn show(&self) {
-        (self.0)();
+impl<F: Fn(Option<String>) + Send + Sync + 'static> nori_mpris::Window for SystemWindow<F> {
+    fn show(&self, activation: Option<String>) {
+        (self.0)(activation);
     }
     fn quit(&self) {
         let _ = slint::quit_event_loop();

@@ -55,9 +55,10 @@ x11rb = { version = "0.13", default-features = false }
 glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
 smithay-clipboard = "0.7"
-# Touchpad holds on Wayland (compositor/hold.rs): winit's own versions, which it passes no holds on.
+# Touchpad holds on Wayland (compositor/hold.rs), and the window taken off screen, put back and brought
+# forward (compositor/mapping.rs): winit's own versions, which it passes no holds on and hides no window.
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable", "staging"] }
 
 # OpenGL where Direct3D 12 has no GPU to use (compositor/either.rs).
 [target.'cfg(target_os = "windows")'.dependencies]

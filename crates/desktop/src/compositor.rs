@@ -74,8 +74,9 @@ enum Wake {
     Call(Box<dyn FnOnce() + Send>),
     Quit,
     /// The window shown, raised and focused, for a later launch's ask (nori_host::desktop::instance),
-    /// answered once it shows, or for the system's controls.
-    Show(Option<Ask>),
+    /// answered once it shows, or for the system's controls; with the system's token for coming
+    /// forward where it gave one.
+    Show { ask: Option<Ask>, activation: Option<String> },
     /// The window off screen while the app runs on.
     Hide,
     /// The GPU finished the last frame it was given.
@@ -604,8 +605,9 @@ impl Compositor {
     /// Shows the window for each later launch's ask, from any thread: un-minimized, raised and focused.
     pub fn shower(&self) -> impl Fn(Ask) + Send + 'static {
         let proxy = self.0.proxy.clone();
-        move |ask| {
-            let _ = proxy.send_event(Wake::Show(Some(ask)));
+        move |mut ask| {
+            let activation = ask.take_activation();
+            let _ = proxy.send_event(Wake::Show { ask: Some(ask), activation });
         }
     }
 
@@ -617,11 +619,12 @@ impl Compositor {
         }
     }
 
-    /// Shows the window as [`Compositor::shower`] does, for the system's controls, from any thread.
-    pub fn raiser(&self) -> impl Fn() + Send + Sync + 'static {
+    /// Shows the window as [`Compositor::shower`] does, for the system's controls, from any thread,
+    /// with the activation token they were given.
+    pub fn raiser(&self) -> impl Fn(Option<String>) + Send + Sync + 'static {
         let proxy = std::sync::Mutex::new(self.0.proxy.clone());
-        move || {
-            let _ = proxy.lock().unwrap_or_else(|p| p.into_inner()).send_event(Wake::Show(None));
+        move |activation| {
+            let _ = proxy.lock().unwrap_or_else(|p| p.into_inner()).send_event(Wake::Show { ask: None, activation });
         }
     }
 
@@ -1343,13 +1346,14 @@ impl Runner {
         wake(&self.shared);
     }
 
-    /// Shows the window: un-hidden, un-minimized, raised and focused.
-    fn show_window(&mut self) {
+    /// Shows the window: un-hidden, un-minimized, raised and focused, on Wayland with `activation`.
+    fn show_window(&mut self, activation: Option<String>) {
         let hidden = self.shared.hidden.replace(false);
         #[cfg(target_os = "linux")]
-        {
+        if let Some(m) = &mut self.mapping {
             let maximized = self.shared.maximized.get();
-            if self.mapping.as_mut().is_some_and(|m| !m.map(maximized)) {
+            let at_once = m.map(maximized, activation.clone());
+            if !at_once {
                 // [`Runner::about_to_wait`] draws it once the surface is mapped again.
                 return;
             }
@@ -1364,8 +1368,9 @@ impl Runner {
         w.set_visible(true);
         w.set_minimized(false);
         w.focus_window();
-        // Wayland lets no window raise itself: there the system marks it as asking for attention.
-        if wayland(&w) {
+        // Wayland lets a window come forward only with a token from the system; without one it is marked
+        // as asking for attention.
+        if wayland(&w) && activation.is_none() {
             w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
         if hidden {
@@ -1444,8 +1449,8 @@ impl ApplicationHandler<Wake> for Runner {
                     redraw(&self.shared);
                 }
             }
-            Wake::Show(ask) => {
-                self.show_window();
+            Wake::Show { ask, activation } => {
+                self.show_window(activation);
                 if let Some(ask) = ask {
                     ask.answer();
                 }
@@ -1597,6 +1602,10 @@ impl ApplicationHandler<Wake> for Runner {
                             }
                         }
                     }
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(m) = &mut self.mapping {
+                    m.drawn();
                 }
                 #[cfg(target_os = "linux")]
                 if last {
