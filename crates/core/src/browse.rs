@@ -1265,7 +1265,7 @@ pub(crate) mod tests {
             ids.sort();
             assert_eq!(ids, ["a", "c"], "{page}");
         }
-        let mix = core.mix_instant("a".into(), 10, 1).unwrap();
+        let mix = crate::mixes::tests::mix_instant(&core, "a", 10, 1);
         assert!(mix[0].id == "a" && mix.iter().all(|s| s.id != "b"), "an instant mix");
         let albums: Vec<String> = core.albums_indexed(AlbumSort::ByName, false, 0, 50).unwrap().into_iter().map(|a| a.id).collect();
         assert_eq!(albums, ["al-a"]);

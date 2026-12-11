@@ -850,6 +850,10 @@ pub struct StoredPrefs {
     /// Autofill may queue provider songs (octo-fiesta downloads each one played into the library).
     #[setting("autoFillRemote", FLAG, default = false, show = K::Switch)]
     pub auto_fill_remote: bool,
+    /// Radios and autofill also ask ListenBrainz what is like a seed, sending its artist and title (nori-core
+    /// similar.rs). Under the lookups switch, and off until the user turns it on.
+    #[setting("similarListenBrainz", FLAG, default = false, show = K::Switch, lookups)]
+    pub similar_listenbrainz: bool,
     #[setting("bridgeOffline", FLAG, default = false, show = K::Switch)]
     pub bridge_offline: bool,
     /// A Bluetooth audio device connecting plays the queue left here (Android's receiver, the desktop's
@@ -986,7 +990,7 @@ pub struct StoredPrefs {
     /// Offers the queue another device or app left on the server when nothing plays here.
     #[setting("queueOffer", FLAG, default = true, show = K::Switch)]
     pub queue_offer: bool,
-    /// Master switch over third-party lookups (lyrics, AutoEQ), each with its own switch.
+    /// Master switch over third-party lookups (lyrics, AutoEQ, similar music), each with its own switch.
     #[setting("thirdPartyLookups", FLAG, default = true, show = K::Switch)]
     pub third_party_lookups: bool,
     /// Check GitHub for a new release at most daily (nori-core update.rs). Not under the lookups switch.

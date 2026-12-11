@@ -58,6 +58,7 @@
     <string name="settings_auto_fill_basis_genre">Ten sam gatunek</string>
     <string name="settings_auto_fill_basis_era">Ten sam okres</string>
     <string name="settings_auto_fill_remote">Uwzględniaj utwory z innych źródeł</string>
+    <string name="settings_similar_listenbrainz">Podobna muzyka z ListenBrainz</string>
     <string name="settings_bridge_offline">Odtwarzaj pobrane utwory offline</string>
     <string name="settings_play_on_bluetooth">Odtwarzaj po połączeniu z Bluetooth</string>
     <string name="settings_section_equalizer">Korektor</string>
@@ -354,6 +355,7 @@
     <string name="settings_hint_auto_fill">Ciągłe odtwarzanie, automatyczne uzupełnianie kolejki, utwory, albumy, więcej muzyki</string>
     <string name="settings_hint_auto_fill_basis">Podobna muzyka, ten sam wykonawca, gatunek lub okres</string>
     <string name="settings_hint_auto_fill_remote">Zezwalaj na automatyczne wybieranie utworów spoza biblioteki</string>
+    <string name="settings_hint_similar_listenbrainz">Pyta ListenBrainz na potrzeby szybkich miksów i automatycznego odtwarzania. Wysyła nazwę wykonawcy i tytuł utworu</string>
     <string name="settings_hint_bridge_offline">Gdy serwer jest niedostępny, odtwarzaj pobrane utwory</string>
     <string name="settings_hint_play_on_bluetooth">Kolejka wznawia odtwarzanie po podłączeniu słuchawek, głośnika lub samochodu</string>
     <string name="settings_hint_autoeq_auto">Stosuje krzywą korekcji po podłączeniu słuchawek, jeśli jest dostępna</string>

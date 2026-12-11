@@ -1,6 +1,6 @@
 //! Mix calls over the index and history. The mixes themselves are nori-library's.
 
-use crate::{db, model::Song, Core, ItemKey, Result};
+use crate::{db, Core, ItemKey, Result};
 
 pub mod board;
 
@@ -28,16 +28,15 @@ impl Core {
     }
 }
 
-/// `seed` picks the draw: the same seed gives the same mix.
-impl Core {
-    /// Empty when the seed song is not indexed.
-    pub(crate) fn mix_instant(&self, seed_song_id: String, limit: u32, seed: u64) -> Result<Vec<Song>> {
-        Ok(instant(&self.db.lock(), &seed_song_id, limit as usize, seed, db::now_ms())?)
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::model::Song;
+
+    /// The instant mix around song `id`; `seed` picks the draw. Empty when the song is not indexed.
+    pub(crate) fn mix_instant(core: &Core, id: &str, limit: usize, seed: u64) -> Vec<Song> {
+        instant(&core.db.lock(), id, limit, seed, db::now_ms()).unwrap()
+    }
+
     use super::*;
     use std::collections::HashSet;
 
@@ -82,7 +81,7 @@ pub(crate) mod tests {
             assert!(rewind(&c, 20, 1, NOW).unwrap().is_empty());
             assert!(top(&c, 20, NOW).unwrap().is_empty());
         }
-        assert!(core.mix_instant("nope".into(), 20, 1).unwrap().is_empty());
+        assert!(mix_instant(&core, "nope", 20, 1).is_empty());
         assert_eq!(excluded(&core), 0);
     }
 
@@ -187,7 +186,7 @@ pub(crate) mod tests {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let all = library(&core);
         let seed_song = all.iter().find(|s| s.id == "2-1-3").unwrap();
-        let mix = core.mix_instant(seed_song.id.clone(), 25, 1).unwrap();
+        let mix = mix_instant(&core, &seed_song.id, 25, 1);
         assert_eq!(mix.len(), 25);
         assert_eq!(&mix[0], seed_song);
         assert_eq!(mix.iter().filter(|s| s.id == seed_song.id).count(), 1);
@@ -195,14 +194,14 @@ pub(crate) mod tests {
         let near = mix.iter().filter(|s| s.genre == seed_song.genre || s.year / 10 == seed_song.year / 10).count();
         assert_eq!(near, 25);
         assert!(mix.iter().filter(|s| s.genre == seed_song.genre).count() > 12);
-        assert_eq!(ids(&mix), ids(&core.mix_instant(seed_song.id.clone(), 25, 1).unwrap()));
-        assert_eq!(core.mix_instant(seed_song.id.clone(), 1, 1).unwrap(), vec![seed_song.clone()]);
-        assert!(core.mix_instant(seed_song.id.clone(), 0, 1).unwrap().is_empty());
+        assert_eq!(ids(&mix), ids(&mix_instant(&core, &seed_song.id, 25, 1)));
+        assert_eq!(mix_instant(&core, &seed_song.id, 1, 1), vec![seed_song.clone()]);
+        assert!(mix_instant(&core, &seed_song.id, 0, 1).is_empty());
 
         // No genre or year: a mix of one.
         let bare = Song { id: "bare".into(), title: "Ünïcödé".into(), ..Default::default() };
         db::index(&mut core.db.lock(), &[], &[], std::slice::from_ref(&bare)).unwrap();
-        assert_eq!(core.mix_instant("bare".into(), 10, 1).unwrap(), vec![bare]);
+        assert_eq!(mix_instant(&core, "bare", 10, 1), vec![bare]);
     }
 
     #[test]

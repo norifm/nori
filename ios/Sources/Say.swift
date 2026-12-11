@@ -324,6 +324,7 @@ enum Say {
                 ("autoFill", L("When the queue ends")),
                 ("autoFillBasis", L("Chosen by")),
                 ("autoFillRemote", L("Include remote songs")),
+                ("similarListenBrainz", L("Similar music from ListenBrainz")),
             ]),
             (L("When something goes wrong"), [
                 ("bridgeOffline", L("Play downloads when offline")),

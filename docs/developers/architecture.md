@@ -86,6 +86,30 @@ adds only songs it finds. The songs it can't find are asked about at the next Sy
 (`ImportUpdated::Done::ask`), each once: an answer is applied by its index only if the entry there is
 still the one asked about.
 
+### Radios and autofill
+
+A radio (from a song or an artist) and autofill's similar songs are drawn the same way: `Client::near`
+(`crates/core/src/similar.rs`) asks the sources, and `nori-library`'s `mixes/radio.rs` draws from the
+index.
+
+- Seeds: the radio's song or artist. Autofill takes the queue's last three songs the user chose, never
+  its own, so the queue stays near them instead of drifting from refill to refill.
+- What is near a seed: the source's similar artists in the library (`getArtistInfo2`, up to 100) and
+  its similar songs (`getSimilarSongs` by the song's id; gonic's `getSimilarSongs2` takes only an
+  artist's). Where the source names similar artists, its songs by other artists are dropped: a source
+  that knows no better names songs alike only in genre. With the `similarListenBrainz` switch (off by
+  default, under the lookups switch) ListenBrainz Labs is asked too, by the seed's artist and title:
+  its similar artists are found in the library by name, its recordings by MusicBrainz id or artist and
+  title. Its answers are kept for four weeks.
+- The draw: one song per artist while there are artists enough, the nearer first. An artist heard in
+  the last eight hours, skipped then, or among the queue's last ten songs weighs less. A song the source
+  named is its artist's pick, else one from the index, the better liked and the longer unheard the
+  sooner. Too few artists: the seed's genre, artist and decade in the index fill up. No artist plays
+  twice in a row.
+
+`nori-cli --script ... --data DIR --radio QUERY` prints the radio of the first song a search finds,
+drawn from the index and settings in DIR, to see what a change to the draw does on a real library.
+
 ### The app database
 
 Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's

@@ -228,6 +228,7 @@ fn kept_reads() -> Vec<Read> {
         Read::AlbumById { id: "al1".into() },
         Read::ArtistById { id: "ar1".into() },
         Read::ArtistAbout { id: "ar1".into() },
+        Read::SimilarArtists { id: "ar1".into() },
         Read::TopSongs { name: "A".into(), id: Some("ar1".into()) },
         Read::PlaylistList,
         Read::PlaylistById { id: "p1".into() },
@@ -252,6 +253,7 @@ fn asked_reads() -> Vec<Read> {
         Read::RandomSongs { size: 5, genre: Some("Rock".into()) },
         Read::SongsByGenre { genre: "Rock".into(), count: 5, offset: 0 },
         Read::SimilarSongs { id: "s1".into(), count: 5 },
+        Read::SimilarToArtist { id: "ar1".into(), count: 5 },
         Read::SongById { id: "s1".into() },
         Read::AlbumSongs { id: "al1".into() },
         Read::PlaylistSongs { id: "p1".into() },
@@ -293,6 +295,7 @@ fn subsonic_answers(s: &Server) {
     s.answer("search3", &format!(r#""searchResult3":{{"artist":[{ARTIST}],"album":[{ALBUM}],"song":[{SONG},{PROVIDER_SONG}]}}"#));
     s.answer("getRandomSongs", &format!(r#""randomSongs":{{"song":[{SONG},{SONG2}]}}"#));
     s.answer("getSongsByGenre", &format!(r#""songsByGenre":{{"song":[{SONG2}]}}"#));
+    s.answer("getSimilarSongs", &format!(r#""similarSongs":{{"song":[{SONG2}]}}"#));
     s.answer("getSimilarSongs2", &format!(r#""similarSongs2":{{"song":[{SONG2}]}}"#));
     s.answer("getSong", &format!(r#""song":{SONG}"#));
     s.answer("createShare", r#""shares":{"share":[{"url":"http://share/1"}]}"#);

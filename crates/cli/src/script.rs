@@ -6,6 +6,7 @@
 //! nori-cli --script ... --search "noise" --songs 2 --start 570 --crossfade 6 --mix-albums --wav out.wav
 //! nori-cli --script --provider dev.example.music --play "daft punk" --songs 1 --wav out.wav
 //! nori-cli --script --provider dev.example.music --sign-in cookies.txt --home
+//! nori-cli --script --data ~/.local/share/nori ... --radio "roygbiv"
 //! ```
 //!
 //! Without `--wav` it plays on the sound card and reads commands from stdin (see `HELP`). With `--wav`
@@ -47,6 +48,8 @@ struct Args {
     password: String,
     data: PathBuf,
     search: Option<String>,
+    /// Print the radio of the first song this finds, as autoplay draws it.
+    radio: Option<String>,
     songs: usize,
     start_s: f64,
     crossfade: Option<i32>,
@@ -74,9 +77,12 @@ fn usage() -> ! {
          \x20               [--wav OUT.wav [--pace X]] [--device NAME] [--devices]\n\
          \x20      nori-cli --script --provider KIND [the same, without the server] [--sign-in FILE] [--home]\n\
          \x20               [--data DIR] [--install-plugin FILE]\n\
+         \x20      nori-cli --script [the server or provider] --data DIR --radio QUERY\n\
          The url, user and password may also come from NORI_URL, NORI_USER and NORI_PASSWORD.\n\
          KIND is a profile kind as the settings store it (a plugin's id). --install-plugin installs (or\n\
-         updates) a .noriplugin package or plugin folder into DIR and turns it on first."
+         updates) a .noriplugin package or plugin folder into DIR and turns it on first. --radio prints the\n\
+         radio of the first song QUERY finds, drawn from the library index and settings in DIR (a folder\n\
+         nori-cli has synced) as autoplay draws it."
     );
     std::process::exit(2)
 }
@@ -100,6 +106,7 @@ fn args(argv: Vec<String>) -> (Args, Root, nori_host::desktop::folder::Opened) {
         password: env("NORI_PASSWORD").unwrap_or_default(),
         data: std::env::temp_dir().join("nori-cli"),
         search: None,
+        radio: None,
         songs: usize::MAX,
         start_s: 0.0,
         crossfade: None,
@@ -128,6 +135,7 @@ fn args(argv: Vec<String>) -> (Args, Root, nori_host::desktop::folder::Opened) {
             "--data" => a.data = v().into(),
             "--install-plugin" => install = Some(PathBuf::from(v())),
             "--search" | "--play" => a.search = Some(v()),
+            "--radio" => a.radio = Some(v()),
             "--songs" => a.songs = v().parse().unwrap_or_else(|_| usage()),
             "--start" => a.start_s = v().parse().unwrap_or_else(|_| usage()),
             "--crossfade" => a.crossfade = Some(v().parse().unwrap_or_else(|_| usage())),
@@ -228,15 +236,34 @@ struct Cli {
     downloader: Arc<Downloader>,
 }
 
+/// The library songs `query` finds on the server.
+fn search(client: &Client, query: &str) -> Result<Vec<Song>, String> {
+    let read = Read::Search { query: query.into(), songs: 50, albums: 0, artists: 0 };
+    let songs = match block_on(client.read_now(read)).map_err(|e| e.to_string())? {
+        Page::Found { v } => v.songs,
+        _ => Vec::new(),
+    };
+    // Provider songs (octo-fiesta) are downloaded by the server when requested: never queued from a search.
+    Ok(songs.into_iter().filter(|s| !s.is_provider()).collect())
+}
+
+/// Prints the radio of the first song `query` finds: what "Start radio" plays, drawn as autoplay draws.
+fn print_radio(client: &Client, core: &Core, query: &str) {
+    let seed = match search(client, query) {
+        Ok(found) => found.into_iter().next(),
+        Err(e) => return println!("search failed: {e}"),
+    };
+    let Some(seed) = seed else { return println!("nothing found") };
+    println!("index: {} songs", core.index_size().map_or(0, |s| s.songs));
+    match block_on(client.radio(seed.id)) {
+        Ok(songs) => print_songs(&songs),
+        Err(e) => println!("radio failed: {e}"),
+    }
+}
+
 impl Cli {
     fn search(&self, query: &str) -> Result<Vec<Song>, String> {
-        let read = Read::Search { query: query.into(), songs: 50, albums: 0, artists: 0 };
-        let songs = match block_on(self.client.read_now(read)).map_err(|e| e.to_string())? {
-            Page::Found { v } => v.songs,
-            _ => Vec::new(),
-        };
-        // Provider songs (octo-fiesta) are downloaded by the server when requested: never queued from a search.
-        Ok(songs.into_iter().filter(|s| !s.is_provider()).collect())
+        search(&self.client, query)
     }
 
     fn queue(&mut self, songs: Vec<Song>, start_ms: i64) {
@@ -318,10 +345,13 @@ pub fn main(argv: Vec<String>) {
             Err(e) => println!("home failed: {e}"),
         }
     }
-    if (a.sign_in.is_some() || a.home) && a.search.is_none() {
+    if (a.sign_in.is_some() || a.home) && a.search.is_none() && a.radio.is_none() {
         return;
     }
     let mut prefs = root.app.settings.open(&db).unwrap_or_else(|e| panic!("the settings: {e}"));
+    if let Some(query) = &a.radio {
+        return print_radio(&client, &core, query);
+    }
     prefs.crossfade_sec = a.crossfade.unwrap_or(prefs.crossfade_sec);
     prefs.auto_mix = a.automix;
     prefs.crossfade_keep_albums = !a.mix_albums;

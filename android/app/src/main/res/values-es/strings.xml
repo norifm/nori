@@ -58,6 +58,7 @@
     <string name="settings_auto_fill_basis_genre">El mismo género</string>
     <string name="settings_auto_fill_basis_era">La misma era</string>
     <string name="settings_auto_fill_remote">Incluir canciones remotas</string>
+    <string name="settings_similar_listenbrainz">Música similar de ListenBrainz</string>
     <string name="settings_bridge_offline">Reproducir las descargas sin conexión</string>
     <string name="settings_play_on_bluetooth">Reproducir al conectar por Bluetooth</string>
     <string name="settings_section_equalizer">Ecualizador</string>
@@ -336,6 +337,7 @@
     <string name="settings_hint_auto_fill">Sigue tocando, autofill, canciones, álbumes, más música</string>
     <string name="settings_hint_auto_fill_basis">Música similar, el mismo artista, género o era</string>
     <string name="settings_hint_auto_fill_remote">Dejar que la reproducción automática elija canciones que aún no están en tu biblioteca</string>
+    <string name="settings_hint_similar_listenbrainz">Pregunta a ListenBrainz para las mezclas instantáneas y la reproducción automática. Envía el nombre del artista y de la canción</string>
     <string name="settings_hint_bridge_offline">Si se pierde la conexión con el servidor, sigue reproduciendo las descargas</string>
     <string name="settings_hint_play_on_bluetooth">Auriculares, un altavoz o un coche: la cola continúa donde se detuvo</string>
     <string name="settings_hint_autoeq_auto">Aplica una curva de corrección conocida cuando se conectan los auriculares</string>

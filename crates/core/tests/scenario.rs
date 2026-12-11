@@ -100,9 +100,9 @@ impl Server {
                 ok(&format!(r#""searchResult3":{{"song":[{}]}}"#, page.join(",")))
             }
             "getSong" => ok(&format!(r#""song":{}"#, self.songs(|t| t.0 == id))),
-            "getSimilarSongs2" => {
+            "getSimilarSongs" => {
                 let genre = LIBRARY.iter().chain(&PROVIDER).find(|t| t.0 == id).map_or("", |t| t.4);
-                ok(&format!(r#""similarSongs2":{{"song":[{}]}}"#, self.songs(|t| t.4 == genre && t.0 != id)))
+                ok(&format!(r#""similarSongs":{{"song":[{}]}}"#, self.songs(|t| t.4 == genre && t.0 != id)))
             }
             "star" | "unstar" | "scrobble" => {
                 self.took.lock().push(format!("{endpoint} {id}"));
@@ -274,7 +274,9 @@ fn a_kept_playlist_edited_here_follows_at_once() {
 fn a_radio_plays_the_library_only() {
     let server = Server::new();
     let (_, client) = logged_in(&server);
-    let radio: Vec<String> = block(client.radio("s1".into())).unwrap().into_iter().map(|s| s.id).collect();
+    let mut radio: Vec<String> = block(client.radio("s1".into())).unwrap().into_iter().map(|s| s.id).collect();
+    // Drawn in no set order after the seed.
+    radio[1..].sort();
     assert_eq!(radio, ["s1", "s2", "s3"], "the seed, then its like, no provider song");
 }
 

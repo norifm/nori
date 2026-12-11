@@ -287,6 +287,7 @@ pub(crate) struct Response {
     genres: Option<Genres>,
     random_songs: Option<Songs>,
     songs_by_genre: Option<Songs>,
+    similar_songs: Option<Songs>,
     similar_songs2: Option<Songs>,
     top_songs: Option<Songs>,
     song: Option<Song>,
@@ -365,9 +366,9 @@ pub(crate) fn key_owner(body: &[u8]) -> Result<Option<String>> {
 }
 
 impl Response {
-    /// randomSongs, songsByGenre, similarSongs2, topSongs and getSong all land here.
+    /// randomSongs, songsByGenre, similarSongs, similarSongs2, topSongs and getSong all land here.
     fn songs(self) -> Vec<Song> {
-        let lists = self.random_songs.or(self.songs_by_genre).or(self.similar_songs2).or(self.top_songs);
+        let lists = self.random_songs.or(self.songs_by_genre).or(self.similar_songs).or(self.similar_songs2).or(self.top_songs);
         lists.map(|s| s.song).or(self.song.map(|s| vec![s])).unwrap_or_default()
     }
 }
