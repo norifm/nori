@@ -13676,8 +13676,10 @@ export component AppWindow inherits Window {
                     width: 1px;
                     background: Theme.outline;
                 }
+                // Centered in it: at its left they stood beside an empty band.
                 PanelTabs {
-                    x: 10px;
+                    x: (sheet.width - self.width) / 2;
+                    width: self.preferred-width;
                     y: sheet.tabs-y;
                     current: root.shown-panel;
                     devices: root.devices-on;

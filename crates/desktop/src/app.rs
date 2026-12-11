@@ -11155,7 +11155,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lighting_a_panel_tab_moves_no_other() {
+    fn the_panel_tabs_stand_centered_and_lighting_one_moves_no_other() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -11178,6 +11178,10 @@ pub(crate) mod tests {
         for panel in [Panel::Lyrics, Panel::Queue] {
             assert_eq!(tabs(panel), devices, "panel {panel:?}");
         }
+        // Centered in the sidebar, at the window's right edge.
+        let sidebar = 1280.0 - ui.global::<crate::Theme>().get_panel_w();
+        let (first, last) = (devices[0], devices[devices.len() - 1]);
+        assert!(((first.0 - sidebar) - (1280.0 - last.0 - last.1)).abs() < 1.0, "{devices:?} from {sidebar}");
     }
 
     #[test]

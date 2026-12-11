@@ -39,7 +39,10 @@
     background: var(--page);
     overflow: hidden;
   }
+  /* Centered: at the left they stood beside an empty band. */
   .tabs {
+    display: flex;
+    justify-content: center;
     padding: 10px 10px 0;
     height: 56px;
     flex: none;
