@@ -79,6 +79,7 @@
     <string name="name">Nazwa</string>
     <string name="sort">Sortuj</string>
     <string name="filter">Filtr</string>
+    <string name="find">Szukaj</string>
     <string name="filter_values">Filtruj wartości</string>
     <string name="filter_albums">Filtruj albumy</string>
     <string name="filter_songs">Filtruj utwory</string>
