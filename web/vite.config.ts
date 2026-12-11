@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) =>
           },
         },
         worker: { format: "es" },
-        // The starting screen's wordmark is docs/brand's; the licenses' texts are Android's.
+        // The starting screen's wordmark and the favicon are docs/brand's; the licenses' texts are Android's.
         server: { fs: { allow: [".", "../docs/brand", "../android/app/src/main/assets/licences"] } },
       },
 );
