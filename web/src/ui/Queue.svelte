@@ -132,7 +132,7 @@
 {/if}
 {#if !guest || modes.length > 0}
   <!-- One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
-  <div class="modes">
+  <div class="modes" data-menu-row>
     {#each modes as q (q.name)}
       <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label="{W.settingNames[q.name] ?? q.name}: {W.choice(q.name, q.value)}" onclick={(e) => choose(e, q)}><Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} /><span class="clip">{q.name === "autoMix" ? (W.settingNames[q.name] ?? q.name) : W.autoplay}</span></button>
     {/each}

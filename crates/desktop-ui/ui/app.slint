@@ -677,6 +677,10 @@ global MenuShape {
     out property <length> inset: 6px;
     out property <length> inner: self.radius - self.inset;
     out property <length> width: 260px;
+    // A menu of choices or actions alone, as Android's popover: as wide as its rows, 160 to 280 px.
+    public pure function fit(rows: length) -> length {
+        return clamp(rows, 160px, 280px);
+    }
     out property <length> row: 32px;
     // A head (a 40 px cover and its inset) and the hairline under it.
     out property <length> head: 40px + 2 * self.inset + 1px;
@@ -960,14 +964,14 @@ component ArtistLine inherits HorizontalLayout {
         list := PopupWindow {
             x: 0;
             y: parent.height + 4px;
-            width: 220px;
+            width: MenuShape.fit(list-rows.preferred-width);
             close-policy: close-on-click-outside;
             Rectangle {
                 border-radius: MenuShape.radius;
                 background: Theme.panel;
                 border-width: 1px;
                 border-color: Theme.hairline;
-                VerticalLayout {
+                list-rows := VerticalLayout {
                     padding: MenuShape.inset;
                     for c in root.credits.choices: Rectangle {
                         height: MenuShape.row;
@@ -2746,10 +2750,10 @@ component ListBar inherits HorizontalLayout {
         }
         orders-menu := PopupWindow {
             y: parent.height + 6px;
-            width: 200px;
+            width: MenuShape.fit(orders-rows.preferred-width);
             close-policy: close-on-click-outside;
             Popover {
-                VerticalLayout {
+                orders-rows := VerticalLayout {
                     padding: MenuShape.inset;
                     for o[i] in root.orders: MenuLine {
                         text: o;
@@ -5607,10 +5611,10 @@ component ChoiceMenu inherits PopupWindow {
     in property <[string]> options;
     in property <int> chosen;
     callback picked(int);
-    width: 240px;
+    width: MenuShape.fit(choice-rows.preferred-width);
     close-policy: close-on-click-outside;
     Popover {
-        VerticalLayout {
+        choice-rows := VerticalLayout {
             padding: MenuShape.inset;
             for o[i] in root.options: Rectangle {
                 height: MenuShape.row;
@@ -5691,10 +5695,12 @@ component QueuePill inherits Rectangle {
     }
 }
 
-// AutoMix or autoplay (a setting `queue_settings` offers) as a [QueuePill]: off, a click puts it on (its first
-// kind); on, a click opens its kinds under it, Off among them.
+// Automix or autoplay (a setting `queue_settings` offers) as a [QueuePill]: off, a click puts it on (its first
+// kind); on, a click opens its kinds under it, Off among them: from its left edge, as Android's, or at the end of
+// the pills' row (`row-end`, in the window) where that runs out of it, as the sidebar's edge would cut it.
 component QueueModePill inherits QueuePill {
     in property <SettingRow> item;
+    in property <length> row-end;
     callback picked(int);
     on: root.item.on;
     accessible-label: root.item.title + ": " + (root.item.chosen >= 0 ? root.item.options[root.item.chosen] : "");
@@ -5702,7 +5708,7 @@ component QueueModePill inherits QueuePill {
         if root.item.on || root.item.options.length < 2 { menu.show(); } else { root.picked(1); }
     }
     menu := ChoiceMenu {
-        x: 0;
+        x: root.absolute-position.x + self.width > root.row-end ? root.row-end - self.width - root.absolute-position.x : 0;
         y: root.height + 4px;
         options: root.item.options;
         chosen: root.item.chosen;
@@ -5828,7 +5834,7 @@ component QueueView inherits Rectangle {
             }
         }
         // One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right.
-        if !Jam.guest || root.settings.length > 0: HorizontalLayout {
+        if !Jam.guest || root.settings.length > 0: pills := HorizontalLayout {
             vertical-stretch: 0;
             spacing: 6px;
             // On the rows' edges, as the line above: from where a row's cover starts to where its buttons end.
@@ -5839,6 +5845,7 @@ component QueueView inherits Rectangle {
             for q in root.settings-left: QueueModePill {
                 horizontal-stretch: 1;
                 item: q;
+                row-end: pills.absolute-position.x + pills.width - pills.padding-right;
                 glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
                 label: q.name == "autoMix" ? q.title : L10n.t("Autoplay");
                 picked(i) => { root.setting-chosen(q.name, i); }
@@ -6312,10 +6319,10 @@ component RowMenu inherits IconButton {
     menu := PopupWindow {
         x: root.width - self.width;
         y: root.height + 4px;
-        width: 180px;
+        width: MenuShape.fit(option-rows.preferred-width);
         close-policy: close-on-click-outside;
         Popover {
-            VerticalLayout {
+            option-rows := VerticalLayout {
                 padding: MenuShape.inset;
                 for o[i] in root.options: MenuRow {
                     icon: o == "Remove" ? Icons.trash : o == "Edit" ? Icons.settings : Icons.edit-pencil;
@@ -7572,10 +7579,10 @@ component PluginHead inherits VerticalLayout {
             more := PopupWindow {
                 x: parent.width - self.width;
                 y: parent.height + 4px;
-                width: 200px;
+                width: MenuShape.fit(more-rows.preferred-width);
                 close-policy: close-on-click-outside;
                 Popover {
-                    VerticalLayout {
+                    more-rows := VerticalLayout {
                         padding: MenuShape.inset;
                         for o[i] in root.top.menu: Rectangle {
                             height: MenuShape.row;
@@ -8189,14 +8196,14 @@ component EqualizerPage inherits Flickable {
                     kind-list := PopupWindow {
                         x: 0;
                         y: parent.height + 4px;
-                        width: 200px;
+                        width: MenuShape.fit(kind-rows.preferred-width);
                         close-policy: close-on-click-outside;
                         Rectangle {
                             border-radius: MenuShape.radius;
                             background: Theme.panel;
                             border-width: 1px;
                             border-color: Theme.hairline;
-                            VerticalLayout {
+                            kind-rows := VerticalLayout {
                                 padding: MenuShape.inset;
                                 for k[ki] in root.kinds: Rectangle {
                                     height: MenuShape.row;
@@ -13972,11 +13979,11 @@ export component AppWindow inherits Window {
         sleep-pop := PopupWindow {
             x: Chrome.player-x + Chrome.player-w - 12px - self.width;
             y: root.height - Chrome.bottom-room - self.height;
-            width: MenuShape.width;
+            width: MenuShape.fit(sleep-rows.preferred-width);
             close-policy: close-on-click-outside;
             // The sleep timer's choices, a list of values rather than of actions, are left plain.
             Popover {
-                VerticalLayout {
+                sleep-rows := VerticalLayout {
                     padding: MenuShape.inset;
                     HorizontalLayout {
                         padding-left: 8px;
