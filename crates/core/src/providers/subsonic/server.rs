@@ -804,12 +804,12 @@ mod tests {
         let keyed = crate::settings::SavedServer { url: "http://nd".into(), api_key: "k".into(), ..Default::default() };
         fake.answer(OK);
         fake.answer(r#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"ana"}}}"#);
-        assert_eq!(block(super::super::Subsonic.check(fake.clone(), keyed.clone())).unwrap().user, "ana");
+        assert_eq!(block(super::super::Subsonic::default().check(fake.clone(), keyed.clone())).unwrap().user, "ana");
         assert!(fake.asked()[1].starts_with("http://nd/rest/tokenInfo"), "{:?}", fake.asked());
         // A server without tokenInfo still signs in, naming no one.
         fake.answer(OK);
         fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"unknown endpoint"}}}"#);
-        assert_eq!(block(super::super::Subsonic.check(fake.clone(), keyed)).unwrap().user, "");
+        assert_eq!(block(super::super::Subsonic::default().check(fake.clone(), keyed)).unwrap().user, "");
     }
 
     #[test]

@@ -390,35 +390,47 @@ impl Client {
         if let Some((first, offset, size)) = album_pages(&read) {
             return self.albums_merged(first, offset, size, others).await;
         }
+        let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
+        let mut answers = Vec::new();
+        if let Some(show) = &mut preview {
+            // Search every member together. Parts arrive in network order, but join_all
+            // keeps the profile order for deduplication and ranking.
+            let mut previews = futures_util::stream::SelectAll::new();
+            let mut reads = Vec::new();
+            for (id, c) in sources {
+                let (parts, came) = futures_channel::mpsc::unbounded();
+                previews.push(came.map(move |page| (id, c, page)));
+                let read = read.clone();
+                let grouped = !others.is_empty();
+                reads.push(async move {
+                    let answer = c.read_now_parts(read, Some(parts.clone())).await;
+                    if let (true, Ok(page)) = (grouped, &answer) {
+                        let _ = parts.unbounded_send(page.clone());
+                    }
+                    (id, c, answer)
+                });
+            }
+            let mut whole = std::pin::pin!(futures_util::future::join_all(reads));
+            answers = loop {
+                match select(whole.as_mut(), previews.next()).await {
+                    Either::Left((answers, _)) => break answers,
+                    Either::Right((None, _)) => break whole.await,
+                    Either::Right((Some((id, c, part)), _)) => show(stamped_in(c.overlaid(&read, part), id)),
+                }
+            };
+        } else {
+            for (id, c) in sources {
+                answers.push((id, c, c.read_now_own(read.clone()).await));
+            }
+        }
         let mut pages = Vec::new();
         let mut failed = None;
-        let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        for (i, (id, c)) in sources.enumerate() {
-            let answer = if let Some(show) = &mut preview {
-                // A part belongs to its source just like the final page. Never index a part.
-                let (parts, mut came) = futures_channel::mpsc::unbounded();
-                let mut whole = std::pin::pin!(c.read_now_parts(read.clone(), Some(parts)));
-                loop {
-                    match select(whole.as_mut(), came.next()).await {
-                        Either::Left((answer, _)) => break answer,
-                        Either::Right((None, _)) => break whole.await,
-                        Either::Right((Some(part), _)) => show(stamped_in(c.overlaid(&read, part), id)),
-                    }
-                }
-            } else {
-                c.read_now_own(read.clone()).await
-            };
+        for (id, c, answer) in answers {
             if others.is_empty() {
                 return answer;
             }
             match answer {
-                Ok(p) => {
-                    let items = stamped_in(p, id);
-                    if let Some(show) = preview.as_mut().filter(|_| i < others.len()) {
-                        show(items.clone());
-                    }
-                    pages.push(Sourced { kind: c.core.holds(), items });
-                }
+                Ok(p) => pages.push(Sourced { kind: c.core.holds(), items: stamped_in(p, id) }),
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
@@ -1551,6 +1563,26 @@ pub(crate) mod tests {
             assert_eq!(keys, [ItemKey { source: Some("a".into()), id: "1".into() }, ItemKey { source: Some("a".into()), id: "2".into() }]);
             assert_eq!((q.index, q.position_ms, q.order, q.queued), (index, 0, kept_order, vec![1]));
         }
+    }
+
+    #[test]
+    fn search_shows_a_fast_member_while_the_first_is_waiting() {
+        use std::{future::Future, task::{Context, Waker}};
+        let (_dir, group, a, b) = saved_group();
+        *a.held.lock() = true;
+        for (wire, id) in [(&a, "a"), (&b, "b")] {
+            wire.route("search3", &format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"artist":[{{"id":"{id}","name":"Band {id}"}}]}}}}}}"#));
+        }
+        let session = crate::search::SearchSession::new();
+        session.typed("band".into());
+        let (send, seen) = std::sync::mpsc::channel();
+        let mut ask = std::pin::pin!(session.ask_each(group, "band".into(), |view| send.send(view.answer).unwrap()));
+        assert!(ask.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        let early = seen.try_recv().expect("second member already answered");
+        assert_eq!(early.result().unwrap().artists[0].source.as_deref(), Some("b"));
+        a.release();
+        let done = block(ask).unwrap().unwrap();
+        assert_eq!(done.answer.result().unwrap().artists.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 
     /// A group's search shows what its members found though one of them fails, finds nothing, or

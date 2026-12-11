@@ -145,10 +145,16 @@ impl SearchSession {
                 }
             };
             let others = client.others_for(&read);
-            let page = client.read_now_merged(read, others, Some(&mut part)).await?;
-            let Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
             let mut playlists = std::pin::pin!(client.search_playlists(&query));
-            let more = match playlists.as_mut().now_or_never() {
+            let (page, ready) = {
+                let search = std::pin::pin!(client.read_now_merged(read, others, Some(&mut part)));
+                match select(search, playlists.as_mut()).await {
+                    Either::Left((page, rest)) => (page?, rest.now_or_never()),
+                    Either::Right((ready, rest)) => (rest.await?, Some(ready)),
+                }
+            };
+            let Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
+            let more = match ready {
                 Some(ready) => ready,
                 None => {
                     part(Page::Found { v: v.clone() });
@@ -446,6 +452,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stock_octo_previews_never_delay_or_replace_the_real_query() {
+        use futures_util::FutureExt;
+        for slow in ["query=Maphra", "query=nori-preview"] {
+            let (client, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+            client.core.configure_profile(crate::settings::SavedServer {
+                url: "http://s".into(), user: "u".into(), password: "p".into(),
+                headers: [("x-nori-search".into(), "octo-ytmusic".into())].into(), ..Default::default()
+            }).unwrap();
+            *net.held_route.lock() = Some(slow.into());
+            net.route("query=nori-preview%3AMaphra", r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"early","name":"Maphra"}]}}}"#);
+            net.route("query=Maphra", r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"final","name":"Maphra"}]}}}"#);
+            net.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{}}}"#);
+            *net.pends.lock() = true;
+            let session = SearchSession::new();
+            session.typed("Maphra".into());
+            let (send, seen) = std::sync::mpsc::channel();
+            let mut ask = std::pin::pin!(session.ask_each(client, "Maphra".into(), |view| send.send(view.answer).unwrap()));
+            assert!(ask.as_mut().now_or_never().is_none());
+            assert_eq!(net.asked().len(), 3, "full, preview and playlists all started");
+            if slow == "query=Maphra" {
+                assert!(ask.as_mut().now_or_never().is_none());
+                assert_eq!(seen.try_recv().unwrap().result().unwrap().artists[0].id, "early");
+                *net.pends.lock() = false;
+                net.release();
+            }
+            let done = ask.as_mut().now_or_never().expect("full results never wait for suggestions");
+            assert_eq!(done.unwrap().unwrap().answer.result().unwrap().artists[0].id, "final");
+        }
+    }
+
+    #[test]
     fn search_finds_server_cached_and_mixed_playlists() {
         let (c, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
         c.core.mixed_playlist_create("Road Artistmix".into(), Vec::new()).unwrap();
@@ -459,6 +496,7 @@ pub(crate) mod tests {
         assert_eq!(names, ["Road Artistmix", "Pink Floyd Artistmixes"]);
         assert_eq!(v.kinds, [SearchKind::Playlists]);
 
+        assert_eq!(net.asked().iter().filter(|url| url.contains("search3")).count(), 1, "ordinary profiles search once");
         // Subsequent keystrokes hit cached playlists offline without another getPlaylists request.
         let local = c.core.local_search("mix".into(), 10).unwrap();
         let local_names: Vec<&str> = local.playlists.iter().map(|p| p.name.as_str()).collect();

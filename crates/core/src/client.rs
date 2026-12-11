@@ -197,6 +197,8 @@ pub(crate) mod tests {
         pub metered: Mutex<bool>,
         /// While true, every request waits, as one to a slow server would; set false through [`Fake::release`].
         pub held: Mutex<bool>,
+        /// Hold just calls whose URL contains this text while others answer.
+        pub held_route: Mutex<Option<String>>,
         released: nori_tasks::Notify,
     }
 
@@ -220,6 +222,7 @@ pub(crate) mod tests {
         }
         pub fn release(&self) {
             *self.held.lock() = false;
+            self.held_route.lock().take();
             self.released.notify();
         }
     }
@@ -228,7 +231,7 @@ pub(crate) mod tests {
     impl Transport for Fake {
         async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
             self.asked.lock().push((url.clone(), timeout_ms));
-            self.released.until(|| !*self.held.lock()).await;
+            self.released.until(|| !*self.held.lock() && !self.held_route.lock().as_ref().is_some_and(|part| url.contains(part))).await;
             if *self.pends.lock() {
                 let mut pended = false;
                 std::future::poll_fn(|cx| {

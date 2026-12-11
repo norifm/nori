@@ -6,7 +6,7 @@ mod reads;
 mod server;
 pub(crate) mod wire;
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo};
 use crate::browse::{profile_rules, ProfileRules};
@@ -22,7 +22,10 @@ pub use server::login_check;
 /// The Subsonic error for an item the server does not have.
 const NOT_FOUND: i32 = 70;
 
-pub(crate) struct Subsonic;
+#[derive(Default)]
+pub(crate) struct Subsonic {
+    stock_octo_previews: AtomicBool,
+}
 
 #[async_trait::async_trait]
 impl Provider for Subsonic {
@@ -68,6 +71,8 @@ impl Provider for Subsonic {
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
+        let stock = profile.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Nori-Search") && value == "octo-ytmusic");
+        self.stock_octo_previews.store(stock, Ordering::Relaxed);
         core.configure(crate::server_config(profile)).map(drop)
     }
 
@@ -88,6 +93,30 @@ impl Provider for Subsonic {
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
         Ok(Some(Answer::Raw(client.fetch(endpoint, params).await?)))
+    }
+
+    /// Stock octo-fiesta forwards only the search text to SquidWTF. A tagged request
+    /// has a separate cache key. The ordinary search wins ties and never waits for it.
+    async fn read_in_parts(&self, client: &Client, read: Read, parts: crate::cache_policy::Parts) -> NetResult<Option<Answer>> {
+        use futures_util::future::{select, Either};
+        let Read::Search { query, songs, albums, artists } = &read else { return self.read(client, read).await };
+        if !self.stock_octo_previews.load(Ordering::Relaxed) || query.trim().is_empty() {
+            return self.read(client, read).await;
+        }
+        let early = Read::Search {
+            query: format!("nori-preview:{query}"), songs: (*songs).min(5), albums: (*albums).min(5), artists: (*artists).min(5),
+        };
+        let preview = async move {
+            if let Ok(Some(Answer::Raw(body))) = self.read(client, early.clone()).await {
+                if let Ok(page) = self.parse(client, &early, &body) {
+                    let _ = parts.unbounded_send(page);
+                }
+            }
+        };
+        match select(self.read(client, read), std::pin::pin!(preview)).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), full)) => full.await,
+        }
     }
 
     fn parse(&self, client: &Client, read: &Read, raw: &[u8]) -> NetResult<Page> {
