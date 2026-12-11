@@ -466,6 +466,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "maxRate" => (tr("Highest sample rate"), ""),
         "season" => (tr("Season"), ""),
         "language" => (tr("Language"), ""),
+        "systemTitleBar" => (tr("System title bar"), ""),
         "lyricsSweep" => (tr("Fill in words as they're sung"), ""),
         "lyricsTranslation" => (tr("Show translations"), ""),
         "lyricsOnline" => (tr("Find missing lyrics online"), ""),
@@ -871,6 +872,7 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
         unsent_waiting: f.unsent.0,
         unsent_dropped: f.unsent.1,
         store: nori_host::store_build(),
+        title_bar_choice: cfg!(not(target_os = "macos")),
         ..PageFacts::default()
     };
     let mut groups: Vec<(String, Vec<Row>)> = Vec::new();

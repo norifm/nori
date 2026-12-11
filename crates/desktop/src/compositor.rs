@@ -722,9 +722,18 @@ impl Compositor {
         }
     }
 
-    /// nori draws the title bar: the window is made without the system's frame. Set before the window exists.
-    pub fn set_own_title_bar(&self, own: bool) {
-        self.0.own_title_bar.set(own);
+    /// nori draws the title bar (its caption buttons, the window without the system's frame) or the system does.
+    /// Whether that changed, and with it the room the pills have.
+    pub fn set_own_title_bar(&self, own: bool) -> bool {
+        let s = &self.0;
+        if s.own_title_bar.replace(own) == own {
+            return false;
+        }
+        if let Some(w) = s.window.borrow().as_ref() {
+            w.set_decorations(!own);
+        }
+        relayout(s);
+        true
     }
 
     /// Runs `f` when the window is maximized (true) or no longer is (false).

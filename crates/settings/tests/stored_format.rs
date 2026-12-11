@@ -136,6 +136,7 @@ fn sample() -> StoredPrefs {
         season: ThemeSeason::Winter,
         theme: ThemeMode::Midnight,
         language: Language::Polish,
+        system_title_bar: true,
         hide_status_bar: vec![HideBarWhen::Sideways, HideBarWhen::Upright],
         keep_awake: vec![AwakeWhen::Sideways, AwakeWhen::Charging],
         burn_in_protection: true,

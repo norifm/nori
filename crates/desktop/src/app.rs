@@ -1364,9 +1364,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             });
         }
         ui.set_traffic_lights(cfg!(target_os = "macos"));
-        ui.set_caption_buttons(a.caption.is_some());
-        // Before the window is made, so it starts without the system's frame.
-        a.compositor.set_own_title_bar(a.caption.is_some());
+        // Before the window is made, so it starts with the frame it keeps.
+        a.title_bar();
         menu_actions(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
@@ -7182,9 +7181,20 @@ impl App {
         ui.set_profiles_editable(self.facts.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions));
     }
 
+    /// nori's caption buttons, or the system's title bar where the setting asks for it.
+    fn title_bar(&self) {
+        let system = self.root.app.settings.effective().is_some_and(|p| p.system_title_bar);
+        let own = self.caption.is_some() && !system;
+        self.ui().set_caption_buttons(own);
+        if self.compositor.set_own_title_bar(own) {
+            self.place_player();
+        }
+    }
+
     /// Redraws the settings or equalizer page from the current settings.
     fn settings_shown(&mut self) {
         self.repaint();
+        self.title_bar();
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
         self.devices_shown();
