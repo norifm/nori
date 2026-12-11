@@ -659,7 +659,7 @@ impl Draw {
         let scale = native._window.scale_factor() as f32;
         context.reset(None);
         for (layer, role) in shared.layers.borrow().iter() {
-            let Some(role) = role.get().filter(|r| shared.shown(*r)) else {
+            let Some(role) = role.get().filter(|r| shared.seen(*r) > 0.0) else {
                 continue;
             };
             let size = layer.size.get();
@@ -698,7 +698,7 @@ impl Draw {
         };
         let (w, h) = (self.size.width as f32, self.size.height as f32);
         let focus = shared.focus().filter(|_| !self.software);
-        if !self.software && (shared.top_shown.get() || shared.player_shown.get() || focus.is_some()) {
+        if !self.software && (shared.seen(Role::Top) > 0.0 || shared.seen(Role::Player) > 0.0 || focus.is_some()) {
             self.blur_page(page, focus.as_ref().map_or(&[], |f| &f.raised), scale)?;
         }
         let pyramid = self.pyramid.as_ref().map_or(page, |p| p.texture);
@@ -745,22 +745,25 @@ impl Draw {
         }
         let [red, green, blue] = shared.page_colour.get();
         let target = (None, [w as i32, h as i32]);
-        let corner = shared.corner();
+        let (corner, sidebar) = (shared.corner(), shared.sidebar());
         for role in [Role::Top, Role::Player] {
-            let (Some(texture), true) = (find(role), shared.shown(role)) else {
+            let seen = shared.seen(role);
+            let (Some(texture), true) = (find(role), seen > 0.0) else {
                 continue;
             };
-            let f = fade_of(role, win, corner);
+            // How much of the pill, its glass and its fade is left out as it fades.
+            let gone = [0.0, 0.0, 0.0, 1.0 - seen];
+            let f = fade_of(role, win, corner, sidebar);
             let u = uniforms(
                 f.strip.scaled(scale),
                 [w, h, w, h],
                 [0.0; 4],
                 [red, green, blue, 0.0],
                 [f.at, f.top as u8 as f32, 0.0, 0.0],
-                [0.0; 4],
+                gone,
             );
             self.pass(target, &self.fade, &u, [page, pyramid], false, true);
-            let rect = pill_rect(role, win, corner).scaled(scale);
+            let rect = pill_rect(role, win, corner, sidebar).scaled(scale);
             let (program, face) = if self.software {
                 (&self.plate, [red, green, blue, 0.0])
             } else {
@@ -772,15 +775,15 @@ impl Draw {
                 [pill_radius(role) * scale, 0.0, 0.0, 0.0],
                 face,
                 [0.0; 4],
-                [0.0; 4],
+                gone,
             );
             self.pass(target, program, &u, [page, pyramid], false, true);
-            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }
         // The caption buttons lie over the top fade, on no glass of their own.
         if let (Some(texture), true) = (find(Role::Caption), shared.shown(Role::Caption)) {
-            let rect = layer_rect(Role::Caption, win, corner).scaled(scale);
+            let rect = layer_rect(Role::Caption, win, corner, sidebar).scaled(scale);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }

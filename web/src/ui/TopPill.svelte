@@ -109,9 +109,9 @@
   .top {
     position: fixed;
     top: 12px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: var(--pill-w);
+    left: var(--chrome-x);
+    width: var(--chrome-w);
+    container: top / inline-size;
     height: 48px;
     z-index: 30;
     display: flex;
@@ -191,8 +191,8 @@
   .profile :global(.mark) {
     box-shadow: 0 0 0 1px var(--hair);
   }
-  /* Named only while there is room (the window under 912 px), as the desktop's; the current one always. */
-  @media (max-width: 911px) {
+  /* Named only while there is room (the pill under 880 px), as the desktop's; the current one always. */
+  @container top (max-width: 879px) {
     .tab span {
       display: none;
     }

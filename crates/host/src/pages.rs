@@ -195,41 +195,59 @@ impl Handle {
         }
     }
 
-    /// The All list of the favorites and the playlists, each read as kept and then from the server: every answer
-    /// lists both as they last came. Only where neither could be read is there no list.
+    /// The All list of the favorites and the playlists, both read at once, each as kept and then from the
+    /// server: the first answer waits until both came (or could not be read), so the list never shows one
+    /// without the other, and every answer lists both as they last came. Only where neither could be read is
+    /// there no list.
     fn library_page(&self, each: &dyn Fn(Result<PageGot, PageFailed>)) {
         let sections = self.core.rules().sections;
-        let came = std::sync::Mutex::new((Starred::default(), Vec::new()));
-        let send = |(starred, playlists): &(Starred, Vec<Playlist>)| {
-            each(self.core.library_list(starred.clone(), playlists.clone()).map(PageGot::Library).map_err(PageFailed::Stored));
-        };
-        let mut failed = None;
-        let mut any = false;
-        if sections.contains(&LibrarySection::Favourites) {
-            let read = read_pages_in(&self.client, None, Read::StarredItems, |p| {
-                if let Page::StarredPage { v } = p {
-                    let mut came = came.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    came.0 = v;
-                    any = true;
-                    send(&came);
+        let wants = [sections.contains(&LibrarySection::Favourites), sections.contains(&LibrarySection::Playlists)];
+        let (mut starred, mut playlists) = (Starred::default(), Vec::new());
+        // Each read is settled once its first page came or it ended; the list waits for both.
+        let mut settled = wants.map(|w| !w);
+        let (mut any, mut sent, mut failed) = (false, false, None);
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel::<Came>();
+            for (at, read) in [(0, Read::StarredItems), (1, Read::PlaylistList)] {
+                if !wants[at] {
+                    continue;
                 }
-            });
-            failed = read.err();
-        }
-        if sections.contains(&LibrarySection::Playlists) {
-            let read = read_pages_in(&self.client, None, Read::PlaylistList, |p| {
-                if let Page::Playlists { v } = p {
-                    let mut came = came.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    came.1 = v;
-                    any = true;
-                    send(&came);
+                let tx = tx.clone();
+                let client = &self.client;
+                scope.spawn(move || {
+                    let r = read_pages_in(client, None, read, |p| match p {
+                        Page::StarredPage { v } => _ = tx.send(Came::Starred(v)),
+                        Page::Playlists { v } => _ = tx.send(Came::Playlists(v)),
+                        _ => {}
+                    });
+                    _ = tx.send(Came::Ended(at, r.err()));
+                });
+            }
+            drop(tx);
+            for came in rx {
+                match came {
+                    Came::Starred(v) => (starred, settled[0], any) = (v, true, true),
+                    Came::Playlists(v) => (playlists, settled[1], any) = (v, true, true),
+                    Came::Ended(at, err) => {
+                        failed = err.or(failed.take());
+                        if settled[at] {
+                            continue;
+                        }
+                        settled[at] = true;
+                        if !any {
+                            continue;
+                        }
+                    }
                 }
-            });
-            failed = read.err().or(failed);
-        }
+                if settled == [true, true] {
+                    sent = true;
+                    each(self.core.library_list(starred.clone(), playlists.clone()).map(PageGot::Library).map_err(PageFailed::Stored));
+                }
+            }
+        });
         match failed {
             Some(e) if !any => each(Err(PageFailed::Net(e))),
-            _ if !any => send(&came.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            _ if !sent => each(self.core.library_list(starred, playlists).map(PageGot::Library).map_err(PageFailed::Stored)),
             _ => {}
         }
     }
@@ -479,6 +497,14 @@ fn download_progress(sections: DownloadSections, finished: usize, stored: impl F
         return Ok(PageGot::DownloadProgress(Box::new(sections)));
     }
     Ok(PageGot::Downloads(Box::new(Downloads { stored: stored()?, sections })))
+}
+
+/// What one of the All list's two reads brought: a page of it, or its end (0 the favorites, 1 the playlists)
+/// and why it failed, if it did.
+enum Came {
+    Starred(Starred),
+    Playlists(Vec<Playlist>),
+    Ended(usize, Option<NetError>),
 }
 
 #[cfg(test)]

@@ -154,6 +154,8 @@ const PYRAMID_LEVELS: u32 = 7;
 /// State shared by the platform, the event loop and [`Compositor`] handles (main thread only).
 struct Shared {
     gpu: Rc<Gpu>,
+    /// The time animations are drawn for: Slint's and the compositor's own.
+    clock: FrameClock,
     layers: Layers,
     window: RefCell<Option<Arc<WinitWindow>>>,
     size: Cell<PhysicalSize>,
@@ -161,6 +163,9 @@ struct Shared {
     proxy: EventLoopProxy<Wake>,
     top_shown: Cell<bool>,
     player_shown: Cell<bool>,
+    /// How much of each pill shows (0 to 1), fading as it is shown or hidden.
+    top_seen: Cell<PillShown>,
+    player_seen: Cell<PillShown>,
     /// nori draws the title bar: the caption buttons show, and the window's edges resize it.
     own_title_bar: Cell<bool>,
     /// The window is maximized, as `on_maximized` was last told.
@@ -194,6 +199,84 @@ struct Shared {
     /// event loop runs: the text copied is served from this handle, so with no clipboard manager it would go
     /// with a handle dropped after the copy.
     clipboard: RefCell<Option<SystemClipboard>>,
+    /// The sidebar at the window's right edge, which the pills centre beside.
+    sidebar: Cell<Sidebar>,
+}
+
+/// How long the sidebar slides in or out, and its curve (the web's `cubicOut`).
+const SLIDE: Duration = Duration::from_millis(240);
+const SLIDE_CURVE: [f32; 4] = [0.33, 1.0, 0.68, 1.0];
+
+/// The width the sidebar takes from the window's right edge: `to`, reached from `from` over [`SLIDE`] since
+/// `since` (at once without it).
+#[derive(Clone, Copy, Default)]
+struct Sidebar {
+    from: f32,
+    to: f32,
+    since: Option<Instant>,
+}
+
+impl Sidebar {
+    fn at(self, now: Instant) -> f32 {
+        let Some(since) = self.since else { return self.to };
+        let t = now.saturating_duration_since(since).as_secs_f32() / SLIDE.as_secs_f32();
+        self.from + (self.to - self.from) * bezier(SLIDE_CURVE, t)
+    }
+
+    fn moving(self, now: Instant) -> bool {
+        self.since.is_some_and(|since| now.saturating_duration_since(since) < SLIDE)
+    }
+}
+
+/// How long a pill fades in or out, and its curve: as Now Playing's own fade over the page (`ease-out`).
+const FADE: Duration = Duration::from_millis(300);
+const FADE_CURVE: [f32; 4] = [0.0, 0.0, 0.58, 1.0];
+
+/// How much of a pill shows: `to`, reached from `from` over [`FADE`] since `since` (at once without it).
+#[derive(Clone, Copy, Default)]
+struct PillShown {
+    from: f32,
+    to: f32,
+    since: Option<Instant>,
+}
+
+impl PillShown {
+    fn still(to: f32) -> Self {
+        PillShown { from: to, to, since: None }
+    }
+
+    fn at(self, now: Instant) -> f32 {
+        let Some(since) = self.since else { return self.to };
+        let t = now.saturating_duration_since(since).as_secs_f32() / FADE.as_secs_f32();
+        self.from + (self.to - self.from) * bezier(FADE_CURVE, t)
+    }
+
+    fn moving(self, now: Instant) -> bool {
+        self.since.is_some_and(|since| now.saturating_duration_since(since) < FADE)
+    }
+
+    /// Fading to `to` from where it is now, over [`FADE`] when `smooth`.
+    fn toward(self, to: f32, smooth: bool, now: Instant) -> Self {
+        if self.to == to {
+            return self;
+        }
+        PillShown { from: self.at(now), to, since: smooth.then_some(now) }
+    }
+}
+
+/// A CSS cubic-bezier curve's progress at `t` (0 to 1).
+fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
+    let along = |s: f32, a: f32, b: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+    // x rises with s: halving finds the s where x is t.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if along(mid, x1, x2) < t { lo = mid } else { hi = mid }
+    }
+    along((lo + hi) / 2.0, y1, y2)
 }
 
 /// On Wayland the window's own connection (arboard speaks only X11 there, which a Wayland session may not
@@ -238,6 +321,42 @@ impl SystemClipboard {
 
 type FocusSource = Box<dyn Fn() -> Option<Focus>>;
 
+/// The time a frame shows, for its animations: the display's next refresh, on a grid of its period from
+/// when nori started. A frame starts when the last one is done, which is anywhere within a refresh, so an
+/// animation read at the frame's start would move unevenly from one refresh to the next (a long step,
+/// then a short one) though the frames themselves come evenly; read on the grid, each moves the same.
+struct FrameClock {
+    origin: Instant,
+    /// The display's refresh period; zero (before the window knows its monitor): the time as it is.
+    period: Cell<Duration>,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        Self { origin: Instant::now(), period: Cell::new(Duration::ZERO) }
+    }
+
+    fn now(&self) -> Instant {
+        self.at(Instant::now())
+    }
+
+    fn at(&self, now: Instant) -> Instant {
+        let period = self.period.get().as_nanos();
+        if period == 0 {
+            return now;
+        }
+        let since = now.saturating_duration_since(self.origin).as_nanos();
+        let ticks = since / period + 1;
+        self.origin + Duration::from_nanos((ticks * period) as u64)
+    }
+
+    /// The display's refresh rate in millihertz (none known: 60 Hz).
+    fn set_refresh(&self, millihertz: Option<u32>) {
+        let rate = millihertz.filter(|r| *r > 0).unwrap_or(60_000);
+        self.period.set(Duration::from_secs_f64(1000.0 / rate as f64));
+    }
+}
+
 struct FrameSchedule {
     next: Instant,
     interval: Duration,
@@ -253,10 +372,13 @@ impl FrameSchedule {
         !self.in_flight && now >= self.next
     }
 
-    fn begin(&mut self, now: Instant) -> bool {
+    /// Starts a frame now, which shows at `shows` (the display's next refresh): the next starts no sooner than
+    /// that, so a frame quickly drawn is not followed by another for the same refresh, which would show no
+    /// change and fill the display's queue, leaving the frame after waiting for a refresh to free it.
+    fn begin(&mut self, now: Instant, shows: Instant) -> bool {
         if !self.request(now) { return false; }
         self.pending = false;
-        self.next = now + self.interval;
+        self.next = (now + self.interval).max(shows);
         true
     }
 
@@ -302,6 +424,7 @@ impl Shared {
         f(clipboard)
     }
 
+    /// Whether `role` is shown, as the pointer and the keys find it: a pill fading out takes neither.
     fn shown(&self, role: Role) -> bool {
         match role {
             Role::Page => true,
@@ -311,12 +434,33 @@ impl Shared {
         }
     }
 
+    /// How much of `role` is drawn now (0 to 1): a pill fades in and out.
+    fn seen(&self, role: Role) -> f32 {
+        let now = self.clock.now();
+        match role {
+            Role::Top => self.top_seen.get().at(now),
+            Role::Player => self.player_seen.get().at(now),
+            _ => self.shown(role) as u8 as f32,
+        }
+    }
+
+    /// A pill is fading in or out.
+    fn fading(&self) -> bool {
+        let now = self.clock.now();
+        self.top_seen.get().moving(now) || self.player_seen.get().moving(now)
+    }
+
     /// What the window's top corners keep clear of the top pill on each side.
     fn corner(&self) -> f32 {
         #[cfg(target_os = "macos")]
         return TRAFFIC;
         #[cfg(not(target_os = "macos"))]
         if self.own_title_bar.get() { CAPTION_W + CAPTION_GAP } else { SIDE }
+    }
+
+    /// The sidebar's width now, as it slides.
+    fn sidebar(&self) -> f32 {
+        self.sidebar.get().at(self.clock.now())
     }
 
     /// The lyrics focus blur to draw this frame, with the page's open menus raised over it.
@@ -360,6 +504,12 @@ impl slint::platform::Platform for Platform {
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
+    // Slint's animations and timers run on the frame clock, so each frame's animations are where they will be
+    // when it shows.
+    fn duration_since_start(&self) -> Duration {
+        self.shared.clock.now().saturating_duration_since(self.shared.clock.origin)
+    }
+
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
         Some(Box::new(Proxy(self.shared.proxy.clone())))
     }
@@ -401,6 +551,7 @@ pub fn install() -> Result<Compositor, String> {
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
     let shared = Rc::new(Shared {
         gpu: Rc::new(gpu),
+        clock: FrameClock::new(),
         layers: RefCell::new(Vec::new()),
         window: RefCell::new(None),
         size: Cell::new(PhysicalSize::new(1280, 820)),
@@ -408,6 +559,8 @@ pub fn install() -> Result<Compositor, String> {
         proxy: event_loop.create_proxy(),
         top_shown: Cell::new(false),
         player_shown: Cell::new(false),
+        top_seen: Cell::new(PillShown::default()),
+        player_seen: Cell::new(PillShown::default()),
         own_title_bar: Cell::new(false),
         maximized: Cell::new(false),
         on_maximized: RefCell::new(None),
@@ -424,6 +577,7 @@ pub fn install() -> Result<Compositor, String> {
         #[cfg(target_os = "windows")]
         on_window: RefCell::new(None),
         clipboard: RefCell::new(None),
+        sidebar: Cell::new(Sidebar::default()),
     });
     slint::platform::set_platform(Box::new(Platform { shared: shared.clone(), event_loop: RefCell::new(Some(event_loop)) })).map_err(|e| format!("the platform: {e}"))?;
     Ok(Compositor(shared))
@@ -492,6 +646,8 @@ impl Compositor {
         }
         s.top_shown.set(true);
         s.player_shown.set(true);
+        s.top_seen.set(PillShown::still(1.0));
+        s.player_seen.set(PillShown::still(1.0));
         relayout(s);
     }
 
@@ -515,17 +671,33 @@ impl Compositor {
             let l = w.inner_size().to_logical::<f32>(w.scale_factor());
             LogicalSize::new(l.width, l.height)
         });
-        let corner = self.0.corner();
-        let (top, player) = (pill_rect(Role::Top, size, corner), pill_rect(Role::Player, size, corner));
+        let (corner, sidebar) = (self.0.corner(), self.0.sidebar.get().to);
+        let (top, player) = (pill_rect(Role::Top, size, corner, sidebar), pill_rect(Role::Player, size, corner, sidebar));
         ((top.x, top.w), (player.x, player.w))
     }
 
-    /// Shows or hides the two pills over the page.
-    pub fn show_pills(&self, top: bool, player: bool) {
+    /// Gives the sidebar at the window's right edge `width`, sliding to it when `smooth`: the pills centre on
+    /// the page beside it, and follow it as it slides.
+    pub fn set_sidebar(&self, width: f32, smooth: bool) {
+        let s = &self.0;
+        let now = s.clock.now();
+        let old = s.sidebar.get();
+        if old.to == width {
+            return;
+        }
+        s.sidebar.set(Sidebar { from: old.at(now), to: width, since: smooth.then_some(now) });
+        relayout(s);
+    }
+
+    /// Shows or hides the two pills over the page, fading them in or out when `smooth`.
+    pub fn show_pills(&self, top: bool, player: bool, smooth: bool) {
         let s = &self.0;
         if s.top_shown.get() != top || s.player_shown.get() != player {
+            let now = s.clock.now();
             s.top_shown.set(top);
             s.player_shown.set(player);
+            s.top_seen.set(s.top_seen.get().toward(top as u8 as f32, smooth, now));
+            s.player_seen.set(s.player_seen.get().toward(player as u8 as f32, smooth, now));
             redraw(s);
         }
     }
@@ -661,12 +833,13 @@ impl Rect {
     }
 }
 
-/// A pill's rect: as wide as the page beside the panel allows up to [`PILL_MAX_W`], centred on that page.
-/// The top pill keeps `corner` clear on both sides, for the traffic lights or the caption buttons.
-fn pill_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
-    let page = window.width;
+/// A pill's rect: as wide as the page beside the sidebar (`sidebar` wide) allows up to [`PILL_MAX_W`], centred
+/// on that page. The top pill keeps `corner` clear on both sides, for the traffic lights or the caption
+/// buttons; the caption buttons stand over the sidebar as it comes in, while macOS's traffic lights stay.
+fn pill_rect(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Rect {
+    let page = window.width - sidebar;
     let (side, h, y) = match role {
-        Role::Top => (corner, TOP_H, TOP_Y),
+        Role::Top => (if cfg!(target_os = "macos") { corner } else { (corner - sidebar).max(SIDE) }, TOP_H, TOP_Y),
         _ => (SIDE, PLAYER_H, window.height - PLAYER_H - PLAYER_BOTTOM),
     };
     let w = (page - 2.0 * side).clamp(200.0, PILL_MAX_W);
@@ -677,20 +850,20 @@ fn pill_radius(role: Role) -> f32 {
     if role == Role::Top { TOP_RADIUS } else { PLAYER_RADIUS }
 }
 
-/// The fade under a pill: its strip across the window's width (from the window's edge to `reach` past the
-/// pill's outer side), where in the ramp the pill begins, and whether the ramp is opaque at the top.
+/// The fade under a pill: its strip across the page beside the sidebar (from the window's edge to `reach` past
+/// the pill's outer side), where in the ramp the pill begins, and whether the ramp is opaque at the top.
 struct Fade {
     strip: Rect,
     at: f32,
     top: bool,
 }
 
-fn fade_of(role: Role, window: LogicalSize, corner: f32) -> Fade {
-    let pill = pill_rect(role, window, corner);
+fn fade_of(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Fade {
+    let pill = pill_rect(role, window, corner, sidebar);
     let top = role == Role::Top;
     let strip = if top { pill.y + pill.h + FADE_PAD } else { window.height - pill.y + FADE_PAD };
     let h = strip + EDGE_REACH;
-    Fade { strip: Rect { x: 0.0, y: if top { 0.0 } else { window.height - h }, w: window.width, h }, at: EDGE_REACH / h, top }
+    Fade { strip: Rect { x: 0.0, y: if top { 0.0 } else { window.height - h }, w: window.width - sidebar, h }, at: EDGE_REACH / h, top }
 }
 
 /// The pyramid level that blurs by [`BLUR_SIGMA`] logical pixels: level k blurs about 0.6 * 2^k pixels.
@@ -699,16 +872,16 @@ fn blur_level(scale: f32) -> f32 {
 }
 
 /// A layer's rect in the window, logical pixels.
-fn place(role: Role, window: LogicalSize, corner: f32) -> (LogicalPosition, LogicalSize) {
-    let r = layer_rect(role, window, corner);
+fn place(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> (LogicalPosition, LogicalSize) {
+    let r = layer_rect(role, window, corner, sidebar);
     (LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h))
 }
 
-fn layer_rect(role: Role, window: LogicalSize, corner: f32) -> Rect {
+fn layer_rect(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Rect {
     match role {
         Role::Page => Rect { x: 0.0, y: 0.0, w: window.width, h: window.height },
         Role::Caption => Rect { x: window.width - CAPTION_W, y: 0.0, w: CAPTION_W, h: CAPTION_H },
-        Role::Top | Role::Player => pill_rect(role, window, corner),
+        Role::Top | Role::Player => pill_rect(role, window, corner, sidebar),
     }
 }
 
@@ -750,7 +923,7 @@ fn layout_layers(s: &Shared) {
     let logical = LogicalSize::new(phys.width as f32 / scale, phys.height as f32 / scale);
     for (layer, role) in s.layers.borrow().iter() {
         let Some(role) = role.get() else { continue };
-        fit_layer(layer, place(role, logical, s.corner()).1, scale);
+        fit_layer(layer, place(role, logical, s.corner(), s.sidebar()).1, scale);
     }
 }
 
@@ -803,9 +976,9 @@ impl Runner {
 
     fn under(&self, at: LogicalPosition) -> Role {
         let Some(win) = self.logical_window() else { return Role::Page };
-        let corner = self.shared.corner();
+        let (corner, sidebar) = (self.shared.corner(), self.shared.sidebar());
         if self.shared.shown(Role::Caption) && self.layer(Role::Caption).is_some() {
-            let r = layer_rect(Role::Caption, win, corner);
+            let r = layer_rect(Role::Caption, win, corner, sidebar);
             if at.x >= r.x && at.y < r.y + r.h {
                 return Role::Caption;
             }
@@ -815,7 +988,7 @@ impl Runner {
             if !self.shared.shown(role) || self.layer(role).is_none() {
                 continue;
             }
-            let r = pill_rect(role, win, corner);
+            let r = pill_rect(role, win, corner, sidebar);
             let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
             if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
                 return role;
@@ -826,7 +999,7 @@ impl Runner {
 
     fn local(&self, role: Role, at: LogicalPosition) -> LogicalPosition {
         let Some(win) = self.logical_window() else { return at };
-        let (o, _) = place(role, win, self.shared.corner());
+        let (o, _) = place(role, win, self.shared.corner(), self.shared.sidebar());
         LogicalPosition::new(at.x - o.x, at.y - o.y)
     }
 
@@ -879,7 +1052,7 @@ impl Runner {
     }
 
     fn animating(&self) -> bool {
-        self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.shown(r)) && (l.window.has_active_animations() || l.dirty.get()))
+        self.shared.sidebar.get().moving(self.shared.clock.now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
     }
 }
 
@@ -973,7 +1146,7 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
 }
 
 /// The smallest window, logical px.
-const MIN_SIZE: (f64, f64) = (860.0, 560.0);
+const MIN_SIZE: (f64, f64) = (1000.0, 560.0);
 
 /// The window's first size, logical px: 1280 by 820, made smaller to fit a smaller screen (`screen`, where
 /// the system says) with room for its taskbar and the window's frame, never under [`MIN_SIZE`].
@@ -1077,6 +1250,7 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
         }
+        self.shared.clock.set_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -1247,7 +1421,8 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::RedrawRequested => {
-                if !self.shared.frames.borrow_mut().begin(Instant::now()) { return; }
+                let now = Instant::now();
+                if !self.shared.frames.borrow_mut().begin(now, self.shared.clock.at(now)) { return; }
                 slint::platform::update_timers_and_animations();
                 if self.shared.occluded.get() {
                     self.first_frame = None;
@@ -1390,17 +1565,43 @@ mod tests {
 
     #[test]
     fn pills_centre_in_the_window_and_stop_at_their_width() {
-        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0), SIDE);
+        let wide = pill_rect(Role::Player, LogicalSize::new(1600.0, 900.0), SIDE, 0.0);
         assert_eq!((wide.x, wide.w, wide.h), ((1600.0 - PILL_MAX_W) / 2.0, PILL_MAX_W, PLAYER_H));
         assert_eq!(wide.y + wide.h + PLAYER_BOTTOM, 900.0);
-        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE);
+        let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE, 0.0);
         assert_eq!((narrow.x, narrow.w), (SIDE, 900.0 - 2.0 * SIDE));
         let corner = CAPTION_W + CAPTION_GAP;
-        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner);
+        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner, 0.0);
         assert_eq!((top.x + top.w / 2.0, top.y, top.h), (640.0, TOP_Y, TOP_H));
-        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner);
-        let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner);
+        let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner, 0.0);
+        let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner, 0.0);
         assert!(tight.x >= corner && tight.x + tight.w + CAPTION_GAP <= caption.x, "clear of the corners");
+    }
+
+    #[test]
+    fn beside_the_sidebar_the_pills_centre_on_the_page() {
+        let wide = pill_rect(Role::Player, LogicalSize::new(1440.0, 900.0), SIDE, 352.0);
+        assert_eq!((wide.x, wide.w), ((1088.0 - PILL_MAX_W) / 2.0, PILL_MAX_W));
+        let window = LogicalSize::new(1000.0, 700.0);
+        let player = pill_rect(Role::Player, window, SIDE, 352.0);
+        assert_eq!((player.x, player.w), (SIDE, 648.0 - 2.0 * SIDE));
+        let corner = CAPTION_W + CAPTION_GAP;
+        let top = pill_rect(Role::Top, window, corner, 352.0);
+        let clear = if cfg!(target_os = "macos") { corner } else { SIDE };
+        assert_eq!((top.x, top.w), (clear, 648.0 - 2.0 * clear), "the caption buttons stand over the sidebar");
+    }
+
+    #[test]
+    fn the_sidebar_slides_to_its_width_and_stops() {
+        let t = Instant::now();
+        let sliding = Sidebar { from: 0.0, to: 352.0, since: Some(t) };
+        assert_eq!(sliding.at(t), 0.0);
+        let half = sliding.at(t + SLIDE / 2);
+        assert!(half > 176.0 && half < 352.0, "slowing as it ends: {half}");
+        assert!(sliding.moving(t + SLIDE / 2));
+        assert_eq!(sliding.at(t + SLIDE), 352.0);
+        assert!(!sliding.moving(t + SLIDE));
+        assert_eq!(Sidebar { since: None, ..sliding }.at(t), 352.0, "at once");
     }
 
     #[test]
@@ -1429,16 +1630,17 @@ mod tests {
     #[test]
     fn a_fade_runs_from_the_windows_edge_to_a_reach_past_the_pill() {
         let window = LogicalSize::new(1280.0, 800.0);
-        let bottom = fade_of(Role::Player, window, SIDE);
-        let pill = pill_rect(Role::Player, window, SIDE);
+        let bottom = fade_of(Role::Player, window, SIDE, 0.0);
+        let pill = pill_rect(Role::Player, window, SIDE, 0.0);
         assert_eq!(bottom.strip.y + bottom.strip.h, 800.0);
         assert!(!bottom.top);
         // The pill's outer side is `at` of the way up the strip's height from where the ramp begins.
         let from_top_of_strip = pill.y - bottom.strip.y;
         assert!((from_top_of_strip - (EDGE_REACH + FADE_PAD)).abs() < 1e-3, "{from_top_of_strip}");
         assert!((bottom.at - EDGE_REACH / bottom.strip.h).abs() < 1e-6);
-        let top = fade_of(Role::Top, window, SIDE);
+        let top = fade_of(Role::Top, window, SIDE, 0.0);
         assert!(top.top && top.strip.y == 0.0);
+        assert_eq!(fade_of(Role::Top, window, SIDE, 352.0).strip.w, 1280.0 - 352.0, "the sidebar unfaded");
     }
 
     #[test]
@@ -1453,17 +1655,17 @@ mod tests {
         let now = Instant::now();
         let interval = Duration::from_millis(16);
         let mut frames = FrameSchedule { next: now, interval, pending: false, in_flight: false };
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         assert_eq!(frames.deadline(), None);
         for ms in [1, 4, 8, 15] {
             assert!(!frames.request(now + Duration::from_millis(ms)));
-            assert!(!frames.begin(now + Duration::from_millis(ms)));
+            assert!(!frames.begin(now + Duration::from_millis(ms), now + Duration::from_millis(ms)));
             assert_eq!(frames.deadline(), Some(now + interval));
         }
-        assert!(frames.begin(now + interval));
+        assert!(frames.begin(now + interval, now + interval));
         assert_eq!(frames.deadline(), None);
         assert!(frames.request(now + interval * 10));
-        assert!(frames.begin(now + interval * 10));
+        assert!(frames.begin(now + interval * 10, now + interval * 10));
         assert_eq!(frames.deadline(), None);
     }
 
@@ -1472,15 +1674,40 @@ mod tests {
     fn a_frame_waits_until_the_gpu_drew_the_last() {
         let now = Instant::now();
         let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.request(now), "no frame while the last is drawn");
-        assert!(!frames.begin(now));
+        assert!(!frames.begin(now, now));
         assert_eq!(frames.deadline(), None, "nothing to wake for until the GPU is done");
         assert!(frames.drawn(), "the frame asked for meanwhile follows");
-        assert!(frames.begin(now));
+        assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.drawn(), "none asked for, none drawn");
+    }
+
+    #[test]
+    fn animations_are_read_at_the_refresh_a_frame_shows() {
+        let clock = FrameClock::new();
+        let at = |us: u64| clock.origin + Duration::from_micros(us);
+        assert_eq!(clock.at(at(5_000)), at(5_000), "no monitor known yet: the time as it is");
+        clock.set_refresh(Some(50_000));
+        for us in [0, 1, 7_000, 19_999] {
+            assert_eq!(clock.at(at(us)), at(20_000), "a frame started within a refresh shows at its end");
+        }
+        assert_eq!(clock.at(at(20_000)), at(40_000));
+        clock.set_refresh(None);
+        assert_eq!(clock.period.get(), Duration::from_secs_f64(1.0 / 60.0));
+    }
+
+    #[test]
+    fn one_frame_is_drawn_for_each_refresh() {
+        let now = Instant::now();
+        let refresh = now + Duration::from_millis(16);
+        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
+        assert!(frames.begin(now, refresh));
+        assert!(!frames.begin(now + Duration::from_millis(3), refresh), "drawn quickly, the next waits for the refresh");
+        assert_eq!(frames.deadline(), Some(refresh));
+        assert!(frames.begin(refresh, refresh + Duration::from_millis(16)));
     }
 
     slint::slint! {

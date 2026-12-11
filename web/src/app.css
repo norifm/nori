@@ -11,6 +11,12 @@
   inherits: true;
   initial-value: transparent;
 }
+/* The sidebar's room beside the page, which the pills slide aside for as it comes and goes (`.docked`). */
+@property --sidebar-in {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 @property --surface {
   syntax: "<color>";
   inherits: true;

@@ -474,7 +474,7 @@
   .column {
     max-width: 720px;
   }
-  @media (min-width: 1280px) {
+  @container (min-width: 1280px) {
     :global(.page:has(> .framed)) {
       width: var(--pill-w);
     }
@@ -522,7 +522,7 @@
   }
   /* As chips, the desktop's: 16 px under the title, 12 over what the page shows, its names at 13 px on one
      line wider than the column, centered over it. */
-  @media (min-width: 720px) and (max-width: 1279px) {
+  @container (min-width: 720px) and (max-width: 1279px) {
     .tabs {
       margin: 0 -120px 12px;
     }

@@ -1364,6 +1364,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             });
         }
         ui.set_traffic_lights(cfg!(target_os = "macos"));
+        ui.set_caption_buttons(a.caption.is_some());
         // Before the window is made, so it starts without the system's frame.
         a.compositor.set_own_title_bar(a.caption.is_some());
         menu_actions(ui, &a.compositor);
@@ -3353,8 +3354,8 @@ impl App {
     fn show_favorites(&self) {
         let ui = self.ui();
         let find = nori_core::pages::Find::new(&self.find);
-        ui.set_favorite_albums(kept_cards(&find, &self.lists.favorite_albums));
-        ui.set_favorite_artists(kept_cards(&find, &self.lists.favorite_artists));
+        put_cards(ui.get_favorite_albums(), kept_cards(&find, &self.lists.favorite_albums), |m| ui.set_favorite_albums(m));
+        put_cards(ui.get_favorite_artists(), kept_cards(&find, &self.lists.favorite_artists), |m| ui.set_favorite_artists(m));
     }
 
     /// Re-applies the find filter to every list.
@@ -3367,28 +3368,43 @@ impl App {
         if self.album_sort == AlbumSort::ArtistRows {
             let starts = nori_core::browse::artist_rows(albums.clone());
             let ends = starts.iter().skip(1).copied().chain([albums.len() as u32]);
-            let rows = starts.iter().zip(ends).map(|(&from, to)| {
+            let shown = ui.get_album_rows();
+            let rows = starts.iter().zip(ends).enumerate().map(|(i, (&from, to))| {
                 let row = &albums[from as usize..to as usize];
-                Shelf { title: row[0].artist.as_str().into(), cards: cards(row.iter().map(album_card)), loaded: true, ..Default::default() }
+                let title: SharedString = row[0].artist.as_str().into();
+                let fresh: Vec<Card> = row.iter().map(album_card).collect();
+                // The shelf drawn there keeps its cards' model, so the covers that stay are not drawn anew.
+                let cards = match shown.row_data(i).filter(|s| s.title == title) {
+                    Some(s) => {
+                        put_cards(s.cards.clone(), fresh, |_| {});
+                        s.cards
+                    }
+                    None => cards(fresh.into_iter()),
+                };
+                Shelf { title, cards, loaded: true, ..Default::default() }
             });
-            ui.set_album_rows(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
-        } else {
+            let rows: Vec<Shelf> = rows.collect();
+            match shown.as_any().downcast_ref::<VecModel<Shelf>>() {
+                Some(m) => put_rows(m, rows),
+                None => ui.set_album_rows(ModelRc::new(VecModel::from(rows))),
+            }
+        } else if ui.get_album_rows().row_count() > 0 {
             ui.set_album_rows(ModelRc::default());
         }
-        ui.set_albums(cards(albums.iter().map(album_card)));
+        put_cards(ui.get_albums(), albums.iter().map(album_card).collect(), |m| ui.set_albums(m));
         let artists: Vec<Card> = self.ordered_artists().iter().map(artist_card).collect();
-        ui.set_artists(pick(&artists));
+        put_cards(ui.get_artists(), pick(&artists), |m| ui.set_artists(m));
         let ordered_playlists = self.session.as_ref().and_then(|s| s.core.playlists_in_order(self.lists.playlists.clone(), self.playlist_sort, self.playlist_reversed).ok()).unwrap_or_else(|| self.lists.playlists.clone());
         let split = self.session.as_ref().map(|s| s.core.split_playlists(ordered_playlists)).unwrap_or_default();
         let keep_playlist = |p: &nori_core::Playlist| {
             let owner = p.owner.as_deref().unwrap_or("");
             find.keeps(&[p.name.as_str(), owner])
         };
-        ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
-        ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
-        ui.set_genres(pick(&self.lists.genres));
+        put_cards(ui.get_playlists(), split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card).collect(), |m| ui.set_playlists(m));
+        put_cards(ui.get_shared_playlists(), split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card).collect(), |m| ui.set_shared_playlists(m));
+        put_cards(ui.get_genres(), pick(&self.lists.genres), |m| ui.set_genres(m));
         let library = self.library.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
-        ui.set_library_cards(cards(library));
+        put_cards(ui.get_library_cards(), library.collect(), |m| ui.set_library_cards(m));
         self.show_favorites();
         self.show_songs();
         self.show_page_songs();
@@ -6824,7 +6840,8 @@ impl App {
     fn place_player(&self) {
         let ui = self.ui();
         let shown = !ui.get_full_player() && ui.get_view() != View::Login && self.setup.is_none() && !ui.get_welcome_signing();
-        self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some());
+        self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some(), !ui.global::<Motion>().get_reduced());
+        self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
         let (top, player) = self.compositor.pills();
         chrome.set_top_x(top.0);
@@ -6857,7 +6874,7 @@ impl App {
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
-        let (side_w, full_w) = (320.0 - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        let (side_w, full_w) = (ui.global::<crate::Theme>().get_panel_w() - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -8187,8 +8204,32 @@ fn cards(it: impl Iterator<Item = Card>) -> ModelRc<Card> {
 }
 
 /// The cards whose title or line `find` keeps.
-fn kept_cards(find: &nori_core::pages::Find, v: &[Card]) -> ModelRc<Card> {
-    cards(v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned())
+fn kept_cards(find: &nori_core::pages::Find, v: &[Card]) -> Vec<Card> {
+    v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned().collect()
+}
+
+/// Puts `fresh` in the cards `shown` draws, row by row, so the cards that stay keep their covers and only
+/// the ones that changed are drawn anew; a list not drawn from a model of its own is set (`set`).
+fn put_cards(shown: ModelRc<Card>, fresh: Vec<Card>, set: impl FnOnce(ModelRc<Card>)) {
+    match shown.as_any().downcast_ref::<VecModel<Card>>() {
+        Some(m) => put_rows(m, fresh),
+        None => set(ModelRc::new(VecModel::from(fresh))),
+    }
+}
+
+/// Puts `fresh` in `m`: sets only the rows that differ, then adds or drops rows at the end.
+fn put_rows<T: Clone + PartialEq + 'static>(m: &VecModel<T>, fresh: Vec<T>) {
+    let n = fresh.len();
+    for (i, row) in fresh.into_iter().enumerate() {
+        if i >= m.row_count() {
+            m.push(row);
+        } else if m.row_data(i).as_ref() != Some(&row) {
+            m.set_row_data(i, row);
+        }
+    }
+    while m.row_count() > n {
+        m.remove(m.row_count() - 1);
+    }
 }
 
 /// An item's source as a card carries it: empty for the profile's own.
@@ -10391,6 +10432,32 @@ pub(crate) mod tests {
         assert_eq!(*played.borrow(), ["a1"]);
     }
 
+    /// The sidebar takes the window's right edge, the page's column narrowing for it; Escape closes it.
+    #[test]
+    fn the_sidebar_narrows_the_page_and_escape_closes_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1000, 820));
+        ui.set_has_song(true);
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        settle();
+        ui.set_inspector(Panel::Queue);
+        settle();
+        assert_eq!(ui.get_dock_w(), 352.0, "the page narrows");
+        let key: SharedString = slint::platform::Key::Escape.into();
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        settle();
+        assert_eq!((ui.get_inspector(), ui.get_dock_w()), (Panel::None, 0.0));
+    }
+
     #[test]
     fn the_queue_follows_the_next_song_to_its_top() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -10576,13 +10643,13 @@ pub(crate) mod tests {
         let pointer = |e| ui.window().dispatch_event(e);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         let at = |y: f32| slint::LogicalPosition::new(1100.0, y);
-        pointer(PointerMoved { position: at(271.0) });
-        pointer(PointerPressed { position: at(271.0), button: Left });
-        for y in (271..=383).step_by(8) {
+        pointer(PointerMoved { position: at(211.0) });
+        pointer(PointerPressed { position: at(211.0), button: Left });
+        for y in (211..=323).step_by(8) {
             pointer(PointerMoved { position: at(y as f32) });
             pass(16);
         }
-        pointer(PointerReleased { position: at(383.0), button: Left });
+        pointer(PointerReleased { position: at(323.0), button: Left });
         pass(60);
         assert!(moves.borrow().is_empty(), "still gliding into its slot");
         pass(100);
@@ -11076,9 +11143,9 @@ pub(crate) mod tests {
         ))).unwrap();
         let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
-        // An 800 px window's pill on macOS, up to the widest pill; the current tab is named even while the
-        // others are not.
-        for room in [616.0f32, 700.0, 879.0, 880.0, 960.0, 1040.0] {
+        // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
+        // named, while there is room, even while the others are not.
+        for room in [464.0f32, 559.0, 616.0, 700.0, 879.0, 880.0, 960.0, 1040.0] {
             let mut preview_w = None;
             for (focused, previewing) in [(false, false), (true, false), (true, true), (false, true)] {
                 let bar = TopBar::new().unwrap();
@@ -13461,8 +13528,8 @@ pub(crate) mod tests {
         };
         let meet = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
-        // The window's least width (AppWindow's min-width), then a wide one.
-        let ui = shown_window(860.0, 820.0);
+        // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
+        let ui = shown_window(1000.0, 820.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
@@ -13477,8 +13544,9 @@ pub(crate) mod tests {
         ui.set_artist_name("A Long Artist Name That Runs Across The Pane".into());
         ui.set_artist_caption("2 releases · 18 songs".into());
         ui.show().unwrap();
-        for width in [860.0, 2400.0] {
+        for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
+            ui.set_inspector(sidebar);
             for view in [View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites] {
                 ui.set_view(view);
                 settled(&ui);
