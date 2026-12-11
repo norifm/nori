@@ -1099,7 +1099,7 @@ fn queue_offers_automix_and_autofill() {
     key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);
     dump("queue-settings", &s);
-    assert!(s.contains("y Autoplay   e AutoMix") && s.contains("Shuffle   Repeat"), "{s}");
+    assert!(s.contains("y Autoplay   e Automix") && s.contains("Shuffle   Repeat"), "{s}");
     key(&mut a, KeyCode::Char('e'));
     let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
     assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SMOOTH", "DJ"]);
@@ -1112,7 +1112,7 @@ fn queue_offers_automix_and_autofill() {
     key(&mut a, KeyCode::Esc);
     a.rules.asks = true;
     let s = draw(&mut a, 160, 30);
-    assert!(!s.contains("e AutoMix"), "a guest's queue is the host's:\n{s}");
+    assert!(!s.contains("e Automix"), "a guest's queue is the host's:\n{s}");
 }
 
 /// A song without an album's name is called a single when it has a release to open, else nothing.
@@ -4816,7 +4816,7 @@ fn the_first_question_previews_how_songs_follow() {
         a.setup_start();
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-listening-{name}"), &s);
-        for words in ["Between songs", "No mixing", "Songs play whole, one after another", "AutoMix", "DJ", "Loops, tempo bends and drops, like a DJ", "Skip", "━━ •", "Continue"] {
+        for words in ["Between songs", "No mixing", "Songs play whole, one after another", "Automix", "DJ", "Loops, tempo bends and drops, like a DJ", "Skip", "━━ •", "Continue"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("‹ Back") && !s.contains('✓'), "nothing before it, nothing answered:\n{s}");

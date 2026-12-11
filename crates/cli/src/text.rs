@@ -292,7 +292,7 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
     use nori_core::setup::SetupAnswer as A;
     match answer {
         A::NoMixing => (tr("No mixing"), tr("Songs play whole, one after another")),
-        A::AutoMix => ("AutoMix", tr("Blends each song into the next, on the beat")),
+        A::AutoMix => ("Automix", tr("Blends each song into the next, on the beat")),
         A::AutoMixDj => ("DJ", tr("Loops, tempo bends and drops, like a DJ")),
         A::Original => (tr("Original quality"), tr("Files as they are on your server")),
         A::High => (tr("High quality"), tr("192 kbps, about 1.4 MB a minute")),
@@ -1278,8 +1278,8 @@ pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, Vec<Str
     use nori_core::automix::AnalysisReason;
     let title = tr_plural("analysis_offer_title", o.songs as u64, "Analyze %d downloaded song?", "Analyze %d downloaded songs?");
     let why = match o.reason {
-        AnalysisReason::TurnedOn => tr("AutoMix mixes songs best once they are analyzed."),
-        AnalysisReason::Changed => tr("AutoMix's analysis changed in this update."),
+        AnalysisReason::TurnedOn => tr("Automix mixes songs best once they are analyzed."),
+        AnalysisReason::Changed => tr("Automix's analysis changed in this update."),
     };
     let cost = tr("It takes {value} and uses a lot of battery, so it is best while charging.").replace("{value}", &about(o.minutes));
     (title, vec![why.into(), cost, tr("Otherwise each is analyzed when it plays.").into()])
@@ -1389,7 +1389,7 @@ pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
         E::WrongFile => tr("The downloaded file did not pass verification."),
         E::Storage => tr("The file could not be saved."),
     };
-    tr("Could not download the AutoMix beat model. {why} nori will try again at the next song.").replace("{why}", why)
+    tr("Could not download the Automix beat model. {why} nori will try again at the next song.").replace("{why}", why)
 }
 
 /// A server or network failure in actionable words.
@@ -2635,7 +2635,7 @@ mod tests {
         use nori_core::automix::{AnalysisOffer, AnalysisReason};
         let (title, lines) = analysis_offer(&AnalysisOffer { songs: 240, reason: AnalysisReason::Changed, minutes: 80 });
         assert_eq!(title, "Analyze 240 downloaded songs?");
-        assert_eq!(lines[..2], ["AutoMix's analysis changed in this update.", "It takes about 1 h 20 min and uses a lot of battery, so it is best while charging."]);
+        assert_eq!(lines[..2], ["Automix's analysis changed in this update.", "It takes about 1 h 20 min and uses a lot of battery, so it is best while charging."]);
         assert_eq!([about(0), about(5), about(60)], ["under a minute", "about 5 min", "about 1 h"]);
     }
 

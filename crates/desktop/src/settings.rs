@@ -443,7 +443,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
                 BeatModel::Failed { why } => words::beat_failure(*why),
                 BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
             };
-            return ("AutoMix".into(), detail);
+            return ("Automix".into(), detail);
         }
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
@@ -2429,7 +2429,7 @@ mod tests {
         assert_eq!((version.kind, version.title.as_str(), version.button.as_str()), (FACT, concat!("nori ", env!("CARGO_PKG_VERSION")), words::copy_it()));
         assert!(version.detail.starts_with("Desktop "), "the client and platform under it: {}", version.detail);
         assert_eq!(Act::of(&version.name), Some(Act::CopyReport));
-        assert_eq!(about[2].1.len(), 4, "playback, library, AutoMix and the interface");
+        assert_eq!(about[2].1.len(), 4, "playback, library, Automix and the interface");
         let open = &about[3].1;
         assert_eq!((open[0].title.as_str(), open[0].button.as_str()), (words::free_software(), "AGPL-3.0"));
         assert_eq!((open[1].kind, Act::of(&open[1].name)), (PAGE, Some(Act::Licences)));

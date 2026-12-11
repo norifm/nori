@@ -93,7 +93,7 @@ macro_rules! settings_groups {
 
 settings_groups! {
     (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folder")),
-    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, AutoMix, queue")),
+    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, Automix, queue")),
     (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, volume, output")),
     (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme, colors, size")),
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
@@ -1422,7 +1422,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
                 BeatModel::Downloading => tr("Downloading the beat model (about {name} MB)…").replace("{name}", &s.beat_model_mb.to_string()),
                 BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
             };
-            return ("AutoMix".into(), state);
+            return ("Automix".into(), state);
         }
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),

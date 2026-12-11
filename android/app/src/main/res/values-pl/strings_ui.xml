@@ -357,7 +357,7 @@
     <string name="setup_listening">Między utworami</string>
     <string name="setup_no_mixing">Bez miksowania</string>
     <string name="setup_no_mixing_detail">Utwory grają w całości, jeden po drugim</string>
-    <string name="setup_automix">AutoMix</string>
+    <string name="setup_automix">Automix</string>
     <string name="setup_automix_detail">Płynnie łączy kolejne utwory w rytmie</string>
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">Pętle, zmiany tempa i dropy jak u DJ-a</string>
@@ -523,7 +523,7 @@
     <string name="under_the_hood">Od środka</string>
     <string name="playback">Odtwarzanie</string>
     <string name="library_and_search">Biblioteka i wyszukiwanie</string>
-    <string name="automix">AutoMix</string>
+    <string name="automix">Automix</string>
     <string name="interface_title">Interfejs</string>
     <string name="open_source">Otwarty kod źródłowy</string>
     <string name="free_software">nori to wolne oprogramowanie</string>
@@ -776,7 +776,7 @@
     <string name="about_library">SQLite z wyszukiwaniem pełnotekstowym przez rusqlite%1$s  ·  dostęp do rdzenia Rust przez uniffi%2$s</string>
     <string name="about_automix">Analiza rytmu i tonacji na urządzeniu przez RustFFT%1$s  ·  zmiana tempa przez Signalsmith Stretch w wersji na Rust</string>
     <string name="about_ui">Jetpack Compose i Material 3 (BOM%1$s)  ·  pobieranie, zapisywanie i dekodowanie okładek w rdzeniu Rust</string>
-    <string name="about_report">%1$s (%2$s)\nOdtwarzanie: %3$s\nBiblioteka: %4$s\nAutoMix: %5$s\nInterfejs: %6$s</string>
+    <string name="about_report">%1$s (%2$s)\nOdtwarzanie: %3$s\nBiblioteka: %4$s\nAutomix: %5$s\nInterfejs: %6$s</string>
     <string name="menu_play_next">Odtwórz jako następny</string>
     <string name="menu_add_to_playlist">Dodaj do playlisty</string>
     <string name="menu_remove_download">Usuń pobrany utwór</string>
@@ -1023,7 +1023,7 @@
     <string name="plugins_kind_provider">Źródło muzyki</string>
     <string name="plugins_kind_sound">Dźwięk</string>
     <string name="plugins_kind_lyrics">Tekst</string>
-    <string name="plugins_kind_automix">AutoMix</string>
+    <string name="plugins_kind_automix">Automix</string>
     <string name="plugins_kind_scrobbler">Rejestrowanie odsłuchów</string>
     <string name="plugins_kind_devices">Sterowanie urządzeniem</string>
     <string name="plugins_kind_slots">Dodaje elementy do ekranów</string>

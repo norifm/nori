@@ -226,7 +226,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Edit, "u", Action::Undo, "Put back what was just taken out of the queue", [(Char('u'), N)]),
     b!(Edit, "c", Action::Clear, "Clear the queue: the songs after the one playing go", [(Char('c'), N)]),
     b!(Edit, "w", Action::Keep, "Add the whole queue to a playlist, or make a new one of it", [(Char('w'), N)]),
-    b!(Edit, "e / y", Action::QueueSetting(0), "AutoMix, or what plays when the queue ends", [(Char('e'), N)]),
+    b!(Edit, "e / y", Action::QueueSetting(0), "Automix, or what plays when the queue ends", [(Char('e'), N)]),
     b!(Edit, "", Action::QueueSetting(1), "", [(Char('y'), N)]),
     b!(Edit, "K / J", Action::MoveUp, "Move it up or down", [(Char('K'), S), (Char('K'), N)]),
     b!(Edit, "", Action::MoveDown, "", [(Char('J'), S), (Char('J'), N)]),

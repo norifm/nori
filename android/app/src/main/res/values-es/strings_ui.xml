@@ -349,7 +349,7 @@
     <string name="setup_listening">Entre canciones</string>
     <string name="setup_no_mixing">Sin mezclar</string>
     <string name="setup_no_mixing_detail">Las canciones suenan completas, una tras otra</string>
-    <string name="setup_automix">AutoMix</string>
+    <string name="setup_automix">Automix</string>
     <string name="setup_automix_detail">Enlaza cada canción con la siguiente al ritmo de la música</string>
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">Bucles, cambios de tempo y bajadas, como un DJ</string>
@@ -515,7 +515,7 @@
     <string name="under_the_hood">Por dentro</string>
     <string name="playback">Reproducción</string>
     <string name="library_and_search">Biblioteca y búsqueda</string>
-    <string name="automix">AutoMix</string>
+    <string name="automix">Automix</string>
     <string name="interface_title">Interfaz</string>
     <string name="open_source">Código abierto</string>
     <string name="free_software">nori es software libre</string>
@@ -752,7 +752,7 @@
     <string name="about_library">SQLite con búsqueda de texto completo a través de rusqlite%1$s · núcleo de óxido alcanzado a través de uniffi%2$s</string>
     <string name="about_automix">Análisis del ritmo y la tonalidad en este dispositivo con RustFFT%1$s  ·  cambios de tempo con Signalsmith Stretch, adaptado a Rust</string>
     <string name="about_ui">Jetpack Compose y Material 3 (BOM%1$s) · cubren, guardan y decodifican el núcleo de Rust</string>
-    <string name="about_report">%1$s (%2$s)\nReproducción: %3$s\nBiblioteca: %4$s\nAutoMix: %5$s\nInterfaz: %6$s</string>
+    <string name="about_report">%1$s (%2$s)\nReproducción: %3$s\nBiblioteca: %4$s\nAutomix: %5$s\nInterfaz: %6$s</string>
     <string name="menu_play_next">Reproducir a continuación</string>
     <string name="menu_add_to_playlist">Añadir a una lista</string>
     <string name="menu_remove_download">Quitar descarga</string>
@@ -999,7 +999,7 @@
     <string name="plugins_kind_provider">Fuente de música</string>
     <string name="plugins_kind_sound">Sonido</string>
     <string name="plugins_kind_lyrics">Letras</string>
-    <string name="plugins_kind_automix">AutoMix</string>
+    <string name="plugins_kind_automix">Automix</string>
     <string name="plugins_kind_scrobbler">Scrobbling</string>
     <string name="plugins_kind_devices">Controles de dispositivos</string>
     <string name="plugins_kind_slots">Agrega a pantallas</string>

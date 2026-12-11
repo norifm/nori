@@ -1932,7 +1932,7 @@ fn mix_lines(app: &App, w: usize, t: &Theme) -> Vec<Line<'static>> {
             lines.push(Line::from(Span::styled(fit(&format!("  {}", n.reason), w).into_owned(), t.dim())));
         }
     } else if app.effective.auto_mix.on() || app.effective.crossfade_sec > 0 {
-        let what = if app.effective.auto_mix.on() { "AutoMix" } else { tr("Crossfade") };
+        let what = if app.effective.auto_mix.on() { "Automix" } else { tr("Crossfade") };
         lines.push(Line::from(Span::styled(fit(&tr("{what} on · planned as this plays").replace("{what}", what), w).into_owned(), t.dim())));
     }
     lines
@@ -1952,10 +1952,10 @@ fn how_mixed(n: &nori_core::automix::planner::TransitionNote) -> String {
 fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str {
     use nori_core::automix::planner::TransitionKind as K;
     match kind {
-        K::BeatMatched => tr("AutoMix: beat-matched mix"),
-        K::EchoOut => tr("AutoMix: echo out"),
-        K::Cut => tr("AutoMix: cut"),
-        K::MixRampFade => tr("AutoMix: fade"),
+        K::BeatMatched => tr("Automix: beat-matched mix"),
+        K::EchoOut => tr("Automix: echo out"),
+        K::Cut => tr("Automix: cut"),
+        K::MixRampFade => tr("Automix: fade"),
         K::EqualPowerFade => tr("Crossfade"),
         K::Gapless => tr("Gapless"),
     }

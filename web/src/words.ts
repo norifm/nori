@@ -141,7 +141,7 @@ export const W = localized({
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],
-    AutoMix: ["AutoMix", "Blends each song into the next, on the beat"],
+    AutoMix: ["Automix", "Blends each song into the next, on the beat"],
     AutoMixDj: ["DJ", "Loops, tempo bends and drops, like a DJ"],
   } as Record<string, [string, string]>,
   home: "Home",
@@ -161,7 +161,7 @@ export const W = localized({
   myPlaylists: "My playlists",
   sharedPlaylists: "Shared playlists",
   favorite: "Favorite",
-  autoMix: "AutoMix",
+  autoMix: "Automix",
   /** A song's album as the player names it, when it has none but a release to open. */
   single: "Single",
   empty: "Nothing here yet",
@@ -540,7 +540,7 @@ export const W = localized({
       provider: "Music source",
       "sound-stage": "Sound",
       lyrics: "Lyrics",
-      automix: "AutoMix",
+      automix: "Automix",
       scrobbler: "Scrobbling",
       "device-control": "Device controls",
       slots: "Adds to screens",
@@ -586,7 +586,7 @@ export const W = localized({
   } as Record<string, string>,
   // Settings, by the core's pages (their title and what they hold), sections and setting names.
   settingsPages: {
-    Playing: ["Playback", "Crossfade, AutoMix, queue"],
+    Playing: ["Playback", "Crossfade, Automix, queue"],
     Sound: ["Sound", "Equalizer, volume, output"],
     Look: ["Appearance", "Theme, colors, size"],
     Lyrics: ["Lyrics", "Display and sources"],
@@ -603,7 +603,7 @@ export const W = localized({
   underTheHood: "Under the hood",
   playback: "Playback",
   libraryAndSearch: "Library and search",
-  automix: "AutoMix",
+  automix: "Automix",
   interfaceTitle: "Interface",
   aboutPlayback: "Decoded by the browser's WebCodecs, played through an AudioWorklet · equalizer, crossfeed and limiter in the Rust core",
   aboutLibrary: "SQLite with full-text search, kept in this browser · the Rust core in a worker, compiled to WebAssembly",
@@ -651,7 +651,7 @@ export const W = localized({
   settingNames: {
     wifi: "Streaming quality",
     crossfadeSec: "Crossfade",
-    autoMix: "AutoMix",
+    autoMix: "Automix",
     crossfadeKeepAlbums: "Keep albums gapless",
     skipExplicit: "Skip explicit songs",
     autoFill: "When the queue ends",

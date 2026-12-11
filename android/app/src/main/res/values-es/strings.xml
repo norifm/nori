@@ -7,7 +7,7 @@
     <string name="settings_group_servers">Perfiles</string>
     <string name="settings_group_servers_summary">Cuentas y carpeta de música</string>
     <string name="settings_group_playing">Reproducción</string>
-    <string name="settings_group_playing_summary">Fundido, AutoMix, cola</string>
+    <string name="settings_group_playing_summary">Fundido, Automix, cola</string>
     <string name="settings_group_sound">Sonido</string>
     <string name="settings_group_sound_summary">Equiparador, volumen, salida</string>
     <string name="settings_group_look">Apariencia</string>
@@ -35,7 +35,7 @@
     <string name="settings_section_queue">Cola</string>
     <string name="settings_held_by_dac">Desactivado en el modo bit a bit.</string>
     <string name="settings_crossfade">Fundido entre canciones</string>
-    <string name="settings_automix">AutoMix</string>
+    <string name="settings_automix">Automix</string>
     <string name="settings_automix_smooth">Suave</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Usa más batería mientras se miden las canciones</string>
@@ -450,8 +450,8 @@
         <item quantity="one">¿Analizar %d canción descargada?</item>
         <item quantity="other">¿Analizar %d canciones descargadas?</item>
     </plurals>
-    <string name="analysis_offer_turned_on">AutoMix mezcla las canciones mejor una vez que se analizan. De lo contrario cada uno se analiza cuando toca.</string>
-    <string name="analysis_offer_changed">Esta actualización cambió el análisis de AutoMix. También puedes dejar que cada canción se vuelva a analizar al reproducirse.</string>
+    <string name="analysis_offer_turned_on">Automix mezcla las canciones mejor una vez que se analizan. De lo contrario cada uno se analiza cuando toca.</string>
+    <string name="analysis_offer_changed">Esta actualización cambió el análisis de Automix. También puedes dejar que cada canción se vuelva a analizar al reproducirse.</string>
     <string name="analysis_offer_time">Tiempo</string>
     <string name="analysis_offer_under_a_minute">Bajo un minuto</string>
     <string name="analysis_offer_minutes">Cerca de %1$d min</string>
