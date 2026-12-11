@@ -754,7 +754,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             when ((e ushr 32).toInt()) {
                 EVENT_STATE -> { onState(EngineState.of(arg)); remoteChanged = true }
                 EVENT_SONG -> { onSong(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_ERROR -> RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
+                EVENT_ERROR -> {
+                    RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
+                    nori.syncWhenDue()
+                }
                 EVENT_STOPPED -> stoppedByItself()
                 EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
                 EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }

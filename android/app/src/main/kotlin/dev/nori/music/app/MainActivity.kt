@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).http.watch.follow(inFront)
         // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
         Nori.get(this).retryOpen()
-        Nori.get(this).rescan()
+        Nori.get(this).syncWhenDue()
         afterNextDraw { startedPlugins() }
         started = true
     }

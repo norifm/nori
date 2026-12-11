@@ -207,7 +207,7 @@ class Nori private constructor(private val context: Context) {
         pluginScope.launch {
             logged("opening the profile") { active(retry = true) } ?: return@launch
             if (settings.value.loggedIn) player.showSaved()
-            rescan()
+            syncWhenDue()
         }
     }
 
@@ -390,15 +390,16 @@ class Nori private constructor(private val context: Context) {
         library.onProfileChanged()
         remotes.refresh()
         leftJam?.let { removeLater(it.id) }
-        rescan()
+        syncWhenDue()
     }
 
     /**
-     * Reads a library of files again where the profile's is one (the core's `ProfileRules::rescans`): as the
-     * app comes to the front and as a profile opens. Only files new or changed are read; nothing polls.
+     * Syncs the offline index when the core says it is due (`Client::sync_due`): a library of files is read
+     * again, a server's when its library changed since the last sync. As the app comes to the front, as a
+     * profile opens, and after a song would not play. Only files new or changed are read; nothing polls.
      */
-    fun rescan() {
-        if (settings.value.loggedIn) pluginScope.launch { logged("rescan") { if (core.anyRescans()) library.sync() } }
+    fun syncWhenDue() {
+        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncDue()) library.sync() } }
     }
 
     /**

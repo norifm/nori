@@ -159,6 +159,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// What its library is now, read cheaply, to tell whether the offline index is behind it; None when
+    /// it cannot say.
+    async fn library_state(&self, _client: &Client) -> NetResult<Option<LibraryState>> {
+        Ok(None)
+    }
+
     /// What turns its stream addresses into the URLs they open at; None when they are URLs already.
     fn resolver(&self, _client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
         None
@@ -215,6 +221,22 @@ pub trait Provider: Send + Sync {
         Err(nowhere("identity"))
     }
 }
+
+/// What a source says of its library now ([`Provider::library_state`]).
+#[derive(Debug, PartialEq)]
+pub enum LibraryState {
+    /// Still reading its files: what it lists may change before it is done.
+    Scanning,
+    /// A summary that changes when songs come, go or move.
+    At(String),
+}
+
+/// The [`LibraryState`] read before the index's last full sync.
+const SYNCED_STATE: &str = "index.synced_state";
+/// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
+const STATE_CHECKED: &str = "index.state_checked_ms";
+/// How often a source is asked whether its library changed, unless a song failed from it.
+const STATE_CHECK_EVERY_MS: i64 = 60 * 60 * 1000;
 
 /// A source's answer to a read.
 pub enum Answer {
@@ -1148,6 +1170,30 @@ impl Client {
     pub fn stream_resolver(self: &Arc<Self>) -> Option<Arc<dyn ResolveStream>> {
         self.resolvers()
     }
+
+    /// [`Provider::sync`] of this client's own source; the library's state read before it is kept once it
+    /// succeeds, for [`Client::sync_due`] to compare with.
+    async fn sync_source(&self) -> NetResult<crate::IngestStats> {
+        let provider = self.core.provider();
+        let before = provider.library_state(self).await.ok().flatten();
+        let synced = provider.sync(self).await?;
+        if let Some(LibraryState::At(state)) = before {
+            self.core.kv_put(SYNCED_STATE, &state);
+        }
+        Ok(synced)
+    }
+
+    /// Whether this client's own source says its library is not what the index last synced. Asked at
+    /// most once per [`STATE_CHECK_EVERY_MS`] unless `now`.
+    async fn library_changed(&self, now: bool) -> bool {
+        let checked = self.core.kv_get(STATE_CHECKED).and_then(|t| t.parse::<i64>().ok());
+        if !now && checked.is_some_and(|t| crate::db::now_ms() - t < STATE_CHECK_EVERY_MS) {
+            return false;
+        }
+        let Ok(Some(LibraryState::At(state))) = self.core.provider().library_state(self).await else { return false };
+        self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
+        self.core.kv_get(SYNCED_STATE).as_deref() != Some(state.as_str())
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -1162,9 +1208,17 @@ impl Client {
 
     /// Fills the offline index from the profile's source (and any other indexed sources it merges); what it holds after.
     pub async fn sync_library(&self) -> NetResult<crate::IngestStats> {
+        struct Syncing<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Syncing<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        self.syncing.store(true, std::sync::atomic::Ordering::Release);
+        let _syncing = Syncing(&self.syncing);
         let others = self.core.others();
         if others.is_empty() {
-            return self.core.provider().sync(self).await;
+            return self.sync_source().await;
         }
         let mut total = crate::IngestStats::default();
         let mut synced = false;
@@ -1178,7 +1232,7 @@ impl Client {
         };
         let own_rules = self.core.rules();
         if own_rules.indexed || own_rules.rescans {
-            match self.core.provider().sync(self).await {
+            match self.sync_source().await {
                 Ok(s) => {
                     add(&mut total, s);
                     synced = true;
@@ -1189,7 +1243,7 @@ impl Client {
         for (_, c) in others {
             let r = c.core.rules();
             if r.indexed || r.rescans {
-                match c.core.provider().sync(&c).await {
+                match c.sync_source().await {
                     Ok(s) => {
                         add(&mut total, s);
                         synced = true;
@@ -1203,8 +1257,27 @@ impl Client {
         match (synced, err) {
             (true, _) => Ok(total),
             (false, Some(e)) => Err(e),
-            (false, None) => self.core.provider().sync(self).await,
+            (false, None) => self.sync_source().await,
         }
+    }
+
+    /// Whether the offline index should be synced now: a library of files to read again, or a source
+    /// whose library changed since the index's last sync (a song added, removed or moved). A source is
+    /// asked at most once an hour, at once after a song would not play from its source; one still
+    /// scanning is asked again next time. On a metered network a changed library waits.
+    pub async fn sync_due(&self) -> bool {
+        if self.core.any_rescans() {
+            return true;
+        }
+        if self.metered() || self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let doubted = self.core.session.index_doubted();
+        let mut due = !self.core.is_group() && self.core.rules().indexed && self.library_changed(doubted).await;
+        for (_, c) in self.core.others() {
+            due |= c.core.rules().indexed && c.library_changed(doubted).await;
+        }
+        due
     }
 
     /// How far the library's sync running is ([`Client::sync_library`]); None when none runs, or it

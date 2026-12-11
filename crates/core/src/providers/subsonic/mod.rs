@@ -110,6 +110,10 @@ impl Provider for Subsonic {
         client.subsonic_sync().await
     }
 
+    async fn library_state(&self, client: &Client) -> NetResult<Option<crate::providers::LibraryState>> {
+        client.subsonic_library_state().await.map(Some)
+    }
+
     fn stream(&self, client: &Client, id: String, q: StreamQuality) -> Stream {
         Stream { quality: format!("{}{}", q.bit_rate, q.format), url: client.core.stream_url(id, q.bit_rate, q.format) }
     }

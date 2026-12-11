@@ -462,6 +462,9 @@ class Library(
         }
     }
 
+    /** Whether the offline index should be synced now (the core's `Client::sync_due`). */
+    suspend fun syncDue(): Boolean = withContext(Dispatchers.IO) { client.syncDue() }
+
     /** What the last [sync] counted in the offline index. */
     private var indexed: IngestStats? = null
     private val _indexVersion = MutableStateFlow(0)

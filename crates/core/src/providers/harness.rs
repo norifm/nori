@@ -490,6 +490,7 @@ fn a_subsonic_session() {
     t.line(format!("download covers {:?}", c.core.cover_urls(vec!["al 1".into()]).iter().map(|u| u.split_once("/rest/").map_or(u.clone(), |x| x.1.to_string())).collect::<Vec<_>>()));
 
     t.step("the library walk");
+    s.answer("getScanStatus", r#""scanStatus":{"scanning":false,"count":1}"#);
     s.answer("search3&query=&songCount=500&songOffset=500&albumCount=500&albumOffset=500&artistCount=500&artistOffset=500&musicFolderId=7", r#""searchResult3":{}"#);
     match block(c.sync_library()) {
         Ok(n) => t.line(format!("synced {} {} {}", n.artists, n.albums, n.songs)),

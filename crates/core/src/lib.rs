@@ -621,6 +621,18 @@ impl Core {
         Ok(db::prune(&mut self.db.lock(), kept)?)
     }
 
+    /// The value this source keeps under `key`; None when there is none or it cannot be read.
+    pub(crate) fn kv_get(&self, key: &str) -> Option<String> {
+        db::kv_get(&self.db.lock(), key).ok().flatten()
+    }
+
+    /// Keeps `value` under `key` for this source; a write that fails is logged.
+    pub(crate) fn kv_put(&self, key: &str, value: &str) {
+        if let Err(e) = db::kv_put(&self.db.lock(), key, value) {
+            alog::info(&format!("{key} could not be kept: {e}"));
+        }
+    }
+
     pub fn cache_get(&self, key: String) -> Result<Option<Vec<u8>>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT body FROM cache WHERE server=sid() AND key=?1")?;

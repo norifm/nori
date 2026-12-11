@@ -796,6 +796,20 @@ impl Handle {
         self.sync_saying(true);
     }
 
+    /// Syncs the offline index without a word when the server's library changed since its last sync
+    /// (`Client::sync_due`): as the app comes into sight, and after a song would not play.
+    fn sync_when_due(&self) {
+        if self.offline {
+            return;
+        }
+        let me = self.clone();
+        self.run(async move {
+            if me.client.sync_due().await {
+                me.sync_saying(false);
+            }
+        });
+    }
+
     /// Reads a library of files again ([`ProfileRules::rescans`]): only what changed is read, and it is
     /// said only when it fills an empty library or fails. How far it is: [`Session::sync_progress`].
     fn rescan(&self) {
@@ -1052,6 +1066,8 @@ impl Handle {
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
             if self.core.any_rescans() {
                 self.rescan();
+            } else {
+                self.sync_when_due();
             }
             self.imports_update();
         }
@@ -1808,6 +1824,7 @@ impl Handle {
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
             Event::Output { name } => self.device_curve(name.clone()),
+            Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_)

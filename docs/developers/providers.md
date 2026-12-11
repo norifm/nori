@@ -106,6 +106,7 @@ through. Many methods have defaults, so a provider writes only what it has.
 | `file` | The file on this device a song plays from, whatever its stream says |
 | `sync` | Fills the offline index from the source (`Client::sync_library`) |
 | `sync_progress` | How far a sync running is, where it can say |
+| `library_state` | What its library is now, read cheaply, to tell whether the index is behind it |
 | `sign_in_done` | Whether a sign-in page at an address, with its cookies, is done |
 | `sign_in` | Signs the account in with what the page or the user handed over |
 | `start_code` | A code that the user allows in a browser (`SignIn::Code`) |
@@ -154,6 +155,22 @@ the same way for every provider:
   too, until the source answers again.
 - Home stays as first shown for the whole session. A refresh merges the new feed into it, so nothing
   that shows moves.
+
+### The offline index kept up
+
+A full sync reads the whole library, about a hundred requests for 50,000 songs, so it runs only when
+`Client::sync_due` says so. A library of files rescans every time. Otherwise the core asks each indexed
+source for its `library_state` and compares it with the one read before the index's last full sync,
+kept in the source's `kv` rows. A Subsonic server's is its scan status (`getScanStatus`: gonic counts
+its songs, Navidrome also says when it last scanned) and the album added last (`getAlbumList2`,
+`newest`). gonic gives a moved folder new ids and adds its album anew, so a move changes the newest
+album where the count stays the same. The core does not ask while a sync runs or on a metered network.
+It asks at most once an hour, but at once after a song would not play from its source
+(`Session::index_doubted`). A server still scanning is asked again next time, and a sync it runs during
+a scan keeps no state, so the next check syncs again.
+
+The clients ask as they come into sight and after a playback error: the host's `in_sight` and engine
+error event (desktop, terminal, web, iPod) and Android's `Nori.syncWhenDue`.
 
 ### Saved pages
 

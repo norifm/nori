@@ -1358,5 +1358,7 @@ cover prefix Some("getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf41
 download covers ["getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&size=320", "getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&size=800"]
 == the library walk
 synced 1 1 2
+asked getScanStatus
+asked getAlbumList2&type=newest&size=1&musicFolderId=7
 asked search3&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0&musicFolderId=7
 asked search3&query=&songCount=500&songOffset=500&albumCount=500&albumOffset=500&artistCount=500&artistOffset=500&musicFolderId=7
