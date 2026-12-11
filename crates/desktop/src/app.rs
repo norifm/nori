@@ -9846,6 +9846,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_page_and_sidebar_tops_move_and_maximize_the_window() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_caption_buttons(true);
+        ui.set_inspector(Panel::Queue);
+        let (drags, zooms) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(0)));
+        let (dragged, zoomed) = (drags.clone(), zooms.clone());
+        ui.on_drag_window(move || *dragged.borrow_mut() += 1);
+        ui.on_zoom_window(move || *zoomed.borrow_mut() += 1);
+        ui.show().unwrap();
+        settled(&ui);
+        let left = slint::platform::PointerEventButton::Left;
+        let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+        // The page's strip, the sidebar's above its tabs, and the sidebar's queue under them.
+        for (x, y, top) in [(400.0, 20.0, true), (1100.0, 20.0, true), (1100.0, 400.0, false)] {
+            let (drags_before, zooms_before) = (*drags.borrow(), *zooms.borrow());
+            press(ui.window(), x, y, left);
+            press(ui.window(), x, y, left);
+            settled(&ui);
+            assert_eq!(*drags.borrow(), drags_before, "clicks at {x}, {y} leave the window where it is");
+            assert_eq!(*zooms.borrow() > zooms_before, top, "a double click at {x}, {y}");
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at(x, y), button: left });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at(x + 20.0, y + 4.0) });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at(x + 40.0, y + 8.0) });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at(x + 40.0, y + 8.0), button: left });
+            settled(&ui);
+            assert_eq!(*drags.borrow() - drags_before, usize::from(top), "a press moved at {x}, {y} moves the window, once");
+        }
+    }
+
+    #[test]
     fn resizing_does_not_animate_layout() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },

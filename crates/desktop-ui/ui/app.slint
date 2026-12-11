@@ -9247,9 +9247,16 @@ component StatsView inherits Remembered {
 component TitleStrip inherits TouchArea {
     callback drag;
     callback zoom;
+    // The window moves once a press does: moved at the press, the system takes the pointer and the second
+    // click of a double click never comes. `moving` keeps one move to a press, whose release the system takes.
+    property <bool> moving;
     height: 44px;
     pointer-event(e) => {
-        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+        if e.kind == PointerEventKind.down { root.moving = false; }
+    }
+    moved => {
+        if self.pressed && !root.moving && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px) {
+            root.moving = true;
             root.drag();
         }
     }
@@ -13656,6 +13663,13 @@ export component AppWindow inherits Window {
                 // Presses and scrolls on the sidebar's own ground stay on it, rather than reaching the page under it.
                 TouchArea {
                     scroll-event(e) => { accept }
+                }
+                // Its top, above what the tabs show, moves the window as the page's does.
+                TitleStrip {
+                    y: 0;
+                    height: sheet.content-y;
+                    drag => { root.drag-window(); }
+                    zoom => { root.zoom-window(); }
                 }
                 Rectangle {
                     x: 0;
