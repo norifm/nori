@@ -360,8 +360,8 @@ sealed interface RowEntries {
  * makes the requests.
  */
 class HomeRowViewModel(app: Application) : NoriViewModel(app) {
-    private val _entries = MutableStateFlow<RowEntries?>(null)
-    val entries: StateFlow<RowEntries?> = _entries
+    private val _entries = MutableStateFlow<Load<RowEntries>>(Load.Loading)
+    val entries: StateFlow<Load<RowEntries>> = _entries
 
     private val _title = MutableStateFlow<String?>(null)
     /** A feed shelf's own title; a library row is worded by the page. */
@@ -371,7 +371,9 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     private var row: HomeRow? = null
     private var albums = Grown.empty<Album>()
     private var songs = Grown.empty<Song>()
-    private val pages = Pager(viewModelScope)
+    private val pages = Pager(viewModelScope) { e ->
+        if (_entries.value !is Load.Ready) _entries.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(e))
+    }
 
     fun open(key: String) {
         // The same row again: a first page that failed is asked for again.
@@ -381,7 +383,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         pages.reset()
         albums = Grown.empty()
         songs = Grown.empty()
-        _entries.value = null
+        _entries.value = Load.Loading
         _title.value = null
         row = if (key.startsWith("feed-")) null else HomeRow.valueOf(key)
         loadMore()
@@ -390,20 +392,20 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     /** A feed shelf, whole, from where it is on the feed ([key] `feed-<place>-<kind>`). */
     private suspend fun readFeed(key: String) {
         val (place, kind) = key.split('-').let { it[1].toInt() to it[2] }
-        val shelf = nori.library.homeFeedKept()?.getOrNull(place) ?: return
+        val shelf = nori.library.homeFeedKept()?.getOrNull(place) ?: throw NoSuchElementException("Missing home shelf")
         _title.value = shelf.title
-        _entries.value = when (kind) {
+        _entries.value = Load.Ready(when (kind) {
             "songs" -> RowEntries.Songs(shelf.songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, shelf.title))
             "albums" -> RowEntries.Albums(shelf.albums)
             else -> RowEntries.Playlists(shelf.playlists)
-        }
+        })
     }
 
     fun loadMore() {
         val key = key ?: return
         val row = row ?: return pages.next { readFeed(key); false }
         pages.next {
-            val offset = when (val e = _entries.value) {
+            val offset = when (val e = (_entries.value as? Load.Ready)?.data) {
                 is RowEntries.Albums -> e.albums.size
                 is RowEntries.Songs -> e.songs.size
                 is RowEntries.Playlists -> e.playlists.size
@@ -417,23 +419,23 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                     nori.library.shelfAlbums(shelf, offset).collect { page ->
                         got = page
                         albums = albums.from(offset, page)
-                        _entries.value = RowEntries.Albums(albums)
+                        _entries.value = Load.Ready(RowEntries.Albums(albums))
                     }
                     dev.nori.music.ffi.library.homeRowMore(shelf, got.size.toUInt())
                 }
                 is HomeShelf.Songs -> {
                     val got = nori.library.browseSongs(shelf.sort, shelf.descending, false, null, offset, shelf.limit.toInt())
                     songs = songs.from(offset, got)
-                    _entries.value = RowEntries.Songs(songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, row.name))
+                    _entries.value = Load.Ready(RowEntries.Songs(songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, row.name)))
                     dev.nori.music.ffi.library.homeRowMore(shelf, got.size.toUInt())
                 }
                 // Read whole: the stored list, then the server's when that one is stale (a playlist made since).
                 is HomeShelf.Playlists -> {
-                    nori.library.playlists().collect { _entries.value = RowEntries.Playlists(it.take(shelf.take.toInt())) }
+                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(it.take(shelf.take.toInt()))) }
                     false
                 }
                 HomeShelf.Pinned -> {
-                    nori.library.playlists().collect { _entries.value = RowEntries.Playlists(nori.settings.value.let { p -> homePinned(it, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(p.activeServerId)) }) }
+                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(nori.settings.value.let { p -> homePinned(it, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(p.activeServerId)) })) }
                     false
                 }
             }

@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import dev.nori.music.ffi.Page
 import dev.nori.music.ffi.PageShown
+import dev.nori.music.ffi.SearchObserver
+import dev.nori.music.ffi.SearchSession
+import dev.nori.music.ffi.library.SearchView
 import dev.nori.music.ffi.StarsShown
 import dev.nori.music.ffi.model.Playlist
 import dev.nori.music.ffi.library.PlaylistDetail
@@ -168,12 +171,13 @@ class Library(
     suspend fun search(query: String): SearchResult =
         call(Read.Search(query, sizes.searchSongs, sizes.searchAlbums, sizes.searchArtists)) { (it as Page.Found).v }
 
-    /**
-     * The server's answer to [query], taken into [session] by the core (`SearchSession::ask`) without
-     * coming out here; null when the field has moved on.
-     */
-    suspend fun searchInto(session: dev.nori.music.ffi.SearchSession, query: String): dev.nori.music.ffi.library.SearchView? =
-        withContext(Dispatchers.IO) { lifted { session.ask(client, query) } }
+    /** The first usable matches and the full answer, until the query changes. */
+    fun searchInto(session: SearchSession, query: String): Flow<SearchView> = channelFlow {
+        val observer = object : SearchObserver {
+            override fun show(view: SearchView) { trySend(view) }
+        }
+        lifted { session.askShowing(client, query, observer) }?.let { send(it) }
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     suspend fun searchHistory(): List<String> = withContext(Dispatchers.IO) { core.searchHistory() }
     suspend fun forgetSearches() = withContext(Dispatchers.IO) { core.searchForget() }

@@ -891,15 +891,17 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_HOME => {
             let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
             let rows = h.home_rows();
-            let home = Mutex::new((Vec::new(), nori_host::pages::HomeShelves::default()));
+            let home = Mutex::new((Vec::new(), None));
             h.read_home(rows.clone(), true, move |r| {
                 let mut home = lock(&home);
                 let (mixes, shelves) = &mut *home;
                 match r {
                     Ok(HomePart::Mixes(tiles)) => *mixes = tiles.iter().map(mix_json).collect(),
-                    Ok(HomePart::Shelves(v)) => *shelves = v,
+                    Ok(HomePart::Shelves(v)) => *shelves = Some(v),
                     Err(e) => return send_error(token, &e),
                 }
+                // The first mixes arrive just before the shelves, even when there are no mixes.
+                let Some(shelves) = shelves else { return };
                 let mut songs = Vec::new();
                 let mut sections = vec![section("mixes", true, mixes.clone())];
                 for place in &shelves.places {
@@ -1360,8 +1362,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             send(token, &v);
         }
         PAGE_SEARCH => {
-            let local = with_session(|s| s.search_typed(&arg));
-            let Some(view) = local else { return };
+            let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
+            let view = h.search_typed(&arg);
             if view.query.is_empty() {
                 let recent = core.search_history().unwrap_or_default();
                 return send(token, &json!({ "recent": recent, "sections": [] }));
@@ -1369,10 +1371,14 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             if matches!(view.answer, SearchShown::Found { .. } | SearchShown::NothingFound) {
                 return send(token, &found(token, &view, true));
             }
+            if h.offline && matches!(view.answer, SearchShown::Failed { index: None, .. }) {
+                return send(token, &json!({ "error": crate::account::LOGIN_DATABASE }));
+            }
             if view.answer.result().is_some() {
                 send(token, &found(token, &view, false));
             }
-            let Some(answered) = with_session(|s| s.search_server_now(view.query.clone(), search_failure)).flatten() else { return };
+            let show = |v| send(token, &found(token, &v, false));
+            let Some(answered) = h.search_server_showing_now(view.query, search_failure, show) else { return };
             match answered.answer {
                 SearchShown::Found { .. } | SearchShown::NothingFound => send(token, &found(token, &answered, true)),
                 // The index found nothing either: the page says why, as `send_error` would.
@@ -1708,13 +1714,13 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_ALBUMS | PAGE_HOME_ROW => Reading::Albums,
             PAGE_ARTISTS => Reading::Artists,
             PAGE_PLAYLISTS | PAGE_SMARTS => Reading::Playlists,
-            PAGE_SONGS => Reading::Songs,
-            PAGE_GENRES => Reading::Genres,
-            PAGE_STARRED => Reading::Favorites,
+            PAGE_SONGS | PAGE_HISTORY | PAGE_QUEUE => Reading::Songs,
+            PAGE_GENRES | PAGE_STATS => Reading::Genres,
+            PAGE_STARRED | PAGE_DOWNLOADS => Reading::Favorites,
             PAGE_SEARCH => Reading::Search,
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
-            PAGE_ARTIST => Reading::Artist,
-            PAGE_PLAYLIST => Reading::Playlist,
+            PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => Reading::Artist,
+            PAGE_PLAYLIST | PAGE_DOWNLOADED_PLAYLIST => Reading::Playlist,
             PAGE_MIX | PAGE_SMART | PAGE_GENRE => Reading::Mix,
             _ => return std::ptr::null_mut(),
         };
@@ -2913,9 +2919,12 @@ mod tests {
             songs: vec![song("a"), song("b"), song("c")],
             ..nori_core::SearchResult::default()
         };
-        let session = nori_core::search::Session { text: "x".into(), answer: nori_core::search::Answer::Server(nori_core::search::search_ranked(r, "x")), ..Default::default() };
-        let v = found(77, &session.view(), true);
+        let mut session = nori_core::search::Session { text: "x".into(), answer: nori_core::search::Answer::Preview(r), ..Default::default() };
+        let v = found(77, &session.view(), false);
         let list = v["list"].as_u64().expect("the answer names its list");
+        session.answer = nori_core::search::Answer::Server(nori_core::SearchResult { songs: vec![song("d")], ..Default::default() });
+        let whole = found(77, &session.view(), true);
+        assert_ne!(whole["list"], v["list"], "a tap on an early match keeps the list it was drawn from");
         assert_eq!((v["sections"][0]["key"].as_str(), v["sections"][1]["key"].as_str()), (Some("top"), Some("songs")));
         assert_eq!(v["sections"][1]["items"][1]["i"], 2, "a song's place in the kept list");
         let (kept, origin) = list_songs(list).unwrap();

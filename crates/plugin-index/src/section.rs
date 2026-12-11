@@ -1,17 +1,18 @@
 //! A plugin's `nori:plugin` custom section, as the SDK's `plugin!` writes it: the one reader of those
 //! bytes, in plain fields. The host maps them to its own kinds; the web client reads them as they are.
 
-/// The newest plugin API major version this host speaks. A component's types must match exactly, so a
-/// plugin built for another can't run: any change to a type in `wit/` raises it.
-pub const API: u32 = 8;
-
-/// The API a plugin opening no pipes is built for: 8 is 7 with the `pipes` import, which a nori speaking
-/// only 7 lacks, so only a plugin importing it says 8.
+/// The newest plugin API this host speaks.
+pub const API: u32 = API_SEARCH_PARTS;
+/// The first API with early search matches.
+pub const API_SEARCH_PARTS: u32 = 9;
+/// The first API with the pipes import.
+pub const API_PIPES: u32 = 8;
+/// The oldest compatible API.
 pub const API_WITHOUT_PIPES: u32 = 7;
 
 /// Whether this host runs a plugin built for `api`.
 pub fn runs(api: u32) -> bool {
-    api == API || api == API_WITHOUT_PIPES
+    matches!(api, API_WITHOUT_PIPES | API_PIPES | API)
 }
 
 /// The extension points in the order of `wit/`'s `plugin` world exports: a section's bits, in turn.

@@ -514,28 +514,29 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
     val title = remember(key, feedTitle) { HomeRow.entries.firstOrNull { it.name == key }?.let(say::homeRow) ?: feedTitle.orEmpty() }
     Column {
         LargeTitle(title)
-        when (val e = entries) {
-            null -> {}
-            is dev.nori.music.app.vm.RowEntries.Albums -> PrintGrid(vm::loadMore) {
-                gridItems(e.albums, key = { it.rowKey }, contentType = { "album" }) { a ->
-                    AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
+        LoadBox(entries, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { e ->
+            when (e) {
+                is dev.nori.music.app.vm.RowEntries.Albums -> PrintGrid(vm::loadMore) {
+                    gridItems(e.albums, key = { it.rowKey }, contentType = { "album" }) { a ->
+                        AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
+                    }
                 }
-            }
-            is dev.nori.music.app.vm.RowEntries.Playlists -> PrintGrid(vm::loadMore) {
-                gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
-                    val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+                is dev.nori.music.app.vm.RowEntries.Playlists -> PrintGrid(vm::loadMore) {
+                    gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
+                        val cardMenu = LocalCardMenu.current
+                        CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+                    }
                 }
-            }
-            is dev.nori.music.app.vm.RowEntries.Songs -> {
-                val rows = rememberSongListState(actions)
-                val list = rememberLazyListState()
-                LaunchedEffect(list, e.songs.size) {
-                    androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= e.songs.size - 20 }.collect { if (it) vm.loadMore() }
-                }
-                val sealed = rememberSealed(e.songs, actions)
-                LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                    songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
+                is dev.nori.music.app.vm.RowEntries.Songs -> {
+                    val rows = rememberSongListState(actions)
+                    val list = rememberLazyListState()
+                    LaunchedEffect(list, e.songs.size) {
+                        androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= e.songs.size - 20 }.collect { if (it) vm.loadMore() }
+                    }
+                    val sealed = rememberSealed(e.songs, actions)
+                    LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                        songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
+                    }
                 }
             }
         }

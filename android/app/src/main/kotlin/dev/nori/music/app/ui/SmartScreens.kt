@@ -350,16 +350,18 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
 
 @Composable
 fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
-    val entries by vm.entries.collectAsStateWithLifecycle()
+    val history by vm.entries.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val rows = rememberSongListState(actions)
-    val list = rememberLazyListState()
-    LaunchedEffect(list, entries.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= entries.size - 30 }.collect { if (it) vm.loadMore() } }
-    val songs = rememberSealed(remember(entries) { entries.map { it.song } }, actions)
-    LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-        item { Row(Modifier.padding(horizontal = 8.dp)) { TextAction(say.listeningStats, nav::stats); TextAction(say.clearHistory, vm::clear) } }
-        if (entries.isEmpty()) item { Text(noteText(Note.NO_HISTORY), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h")
+    LoadBox(history, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { entries ->
+        val rows = rememberSongListState(actions)
+        val list = rememberLazyListState()
+        LaunchedEffect(list, entries.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= entries.size - 30 }.collect { if (it) vm.loadMore() } }
+        val songs = rememberSealed(remember(entries) { entries.map { it.song } }, actions)
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            item { Row(Modifier.padding(horizontal = 8.dp)) { TextAction(say.listeningStats, nav::stats); TextAction(say.clearHistory, vm::clear) } }
+            if (entries.isEmpty()) item { Text(noteText(Note.NO_HISTORY), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h")
+        }
     }
 }
 
@@ -379,47 +381,48 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
         LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(StatsPeriod.entries) { p -> Chip(say.statsPeriod(p), period == p) { period = p } }
         }
-        val page = s ?: return@Column
-        val st = page.stats
-        val tiles = remember(page) { say.statsTiles(page) }
-        val habit = remember(page) { say.statsHabit(page) }
-        val headline = remember(page) { say.statsHeadline(page) }
-        val fromServer = page.source == StatsSource.SERVER_ACCOUNT
+        LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
+            val st = page.stats
+            val tiles = remember(page) { say.statsTiles(page) }
+            val habit = remember(page) { say.statsHabit(page) }
+            val headline = remember(page) { say.statsHeadline(page) }
+            val fromServer = page.source == StatsSource.SERVER_ACCOUNT
 
-        // The headline: two numbers worth reading from across the room, the rest as a grid of tiles.
-        Column(Modifier.padding(horizontal = Space.gutter, vertical = 14.dp)) {
-            Text("${st.plays}", style = MaterialTheme.typography.displaySmall)
-            Text(headline, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (fromServer) Text(
-                say.statsServerNote(server), Modifier.padding(top = 6.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Row(Modifier.padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp)) {
-            tiles.take(3).forEach { (value, label) -> StatTile(value, label, Modifier.weight(1f)) }
-        }
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-            tiles.drop(3).forEach { (value, label) -> StatTile(value, label, Modifier.weight(1f)) }
-        }
+            // The headline: two numbers worth reading from across the room, the rest as a grid of tiles.
+            Column(Modifier.padding(horizontal = Space.gutter, vertical = 14.dp)) {
+                Text("${st.plays}", style = MaterialTheme.typography.displaySmall)
+                Text(headline, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (fromServer) Text(
+                    say.statsServerNote(server), Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(Modifier.padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp)) {
+                tiles.take(3).forEach { (value, label) -> StatTile(value, label, Modifier.weight(1f)) }
+            }
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+                tiles.drop(3).forEach { (value, label) -> StatTile(value, label, Modifier.weight(1f)) }
+            }
 
-        habit?.let { said ->
-            SectionTitle(say.whenYouListen)
-            HourChart(page.hours)
-            Text(
-                said,
-                Modifier.padding(horizontal = Space.gutter, vertical = 6.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+            habit?.let { said ->
+                SectionTitle(say.whenYouListen)
+                HourChart(page.hours)
+                Text(
+                    said,
+                    Modifier.padding(horizontal = Space.gutter, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
-        if (st.topSongs.isNotEmpty()) SectionTitle(say.topSongs)
-        st.topSongs.forEachIndexed { i, t -> RankRow(i + 1, t.song.title, t.song.artist, "${t.plays}") }
-        if (st.topArtists.isNotEmpty()) SectionTitle(say.topArtists)
-        st.topArtists.forEachIndexed { i, t -> RankRow(i + 1, t.name, if (fromServer) "" else duration(t.listenedMs / 1000), "${t.plays}") }
-        if (st.topAlbums.isNotEmpty()) SectionTitle(say.topAlbums)
-        st.topAlbums.forEachIndexed { i, t -> RankRow(i + 1, t.name, "", "${t.plays}") }
-        if (st.topGenres.isNotEmpty()) SectionTitle(say.topGenres)
-        st.topGenres.forEachIndexed { i, t -> RankRow(i + 1, t.name, "", "${t.plays}") }
+            if (st.topSongs.isNotEmpty()) SectionTitle(say.topSongs)
+            st.topSongs.forEachIndexed { i, t -> RankRow(i + 1, t.song.title, t.song.artist, "${t.plays}") }
+            if (st.topArtists.isNotEmpty()) SectionTitle(say.topArtists)
+            st.topArtists.forEachIndexed { i, t -> RankRow(i + 1, t.name, if (fromServer) "" else duration(t.listenedMs / 1000), "${t.plays}") }
+            if (st.topAlbums.isNotEmpty()) SectionTitle(say.topAlbums)
+            st.topAlbums.forEachIndexed { i, t -> RankRow(i + 1, t.name, "", "${t.plays}") }
+            if (st.topGenres.isNotEmpty()) SectionTitle(say.topGenres)
+            st.topGenres.forEachIndexed { i, t -> RankRow(i + 1, t.name, "", "${t.plays}") }
+        }
     }
 }
 

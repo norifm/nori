@@ -1717,7 +1717,7 @@ impl Handle {
         }
         let (search, client, out) = (self.search.clone(), self.client.clone(), self.out.clone());
         self.run(async move {
-            if let Some(v) = search.answer(client, query, error).await {
+            if let Some(v) = search.answer(client, query, error, |v| out(Said::Search(v))).await {
                 out(Said::Search(v));
             }
         });
@@ -1725,11 +1725,11 @@ impl Handle {
 
     /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;
     /// None offline or when stale.
-    pub fn search_server_now(&self, query: String, error: fn(&NetError) -> String) -> Option<SearchView> {
+    pub fn search_server_showing_now(&self, query: String, error: fn(&NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {
         if self.offline || query.trim().is_empty() {
             return None;
         }
-        block_on(self.search.answer(self.client.clone(), query, error))
+        block_on(self.search.answer(self.client.clone(), query, error, show))
     }
 
     /// Saved profile `id` signed in to again (its form saved), or joined to the group open here: where it

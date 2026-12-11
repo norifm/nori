@@ -9227,6 +9227,9 @@ component StatPlates inherits Rectangle {
 // what else they count on plates, the listening day as 24 bars and when it peaks, then the top lists. A wide
 // window sets the plates beside the plays and the top lists two across.
 component StatsView inherits Remembered {
+    in property <[SketchPart]> sketch;
+    in property <float> sketch-shown;
+    in property <float> answer: 1;
     in property <[string]> sources;
     in property <int> source;
     in property <[string]> periods;
@@ -9288,7 +9291,18 @@ component StatsView inherits Remembered {
                 clicked => { root.period-chosen(i); }
             }
         }
+        if root.sketch-shown > 0: Rectangle {
+            height: 0;
+            PageSketch {
+                y: 0;
+                width: parent.width;
+                parts: root.sketch;
+                fill: root.height;
+                opacity: root.sketch-shown;
+            }
+        }
         if root.ready && root.wide: HorizontalLayout {
+            opacity: root.answer;
             spacing: 48px;
             padding-bottom: 44px;
             StatsHeadline {
@@ -9303,6 +9317,7 @@ component StatsView inherits Remembered {
             }
         }
         if root.ready && !root.wide: VerticalLayout {
+            opacity: root.answer;
             spacing: 20px;
             padding-bottom: 36px;
             StatsHeadline {
@@ -9316,6 +9331,7 @@ component StatsView inherits Remembered {
         }
         // Twenty-four bars: the shape of a listening day says more than its busiest hour alone.
         if root.ready && root.habit != "": VerticalLayout {
+            opacity: root.answer;
             padding-bottom: 44px;
             SectionTitle {
                 text: L10n.t("When you listen");
@@ -9358,6 +9374,7 @@ component StatsView inherits Remembered {
             }
         }
         for row in root.ready ? ceil(root.tops.length / root.across) : 0: top-row := HorizontalLayout {
+            opacity: root.answer;
             property <int> at: row * root.across;
             // Two across share the row evenly, whatever their names' widths.
             property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
@@ -9660,7 +9677,13 @@ export component AppWindow inherits Window {
     // What the view shown stands in place of what it reads (the core's `sketch`), and how far its sketch
     // and its answer show as one fades into the other.
     in property <[SketchPart]> sketch;
-    waiting := Waiting { reading: root.loading; }
+    // A refresh leaves what the page already shows in place.
+    waiting := Waiting {
+        reading: root.loading && (root.list-empty || root.view == View.page || root.view == View.import
+            || (root.view == View.shelf && root.shelf-cards.length == 0)
+            || (root.view == View.decades && root.decades.length == 0)
+            || (root.view == View.stats && !root.stats-ready));
+    }
     in property <string> failed;
     in property <string> note;
     in property <bool> note-error;
@@ -9862,6 +9885,13 @@ export component AppWindow inherits Window {
     in property <string> search-note;
     // The server has not answered the search yet.
     in property <bool> search-busy;
+    in property <bool> search-pending;
+    in property <[SketchPart]> search-sketch;
+    property <bool> browse-empty: root.recent-searches.length == 0 && root.search-genres.length == 0 && root.decades.length == 0;
+    search-wait := Waiting {
+        reading: (root.search-pending && (root.view == View.search || root.search-preview-open))
+            || (root.view == View.search && root.search-blank && root.browse-empty && root.loading);
+    }
 
     // The page open: 0 album, 1 artist, 2 playlist, and its id (the sidebar marks a playlist's).
     in property <PageLayout> page-kind;
@@ -10114,6 +10144,8 @@ export component AppWindow inherits Window {
     in property <string> artist-name;
     in property <string> artist-caption;
     in property <[Shelf]> artist-shelves;
+    in property <bool> artist-reading;
+    in property <[SketchPart]> artist-sketch;
     callback choose-artist(string, string);
     callback play-chosen-artist(/* shuffle */ bool);
     // The equalizer page (view 9), from the settings.
@@ -10707,7 +10739,8 @@ export component AppWindow inherits Window {
     in-out property <int> search-preview-at: -1;
     callback search-preview-pick(int);
     // The preview shows: the top pill widens its field to it.
-    out property <bool> search-preview-shown: root.search-preview-open && root.view != View.search && (root.search-preview.length > 0 || root.search-nothing);
+    out property <bool> search-preview-shown: root.search-preview-open && root.view != View.search
+        && (root.search-preview.length > 0 || root.search-nothing || root.search-note != "" || (root.search-pending && search-wait.sketch > 0));
     callback search-preview-changed();
     changed search-preview-shown => { root.search-preview-changed(); }
     // From the top pill's field: the arrows' step through the preview, Enter, Escape and Tab's step through
@@ -11429,8 +11462,16 @@ export component AppWindow inherits Window {
 
                 // What the top pill's search field found; the field is the pill's.
                 if root.view == View.search: Fade {
+                    if search-wait.sketch > 0: PageSketch {
+                        x: Frame.column-x(root.page-w);
+                        y: Chrome.top-room + 8px;
+                        width: Frame.column-w(root.page-w);
+                        parts: root.search-sketch;
+                        fill: parent.height - self.y;
+                        opacity: search-wait.sketch;
+                    }
                     // The server is still being asked: a sliver sweeping under the top pill, over the page.
-                    if root.search-busy: Rectangle {
+                    if root.search-busy && (!root.search-pending || search-wait.sketch > 0): Rectangle {
                         y: Chrome.top-room - 6px;
                         x: Frame.column-x(root.page-w);
                         width: Frame.column-w(root.page-w);
@@ -11447,13 +11488,15 @@ export component AppWindow inherits Window {
                         }
                     }
                     // Nothing to list (no searches yet, or nothing found): a word in the middle of the page, as Android's.
-                    if (root.search-blank && root.recent-searches.length == 0 && root.search-genres.length == 0 && root.decades.length == 0) || root.search-nothing: EmptyNote {
+                    if (root.search-blank && root.browse-empty && !root.loading && root.failed == "") || root.search-nothing: EmptyNote {
+                        opacity: search-wait.answer;
                         padding-top: Chrome.top-room;
                         padding-bottom: Chrome.bottom-room;
                         icon: Icons.search;
                         title: root.search-nothing ? L10n.t("Nothing found") : L10n.t("Search");
                     }
                     VerticalLayout {
+                        opacity: search-wait.answer;
                         Remembered {
                             vertical-stretch: 1;
                             content-height: found.preferred-height;
@@ -11467,7 +11510,7 @@ export component AppWindow inherits Window {
                                 // Before a search, as Android's: the searches made before, newest first, then ways in
                                 // that need no words, the library's biggest genres and its decades. In the page's column,
                                 // under the top pill.
-                                if root.search-blank && (root.recent-searches.length > 0 || root.search-genres.length > 0 || root.decades.length > 0): HorizontalLayout {
+                                if root.search-blank && !root.browse-empty: HorizontalLayout {
                                     browse := VerticalLayout {
                                         spacing: 28px;
                                         if root.recent-searches.length > 0: VerticalLayout {
@@ -11811,7 +11854,16 @@ export component AppWindow inherits Window {
                             shuffle: root.can-shuffle;
                             shuffled => { root.shuffle-library(true); }
                         }
+                        if waiting.sketch > 0: PageSketch {
+                            y: rows-scroll.head;
+                            width: rows-scroll.width;
+                            pad: root.page-gutter;
+                            parts: root.sketch;
+                            fill: rows-scroll.height - self.y;
+                            opacity: waiting.sketch;
+                        }
                         for slot in self.slots: artist-row := ShelfView {
+                            opacity: waiting.answer;
                             flow: root.slide-flow;
                             lag: root.page-lag;
                             swing: root.slide-swing;
@@ -12007,6 +12059,7 @@ export component AppWindow inherits Window {
 
                 // Artists as Music lists them: every artist down the left, the one chosen on the right.
                 if root.view == View.artists: Fade {
+                    artist-wait := Waiting { reading: root.artist-reading; }
                     // In the frame, as the other library pages: the rows' plates start at its margin.
                     property <length> list-x: root.page-gutter - 12px;
                     Text {
@@ -12174,7 +12227,17 @@ export component AppWindow inherits Window {
                                 height: 1px;
                                 background: Theme.hairline;
                             }
+                            if artist-wait.sketch > 0: Rectangle {
+                                height: 0;
+                                PageSketch {
+                                    y: 0;
+                                    width: parent.width;
+                                    parts: root.artist-sketch;
+                                    opacity: artist-wait.sketch;
+                                }
+                            }
                             if root.artist-chosen != "": ReleaseShelves {
+                                opacity: artist-wait.answer;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
@@ -12396,8 +12459,8 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // The genres with songs, by name, as Android's list: each its songs counted, opening its page.
-                if root.view == View.genres: Fade {
+                // The genres by name or decades newest first, each opening its songs.
+                if root.view == View.genres || root.view == View.decades: Fade {
                     push: true;
                     if waiting.sketch > 0: PageSketch {
                         x: Frame.column-x(parent.width);
@@ -12408,23 +12471,16 @@ export component AppWindow inherits Window {
                         opacity: waiting.sketch;
                     }
                     LineList {
-                        title: L10n.t("Genres");
-                        for g in root.genres: PlainLine {
+                        title: root.view == View.genres ? L10n.t("Genres") : L10n.t("Decades");
+                        for g in root.view == View.genres ? root.genres : []: PlainLine {
                             opacity: waiting.answer;
                             text: g.title;
                             count: g.count;
                             clicked => { root.open-genre(g.id); }
                             menu(x, y) => { Go.card-menu(g, @image-url(""), x, y); }
                         }
-                    }
-                }
-
-                // The decades with songs, newest first, as Android's list: each its songs counted, opening its page.
-                if root.view == View.decades: Fade {
-                    push: true;
-                    LineList {
-                        title: L10n.t("Decades");
-                        for d in root.decades: PlainLine {
+                        for d in root.view == View.decades ? root.decades : []: PlainLine {
+                            opacity: waiting.answer;
                             text: d.name;
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
@@ -12471,7 +12527,16 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {
                             vertical-stretch: 1;
+                            if waiting.sketch > 0: PageSketch {
+                                y: 0;
+                                width: parent.width;
+                                pad: root.page-gutter;
+                                parts: root.sketch;
+                                fill: parent.height;
+                                opacity: waiting.sketch;
+                            }
                             history-list := ListView {
+                                opacity: waiting.answer;
                                 width: parent.width;
                                 height: parent.height;
                                 vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -12515,6 +12580,9 @@ export component AppWindow inherits Window {
                 if root.view == View.stats: Fade {
                     push: true;
                     StatsView {
+                        sketch: root.sketch;
+                        sketch-shown: waiting.sketch;
+                        answer: waiting.answer;
                         sources: root.stats-sources;
                         source: root.stats-source;
                         periods: root.stats-periods;
@@ -12613,6 +12681,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             import-list := Rectangle {
+                                opacity: waiting.answer;
                                 property <length> seen-from: -import-flick.content-y - self.y;
                                 property <length> seen-to: self.seen-from + import-flick.height;
                                 height: root.import-rows.length * 56px;
@@ -12634,6 +12703,14 @@ export component AppWindow inherits Window {
                 // On a wide window it stands in the column an album's page does, the gutters inside it.
                 if root.view == View.downloads: Fade {
                     push: true;
+                    if waiting.sketch > 0: PageSketch {
+                        x: Frame.column-x(parent.width);
+                        y: Frame.under-bar;
+                        width: Frame.column-w(parent.width);
+                        parts: root.sketch;
+                        fill: parent.height - self.y;
+                        opacity: waiting.sketch;
+                    }
                     downloads-flick := Remembered {
                         property <length> inset: max(0px, Frame.column-x(self.width) - root.page-gutter);
                         content-height: kept.preferred-height;
@@ -12663,6 +12740,7 @@ export component AppWindow inherits Window {
                             }
                             // How far the queue is, and Stop all and Retry all.
                             if root.downloads-picked < 0 && root.downloads-unfinished: VerticalLayout {
+                                opacity: waiting.answer;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 20px;
@@ -12724,6 +12802,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-chips.length > 0: HorizontalLayout {
+                                opacity: waiting.answer;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 20px;
@@ -12737,6 +12816,7 @@ export component AppWindow inherits Window {
                             }
                             // Downloading, waiting and failed: each song with its stop (and a failed one's retry).
                             if root.downloads-picked < 0 && root.download-lines.length > 0: VerticalLayout {
+                                opacity: waiting.answer;
                                 padding-bottom: 20px;
                                 for l in root.download-lines: Rectangle {
                                     height: l.kind == 0 ? 34px : l.kind == 2 ? 26px : 44px;
@@ -12800,6 +12880,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked < 0 && root.downloaded-playlists.length > 0: kept-playlists := ShelfView {
+                                opacity: waiting.answer;
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
                                 swing: root.slide-swing;
@@ -12821,6 +12902,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked < 0 && root.downloaded-albums.length > 0: kept-albums := ShelfView {
+                                opacity: waiting.answer;
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
                                 swing: root.slide-swing;
@@ -12842,6 +12924,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked == 0 || root.downloads-picked == 1 || root.downloads-picked == 3: HorizontalLayout {
+                                opacity: waiting.answer;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 Grid {
@@ -12878,6 +12961,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.downloads-picked < 0 && root.songs.length > 0 && (root.downloaded-albums.length > 0 || root.downloaded-playlists.length > 0): HorizontalLayout {
+                                opacity: waiting.answer;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 6px;
@@ -12887,6 +12971,7 @@ export component AppWindow inherits Window {
                             }
                             // Only the rows on screen (and a few either side) are made, as a page's.
                             if root.downloads-picked < 0 || root.downloads-picked == 2: kept-songs := Rectangle {
+                                opacity: waiting.answer;
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -downloads-flick.content-y - self.y - self.head + downloads-flick.height + 400px;
@@ -13584,29 +13669,16 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // A view with no sketch says it reads, only when the read takes a moment, then faded in: a page
-                // that comes at once never shows it.
-                if root.loading && root.sketch.length == 0: Text {
-                    property <bool> said;
-                    text: L10n.t("Loading…");
-                    color: Theme.dim;
-                    opacity: self.said ? 1 : 0;
-                    animate opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
-                    Timer {
-                        interval: 400ms;
-                        running: !parent.said;
-                        triggered => { parent.said = true; }
-                    }
-                }
                 // A list that came back empty, or that the filter left nothing of.
                 if !root.loading && root.failed == "" && root.list-empty: EmptyNote {
+                    opacity: waiting.answer;
                     x: root.view == View.artists ? 300px + (parent.width - 300px) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - 300px) * 0.7 : parent.width * 0.6;
                     icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
                     title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
-                if root.failed != "" && !root.loading: Text {
+                if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
                     text: root.failed;
                     color: Theme.dim;
@@ -16784,16 +16856,25 @@ export component AppWindow inherits Window {
                 content-height: hits.preferred-height;
                 hits := VerticalLayout {
                     padding: MenuShape.inset;
-                    if root.search-preview.length == 0: HorizontalLayout {
+                    if root.search-pending && search-wait.sketch > 0: PageSketch {
+                        parts: root.search-sketch;
+                        pad: MenuShape.inset;
+                        fill: 3 * 56px;
+                        opacity: search-wait.sketch;
+                    }
+                    if root.search-preview.length == 0 && (root.search-nothing || root.search-note != ""): HorizontalLayout {
+                        opacity: search-wait.answer;
                         padding-left: 10px;
                         Text {
                             height: 40px;
-                            text: L10n.t("Nothing found");
+                            text: root.search-nothing ? L10n.t("Nothing found") : root.search-note;
                             color: Theme.dim;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                     for c[i] in root.search-preview: hit := ResultFace {
+                        opacity: self.strength * search-wait.answer;
                         dimmed: root.search-library-only && c.remote;
                         property <bool> lit: c.kind >= 0 && i == root.search-preview-at;
                         height: c.kind == -1 ? (i == 0 ? 24px : 38px) : c.kind == 5 ? 46px : 48px;

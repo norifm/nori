@@ -1,8 +1,9 @@
 // The search, one for the top bar's field and the search page: the core's search session in the worker
-// (`search_typed`, `search_ask`, `search_pick`, `search_library_only`). Every key is answered from the offline
+// (`search_typed`, `search_showing`, `search_pick`, `search_library_only`). Every key is answered from the offline
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
-import { ask } from "../rpc";
+import { failure, type Failure } from "../errors";
+import { ask, searchShowing } from "../rpc";
 import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
@@ -25,39 +26,66 @@ export type View = {
   fallback: string | null;
 };
 
-export const search = $state<{ view: View | null; text: string; recent: string[] }>({ view: null, text: "", recent: [] });
+export const search = $state<{ view: View | null; error?: Failure; recent: string[] }>({ view: null, recent: [] });
+let request: { query: string } | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** The view `call` asks the worker for; none (stale, or read while another profile opened) changes
- * nothing. */
-async function show(call: () => Promise<string>) {
-  const got = await bound(() => call().catch(() => "null"));
-  const v: View | null = got?.value ? JSON.parse(got.value) : null;
-  if (v) search.view = v;
+/** A route can change before its reader runs. Only show answers for the field on screen. */
+export function results(text: string) {
+  return search.view?.query === text.trim() ? search.view : null;
 }
 
-/** Another profile opened: the search, its results and the text they answer go, so the same text typed
- * again is asked of the profile open now. */
+/** The index, the server's first matches and its full answer belong to the same edit, even when
+ * the field returns to an earlier query. */
+async function show(call: (part: (json: string) => void) => Promise<string>) {
+  const edit = request;
+  function apply(json: string) {
+    if (!edit || edit !== request) return;
+    const v: View | null = JSON.parse(json);
+    if (!v || v.query !== edit.query || v.state === "blank") return;
+    if (v.state === "asking" && !v.kinds.length) return;
+    search.view = v;
+    search.error = undefined;
+  }
+  try {
+    const got = await bound(() => call(apply));
+    if (got) apply(got.value);
+  } catch (e) {
+    if (edit === request) search.error = failure(e);
+  }
+}
+
+/** Another profile opened: no answer or scheduled search carries over. */
 export function forgetSearch() {
   clearTimeout(timer);
-  [search.view, search.text, search.recent] = [null, "", []];
+  request = undefined;
+  search.view = null;
+  search.error = undefined;
+  search.recent = [];
 }
 
-/** The field now holds `text`. The same text again asks nothing. */
+/** The field now holds `text`. The same query again asks nothing. */
 export async function typed(text: string) {
-  if (text === search.text && search.view) return;
-  search.text = text;
+  const query = text.trim();
+  if (query === request?.query) return;
+  const edit = { query };
+  request = edit;
   clearTimeout(timer);
+  search.view = null;
+  search.error = undefined;
   await show(() => ask<string>("search_typed", text));
-  const q = text.trim();
-  if (!q) {
-    search.recent = JSON.parse(await ask<string>("search_history").catch(() => "[]"));
+  if (edit !== request) return;
+  if (!query) {
+    const recent = await ask<string>("search_history").catch(() => "[]");
+    if (edit === request) search.recent = JSON.parse(recent);
     return;
   }
-  const ms = await ask<number>("search_delay", q);
-  if (search.text.trim() !== q) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => void show(() => ask<string>("search_ask", q)), ms);
+  try {
+    const ms = await ask<number>("search_delay", query);
+    if (edit === request) timer = setTimeout(() => void show((part) => searchShowing(query, part)), ms);
+  } catch (e) {
+    if (edit === request) search.error = failure(e);
+  }
 }
 
 /** Kind chip `kind` picked, null for All. */
@@ -71,7 +99,7 @@ export async function libraryOnly(on: boolean) {
 
 /** The query in the field is worth keeping in the recent searches: it was sent, or acted on. */
 export function remember() {
-  const q = search.text.trim();
+  const q = request?.query;
   if (q) void ask("search_remember", q).catch(() => {});
 }
 

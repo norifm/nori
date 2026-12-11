@@ -824,12 +824,17 @@ mod tests {
         }
     }
 
-    /// A manifest naming pipes is written for the API that has them; one naming none, for the API before,
-    /// which every nori since 7 runs.
     #[test]
-    fn only_a_manifest_naming_pipes_needs_their_api() {
-        let api = |pipes| written(&sdk::Manifest { pipes, ..sdk::Manifest::new("fm.nori.a") }, 0).api;
-        assert_eq!((api(&[]), api(&["discord-ipc-*"])), (nori_plugin_index::section::API_WITHOUT_PIPES, API));
+    fn a_plugin_needs_only_the_api_of_its_imports() {
+        use nori_plugin_index::section::{API_PIPES, API_WITHOUT_PIPES, runs};
+        for (pipes, search_parts, expected) in [
+            (&[][..], false, API_WITHOUT_PIPES), (&["discord-ipc-*"], false, API_PIPES),
+            (&[], true, API), (&["discord-ipc-*"], true, API),
+        ] {
+            let api = written(&sdk::Manifest { pipes, search_parts, ..sdk::Manifest::new("fm.nori.a") }, 0).api;
+            assert_eq!(api, expected);
+            assert!(runs(api));
+        }
     }
 
     #[test]

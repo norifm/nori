@@ -105,7 +105,10 @@ interface notices {
 /// Part of a provider's answer to the read it is in, shown before the whole comes: a read of many
 /// requests one after another (a long playlist's pages) shows what its first one brought.
 interface parts {
-    use types.{playlist-page};
+    use types.{playlist-page, found};
+
+    /// Playable matches for the current search. The complete answer replaces them.
+    show-search: func(matches: found);
 
     /// The playlist read now, as far as it is known. Outside a playlist's read it is not shown.
     show-playlist: func(page: playlist-page);

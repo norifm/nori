@@ -12,32 +12,34 @@
   import { pointer } from "../state/ui.svelte";
   import { sources } from "../state/sources.svelte";
   import { player } from "../state/player.svelte";
-  import { remember, search, typed, type Kind, type Line } from "../state/search.svelte";
+  import { remember, results, search, typed, type Kind, type Line } from "../state/search.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import Reads from "./Reads.svelte";
+  import { come, still } from "./motion";
 
   let query = $state("");
   // The search page's query, however it was reached (typed, a link, Back).
   $effect(() => {
     if (route.top === "search") query = route.arg;
   });
-  const found = $derived(search.view && search.view.state !== "blank" ? search.view : null);
+  const found = $derived(results(query));
   let open = $state(false);
   let focused = $state(false);
   /** The line the arrows are on, by its place in the preview it was walked in (`of`); -1 for none. */
   let walked = $state.raw<{ of: Line[]; at: number }>({ of: [], at: -1 });
   let box = $state<HTMLDivElement>();
-  const still = () => document.documentElement.classList.contains("still");
 
-  function edited() {
+  function edited(text: string) {
+    query = text;
     open = !!query.trim();
     walk(-1);
     if (route.top === "search") searchFor(query);
     void typed(query);
   }
 
-  const shown = $derived(open && !!found && route.top !== "search");
+  const shown = $derived(open && !!query.trim() && route.top !== "search");
   const lines = $derived(found?.preview ?? []);
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
@@ -112,8 +114,7 @@
       // The preview shut; on the search page, the field cleared, then the search left.
       if (shown) close();
       else if (route.top === "search" && query) {
-        query = "";
-        edited();
+        edited("");
       } else if (route.top === "search") {
         e.currentTarget.blur();
         history.back();
@@ -153,43 +154,52 @@
       aria-activedescendant={shown && at >= 0 ? `search-line-${at}` : undefined}
       role="combobox"
       autocomplete="off"
-      bind:value={query}
-      oninput={edited}
-      onfocus={() => ((focused = true), (open = route.top !== "search" && !!query.trim()))}
+      value={query}
+      oninput={(e) => edited(e.currentTarget.value)}
+      onfocus={() => {
+        focused = true;
+        open = route.top !== "search" && !!query.trim();
+        if (open) void typed(query);
+      }}
       onblur={() => (focused = false)}
       onkeydown={keys}
     />
   </form>
-  {#if shown && found}
+  {#if shown}
     <div class="popover results" id="search-preview" role="listbox" aria-label={W.search} transition:fly={{ y: -6, duration: still() ? 0 : 160, easing: cubicOut }}>
-      {#if !lines.length}<p class="empty">{W.noResults}</p>{/if}
-      {#each lines as l, i (i)}
-        {#if l.line === "top"}
-          <div class="cap" class:first={i === 0}>{W.topResult}</div>
-        {:else if l.line === "head"}
-          <div class="cap" class:first={i === 0}>{heads[l.kind]}</div>
-        {:else}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div class="res" inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
-            {#if l.line === "artist"}
-              {@const a = found.artists[l.at]}
-              <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
-            {:else if l.line === "album"}
-              {@const a = found.albums[l.at]}
-              <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
-            {:else if l.line === "playlist"}
-              {@const p = found.playlists[l.at]}
-              <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" mark={sources.mark(p)} /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
-            {:else if l.line === "song"}
-              {@const s = found.songs[l.at]}
-              <span class="art"><Cover src={s.cover} radius="var(--inner-art)" mark={sources.mark(s)} /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
-              <Icon name="play-solid" />
-            {:else}
-              <span class="words"><span class="clip">{W.moreResults}</span></span><Icon name="nav-arrow-right" />
-            {/if}
-          </div>
-        {/if}
-      {/each}
+      <Reads ready={!!found || !!search.error} reading="Search" compact />
+      {#if search.error}<p class="empty">{W.pageFailed(search.error)}</p>
+      {:else if found?.state === "nothing"}<p class="empty">{W.noResults}</p>
+      {:else if found?.state === "failed" && !lines.length}<p class="empty">{found.fallback || W.pageFailed(null)}</p>
+      {:else if found}
+        {#each lines as l, i (i)}
+          {#if l.line === "top"}
+            <div class="cap" class:first={i === 0}>{W.topResult}</div>
+          {:else if l.line === "head"}
+            <div class="cap" class:first={i === 0}>{heads[l.kind]}</div>
+          {:else}
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <div class="res" in:come inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
+              {#if l.line === "artist"}
+                {@const a = found.artists[l.at]}
+                <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
+              {:else if l.line === "album"}
+                {@const a = found.albums[l.at]}
+                <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
+              {:else if l.line === "playlist"}
+                {@const p = found.playlists[l.at]}
+                <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" mark={sources.mark(p)} /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
+              {:else if l.line === "song"}
+                {@const s = found.songs[l.at]}
+                <span class="art"><Cover src={s.cover} radius="var(--inner-art)" mark={sources.mark(s)} /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
+                <Icon name="play-solid" />
+              {:else}
+                <span class="words"><span class="clip">{W.moreResults}</span></span><Icon name="nav-arrow-right" />
+              {/if}
+            </div>
+          {/if}
+        {/each}
+      {/if}
     </div>
   {/if}
 </div>
@@ -279,6 +289,9 @@
     max-height: calc(100vh - 160px);
     overflow-y: auto;
     z-index: 5;
+  }
+  .results:has(> :global(.reads:empty:only-child)) {
+    visibility: hidden;
   }
   .cap {
     font-size: 11px;

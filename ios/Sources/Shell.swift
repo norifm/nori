@@ -638,7 +638,6 @@ final class SearchPage: PageController, UITextFieldDelegate {
     /// The kinds the chips after All stand for, as the page names them.
     private var kinds: [String] = []
     private var pending: DispatchWorkItem?
-    private var typed = ""
     /// The pause before the server is asked (the core's), seconds.
     private let delay = Double(nori_ios_search_delay_ms()) / 1000
 
@@ -711,7 +710,7 @@ final class SearchPage: PageController, UITextFieldDelegate {
 
     private func pick(_ key: String) {
         key.withCString { nori_ios_search_pick($0) }
-        query(typed)
+        reload()
     }
 
     override func whole(_ section: Int) -> (() -> Void)? {
@@ -722,21 +721,21 @@ final class SearchPage: PageController, UITextFieldDelegate {
 
     @objc private func libraryChanged() {
         nori_ios_search_library_only(libraryOnly.isOn ? 1 : 0)
-        query(typed)
+        reload()
     }
 
-    private func showChips(_ a: PageAnswer) {
-        let found = a.raw["kinds"] as? [String] ?? []
-        let chosen = (a.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+    private func showChips(_ a: PageAnswer?) {
+        let found = a?.raw["kinds"] as? [String] ?? []
+        let chosen = (a?.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
         if found != kinds {
             kinds = found
             chips.set([Say.searchAll] + found.map { Say.shelf($0) }, chosen: chosen)
         } else {
             for chip in chips.chips { chip.chosen = chip.tag == chosen }
         }
-        let show = !found.isEmpty && !typed.isEmpty
-        libraryOnly.setOn(a.raw["libraryOnly"] as? Bool == true, animated: false)
-        libraryRow.isHidden = !show || a.raw["libraryOffered"] as? Bool != true
+        let show = !found.isEmpty && !arg.isEmpty
+        libraryOnly.setOn(a?.raw["libraryOnly"] as? Bool == true, animated: false)
+        libraryRow.isHidden = !show || a?.raw["libraryOffered"] as? Bool != true
         let bottom: CGFloat = chosen == 0 ? 0 : Space.row
         if show != (chips.superview != nil) || filters.layoutMargins.bottom != bottom {
             if show && chips.superview == nil { filters.addArrangedSubview(chips) }
@@ -760,25 +759,23 @@ final class SearchPage: PageController, UITextFieldDelegate {
     }
 
     override func reload() {
-        guard Core.shared.isOpen else { return super.reload() }
-        query(typed)
-    }
-
-    private func query(_ text: String) {
-        read(NORI_PAGE_SEARCH, text)
+        pending?.cancel()
+        pending = nil
+        super.reload()
     }
 
     override func took(_ a: PageAnswer, appending: Bool) {
-        let changed = (a.raw["kind"] as? String) != (answer?.raw["kind"] as? String) ||
-            (a.raw["libraryOnly"] as? Bool ?? false) != (answer?.raw["libraryOnly"] as? Bool ?? false)
-        if changed && !Motion.plain {
+        if let previous = answer?.raw, !Motion.plain, let sketch,
+           previous["server"] as? Bool == false ||
+            (a.raw["kind"] as? String) != (previous["kind"] as? String) ||
+            (a.raw["libraryOnly"] as? Bool) != (previous["libraryOnly"] as? Bool) {
             let fade = CATransition()
             fade.type = .fade
-            fade.duration = 0.18
+            fade.duration = sketch.ease
             tableView.layer.add(fade, forKey: "search")
         }
         showChips(a)
-        if let recent = a.raw["recent"] as? [String], typed.isEmpty {
+        if let recent = a.raw["recent"] as? [String], arg.isEmpty {
             let items = recent.map { ["k": "recent", "id": $0, "t": $0] }
             super.took(PageAnswer(["sections": items.isEmpty ? [] : [["key": "", "items": items]]]), appending: false)
             return
@@ -789,20 +786,23 @@ final class SearchPage: PageController, UITextFieldDelegate {
     @objc private func edited() {
         let text = search.text ?? ""
         search.rightViewMode = text.isEmpty ? .never : .always
-        guard text != typed else { return }
-        typed = text
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query != arg else { return }
+        arg = query
         pending?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.query(text) }
+        tableView.layer.removeAnimation(forKey: "search")
+        showChips(nil)
+        clearAnswer()
+        guard !query.isEmpty else { return reload() }
+        let work = DispatchWorkItem { [weak self] in self?.reload() }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
-        let text = textField.text ?? ""
-        text.withCString { nori_ios_remember($0) }
-        pending?.cancel()
-        query(text)
+        arg.withCString { nori_ios_remember($0) }
+        reload()
         return true
     }
 
@@ -812,7 +812,7 @@ final class SearchPage: PageController, UITextFieldDelegate {
             edited()
             return
         }
-        if !typed.isEmpty { typed.withCString { nori_ios_remember($0) } }
+        if !arg.isEmpty { arg.withCString { nori_ios_remember($0) } }
         super.open(item)
     }
 }

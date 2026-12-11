@@ -235,6 +235,69 @@ fn search_library_keeps_cloud_results_but_blocks_their_actions() {
     assert_eq!(*actions.borrow(), ["song"]);
 }
 
+fn pending() -> SearchView {
+    SearchView { query: "alpha".into(), text: "alpha".into(), answer: SearchShown::Asking { index: None }, ..Default::default() }
+}
+
+#[test]
+fn search_preview_waits_before_showing_placeholders() {
+    let r = rig(1280.0, 800.0, false);
+    wear_stage(&r.ui);
+    r.ui.set_view(View::Albums);
+    r.settle();
+    r.ui.set_search_preview_open(true);
+    r.ui.global::<Motion>().set_reduced(true);
+    show(&r, pending());
+    slint::platform::update_timers_and_animations();
+    assert!(!r.ui.get_search_preview_shown());
+    r.settle();
+    assert!(r.ui.get_search_preview_shown() && !r.ui.get_search_nothing());
+    show(&r, answered("alpha", None));
+    r.settle();
+    assert!(r.ui.get_search_preview_shown() && r.ui.get_search_preview().row_count() > 0);
+    show(&r, SearchView::default());
+    r.settle();
+    assert!(!r.ui.get_search_preview_shown());
+}
+
+#[test]
+fn search_sketch_waits_for_the_first_usable_answer() {
+    let r = rig(1280.0, 800.0, false);
+    wear_stage(&r.ui);
+    let stage = nori_core::stage::stage();
+    let step = |ms| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        let frame = r.ui.window().take_snapshot().unwrap();
+        // Below the progress bar, which also runs while the index's answer shows.
+        frame.as_bytes()[1280 * 4 * 120..].to_vec()
+    };
+    r.settle();
+    show(&r, pending());
+    let blank = step(1);
+    assert!(step(100) == blank);
+    step(stage.quick_load_ms as u64);
+    let rows = step(stage.fade_ms as u64);
+    assert!(rows != blank, "a slow search draws the songs' places");
+    assert!(step(400) != rows, "the sheen moves");
+    let mut early = answered("alpha", None);
+    early.answer = SearchShown::Asking { index: early.answer.into_result() };
+    show(&r, early);
+    let start = step(1);
+    let result = step(stage.fade_ms as u64 + 1);
+    assert!(result != start && result != blank, "the first results fade in");
+    assert!(step(400) == result, "while the server reads, the first answer stays");
+    show(&r, answered("alpha", None));
+    assert!(step(1) == result, "the same answer stays in place");
+    r.ui.global::<Motion>().set_reduced(true);
+    show(&r, pending());
+    step(1);
+    let still = step(stage.quick_load_ms as u64 + 1);
+    assert!(still != blank && step(500) == still);
+    show(&r, answered("alpha", None));
+    assert!(step(1) == result, "reduced motion goes straight to the answer");
+}
+
 #[test]
 fn the_search_pages_states_drawn() {
     use nori_core::search::SearchKind;

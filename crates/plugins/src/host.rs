@@ -7,6 +7,7 @@ use std::sync::Arc;
 use nori_net::transport::{Exchange, FailureKind, HttpMethod, Transport, TransportError};
 
 use crate::runtime::nori::plugin::{http, log, notices, parts, rows, settings, store};
+use crate::runtime::points::provider::Page;
 use crate::runtime::{types, Host};
 
 /// A value of a plugin's row or one of nori's settings.
@@ -508,9 +509,15 @@ impl notices::Host for Host {
 }
 
 impl parts::Host for Host {
+    fn show_search(&mut self, matches: types::Found) {
+        if let Some(shown) = &self.parts {
+            shown(Page::Found(matches));
+        }
+    }
+
     fn show_playlist(&mut self, page: types::PlaylistPage) {
         if let Some(shown) = &self.parts {
-            shown(page);
+            shown(Page::Playlist(page));
         }
     }
 }

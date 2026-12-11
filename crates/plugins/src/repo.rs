@@ -486,14 +486,15 @@ mod tests {
             {"id": "a.b", "name": "A", "source": "https://git.example/a", "versions": [
                 {"version": "0.9.0", "api": 7, "url": "a-0.9.0.noriplugin", "sha256": "AB"},
                 {"version": "0.10.0", "api": 8, "url": "https://cdn.example/a-0.10.0.noriplugin", "sha256": "cd", "released": "2026-11-02"},
+                {"version": "0.11.0", "api": 9, "url": "a-0.11.0.noriplugin", "sha256": "DB"},
                 {"version": "2.0.0", "api": 6, "url": "a-2.0.0.noriplugin", "sha256": "ef"}
             ]},
-            {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 9, "url": "c.noriplugin", "sha256": "00"}]}
+            {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 99, "url": "c.noriplugin", "sha256": "00"}]}
         ]}"#;
         let o = offers(&repo, nori_plugin_index::parse(text).unwrap());
         assert_eq!(o.len(), 1, "a plugin with no version this host runs isn't offered");
         let v: Vec<(&str, &str, &str)> = o[0].versions.iter().map(|v| (v.version.as_str(), v.url.as_str(), v.sha256.as_str())).collect();
-        assert_eq!(v, vec![("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd"), ("0.9.0", "https://example.com/nori/a-0.9.0.noriplugin", "ab")], "newest first, as numbers, of either API this host runs; another API's left out");
+        assert_eq!(v, vec![("0.11.0", "https://example.com/nori/a-0.11.0.noriplugin", "db"), ("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd"), ("0.9.0", "https://example.com/nori/a-0.9.0.noriplugin", "ab")], "compatible versions across all supported APIs, newest first");
         assert_eq!(o[0].source.as_deref(), Some("https://git.example/a"));
     }
 }

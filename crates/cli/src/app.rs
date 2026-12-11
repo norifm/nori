@@ -508,6 +508,8 @@ pub enum Load<T> {
     #[default]
     Idle,
     Loading,
+    /// The first page in a new order or filter replaces this whole list when it arrives.
+    Replacing(T),
     Ready(T),
     Failed(String),
 }
@@ -515,13 +517,20 @@ pub enum Load<T> {
 impl<T> Load<T> {
     pub fn ready(&self) -> Option<&T> {
         match self {
-            Load::Ready(t) => Some(t),
+            Load::Ready(t) | Load::Replacing(t) => Some(t),
             _ => None,
         }
     }
 }
 
 impl<T> Load<Vec<T>> {
+    fn replace_list(&mut self) {
+        *self = match std::mem::take(self) {
+            Load::Ready(rows) | Load::Replacing(rows) if !rows.is_empty() => Load::Replacing(rows),
+            _ => Load::Loading,
+        };
+    }
+
     /// Page `rows` from `offset` into what is listed. While pages follow (`more`), the rows listed after
     /// it stay until their own page comes: a list read again in place keeps its length, and its cursor its
     /// row. True when such rows are left, and the next page is to be read now.
@@ -736,13 +745,11 @@ pub struct Shelf {
 #[derive(Default)]
 pub struct Home {
     /// Indexed like the session's Home rows, or a source's feed; None until loaded.
-    pub rows: Vec<Option<Shelf>>,
+    pub shelves: Load<Vec<Option<Shelf>>>,
     /// For you: the favorites, then the mixes.
     pub mixes: Vec<MixTile>,
     /// The queue left on the server, offered to carry on here (`Client::queue_offer`).
     pub offer: Offered,
-    pub error: Option<String>,
-    pub asked: bool,
     /// Selection over [`Home::lines`].
     pub sel: Sel,
 }
@@ -767,11 +774,15 @@ pub enum HomeLine {
 }
 
 impl Home {
+    fn rows(&self) -> &[Option<Shelf>] {
+        self.shelves.ready().map_or(&[], Vec::as_slice)
+    }
+
     /// A shelf's title and entries; For you's are the mixes.
     pub fn shelf(&self, at: ShelfAt) -> Option<(String, Vec<Item>)> {
         match at {
             ShelfAt::ForYou => Some((crate::text::for_you().to_string(), self.mixes.iter().cloned().map(Item::Mix).collect())),
-            ShelfAt::Row(i) => self.rows.get(i)?.as_ref().map(|s| (s.title.clone(), s.items.clone())),
+            ShelfAt::Row(i) => self.rows().get(i)?.as_ref().map(|s| (s.title.clone(), s.items.clone())),
         }
     }
 
@@ -779,7 +790,7 @@ impl Home {
     pub fn count(&self, at: ShelfAt) -> usize {
         match at {
             ShelfAt::ForYou => self.mixes.len(),
-            ShelfAt::Row(i) => self.rows.get(i).and_then(|r| r.as_ref()).map_or(0, |s| s.items.len()),
+            ShelfAt::Row(i) => self.rows().get(i).and_then(|r| r.as_ref()).map_or(0, |s| s.items.len()),
         }
     }
 
@@ -788,7 +799,7 @@ impl Home {
         if self.offer.shown().is_some() {
             out.push(HomeLine::Offer);
         }
-        let shelves = std::iter::once(ShelfAt::ForYou).chain((0..self.rows.len()).map(ShelfAt::Row));
+        let shelves = std::iter::once(ShelfAt::ForYou).chain((0..self.rows().len()).map(ShelfAt::Row));
         for at in shelves.filter(|at| self.count(*at) > 0) {
             if !out.is_empty() {
                 out.push(HomeLine::Gap);
@@ -808,7 +819,7 @@ impl Home {
     pub fn item(&self) -> Option<Item> {
         match self.line()? {
             HomeLine::Entry(ShelfAt::ForYou, n) => self.mixes.get(n).cloned().map(Item::Mix),
-            HomeLine::Entry(ShelfAt::Row(i), n) => self.rows.get(i)?.as_ref()?.items.get(n).cloned(),
+            HomeLine::Entry(ShelfAt::Row(i), n) => self.rows().get(i)?.as_ref()?.items.get(n).cloned(),
             _ => None,
         }
     }
@@ -942,7 +953,7 @@ pub struct Search {
     /// When to query the server, once typing pauses.
     pub ask_at: Option<Instant>,
     /// What the field offers before anything is typed.
-    pub browse: SearchBrowse,
+    pub browse: Option<SearchBrowse>,
 }
 
 /// What an empty search offers, as Android's: the recent searches, then ways in that need no words, the
@@ -998,7 +1009,7 @@ impl Search {
         use nori_core::search::SearchKind;
         let mut out = Vec::new();
         if self.text.trim().is_empty() {
-            let b = &self.browse;
+            let Some(b) = &self.browse else { return out };
             if !b.recent.is_empty() {
                 out.push(SearchRow::Title(SearchTitle::Recent, b.recent.len()));
                 out.extend(b.recent.iter().map(|q| SearchRow::Recent(q)));
@@ -1989,15 +2000,23 @@ pub struct Shown {
     pub clock: bool,
     /// A page's placeholders stand on screen (a read is on its way), and whether its read has outlasted
     /// the quick-load time, so they are drawn.
-    pub sketched: bool,
+    pub sketch: Option<Rect>,
     pub sketch_due: bool,
+    /// The area where a slow read's answer is coming in, and when it arrived.
+    pub reveal: Option<(Rect, Instant)>,
+    pub sheen: Duration,
+    pub fade: Duration,
     /// Where the song is at the frame's time, ms.
     pub position_ms: i64,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { panel_w: 37, clock: true, sketched: false, sketch_due: false, position_ms: 0 }
+        let stage = nori_core::stage::stage();
+        Shown {
+            panel_w: 37, clock: true, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
+            sheen: Duration::from_millis(stage.sheen_ms as u64), fade: Duration::from_millis(stage.fade_ms as u64),
+        }
     }
 }
 
@@ -2293,7 +2312,7 @@ impl App {
         if !out.is_empty() && entries > 0 {
             out.push(LibLine::Gap);
         }
-        if self.view == View::Albums && l.album_sort == AlbumSort::ArtistRows {
+        if self.view == View::Albums && !l.album_shelves.is_empty() {
             let starts: Vec<usize> = l.album_shelves.iter().map(|s| *s as usize).filter(|s| *s < entries).collect();
             for (k, &start) in starts.iter().enumerate() {
                 let end = starts.get(k + 1).copied().unwrap_or(entries);
@@ -2401,6 +2420,7 @@ impl App {
 
     /// Opens a root view, closing any opened pages, and requests its data if needed.
     pub fn go(&mut self, view: View) {
+        self.end_sketch();
         self.view = view;
         self.device_under = None;
         if crate::chrome::tab_name(view) == crate::chrome::tab_name(View::Albums) {
@@ -2425,9 +2445,9 @@ impl App {
         let l = &mut self.library;
         match view {
             View::Home => {
-                if !self.home.asked {
-                    self.home.asked = true;
-                    (self.home.rows, self.home.mixes) = (Vec::new(), Vec::new());
+                if matches!(self.home.shelves, Load::Idle) {
+                    self.home.shelves = Load::Loading;
+                    self.home.mixes.clear();
                     self.home.sel = Sel::default();
                     self.read_list(view);
                 }
@@ -2505,6 +2525,17 @@ impl App {
     /// Asks for Home or a library list in its order and filter, from its first page; what it shows stays
     /// until the answer replaces it.
     fn read_list(&mut self, view: View) {
+        self.read_rows(view);
+        if self.rules.indexed {
+            match view {
+                View::Albums if self.library.albums_facets.is_none() => self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true })),
+                View::Songs if self.library.songs_facets.is_none() => self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false })),
+                _ => {}
+            }
+        }
+    }
+
+    fn read_rows(&mut self, view: View) {
         let l = &mut self.library;
         match view {
             View::Home => self.cmds.push(Cmd::Load(Req::Home)),
@@ -2512,18 +2543,12 @@ impl App {
                 l.album_pages.reset();
                 let filter = l.albums_filter.clone();
                 self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
-                if self.rules.indexed && l.albums_facets.is_none() {
-                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true }));
-                }
             }
             View::Artists => self.cmds.push(Cmd::Load(Req::Artists)),
             View::Songs => {
                 l.song_pages.reset();
                 let filter = l.songs_filter.clone();
                 self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
-                if self.rules.indexed && l.songs_facets.is_none() {
-                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false }));
-                }
             }
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
             View::All => self.cmds.push(Cmd::Load(Req::Library)),
@@ -2534,6 +2559,7 @@ impl App {
     }
 
     pub(crate) fn open_page(&mut self, page: Page) {
+        self.end_sketch();
         self.cmds.extend(page.req().map(Cmd::Load));
         // After the page: a provider answers both from one read of the artist.
         if let Page::Artist { id, source, .. } = &page {
@@ -2855,6 +2881,10 @@ impl App {
             // Regaining focus redraws; the runner decides whether fully.
             Msg::Focus(on) => {
                 self.in_sight = on;
+                if !on {
+                    self.shown.reveal = None;
+                    self.shown.sketch = None;
+                }
                 self.dirty = on;
             }
             Msg::Engine(e) => self.engine(e),
@@ -2920,7 +2950,7 @@ impl App {
                 }
                 // Home's playlist rows are read with Home.
                 let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(s.row, Some(HomeRow::Playlists | HomeRow::Pinned)));
-                if playlists && self.home.rows.iter().any(rows) {
+                if playlists && self.home.rows().iter().any(rows) {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }
                 if self.pages.iter().any(|p| p.req().as_ref() == Some(&req)) {
@@ -3153,15 +3183,14 @@ impl App {
     fn data(&mut self, req: Req, r: Result<Data, String>) {
         match (req, r) {
             (Req::Home, Ok(Data::HomeShelves(shelves))) => {
-                self.home.rows = shelves;
-                self.home.error = None;
+                self.home.shelves = Load::Ready(shelves);
                 self.home.settle(true);
             }
             (Req::Home, Ok(Data::Mixes(tiles))) => {
                 self.home.mixes = tiles;
                 self.home.settle(true);
             }
-            (Req::Home, Err(e)) => self.home.error = Some(e),
+            (Req::Home, Err(e)) => self.home.shelves = Load::Failed(e),
             // An order or filter left since is not shown.
             (Req::Albums { sort, favorites, ref filter, .. }, _) if (sort, favorites, filter) != (self.library.album_sort, self.library.albums_favorites, &self.library.albums_filter) => self.dirty = false,
             (Req::Albums { sort, favorites, filter, offset }, Ok(Data::Albums(v))) => {
@@ -3172,9 +3201,11 @@ impl App {
                 if l.albums.page_in(offset, v, l.album_pages.more()) {
                     self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort, favorites, filter: filter.clone(), offset })));
                 }
-                if sort == AlbumSort::ArtistRows {
-                    l.album_shelves = nori_core::browse::artist_rows(l.albums.ready().cloned().unwrap_or_default());
-                }
+                l.album_shelves = if sort == AlbumSort::ArtistRows {
+                    nori_core::browse::artist_rows(l.albums.ready().cloned().unwrap_or_default())
+                } else {
+                    Vec::new()
+                };
                 self.onto_entries(View::Albums);
             }
             (Req::Albums { offset, .. }, Err(e)) => {
@@ -3208,11 +3239,13 @@ impl App {
             }
             (Req::Genres, Err(e)) => self.library.genres = Load::Failed(e),
             (Req::Browse, Ok(Data::Browse(b))) => {
-                self.search.browse = b;
+                self.search.browse = Some(b);
                 self.search.settle(true);
             }
             // An index that cannot be read offers nothing to browse; the field still searches.
-            (Req::Browse, Err(_)) => self.search.browse = SearchBrowse::default(),
+            (Req::Browse, Err(_)) => {
+                self.search.browse.get_or_insert_default();
+            }
             (Req::PlaylistChoices(asked), answer) if matches!(&self.overlay, Some(Overlay::Picker { target: Target::Playlist { songs, .. }, .. }) if *songs == asked) => {
                 match answer {
                     Ok(Data::PlaylistChoices(choices)) => {
@@ -3396,8 +3429,17 @@ impl App {
         if let Some(t) = self.search.ask_at {
             sooner(t);
         }
-        if let Some(t) = self.sketch_from.map(|from| from + QUICK_LOAD).filter(|&t| t > now) {
-            sooner(t);
+        if self.in_sight {
+            if let Some(from) = self.sketch_from.filter(|_| !self.shown.sketch_due) {
+                sooner(from + QUICK_LOAD);
+            } else if self.sketch_moves() {
+                // A terminal redraws the page for each step. Twenty steps per pass, six for the short fade.
+                if self.shown.sketch.is_some_and(|area| !area.is_empty()) {
+                    sooner(now + self.shown.sheen / 20);
+                } else if let Some((_, start)) = self.shown.reveal {
+                    sooner((now + self.shown.fade / 6).min(start + self.shown.fade));
+                }
+            }
         }
         if let Some((_, _, until)) = &self.note {
             sooner(*until);
@@ -3414,13 +3456,24 @@ impl App {
         at
     }
 
-    /// Runs whatever is due at `now`.
+    /// Only a painted page has the colors for the sheen and fade.
+    pub fn sketch_moves(&self) -> bool {
+        self.in_sight && self.look.painted && !self.reduced_motion && self.prefs.motion == nori_core::settings::Motion::Full
+    }
+
+    fn end_sketch(&mut self) {
+        self.sketch_from = None;
+        self.shown.sketch = None;
+        self.shown.reveal = None;
+    }
+
     /// After a frame: when its placeholders first stood, so they show once the read outlasts the
     /// quick-load time; none once they are gone.
     pub fn drew(&mut self, now: Instant) {
-        self.sketch_from = if self.shown.sketched { self.sketch_from.or(Some(now)) } else { None };
+        self.sketch_from = if self.shown.sketch.is_some() { self.sketch_from.or(Some(now)) } else { None };
     }
 
+    /// Runs whatever is due at `now`.
     pub fn tick(&mut self, now: Instant) {
         self.dirty = true;
         if self.search.ask_at.is_some_and(|t| t <= now) {
@@ -3557,6 +3610,9 @@ impl App {
     }
 
     fn typed(&mut self) {
+        if self.search.text.trim().is_empty() {
+            self.end_sketch();
+        }
         self.cmds.push(Cmd::SearchTyped(self.search.text.clone()));
         let delay = nori_core::search::live_delay_ms(&self.search.text, nori_core::search::LIVE_SEARCH_DELAY_MS);
         self.search.ask_at = (delay > 0).then(|| Instant::now() + Duration::from_millis(delay as u64));
@@ -5005,6 +5061,8 @@ impl App {
         }
         if self.pages.pop().is_none() {
             self.dirty = false;
+        } else {
+            self.end_sketch();
         }
     }
 
@@ -5034,7 +5092,9 @@ impl App {
         // The list open is read again in place, keeping its cursor and filter; the others when next shown.
         let open = (self.pages.is_empty() && !self.full).then_some(self.view);
         let shown = |view| open == Some(view);
-        self.home.asked = shown(View::Home);
+        if !shown(View::Home) {
+            self.home.shelves = Load::Idle;
+        }
         let l = &mut self.library;
         if !shown(View::Albums) {
             l.albums = Load::Idle;
@@ -5078,17 +5138,9 @@ impl App {
             self.cmds.extend(p.req().map(Cmd::Load));
             return;
         }
-        let l = &mut self.library;
         match self.view {
-            View::Home => self.home.asked = false,
-            View::Albums => l.albums = Load::Idle,
-            View::Artists => l.artists = Load::Idle,
-            View::Songs => l.songs = Load::Idle,
-            View::Playlists => l.playlists = Load::Idle,
-            View::All => l.all = Load::Idle,
-            View::Genres => l.genres = Load::Idle,
-            View::Favorites => l.favorites = Load::Idle,
-            View::History => l.history = Load::Idle,
+            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Favorites => return self.read_list(self.view),
+            View::History => return self.read_view(View::History),
             View::Settings => self.settings.facts_asked = false,
             View::Stats => self.stats.server = None,
             _ => {}
@@ -5665,29 +5717,25 @@ impl App {
         let l = &mut self.library;
         match self.view {
             View::Albums => {
-                (l.albums, l.album_shelves, l.albums_sel) = (Load::Loading, Vec::new(), Sel::default());
-                l.album_pages.reset();
-                let filter = l.albums_filter.clone();
-                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
+                l.albums.replace_list();
+                l.albums_sel = Sel::default();
             }
             View::Songs => {
-                (l.songs, l.songs_sel) = (Load::Loading, Sel::default());
-                l.song_pages.reset();
-                let filter = l.songs_filter.clone();
-                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
+                l.songs.replace_list();
+                l.songs_sel = Sel::default();
             }
             View::Artists => {
-                (l.artists, l.artists_sel) = (Load::Loading, Sel::default());
-                self.cmds.push(Cmd::Load(Req::Artists));
+                l.artists.replace_list();
+                l.artists_sel = Sel::default();
             }
             View::Playlists => {
-                (l.playlists, l.playlists_sel) = (Load::Loading, Sel::default());
-                self.cmds.push(Cmd::Load(Req::Playlists));
+                l.playlists.replace_list();
+                l.playlists_sel = Sel::default();
             }
-            // What it shows stays until the answer.
-            View::All => self.cmds.push(Cmd::Load(Req::Library)),
-            _ => {}
+            View::All => {}
+            _ => return,
         }
+        self.read_rows(self.view);
     }
 
     /// Plays the queue offered where it was left (`take`), or turns it down; either way it is not offered
@@ -5708,7 +5756,7 @@ impl App {
     fn open_shelf(&mut self, at: ShelfAt) {
         let Some((title, items)) = self.home.shelf(at) else { return };
         let row = match at {
-            ShelfAt::Row(i) => self.home.rows.get(i).and_then(|r| r.as_ref()).and_then(|s| s.row),
+            ShelfAt::Row(i) => self.home.rows().get(i).and_then(|r| r.as_ref()).and_then(|s| s.row),
             ShelfAt::ForYou => None,
         };
         let mut pages = Paged::new(0);

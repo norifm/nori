@@ -12,8 +12,8 @@ use wasmtime::Store;
 
 use crate::host::Caller;
 use crate::manifest::{Manifest, Refusal};
-use crate::runtime::points::provider::ProviderInfo;
-use crate::runtime::{self, types, Host, Plugin};
+use crate::runtime::points::provider::{Page, ProviderInfo};
+use crate::runtime::{self, Host, Plugin};
 use crate::safe::Mark;
 
 /// A running instance: its store and its exports.
@@ -25,7 +25,7 @@ pub struct Running {
 type Job = Box<dyn FnOnce(&mut Option<Running>) + Send>;
 
 /// Where a call shows the parts of its answer that come before the whole.
-pub(crate) type Parts = Box<dyn Fn(types::PlaylistPage) + Send>;
+pub(crate) type Parts = Box<dyn Fn(Page) + Send>;
 
 /// What tells an instance a profile is the one open.
 type Opens = Box<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync>;
@@ -249,7 +249,7 @@ impl Worker {
 
     /// [`Worker::call`], each part of its answer the plugin shows before the whole (`parts`) handed to
     /// `parts` as it comes, on the plugin's thread.
-    pub async fn call_in_parts<R: Send + 'static>(&self, parts: impl Fn(types::PlaylistPage) + Send + 'static, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub async fn call_in_parts<R: Send + 'static>(&self, parts: impl Fn(Page) + Send + 'static, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         self.answer(Some(Box::new(parts)), f).await
     }
 

@@ -119,7 +119,7 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
  * way at a time, none asked for after the last, and a page that could not be read asked for again with
  * the next [next] (a scroll back to the end).
  */
-class Pager(private val scope: CoroutineScope) {
+class Pager(private val scope: CoroutineScope, private val onFailure: (Exception) -> Unit = {}) {
     private val pages = Pages()
     private var reading: Job? = null
 
@@ -134,6 +134,7 @@ class Pager(private val scope: CoroutineScope) {
             } catch (e: Exception) {
                 NoriLog.w("page read", e)
                 pages.failed(page)
+                onFailure(e)
             }
         }
     }

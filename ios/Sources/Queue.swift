@@ -24,6 +24,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
     private var taken: Taken?
     private var undoTimer: Timer?
     private var token: UInt64 = 0
+    private lazy var sketch = PageSketch(NORI_PAGE_QUEUE)
     private var history: [Item] = []
     private var now: [Item] = []
     private var upcoming: [Item] = []
@@ -145,6 +146,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .noriNow, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(jamChanged), name: .noriJam, object: nil)
         repaint()
+        sketch?.wait(in: table, look: Theme.player)
         read()
     }
 
@@ -259,6 +261,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
             table.scrollToRow(at: playing, at: .top, animated: !Motion.plain)
         }
         followed = now.first?.key
+        sketch?.finish()
     }
 
     private func items(_ section: Int) -> [Item] {

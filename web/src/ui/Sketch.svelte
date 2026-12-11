@@ -1,26 +1,17 @@
+<script lang="ts" module>
+  export type Part = { part: "Head" | "Shelf" | "Grid" | "Rows"; art: "Square" | "Round" | "Number" | "Bare" };
+</script>
+
 <script lang="ts">
   // A loading page's placeholders, as the core sketches it (`sketch`): plates in the page's quiet ink
   // (`--sketch`) where its items will stand, each with the real one's shape and size: a head as Hero lays
   // it, shelves of cards as Shelf and Card, a grid as Cards', rows as SongList's. With nori's Motion setting
   // at Full a slow band of a lighter ink (`--sheen`) passes over each, on the compositor; otherwise they
   // stand still.
-  import { ask } from "../rpc";
   import Shelf from "./Shelf.svelte";
 
-  let { reading, known = false, line = false }: { reading: string; known?: boolean; line?: boolean } = $props();
+  let { parts, line, compact }: { parts: Part[]; line: boolean; compact: boolean } = $props();
 
-  type Part = { part: "Head" | "Shelf" | "Grid" | "Rows"; art: "Square" | "Round" | "Number" | "Bare" };
-  let parts = $state.raw<Part[]>([]);
-  $effect(() => {
-    if (line) return;
-    let gone = false;
-    void ask<string>("sketch", reading, known).then((s) => {
-      if (!gone) parts = JSON.parse(s) as Part[];
-    });
-    return () => {
-      gone = true;
-    };
-  });
   /** Lines of their own lengths, so rows read as titles. */
   const SHARES = [62, 46, 74, 54, 68, 40, 58, 70];
   const share = (i: number) => SHARES[i % SHARES.length];
@@ -51,13 +42,13 @@
     {:else if p.part === "Grid"}
       <div class="grid">{#each { length: FILL } as _, i}{@render card(p.art, i)}{/each}</div>
     {:else}
-      <ol class="rows" class:numbered={p.art === "Number"}>
-        {#each { length: FILL } as _, i}
+      <ol class="rows" class:bare={p.art === "Bare"} class:compact class:numbered={p.art === "Number"}>
+        {#each { length: compact ? 4 : FILL } as _, i}
           <li>
             {#if p.art === "Number"}<span class="n"><i class="p"></i></span>{:else if p.art !== "Bare"}<span class="p row-art" class:round={p.art === "Round"}></span>{/if}
             <span class="line title"><i class="p" style:width="{share(i)}%"></i></span>
             {#if p.art !== "Bare"}<span class="line artist"><i class="p" style:width="{share(i + 3) * 0.6}%"></i></span>{/if}
-            {#if p.art === "Square"}<span class="line album"><i class="p" style:width="{share(i + 5) * 0.7}%"></i></span>{/if}
+            {#if p.art === "Square" && !compact}<span class="line album"><i class="p" style:width="{share(i + 5) * 0.7}%"></i></span>{/if}
           </li>
         {/each}
       </ol>
@@ -163,6 +154,29 @@
     width: 44px;
     height: 44px;
     border-radius: var(--r-cover);
+  }
+  .bare li {
+    display: flex;
+    padding-inline: 8px;
+  }
+  .bare .title {
+    flex: 1;
+  }
+  .rows.compact {
+    margin: 0;
+  }
+  .compact li {
+    grid-template-columns: 36px 1fr;
+    grid-template-rows: 17px 17px;
+    gap: 2px 12px;
+    min-height: 48px;
+    padding: 6px;
+  }
+  .compact .row-art {
+    grid-row: span 2;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--inner-art);
   }
   .row-art.round {
     border-radius: 50%;
