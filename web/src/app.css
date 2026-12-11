@@ -668,12 +668,6 @@ dialog.card .end {
   background: var(--veil);
 }
 
-.loading {
-  color: var(--ink2);
-  padding: 40px;
-  text-align: center;
-}
-
 .error {
   color: var(--ink2);
   font-size: 13px;

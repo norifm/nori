@@ -260,13 +260,15 @@ pub struct Manifest {
     /// any of them, or one, `"discord-ipc-0"`). nori installs no plugin naming another. A plugin naming
     /// any is written for API 8, which nori before 1.3.1 lacks.
     pub pipes: &'static [&'static str],
+    /// The provider calls `parts::show_search` to show matches before its read ends (API 9).
+    pub search_parts: bool,
     /// A provider's songs' public addresses, which Share gives.
     pub song_link: Option<SongLink>,
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], search_parts: false, song_link: None }
     }
 }
 
@@ -328,9 +330,9 @@ pub struct Asset {
 }
 
 /// The plugin API this SDK speaks.
-pub const API: u32 = 8;
-/// The API a manifest naming no pipes is written for: 8 adds only the `pipes` import, so a plugin that
-/// opens none still runs in a nori speaking 7.
+pub const API: u32 = 9;
+/// The oldest APIs for plugins with and without pipes.
+const API_PIPES: u32 = 8;
 pub const API_WITHOUT_PIPES: u32 = 7;
 /// The section's own format.
 const FORMAT: u8 = 2;
@@ -404,7 +406,8 @@ impl<const N: usize> Out<N> {
 /// Writes `m` with its version and extension points, or with `N` = 0 only counts the bytes.
 const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<N> {
     let mut o = Out { bytes: [0; N], at: 0 };
-    o = o.byte(FORMAT).str(m.id).str(version).u32(if m.pipes.is_empty() { API_WITHOUT_PIPES } else { API }).u32(points);
+    let api = if m.search_parts { API } else if !m.pipes.is_empty() { API_PIPES } else { API_WITHOUT_PIPES };
+    o = o.byte(FORMAT).str(m.id).str(version).u32(api).u32(points);
     o = o.byte(match m.stage {
         None => 0,
         Some(Slot::Song) => 1,

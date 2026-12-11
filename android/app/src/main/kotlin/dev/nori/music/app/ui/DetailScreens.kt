@@ -367,7 +367,7 @@ fun ArtistReleasesScreen(id: String, group: Int, vm: ArtistViewModel = viewModel
     LaunchedEffect(id) { vm.open(id, source) }
     val load by vm.ui.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    LoadBox(load) { ready ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { ready ->
         val (title, albums) = remember(ready.detail) { groupsOf(ready.detail).getOrNull(group) } ?: return@LoadBox
         Column {
             LargeTitle(title)

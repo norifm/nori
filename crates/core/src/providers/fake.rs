@@ -28,9 +28,9 @@ struct Fake {
     turned: Mutex<bool>,
     /// Nothing reaches it.
     offline: Mutex<bool>,
-    /// Its long playlist's reads, and what holds each after its first part until the test lets it go.
+    /// Its long playlist's reads, and what holds a read after its first part.
     long_reads: Mutex<u32>,
-    long_held: Mutex<Option<futures_channel::oneshot::Receiver<()>>>,
+    part_held: Mutex<Option<futures_channel::oneshot::Receiver<()>>>,
 }
 
 /// Signed out, its favorites are kept on this device.
@@ -161,11 +161,16 @@ impl Provider for Fake {
         .map(|p| Answer::Page(Box::new(p))))
     }
 
-    /// Its long playlist shows its first song, then waits for the test before the whole.
+    /// Show one song before the rest of the playlist or search.
     async fn read_in_parts(&self, client: &Client, read: Read, parts: crate::cache_policy::Parts) -> NetResult<Option<Answer>> {
-        if matches!(&read, Read::PlaylistById { id } if id == "f-long") {
-            let _ = parts.unbounded_send(long(1));
-            let held = self.long_held.lock().take();
+        let first = match &read {
+            Read::PlaylistById { id } if id == "f-long" => Some(long(1)),
+            Read::Search { query, .. } if query == "o" => Some(Page::Found { v: SearchResult { songs: vec![song("f-1", "One")], ..Default::default() } }),
+            _ => None,
+        };
+        if let Some(first) = first {
+            let _ = parts.unbounded_send(first);
+            let held = self.part_held.lock().take();
             if let Some(held) = held {
                 let _ = held.await;
             }
@@ -320,6 +325,25 @@ mod tests {
         assert_eq!(c.sign_in_due(Some(super::super::AfterAdding::Remind)), None, "it signs in by pasting, not on a page: nothing follows adding");
     }
 
+    #[test]
+    fn search_shows_a_provider_match_before_the_whole_answer() {
+        use futures_util::FutureExt;
+        let (c, fake) = fake();
+        let (go, held) = futures_channel::oneshot::channel();
+        *fake.part_held.lock() = Some(held);
+        let s = crate::search::SearchSession::new();
+        s.typed("o".into());
+        let (shown, pages) = std::sync::mpsc::channel();
+        let mut ask = std::pin::pin!(s.ask_each(c, "o".into(), |v| shown.send(v.answer).unwrap()));
+        assert!(ask.as_mut().now_or_never().is_none());
+        let first = pages.try_recv().unwrap();
+        assert_eq!(first.result().unwrap().songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["f-1"]);
+        go.send(()).unwrap();
+        let answer = block(ask).unwrap().unwrap().answer;
+        assert_eq!(answer.result().unwrap().songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["f-1", "f-2"]);
+        assert!(pages.try_recv().is_err());
+    }
+
     /// Search and an album's page come from the provider and are indexed; what it has nothing for is
     /// the empty page, and nothing goes to a Subsonic server.
     #[test]
@@ -438,7 +462,7 @@ mod tests {
     fn a_queue_from_a_page_shown_in_part_takes_the_rest_from_its_read() {
         let (c, fake) = fake();
         let (go, held) = futures_channel::oneshot::channel();
-        *fake.long_held.lock() = Some(held);
+        *fake.part_held.lock() = Some(held);
         let (shown, pages) = std::sync::mpsc::channel();
         let reading = {
             let c = c.clone();

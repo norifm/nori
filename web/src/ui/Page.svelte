@@ -1,7 +1,7 @@
 <script lang="ts">
   // A page: its big title (with a way back where it is not a top page, and its own controls beside),
-  // then what it shows; while its read is out, its `sketch` (Reads: a `sketch::Reading` by name) or else a
-  // quiet word; if it failed, why. `narrow`: on a wide window, the page stands in one column centered in
+  // then what it shows. While it reads, its sketch stands in (bare lines for a page of words).
+  // If the read failed, it says why. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), as Android's: the page is the Library, and under its title a row of the
   // places it keeps, then a chip per section, All first, the chosen one lit. The section shows the same room
@@ -16,7 +16,7 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -57,11 +57,9 @@
     </div>
   {/if}
   {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
+  <Reads ready={ready || !!error} reading={sketch} />
   {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
-  {:else}
-    {#if sketch}<Reads {ready} reading={sketch} />{/if}
-    {#if ready}{@render children()}{:else if !sketch}<p class="loading">{W.loading}</p>{/if}
-  {/if}
+  {:else if ready}{@render children()}{/if}
 </div>
 
 <style>

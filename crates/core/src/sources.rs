@@ -385,19 +385,40 @@ impl Client {
 
     /// [`Client::read_now`] over every source of a list read, merged; an error only when every source
     /// failed.
-    pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>) -> NetResult<Page> {
+    pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut preview: Option<impl FnMut(Page)>) -> NetResult<Page> {
+        use futures_util::{future::{select, Either}, StreamExt};
         if let Some((first, offset, size)) = album_pages(&read) {
             return self.albums_merged(first, offset, size, others).await;
         }
         let mut pages = Vec::new();
         let mut failed = None;
-        match self.read_now_own(read.clone()).await {
-            Ok(p) => pages.push(Sourced { kind: self.core.holds(), items: p }),
-            Err(e) => failed = Some(e),
-        }
-        for (id, c) in others {
-            match c.read_now_own(read.clone()).await {
-                Ok(p) => pages.push(Sourced { kind: c.core.holds(), items: stamped(p, &id) }),
+        let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
+        for (i, (id, c)) in sources.enumerate() {
+            let answer = if let Some(show) = &mut preview {
+                // A part belongs to its source just like the final page. Never index a part.
+                let (parts, mut came) = futures_channel::mpsc::unbounded();
+                let mut whole = std::pin::pin!(c.read_now_parts(read.clone(), Some(parts)));
+                loop {
+                    match select(whole.as_mut(), came.next()).await {
+                        Either::Left((answer, _)) => break answer,
+                        Either::Right((None, _)) => break whole.await,
+                        Either::Right((Some(part), _)) => show(stamped_in(c.overlaid(&read, part), id)),
+                    }
+                }
+            } else {
+                c.read_now_own(read.clone()).await
+            };
+            if others.is_empty() {
+                return answer;
+            }
+            match answer {
+                Ok(p) => {
+                    let items = stamped_in(p, id);
+                    if let Some(show) = preview.as_mut().filter(|_| i < others.len()) {
+                        show(items.clone());
+                    }
+                    pages.push(Sourced { kind: c.core.holds(), items });
+                }
                 Err(e) => failed = failed.or(Some(e)),
             }
         }

@@ -952,7 +952,20 @@ impl Nori {
     /// another query by then.
     pub async fn search_ask(&self, query: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        Ok(match self.search.answer(client.clone(), query, |e| e.to_string()).await {
+        Ok(match self.search.answer(client.clone(), query, |e| e.to_string(), |_| {}).await {
+            Some(view) => pages::search_view(&client, view),
+            None => "null".into(),
+        })
+    }
+
+    /// The first matches on the same worker call as the final view.
+    pub async fn search_showing(&self, query: String, shown: js_sys::Function) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let part = |view| {
+            let json = pages::search_view(&client, view);
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&json));
+        };
+        Ok(match self.search.answer(client.clone(), query, |e| e.to_string(), part).await {
             Some(view) => pages::search_view(&client, view),
             None => "null".into(),
         })

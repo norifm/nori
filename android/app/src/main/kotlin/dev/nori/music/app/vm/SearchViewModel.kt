@@ -36,7 +36,7 @@ data class SearchUi(
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
     // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = copy(answer = v.answer, libraryOnly = v.libraryOnly, libraryOffered = v.libraryOffered, kinds = v.kinds, kind = v.kind, layout = v.layout)
+    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, libraryOffered = v.libraryOffered, kinds = v.kinds, kind = v.kind, layout = v.layout)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */
@@ -103,16 +103,14 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             query.debounce { if (it.isBlank()) 0L else dev.nori.music.ffi.library.liveSearchDelayMs() }.collectLatest { q ->
                 if (q.isBlank()) return@collectLatest
-                val v = try {
-                    // The core asks and takes the answer itself: it never comes out here to be handed back.
-                    nori.library.searchInto(session, q)
+                try {
+                    nori.library.searchInto(session, q).collect { v -> _ui.update { it.with(v) } }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     dev.nori.music.NoriLog.w("search", e)
-                    logged("search failure") { session.failed(q, e.said) }
+                    logged("search failure") { session.failed(q, e.said) }?.let { v -> _ui.update { it.with(v) } }
                 }
-                if (v != null) _ui.update { it.with(v) }
             }
         }
     }

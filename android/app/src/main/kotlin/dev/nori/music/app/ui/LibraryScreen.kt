@@ -787,7 +787,7 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
 private fun Decades(vm: DecadesViewModel = viewModel()) {
     val load by vm.decades.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    LoadBox(load) { decades ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { decades ->
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
@@ -980,7 +980,7 @@ private fun Radio(vm: RadioViewModel = viewModel()) {
             dismissButton = { TextAction(say.cancel, { adding = false }) },
         )
     }
-    LoadBox(load) { stations ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { stations ->
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { ActionRow(say.newStation, Iconoir.Plus, { name = ""; url = ""; adding = true }) }

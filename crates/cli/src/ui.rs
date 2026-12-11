@@ -324,7 +324,10 @@ fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool,
 pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instant) {
     app.hits.clear();
     app.shown.clock = false;
-    app.shown.sketched = false;
+    if app.full || app.view == View::Login || app.setup.is_some() {
+        app.shown.reveal = None;
+    }
+    let previous = app.shown.sketch.take().filter(|area| app.shown.sketch_due && !area.is_empty());
     app.shown.sketch_due = app.sketch_from.is_some_and(|at| now.saturating_duration_since(at) >= crate::app::QUICK_LOAD);
     app.shown.position_ms = app.now.position(now);
     let area = f.area();
@@ -348,6 +351,7 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     } else {
         tab_line(f, rows.head, app, &t);
         page_view(f, rows.page, app, &t);
+        sketch_motion(f, rows.page, app, previous, now);
         now_playing(f, rows.now, app, &t);
     }
     foot(f, rows.foot, app, &t);
@@ -603,15 +607,58 @@ fn failed(f: &mut Frame, area: Rect, t: &Theme, e: &str) {
     put(f, Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: true }), Rect { height: area.height.min(6), ..area });
 }
 
-fn loading(f: &mut Frame, area: Rect, t: &Theme) {
-    text(f, area, tr("Loading…"), t.dim());
+/// A band of lighter ink crosses the placeholders. The answer takes their cells and gains ink in place.
+fn sketch_motion(f: &mut Frame, page: Rect, app: &mut App, previous: Option<Rect>, now: Instant) {
+    if !app.sketch_moves() {
+        app.shown.reveal = None;
+        return;
+    }
+    let t = app.look;
+    let shown = &mut app.shown;
+    if let Some(area) = shown.sketch {
+        shown.reveal = None;
+        if !shown.sketch_due {
+            return;
+        }
+        let elapsed = now.saturating_duration_since(app.sketch_from.unwrap_or(now)).saturating_sub(crate::app::QUICK_LOAD);
+        let center = (elapsed.as_secs_f32() / shown.sheen.as_secs_f32()).fract() * 1.5 - 0.25;
+        let buf = f.buffer_mut();
+        for x in area.left()..area.right() {
+            let distance = ((x - area.x) as f32 / area.width as f32 - center).abs();
+            let ink = crate::art::blend(t.quiet, t.ink, (1.0 - 4.0 * distance).max(0.0));
+            for y in area.top()..area.bottom() {
+                let cell = &mut buf[(x, y)];
+                if cell.symbol() == "░" {
+                    cell.fg = ink;
+                }
+            }
+        }
+    } else {
+        if let Some(area) = previous {
+            shown.reveal = Some((area, now));
+        }
+        let Some((area, start)) = shown.reveal else { return };
+        let progress = now.saturating_duration_since(start).as_secs_f32() / shown.fade.as_secs_f32();
+        if progress >= 1.0 {
+            shown.reveal = None;
+            return;
+        }
+        let area = area.intersection(page);
+        let buf = f.buffer_mut();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &mut buf[(x, y)];
+                cell.fg = crate::art::blend(t.line, cell.fg, progress);
+            }
+        }
+    }
 }
 
 /// A loading page's placeholders, as the core sketches `reading` (`sketch`, `known`: its head shows
-/// already): dim blocks where its lines will stand, still. Shown once the read outlasts the core's
+/// already): dim blocks where its lines will stand. Shown once the read outlasts the core's
 /// quick-load time (`Shown::sketch_due`); until then the page is blank.
 fn sketch(f: &mut Frame, area: Rect, t: &Theme, shown: &mut crate::app::Shown, reading: Reading, known: bool) {
-    shown.sketched = true;
+    shown.sketch = Some(area);
     if !shown.sketch_due {
         return;
     }
@@ -653,9 +700,10 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let area = heading(f, area, crate::text::listen_now(), "", t);
     let lines = app.home.lines();
     if lines.is_empty() {
-        match &app.home.error {
-            Some(e) => failed(f, area, t, e),
-            None => sketch(f, area, t, &mut app.shown, Reading::Home, false),
+        match &app.home.shelves {
+            Load::Failed(e) => failed(f, area, t, e),
+            Load::Ready(rows) if rows.iter().all(Option::is_some) => empty(f, area, t, tr("Nothing here yet")),
+            _ => sketch(f, area, t, &mut app.shown, Reading::Home, false),
         }
         return;
     }
@@ -719,7 +767,7 @@ fn is_playing(item: &Item, playing: Option<&nori_core::ItemKey>) -> bool {
 /// How far a list has loaded: its length once read, or why it was not.
 fn state<T>(load: &Load<Vec<T>>) -> Result<Option<usize>, String> {
     match load {
-        Load::Ready(v) => Ok(Some(v.len())),
+        Load::Ready(v) | Load::Replacing(v) => Ok(Some(v.len())),
         Load::Failed(e) => Err(e.clone()),
         _ => Ok(None),
     }
@@ -870,7 +918,7 @@ fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             list(f, body, &mut l.history_sel, v.len(), ListRef::History, hits, t, focused, &row);
         }
         Load::Failed(e) => failed(f, body, t, e),
-        _ => loading(f, body, t),
+        _ => sketch(f, body, t, &mut app.shown, Reading::Songs, false),
     }
 }
 
@@ -909,7 +957,7 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let page = match &st.page {
         Load::Ready(p) => p,
         Load::Failed(e) => return failed(f, body, t, e),
-        _ => return loading(f, body, t),
+        _ => return sketch(f, body, t, &mut app.shown, Reading::Genres, false),
     };
     let w = body.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1069,6 +1117,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let view = s.view.as_ref();
     let (words, style) = match view.map(|v| &v.answer) {
         Some(SearchShown::Failed { fallback, .. }) => (crate::text::search_fallback(fallback.reason.as_deref()), Style::default().fg(Color::LightRed)),
+        Some(SearchShown::Asking { index: None }) if !app.shown.sketch_due => (String::new(), t.dim()),
         Some(SearchShown::Asking { .. }) => (tr("Asking the server…").to_string(), t.dim()),
         Some(SearchShown::NothingFound) => (tr("Nothing found").to_string(), t.dim()),
         Some(SearchShown::Found { .. }) => (String::new(), t.dim()),
@@ -1101,6 +1150,9 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     }
     put(f, Paragraph::new(Line::from(line)), row_of(area, 1));
     let body = below(area, 3);
+    if (s.text.trim().is_empty() && s.browse.is_none()) || matches!(view.map(|v| &v.answer), Some(SearchShown::Asking { index: None })) {
+        return sketch(f, body, t, &mut app.shown, Reading::Search, false);
+    }
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { search: s, hits, seals, rules, devices, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
@@ -1431,7 +1483,7 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     match &app.downloads {
         Load::Failed(e) => return failed(f, body, t, &e.clone()),
         Load::Ready(_) => {}
-        _ => return loading(f, body, t),
+        _ => return sketch(f, body, t, &mut app.shown, Reading::Songs, false),
     }
     let App { downloads, downloads_sel, hits, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);

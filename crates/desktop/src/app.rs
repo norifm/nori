@@ -1073,8 +1073,11 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
 /// What the view `req` fills stands in place of it while it reads (the core's `sketch`): the parts of its
 /// page, its head known (a page shows what the card that opened it knew).
 fn sketch(req: &Req) -> Vec<SketchPart> {
+    use nori_core::sketch::Reading;
     sketch_of(match req {
-        Req::Home(_) => Some(nori_core::sketch::Reading::Home),
+        Req::Home(_) | Req::Page(PageAsk::Albums { offset: 0, sort: AlbumSort::ArtistRows, .. }) => Some(Reading::Home),
+        Req::Page(PageAsk::History(None) | PageAsk::Downloads) => Some(Reading::Songs),
+        Req::Page(PageAsk::Decades | PageAsk::Stats { .. }) => Some(Reading::Genres),
         Req::Page(ask) => ask.reading(),
     })
 }
@@ -1129,6 +1132,7 @@ fn wear_stage(ui: &AppWindow) {
     sketch.set_after(stage.quick_load_ms);
     sketch.set_pass(stage.sheen_ms.into());
     sketch.set_ease(stage.fade_ms.into());
+    ui.set_search_sketch(ModelRc::new(VecModel::from(sketch_of(Some(nori_core::sketch::Reading::Search)))));
     let motion = ui.global::<Motion>();
     motion.set_move(stage.move_ms.into());
     motion.set_fade_in(stage.fade_ms.into());
@@ -2543,6 +2547,10 @@ impl App {
         let ui = self.ui();
         ui.set_failed("".into());
         ui.set_loading(false);
+        if ui.get_artist_reading() {
+            ui.set_artist_reading(false);
+            ui.set_artist_chosen("".into());
+        }
         self.want.clear();
         if view == View::Login {
             ui.set_can_cancel_login(self.session.is_some());
@@ -2676,8 +2684,15 @@ impl App {
 
     fn load(&mut self, req: Req) {
         let Some(s) = &self.session else { return };
-        self.ui().set_loading(true);
-        self.ui().set_sketch(ModelRc::new(VecModel::from(sketch(&req))));
+        let ui = self.ui();
+        let parts = sketch(&req);
+        if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
+            ui.set_artist_reading(true);
+            ui.set_artist_sketch(ModelRc::new(VecModel::from(parts)));
+        } else if !parts.is_empty() || matches!(req, Req::Page(PageAsk::Library | PageAsk::Browse)) {
+            ui.set_loading(true);
+            ui.set_sketch(ModelRc::new(VecModel::from(parts)));
+        }
         if !self.want.contains(&req) {
             self.want.push(req.clone());
         }
@@ -2987,7 +3002,9 @@ impl App {
     fn data(&mut self, req: Req, r: Result<Data, String>) {
         let ui = self.ui();
         let shown = self.want.contains(&req);
-        if shown {
+        if shown && matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
+            ui.set_artist_reading(false);
+        } else if shown && !matches!(req, Req::Page(PageAsk::ArtistAbout(..))) {
             ui.set_loading(false);
         }
         let d = match r {
@@ -3556,6 +3573,7 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         let pick = |v: &[Card]| kept_cards(&find, v);
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
+        ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
         if self.album_sort == AlbumSort::ArtistRows {
             let starts = nori_core::browse::artist_rows(albums.clone());
             let ends = starts.iter().skip(1).copied().chain([albums.len() as u32]);
@@ -3627,7 +3645,9 @@ impl App {
         };
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s)).collect::<Vec<i32>>())));
         ui.set_album_sort(sorts.iter().position(|&s| s == self.album_sort).unwrap_or(0) as i32);
-        ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
+        if self.lists.albums.is_empty() {
+            ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
+        }
     }
 
     /// Reads the albums again in the order chosen in the sort menu, and keeps it.
@@ -3652,15 +3672,13 @@ impl App {
             self.reload_albums();
         } else {
             self.songs_favorites = !self.songs_favorites;
-            self.reload_songs();
+            self.read_songs();
         }
         self.show_meta_filter_dialog();
     }
 
     /// Reads the album list again from the top, in its order and filter.
     fn reload_albums(&mut self) {
-        self.lists.albums.clear();
-        self.narrowed();
         self.show_album_sorts();
         self.album_pages.reset();
         if let Some(offset) = self.album_pages.ask() {
@@ -3697,13 +3715,6 @@ impl App {
             prefs.list_prefs.insert(kept.key, kept.value);
         }
         settings.put(prefs);
-        self.reload_songs();
-    }
-
-    /// Reads the songs list again from the top, in its order and filter.
-    fn reload_songs(&mut self) {
-        self.songs.clear();
-        self.show_songs();
         self.read_songs();
     }
 
@@ -3972,7 +3983,7 @@ impl App {
         if self.filter_for_albums {
             self.reload_albums();
         } else {
-            self.reload_songs();
+            self.read_songs();
         }
     }
 
@@ -3995,7 +4006,7 @@ impl App {
         if albums {
             self.reload_albums();
         } else {
-            self.reload_songs();
+            self.read_songs();
         }
     }
 
@@ -4005,7 +4016,7 @@ impl App {
             self.reload_albums();
         } else {
             (self.songs_filter, self.songs_favorites) = (LibraryFilter::default(), false);
-            self.reload_songs();
+            self.read_songs();
         }
         self.filter_picking = None;
         self.filter_query.clear();
@@ -4087,14 +4098,13 @@ impl App {
         ui.set_artist_chosen(id.as_str().into());
         ui.set_artist_chosen_source(source.clone().unwrap_or_default().into());
         self.chosen_artist_source = source.clone();
-        ui.set_artist_name("".into());
+        let name = self.lists.artists.iter().find(|a| a.id == id && a.source == source).map_or("", |a| a.name.as_str());
+        ui.set_artist_name(name.into());
         ui.set_artist_caption("".into());
         ui.set_artist_shelves(ModelRc::default());
         // The artist chosen before is no longer shown.
         self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Artist(..))));
         self.load(Req::Page(PageAsk::Artist(id, source)));
-        // Keep the list visible while the artist loads.
-        ui.set_loading(false);
     }
 
     /// Refreshes the lists' marks: the song playing, downloads and seals.
@@ -6553,8 +6563,12 @@ impl App {
                 self.account_changed();
             }
             Msg::Cover { key, image, colours, shown } => self.cover(key, &image, colours, shown),
-            // The search page and the top pill's preview both show it; the core already dropped a stale one.
-            Msg::Search(v) => self.show_search(v),
+            // A keystroke may have changed the field since the host sent this answer.
+            Msg::Search(v) => {
+                if v.query == self.ui().get_search_query().as_str() {
+                    self.show_search(v);
+                }
+            }
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 // The folders shut are the view's own.
@@ -8677,6 +8691,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_nothing(matches!(v.answer, SearchShown::NothingFound));
     ui.set_search_query(v.query.trim().into());
     ui.set_search_busy(matches!(v.answer, SearchShown::Asking { .. }));
+    ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }));
     let note = match &v.answer {
         SearchShown::Failed { fallback, .. } => words::search_fallback(fallback.reason.as_deref()),
         _ => String::new(),

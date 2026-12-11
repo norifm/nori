@@ -184,6 +184,12 @@ export async function readShowing<T = Record<string, unknown>>(ask_: Record<stri
   return JSON.parse(await send<string>("read_showing", [JSON.stringify(ask_)], [], (p) => shown(JSON.parse(p as string) as T)));
 }
 
+/** The complete search view, with any earlier matches sent to the same caller. */
+export async function searchShowing(query: string, shown: (json: string) => void): Promise<string> {
+  await callable();
+  return send<string>("search_showing", [query], [], (part) => shown(part as string));
+}
+
 /** The files of each local profile's folder as last handed (`handFolder`), by the profile's id: every
  * worker that takes over is handed them all too, before it opens the profile. */
 const folderFiles = new Map<string, unknown[]>();

@@ -194,7 +194,7 @@ pub enum SearchShown {
     /// No query: the recent searches show instead.
     #[default]
     Blank,
-    /// The server is being asked; the offline index's answer shows meanwhile, if it has one.
+    /// The server is being asked. The index or an early provider result can already have matches.
     Asking { index: Option<SearchResult> },
     /// The server could not be asked; the index's answer stays.
     Failed { index: Option<SearchResult>, fallback: SearchFallback },
@@ -230,8 +230,10 @@ pub enum Answer {
     /// The field is blank: the recent searches show instead.
     #[default]
     Blank,
-    /// The server is being asked; the index's answer shows meanwhile (the previous query's until it has one).
+    /// The server is being asked. The index's matches for this query show meanwhile.
     Asking(Option<SearchResult>),
+    /// A source has shown matches. A late index answer must not replace them.
+    Preview(SearchResult),
     /// The server could not be asked; the index's answer stays.
     Failed { index: Option<SearchResult>, fallback: SearchFallback },
     /// The server's answer, which nothing else replaces for the same query.
@@ -244,7 +246,7 @@ impl Answer {
         match std::mem::take(self) {
             Answer::Blank => None,
             Answer::Asking(r) | Answer::Failed { index: r, .. } => r,
-            Answer::Server(r) => Some(r),
+            Answer::Preview(r) | Answer::Server(r) => Some(r),
         }
     }
 }
@@ -275,6 +277,7 @@ impl Session {
         let answer = match &self.answer {
             Answer::Blank => SearchShown::Blank,
             Answer::Asking(index) => SearchShown::Asking { index: index.clone() },
+            Answer::Preview(r) => SearchShown::Asking { index: Some(r.clone()) },
             Answer::Failed { index, fallback } => SearchShown::Failed { index: index.clone(), fallback: fallback.clone() },
             Answer::Server(r) if found_nothing(r) => SearchShown::NothingFound,
             Answer::Server(r) => SearchShown::Found { result: r.clone() },

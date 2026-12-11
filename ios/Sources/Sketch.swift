@@ -1,29 +1,80 @@
 import UIKit
 
-/// A loading page's placeholders, as the core sketches it (`nori_ios_sketch`): plates in the page's quiet
-/// ink where its items will stand, each with its real shape. Unless the system reduces motion, one band of
-/// a lighter ink crosses them every pass: a single gradient masked to the plates, moved by Core Animation.
-final class SketchView: UIView {
-    /// The core's times for it, in seconds: how long a read waits before its sketch shows, a shimmer's
-    /// pass, and the fade between the sketch and what was read.
-    let after: TimeInterval
+/// The core's sketch and timing for a page. Only a slow read needs a view and layers.
+final class PageSketch {
+    private let after: TimeInterval
     let ease: TimeInterval
-    private let pass: TimeInterval
-    private let parts: [(p: Int, a: Int)]
-    private let look: PageLook
-    private let sheen = CAGradientLayer()
-    private let plates = CAShapeLayer()
-    private let stencil = CAShapeLayer()
+    fileprivate let pass: TimeInterval
+    fileprivate let parts: [(p: Int, a: Int)]
 
-    /// The sketch of page `kind` (NORI_PAGE_*), or nil for a page with none.
-    init?(kind: Int32, look: PageLook) {
+    init?(_ kind: Int32) {
         guard let d = takenJSON(nori_ios_sketch(kind)) as? [String: Any], let parts = d["parts"] as? [[String: Int]] else { return nil }
         let ms = { (k: String) in TimeInterval(d[k] as? Int ?? 0) / 1000 }
         after = ms("after")
         pass = ms("pass")
         ease = ms("ease")
         self.parts = parts.map { ($0["p"] ?? 3, $0["a"] ?? 0) }
-        self.look = look
+    }
+
+    private var waiting: DispatchWorkItem?
+    private weak var sketch: SketchView?
+
+    /// Consecutive edits share the wait until something can take the sketch's place.
+    func wait(in page: UIView, below heading: UIView? = nil, look: PageLook) {
+        guard waiting == nil, sketch == nil else { return }
+        let work = DispatchWorkItem { [weak self, weak page, weak heading] in
+            guard let self, let page else { return }
+            self.waiting = nil
+            let s = SketchView(self, look: look)
+            self.sketch = s
+            let head = heading ?? (page as? UITableView)?.tableHeaderView
+            let top = head.map { $0.convert($0.bounds, to: page).maxY } ?? 0
+            s.frame = CGRect(x: 0, y: top, width: page.bounds.width, height: max(0, page.bounds.height - top))
+            s.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            s.alpha = 0
+            page.addSubview(s)
+            UIView.animate(withDuration: Motion.plain ? 0 : self.ease) { s.alpha = 1 }
+        }
+        waiting = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: work)
+    }
+
+    /// Fade only the arriving content. A title, search field or filter already on screen stays put.
+    func finish(_ content: @autoclosure () -> [UIView] = []) {
+        waiting?.cancel()
+        waiting = nil
+        guard let s = sketch else { return }
+        sketch = nil
+        guard !Motion.plain else { return s.removeFromSuperview() }
+        var arriving = content()
+        if let table = s.superview as? UITableView {
+            table.layoutIfNeeded()
+            arriving += table.visibleCells
+            for section in Set(table.indexPathsForVisibleRows?.map { $0.section } ?? []) {
+                if let header = table.headerView(forSection: section) { arriving.append(header) }
+            }
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = ease
+        for view in arriving { view.layer.add(fade, forKey: "answer") }
+        UIView.animate(withDuration: ease, delay: 0, options: .beginFromCurrentState, animations: {
+            s.alpha = 0
+        }, completion: { _ in s.removeFromSuperview() })
+    }
+}
+
+/// A loading page's placeholders, as the core sketches it (`nori_ios_sketch`): plates in the page's quiet
+/// ink where its items will stand, each with its real shape. Unless the system reduces motion, one band of
+/// a lighter ink crosses them every pass: a single gradient masked to the plates, moved by Core Animation.
+private final class SketchView: UIView {
+    private let pattern: PageSketch
+    private let sheen = CAGradientLayer()
+    private let plates = CAShapeLayer()
+    private let stencil = CAShapeLayer()
+
+    init(_ pattern: PageSketch, look: PageLook) {
+        self.pattern = pattern
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         clipsToBounds = true
@@ -57,12 +108,12 @@ final class SketchView: UIView {
         let travel = bounds.width + band
         let move = CABasicAnimation(keyPath: "position.x")
         move.byValue = travel
-        move.duration = pass
+        move.duration = pattern.pass
         move.repeatCount = .infinity
         sheen.add(move, forKey: "pass")
         let hold = CABasicAnimation(keyPath: "position.x")
         hold.byValue = -travel
-        hold.duration = pass
+        hold.duration = pattern.pass
         hold.repeatCount = .infinity
         stencil.add(hold, forKey: "pass")
     }
@@ -80,7 +131,7 @@ final class SketchView: UIView {
             bar(x, top + side + 11, side * (shares[i % 8] + 0.2))
             bar(x, top + side + 27, side * shares[(i + 3) % 8] * 0.7, 8)
         }
-        for (p, a) in parts where y < bounds.height {
+        for (p, a) in pattern.parts where y < bounds.height {
             switch p {
             case 0:
                 let side = min(w - 2 * g, 260)

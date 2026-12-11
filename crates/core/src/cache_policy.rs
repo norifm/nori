@@ -502,15 +502,23 @@ impl Client {
         if others.is_empty() {
             return self.read_now_own(read).await;
         }
-        self.read_now_merged(read, others).await
+        self.read_now_merged(read, others, None::<fn(Page)>).await
     }
 }
 
 impl Client {
     /// Asks the profile's own source, bypassing the kept pages; what it lists is indexed.
     pub(crate) async fn read_now_own(&self, read: Read) -> NetResult<Page> {
+        self.read_now_parts(read, None).await
+    }
+
+    pub(crate) async fn read_now_parts(&self, read: Read, parts: Option<Parts>) -> NetResult<Page> {
         let provider = self.core.provider();
-        let page = match provider.read(self, read.clone()).await? {
+        let answer = match parts {
+            Some(parts) => provider.read_in_parts(self, read.clone(), parts).await?,
+            None => provider.read(self, read.clone()).await?,
+        };
+        let page = match answer {
             Some(Answer::Page(page)) => *page,
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,

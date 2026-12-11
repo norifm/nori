@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +43,8 @@ import dev.nori.music.app.vm.SearchUi
 import dev.nori.music.app.vm.SearchViewModel
 import dev.nori.music.app.vm.results
 import dev.nori.music.data.key
+import dev.nori.music.ffi.library.Reading
+import dev.nori.music.ffi.library.SearchShown
 import dev.nori.music.ffi.library.SearchKind
 import dev.nori.music.ffi.model.SearchResult
 import dev.nori.music.ffi.model.Song
@@ -65,11 +65,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp), testTag = "search", autofocus = taps != opened,
             focusKey = taps, onSearch = { vm.remember() },
         )
-        // Its room is kept whether or not it shows, so the results do not move as the server answers.
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(2.dp)) {
-            if (ui.answer is dev.nori.music.ffi.library.SearchShown.Asking) LinearProgressIndicator(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.onSurface, trackColor = MaterialTheme.colorScheme.outlineVariant)
-        }
-        (ui.answer as? dev.nori.music.ffi.library.SearchShown.Failed)?.let { f ->
+        (ui.answer as? SearchShown.Failed)?.let { f ->
             val said = remember(f) { say.searchFallback(f.fallback.reason) }
             Text(said, Modifier.padding(horizontal = Space.gutter), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -108,24 +104,24 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         androidx.activity.compose.BackHandler(ui.kind != null) { vm.pick(null) }
         androidx.activity.compose.BackHandler(ui.query.isNotEmpty() && ui.kind == null) { vm.setQuery(""); focus.clearFocus() }
         // A first answer on its way: its results' places, the answer fading in over them.
-        val reading = ui.answer is dev.nori.music.ffi.library.SearchShown.Asking && ui.answer.results == null
-        LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SEARCH) }) {
-        if (ui.answer.results == null) {
+        val reading = ui.answer is SearchShown.Asking && ui.answer.results == null
+        LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(ui), sketch = { PageSketch(Reading.SEARCH) }) { shown ->
+        if (shown.answer.results == null) {
             // Before a search: the recent searches, then ways in that need no words, the library's biggest
             // genres and its decades.
             val browse by vm.browse.collectAsStateWithLifecycle()
             val scroll = rememberLazyListState()
             // The last shelf stops a gutter short of the chrome rather than against it.
             LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
-                if (ui.history.isNotEmpty()) item(key = "recent") {
+                if (shown.history.isNotEmpty()) item(key = "recent") {
                     // Clear all is a word in the header's line, not a button as tall as a row.
                     SectionHeader(say.recentSearches, action = {
                         Text(say.clearAll, Modifier.clip(PillShape).clickable(onClick = vm::clearHistory).padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
                     }, first = true)
                 }
-                itemsIndexed(ui.history, key = { _, q -> "q-$q" }) { i, q -> RecentSearch(q, i == 0, { vm.setQuery(q) }, { vm.forgetSearch(q) }, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
+                itemsIndexed(shown.history, key = { _, q -> "q-$q" }) { i, q -> RecentSearch(q, i == 0, { vm.setQuery(q) }, { vm.forgetSearch(q) }, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
                 if (browse.genres.isNotEmpty()) {
-                    item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }, first = ui.history.isEmpty()) }
+                    item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }, first = shown.history.isEmpty()) }
                     items(browse.genres.chunked(2), key = { "g-" + it.first().name }) { pair ->
                         Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
                             pair.forEach { g -> GenreCard(g, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
@@ -142,10 +138,10 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             }
             return@LoadBox
         }
-        if (ui.answer is dev.nori.music.ffi.library.SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
+        if (shown.answer is SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
         // A kind fades out with its own layout and answer. The Library switch keeps the same lists and scroll positions.
         AnimatedContent(
-            targetState = ui, contentKey = { it.kind }, label = "search kind",
+            targetState = shown, contentKey = { it.kind }, label = "search kind",
             transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },
         ) { page -> SearchResults(page, vm, actions) }
         }
@@ -183,30 +179,36 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {
             searchSongs(found)
+            if (page.answer is SearchShown.Asking) sketchItem(Reading.SEARCH)
             return@LazyColumn
         }
         layout.top?.let { t ->
             item(key = "top") {
-                SectionTitle(say.topResult, first = true)
-                TopResultCard(t, r, vm, actions, play, cloud)
+                Column(itemMotion()) {
+                    SectionTitle(say.topResult, first = true)
+                    TopResultCard(t, r, vm, actions, play, cloud)
+                }
             }
         }
         layout.sections.forEachIndexed { index, section ->
             val kind = section.kind
             val more: (() -> Unit)? = if (section.more) ({ vm.pick(kind) }) else null
             item(key = kind.name) {
-                SectionTitle(say.searchKind(kind), onMore = more, first = layout.top == null && index == 0)
-                when (kind) {
-                    SearchKind.SONGS -> Unit
-                    SearchKind.ALBUMS -> SearchShelf(section.items.map { r.albums[it.toInt()] }, { it.rowKey }) { a -> FoundAlbum(a, vm, cloud, itemMotion()) }
-                    SearchKind.ARTISTS -> SearchShelf(section.items.map { r.artists[it.toInt()] }, { it.rowKey }) { a -> FoundArtist(a, vm, cloud, 96.dp, itemMotion()) }
-                    SearchKind.PLAYLISTS -> SearchShelf(section.items.map { r.playlists[it.toInt()] }, { it.rowKey }) { p -> FoundPlaylist(p, vm, cloud, itemMotion()) }
+                Column(itemMotion()) {
+                    SectionTitle(say.searchKind(kind), onMore = more, first = layout.top == null && index == 0)
+                    when (kind) {
+                        SearchKind.SONGS -> Unit
+                        SearchKind.ALBUMS -> SearchShelf(section.items.map { r.albums[it.toInt()] }, { it.rowKey }) { a -> FoundAlbum(a, vm, cloud, itemMotion()) }
+                        SearchKind.ARTISTS -> SearchShelf(section.items.map { r.artists[it.toInt()] }, { it.rowKey }) { a -> FoundArtist(a, vm, cloud, 96.dp, itemMotion()) }
+                        SearchKind.PLAYLISTS -> SearchShelf(section.items.map { r.playlists[it.toInt()] }, { it.rowKey }) { p -> FoundPlaylist(p, vm, cloud, itemMotion()) }
+                    }
                 }
             }
             if (kind == SearchKind.SONGS) {
                 searchSongs(section.items.map { found[it.toInt()] })
             }
         }
+        if (page.answer is SearchShown.Asking) sketchItem(Reading.SEARCH)
     }
 }
 

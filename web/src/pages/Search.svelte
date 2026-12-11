@@ -10,11 +10,11 @@
   import { songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, libraryOnly, pick, remember, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearches, libraryOnly, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
-  import { come, go } from "../ui/motion";
+  import { come, go, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -25,15 +25,17 @@
 
   let field = $state<HTMLInputElement>();
   // The route holds the query: typed here, in the top bar, or reached by a link or Back.
-  const page = reading("search", () => "search", () => typed(route.arg));
-  const v = $derived(search.view && search.view.state !== "blank" ? search.view : null);
+  const page = reading("search", () => route.arg, typed);
+  const query = $derived(route.arg.trim());
+  const v = $derived(results(query));
+  const error = $derived(page.error ?? search.error);
   $effect(() => {
     if (v && v.state !== "asking") facts.searched = { query: v.query, artists: v.artists.length, albums: v.albums.length, songs: v.songs.length };
   });
-  const busy = $derived(v?.state === "asking");
+  const busy = $derived(!error && v?.state === "asking");
   // Before a search, ways in that need no words, as Android's: the library's biggest genres and its decades
   // (the core's `genre_tiles` and `browse_decades`).
-  let browse = $state.raw<{ genres: Genre[]; decades: Decade[] }>();
+  let browse = $state.raw<{ genres: Genre[]; decades: Decade[] } | null>();
   $effect(() => {
     void route.visit;
     // Another profile's tiles go as it opens; the new one's come.
@@ -41,7 +43,7 @@
     browse = undefined;
     void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
       (b) => at === library.opened && (browse = b),
-      () => {},
+      () => at === library.opened && (browse = null),
     );
   });
   const items = (view: View, kind: Kind) => view.layout.sections.find((s) => s.kind === kind)?.items ?? [];
@@ -62,7 +64,7 @@
     switch (t.kind) {
       case "songs": {
         const s = view.songs[t.at];
-        return { name: s.title, line: s.artist, cover: s.cover, remote: !!s.isExternal, href: undefined, round: false, mark: sources.mark(s) };
+        return { songKey: s.key, name: s.title, line: s.artist, cover: s.cover, remote: !!s.isExternal, href: undefined, round: false, mark: sources.mark(s) };
       }
       case "albums": {
         const a = view.albums[t.at];
@@ -88,14 +90,15 @@
 </script>
 
 <!-- Before a search, a narrow page: in the top bar's column, as the desktop's. -->
-<Page title={W.search} narrow error={page.error}>
+<Page title={W.search} narrow>
   {#if !ui.wide}
     <label class="field search-field box"><Icon name="search" /><input bind:this={field} type="search" placeholder={W.searchHint} aria-label={W.search} value={route.arg} oninput={(e) => searchFor(e.currentTarget.value)} onkeydown={(e) => e.key === "Enter" && (remember(), e.currentTarget.blur())} /></label>
   {/if}
   <div class="busy" class:on={busy} role="progressbar" aria-hidden={!busy} aria-label={W.loading}></div>
   <!-- A first answer on its way: its results' places. -->
-  <Reads ready={!route.arg.trim() || !!v} reading="Search" />
-  {#if !route.arg.trim()}
+  <Reads ready={!!error || (query ? !!v : !!search.recent.length || browse !== undefined)} reading="Search" />
+  {#if error}<p class="empty">{W.pageFailed(error)}</p>
+  {:else if !query}
     {#if search.recent.length}
       <div class="recent-head"><SectionTitle title={W.recentSearches} /><button class="text-action" onclick={() => void forgetSearches()}>{W.clearSearches}</button></div>
       <ul class="recent">
@@ -119,7 +122,11 @@
         {#each browse.decades as d (d.start)}<a class="chip on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
       </div>
     {/if}
+  {:else if v?.state === "failed" && !v.kinds.length}
+    <p class="empty">{v.fallback || W.pageFailed(null)}</p>
   {:else if v}
+    {@const t = v.layout.top}
+    {@const c = t && top(v, t)}
     {#if v.kinds.length}
       <div class="filters">
         <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
@@ -133,17 +140,15 @@
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
     <div class="results">
-      {#key v.kind}
+      {#key v.kind ?? c?.href ?? c?.songKey}
         <div in:come out:go>
           {#if v.state === "nothing"}
             <p class="empty"><Icon name="search" />{W.noResults}</p>
           {:else if v.kind === null}
             {@const songs = items(v, "songs")}
-            {#if v.layout.top || songs.length}
-              <div class="best" class:alone={!v.layout.top}>
-                {#if v.layout.top}
-                  {@const t = v.layout.top}
-                  {@const c = top(v, t)}
+            {#if t || songs.length}
+              <div class="best" class:alone={!t}>
+                {#if t && c}
                   <section class="top-col">
                     <SectionTitle title={W.topResult} />
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -171,7 +176,7 @@
                       {#each songs as i, ki (keyAt(songs, ki, (i) => v.songs[i].key))}
                         {@const s = v.songs[i]}
                         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                        <li inert={v.libraryOnly && !!s.isExternal} class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
+                        <li animate:settle in:come out:go inert={v.libraryOnly && !!s.isExternal} class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
                           <button onclick={() => playOne(s)}>
                             <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
                             <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>

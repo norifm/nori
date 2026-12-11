@@ -1,8 +1,17 @@
 //! Search from the index and the server. Ranking and the screen's state are nori-library's.
 
 use crate::{Core, Result, SearchResult};
+use crate::cache_policy::{Page, Read};
+use crate::client::{Client, NetResult};
+use std::sync::Arc;
 
 pub use nori_library::search::*;
+
+/// Receives the first usable matches while a search is still running.
+#[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
+pub trait SearchObserver: Send + Sync {
+    fn show(&self, view: SearchView);
+}
 
 /// Live search state: each keystroke is answered from the index, and the server (which also knows
 /// provider items) once typing pauses. An ask for a query typed over stops, and an index answer never
@@ -12,7 +21,7 @@ pub use nori_library::search::*;
 pub struct SearchSession {
     session: parking_lot::Mutex<Session>,
     /// The asks waiting on the server for the query the field holds, woken once it holds another.
-    asking: parking_lot::Mutex<Vec<std::task::Waker>>,
+    asking: parking_lot::Mutex<Vec<futures_channel::oneshot::Sender<()>>>,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -29,13 +38,13 @@ impl SearchSession {
         let same = s.query() == text.trim();
         s.text = text;
         if !same {
-            self.asking.lock().drain(..).for_each(std::task::Waker::wake);
+            self.asking.lock().clear();
             s.kind = None;
         }
         if s.query().is_empty() {
             s.answer = Answer::Blank;
         } else if !same {
-            s.answer = Answer::Asking(s.answer.take_result());
+            s.answer = Answer::Asking(None);
         }
         s.view()
     }
@@ -48,8 +57,8 @@ impl SearchSession {
             return Ok(None);
         }
         match &mut s.answer {
-            Answer::Asking(index) | Answer::Failed { index, .. } => *index = Some(found),
-            Answer::Blank | Answer::Server(_) => return Ok(None),
+            Answer::Asking(index) | Answer::Failed { index, .. } => *index = (!found_nothing(&found)).then_some(found),
+            Answer::Blank | Answer::Preview(_) | Answer::Server(_) => return Ok(None),
         }
         Ok(Some(s.view()))
     }
@@ -63,8 +72,8 @@ impl SearchSession {
         if s.query() != query {
             return None;
         }
-        let found = match s.answer.take_result() {
-            Some(index) if found_nothing(&found) && !found_nothing(&index) => index,
+        let found = match &s.answer {
+            Answer::Asking(Some(index)) if found_nothing(&found) && !found_nothing(index) => index.clone(),
             _ => found,
         };
         s.answer = Answer::Server(found);
@@ -75,22 +84,12 @@ impl SearchSession {
     /// None as soon as the field holds another query: the request is dropped, so a provider skips it if
     /// it has not begun it.
     pub async fn ask(&self, client: std::sync::Arc<crate::client::Client>, query: String) -> crate::client::NetResult<Option<SearchView>> {
-        use futures_util::future::{select, Either};
-        let sizes = crate::browse::library_sizes();
-        let read = crate::cache_policy::Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
-        let fetch = async {
-            let page = client.read_now(read).await?;
-            let crate::cache_policy::Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
-            let playlists = client.search_playlists(&query).await;
-            v.playlists.extend(playlists);
-            Ok(Some(v))
-        };
-        let found = match select(std::pin::pin!(self.typed_over(&query)), std::pin::pin!(fetch)).await {
-            Either::Left(_) => return Ok(None),
-            Either::Right((found, _)) => found?,
-        };
-        let Some(v) = found else { return Ok(None) };
-        Ok(self.server(query, v))
+        self.ask_each(client, query, |_| {}).await
+    }
+
+    /// Like [`Self::ask`], also showing the first matches if the rest are still on their way.
+    pub async fn ask_showing(&self, client: Arc<Client>, query: String, observer: Arc<dyn SearchObserver>) -> NetResult<Option<SearchView>> {
+        self.ask_each(client, query, |v| observer.show(v)).await
     }
 
     /// The server failed for `query`: keeps the index answer and reports the fallback. None if stale, or
@@ -121,24 +120,67 @@ impl SearchSession {
 }
 
 impl SearchSession {
+    /// Keep a usable index answer or the first preview stable until the full answer arrives.
+    fn preview(&self, query: &str, page: Page) -> Option<SearchView> {
+        let Page::Found { v } = page else { return None };
+        if found_nothing(&v) {
+            return None;
+        }
+        let mut s = self.session.lock();
+        if s.query() != query || !matches!(s.answer, Answer::Asking(None)) {
+            return None;
+        }
+        s.answer = Answer::Preview(search_ranked(v, query));
+        Some(s.view())
+    }
+
+    pub async fn ask_each(&self, client: Arc<Client>, query: String, mut show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
+        use futures_util::{future::{select, Either}, FutureExt};
+        let sizes = crate::browse::library_sizes();
+        let read = Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
+        let fetch = async {
+            let mut part = |page| {
+                if let Some(view) = self.preview(&query, page) {
+                    show(view);
+                }
+            };
+            let others = client.others_for(&read);
+            let page = client.read_now_merged(read, others, Some(&mut part)).await?;
+            let Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
+            let mut playlists = std::pin::pin!(client.search_playlists(&query));
+            let more = match playlists.as_mut().now_or_never() {
+                Some(ready) => ready,
+                None => {
+                    part(Page::Found { v: v.clone() });
+                    playlists.await
+                }
+            };
+            v.playlists.extend(more);
+            Ok(Some(v))
+        };
+        let found = match select(self.typed_over(&query), std::pin::pin!(fetch)).await {
+            Either::Left(_) => return Ok(None),
+            Either::Right((found, _)) => found?,
+        };
+        let Some(v) = found else { return Ok(None) };
+        Ok(self.server(query, v))
+    }
+
     /// The query the field holds.
     pub fn query(&self) -> String {
         self.session.lock().query().to_string()
     }
 
-    /// Ready once the field holds a query other than `query`.
-    fn typed_over<'a>(&'a self, query: &'a str) -> impl std::future::Future<Output = ()> + 'a {
-        std::future::poll_fn(move |cx| {
-            let s = self.session.lock();
-            if s.query() != query {
-                return std::task::Poll::Ready(());
-            }
+    /// Changing the query drops the sender even if the field returns to the same text before the next poll.
+    fn typed_over(&self, query: &str) -> futures_channel::oneshot::Receiver<()> {
+        let (cancel, changed) = futures_channel::oneshot::channel();
+        let s = self.session.lock();
+        if s.query() == query {
             let mut asking = self.asking.lock();
-            if !asking.iter().any(|w| w.will_wake(cx.waker())) {
-                asking.push(cx.waker().clone());
-            }
-            std::task::Poll::Pending
-        })
+            asking.retain(|ask| !ask.is_canceled());
+            asking.push(cancel);
+        }
+        changed
     }
 
     /// [`SearchSession::typed`], then the index's answer to the query at once ([`SearchSession::local`]).
@@ -167,8 +209,8 @@ impl SearchSession {
 
     /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when
     /// it is stale.
-    pub async fn answer(&self, client: std::sync::Arc<crate::client::Client>, query: String, reason: fn(&crate::transport::NetError) -> String) -> Option<SearchView> {
-        match self.ask(client, query.clone()).await {
+    pub async fn answer(&self, client: std::sync::Arc<crate::client::Client>, query: String, reason: fn(&crate::transport::NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {
+        match self.ask_each(client, query.clone(), show).await {
             Ok(v) => v,
             Err(e) => self.failed(query, Some(reason(&e))),
         }
@@ -233,6 +275,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn empty_index_keeps_the_search_loading_until_the_server_answers() {
+        let core = Core::new(String::new(), "search".into(), Default::default()).unwrap();
+        let s = SearchSession::new();
+        let view = s.typed_with_index(core, "Maphra".into());
+        assert!(matches!(view.answer, SearchShown::Asking { index: None }));
+        assert!(matches!(s.server(view.query, SearchResult::default()).unwrap().answer, SearchShown::NothingFound));
+    }
+
+    #[test]
+    fn only_a_current_preview_can_fill_an_unanswered_search() {
+        let s = SearchSession::new();
+        let preview = || Page::Found { v: result() };
+        s.typed("dogs".into());
+        assert!(s.preview("cats", preview()).is_none());
+        assert!(s.preview("dogs", Page::Found { v: SearchResult::default() }).is_none());
+        let shown = s.preview("dogs", preview()).unwrap();
+        assert!(matches!(shown.answer, SearchShown::Asking { index: Some(r) } if r.songs.len() == 3));
+        let core = Core::new(String::new(), "search".into(), Default::default()).unwrap();
+        assert!(s.local(core, "dogs".into(), 5).unwrap().is_none());
+        let final_view = s.server("dogs".into(), SearchResult::default()).unwrap();
+        assert!(matches!(final_view.answer, SearchShown::NothingFound));
+        assert!(s.preview("dogs", preview()).is_none());
+    }
+
+    #[test]
     fn search_session() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let s = SearchSession::new();
@@ -255,7 +322,7 @@ pub(crate) mod tests {
         let failed = s.failed("cats".into(), Some("timeout".into())).unwrap();
         let SearchShown::Failed { index, fallback } = &failed.answer else { panic!("{:?}", failed.answer) };
         assert_eq!(*fallback, SearchFallback { reason: Some("timeout".into()) });
-        assert!(index.is_some(), "the last answer stays");
+        assert!(index.is_none(), "a failure must not show results for dogs under cats");
         let v = s.typed("  ".into());
         assert!(matches!(v.answer, SearchShown::Blank));
         assert!(!s.library_only(false).library_offered, "turned off, with nothing to gray");
@@ -324,6 +391,7 @@ pub(crate) mod tests {
         let before = woken.0.load(Ordering::Relaxed);
         s.typed("dogs".into());
         assert!(woken.0.load(Ordering::Relaxed) > before, "typing over wakes it");
+        s.typed("dog".into()); // Returning to the original text starts a new request.
         assert!(matches!(ask.as_mut().poll(&mut cx), Poll::Ready(Ok(None))));
         assert_eq!(net.answers.lock().len(), 1, "its answer was never waited for");
     }

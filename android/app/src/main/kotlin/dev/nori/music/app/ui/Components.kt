@@ -897,7 +897,7 @@ fun Modifier.arriving(arrival: State<Float>): Modifier = graphicsLayer {
  * one, the loading dots. Under reduced motion the content takes their place directly.
  */
 @Composable
-fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: (@Composable () -> Unit)? = null, content: @Composable (T) -> Unit) {
+fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: @Composable () -> Unit, content: @Composable (T) -> Unit) {
     // A page's content fades in over its loader instead of replacing it in one frame. Keyed on the kind
     // of state only: fresh data for a page already showing just recomposes it, with no fade.
     //
@@ -935,7 +935,7 @@ fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: (@Composab
         latest.value.takeIf { it::class == kind }?.let { last[0] = it }
         when (val state = last[0]) {
             is Load.Ready -> body.value(state.data)
-            is Load.Loading -> if (sketch != null) sketch() else Box(modifier.fillMaxSize(), Alignment.Center) { LoadingDots() }
+            is Load.Loading -> sketch()
             is Load.Failed -> Column(modifier.fillMaxSize().padding(Space.gutter), Arrangement.Center, Alignment.CenterHorizontally) {
                 Text(noteText(Note.COULD_NOT_LOAD), style = MaterialTheme.typography.titleLarge)
                 Text(state.message, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)

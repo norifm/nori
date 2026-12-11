@@ -164,11 +164,19 @@ class PageController: TablePage {
         refreshControl?.endRefreshing()
     }
 
-    /// Reads the page under a token of its own, the last one forgotten: a slower answer to an earlier read
-    /// no longer replaces a newer one.
-    func read(_ kind: Int32, _ arg: String) {
+    /// An edit retires the previous answer and its callback before the next read's typing delay.
+    func clearAnswer() {
         if token != 0 { Core.shared.forget(token) }
-        token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
+        token = 0
+        answer = nil
+        list = 0
+        more = false
+        empty.isHidden = true
+        if !rows.isEmpty {
+            rows = []
+            tableView.reloadData()
+        }
+        sketch?.wait(in: tableView, look: look)
     }
 
     /// Imported playlists synced by themselves: the playlists and a playlist's page read again.
@@ -180,63 +188,27 @@ class PageController: TablePage {
         if let given {
             return took(PageAnswer(sections: given), appending: false)
         }
+        if token != 0 { Core.shared.forget(token) }
         guard Core.shared.isOpen else {
             finishRefresh()
             showClosed()
+            sketch?.finish([empty])
             return
         }
-        read(kind, arg)
-        if answer == nil && sketch == nil { sketchSoon() }
-    }
-
-    // MARK: while the first answer comes
-
-    /// The page's placeholders while its first answer is on its way.
-    private var sketch: SketchView?
-    /// The sketch was seen: what was read fades in over it.
-    private var sketchShown = false
-
-    /// Past the core's quick-load time with nothing read yet, the sketch fades in where the rows will stand.
-    private func sketchSoon() {
-        guard let s = SketchView(kind: kind, look: look) else { return }
-        sketch = s
-        DispatchQueue.main.asyncAfter(deadline: .now() + s.after) { [weak self] in
-            guard let self, self.sketch === s, self.answer == nil else { return }
-            let top = self.tableView.tableHeaderView?.frame.maxY ?? 0
-            s.frame = CGRect(x: 0, y: top, width: self.tableView.bounds.width, height: self.tableView.bounds.height - top)
-            s.alpha = 0
-            self.tableView.addSubview(s)
-            self.sketchShown = true
-            UIView.animate(withDuration: Motion.plain ? 0 : s.ease) { s.alpha = 1 }
+        token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
+        if answer == nil {
+            empty.isHidden = true
+            sketch?.wait(in: tableView, look: look)
         }
     }
 
-    /// No answer will take the sketch's place (a failure says why instead).
-    private func dropSketch() {
-        sketch?.removeFromSuperview()
-        sketch = nil
-    }
-
-    /// The first answer is in: it fades in over the sketch as the sketch fades out; read inside the
-    /// quick-load time, it is simply there.
-    private func sketchDone() {
-        guard let s = sketch else { return }
-        sketch = nil
-        guard sketchShown, !Motion.plain else { return s.removeFromSuperview() }
-        tableView.visibleCells.forEach { $0.alpha = 0 }
-        tableView.tableHeaderView?.alpha = 0
-        UIView.animate(withDuration: s.ease, animations: {
-            s.alpha = 0
-            self.tableView.visibleCells.forEach { $0.alpha = 1 }
-            self.tableView.tableHeaderView?.alpha = 1
-        }, completion: { _ in s.removeFromSuperview() })
-    }
+    private(set) lazy var sketch = PageSketch(kind)
 
     func took(_ a: PageAnswer, appending: Bool) {
         finishRefresh()
+        defer { sketch?.finish([hero as UIView?, empty].compactMap { $0 }) }
         if a.raw["closed"] != nil {
             showClosed()
-            dropSketch()
             return
         }
         if let code = a.error {
@@ -244,7 +216,6 @@ class PageController: TablePage {
                 let said = Say.pageFailure(code, a.detail)
                 showEmpty(said.title, said.detail)
             }
-            dropSketch()
             return
         }
         more = a.raw["more"] as? Bool ?? false
@@ -274,7 +245,6 @@ class PageController: TablePage {
         paintedCurrent = Core.shared.now.song?.id
         tableView.reloadData()
         tableView.layoutIfNeeded()
-        sketchDone()
     }
 
     // MARK: the hero

@@ -410,7 +410,7 @@ impl Provider for PluginProvider {
         self.answer(client, read, None).await
     }
 
-    /// A playlist part the plugin shows (`parts.show-playlist`) goes to `parts` as `read`'s page.
+    /// Only show parts that match the current read.
     async fn read_in_parts(&self, client: &Client, read: Read, parts: Parts) -> NetResult<Option<Answer>> {
         self.answer(client, read, Some(parts)).await
     }
@@ -532,8 +532,11 @@ impl PluginProvider {
         let said = match parts {
             Some(parts) => {
                 let (shown, sizes) = (read.clone(), self.cover_sizes.clone());
-                let show = move |p: t::PlaylistPage| {
-                    if let Some(page) = page(&shown, w::Page::Playlist(p), &sizes) {
+                let show = move |p: w::Page| {
+                    if !matches!((&shown, &p), (Read::Search { .. }, w::Page::Found(_)) | (Read::PlaylistById { .. } | Read::PlaylistSongs { .. }, w::Page::Playlist(_))) {
+                        return;
+                    }
+                    if let Some(page) = page(&shown, p, &sizes) {
                         let _ = parts.unbounded_send(page);
                     }
                 };

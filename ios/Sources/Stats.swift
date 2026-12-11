@@ -30,6 +30,7 @@ final class HistoryPage: PageController {
 /// lists. The core counts it all (`nori_ios_read`, NORI_PAGE_STATS).
 final class StatsPage: CardsPage {
     private var token: UInt64 = 0
+    private lazy var sketch = PageSketch(NORI_PAGE_STATS)
     /// How the server account's plays stood when first asked for; they are asked for once a visit of each
     /// profile.
     private var server: String?
@@ -38,6 +39,7 @@ final class StatsPage: CardsPage {
         super.viewDidLoad()
         title = Say.listening
         set([])
+        sketch?.wait(in: view, below: column, look: Theme.page)
         read(nil)
         NotificationCenter.default.addObserver(self, selector: #selector(opened), name: .noriOpened, object: nil)
     }
@@ -60,6 +62,7 @@ final class StatsPage: CardsPage {
     }
 
     private func show(_ d: [String: Any]) {
+        defer { sketch?.finish(Array(column.arrangedSubviews.dropFirst())) }
         if d["closed"] != nil {
             let u = Core.shared.unopened
             return set([padded(EmptyState(title: u?.name ?? Say.noServer, detail: u?.reason ?? Say.noServerDetail), top: 40, bottom: 0)])

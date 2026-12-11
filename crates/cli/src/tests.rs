@@ -107,9 +107,13 @@ pub(crate) fn moment() -> Instant {
 }
 
 fn draw_with(a: &mut App, w: u16, h: u16, art: Option<&mut crate::art::Art>) -> String {
+    draw_at(a, w, h, art, moment())
+}
+
+fn draw_at(a: &mut App, w: u16, h: u16, art: Option<&mut crate::art::Art>, now: Instant) -> String {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-    t.draw(|f| crate::ui::draw(f, a, art, moment())).unwrap();
-    a.drew(moment());
+    t.draw(|f| crate::ui::draw(f, a, art, now)).unwrap();
+    a.drew(now);
     let buf = t.backend().buffer();
     LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
     let mut out = String::new();
@@ -617,7 +621,8 @@ fn the_library_has_its_places_and_orders() {
     let no_filter = nori_core::browse::LibraryFilter::default();
     assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::album_sort_kept(artist)), Cmd::Load(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 })]);
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(albums[..1].to_vec()))));
-    assert!(a.library.albums.ready().is_none(), "an order left since is not shown");
+    let pending = draw(&mut a, 120, 30);
+    assert!(pending.contains("Third") && !pending.contains('░'), "the last list stays and a late answer in the old order is skipped");
     a.handle(Msg::Data(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums.clone()))));
     let s = draw(&mut a, 120, 30);
     let lines: Vec<&str> = s.lines().map(str::trim_end).collect();
@@ -1853,6 +1858,79 @@ fn an_artist_without_albums_lists_its_songs() {
 }
 
 #[test]
+fn search_sketch_waits_for_the_first_usable_answer() {
+    use nori_core::search::SearchShown;
+    let mut a = app();
+    a.go(View::Search);
+    a.search.text = "one".into();
+    let mut pending = answered("one", Default::default(), None);
+    pending.answer = SearchShown::Asking { index: None };
+    a.handle(Msg::Search(pending.clone()));
+    let now = moment();
+    let due = now + crate::app::QUICK_LOAD;
+    let frame = |a: &mut App, at| draw_at(a, 100, 30, None, at);
+    let quick = frame(&mut a, now);
+    assert!(!quick.contains('░') && !quick.contains("Nothing found") && !quick.contains("Asking the server"));
+    assert_eq!(a.next_wake(now), Some(due));
+    assert!(frame(&mut a, due).contains('░'));
+    let color = || LAST.with(|l| l.borrow().as_ref().unwrap().clone());
+    let before = color();
+    let later = due + Duration::from_millis(400);
+    frame(&mut a, later);
+    assert!(before != color(), "the sheen moves");
+    assert!(a.next_wake(later).is_some_and(|at| at > later));
+    a.handle(Msg::Focus(false));
+    assert_eq!(a.next_wake(later), None);
+    a.handle(Msg::Focus(true));
+    frame(&mut a, later);
+    let mut early = answered("one", nori_core::SearchResult { songs: vec![song("1", "First answer", 200)], ..Default::default() }, None);
+    early.answer = SearchShown::Asking { index: early.answer.into_result() };
+    a.handle(Msg::Search(early));
+    let first = frame(&mut a, later);
+    assert!(first.contains("First answer") && !first.contains('░'));
+    let start = color();
+    assert!(a.next_wake(later).is_some());
+    let end = later + Duration::from_millis(nori_core::stage::stage().fade_ms as u64);
+    frame(&mut a, end);
+    assert!(start != color(), "the answer fades in");
+    assert_eq!(a.next_wake(end), None);
+    a.handle(Msg::Search(answered("one", Default::default(), None)));
+    assert!(frame(&mut a, end).contains("Nothing found"));
+
+    a.prefs.motion = nori_core::settings::Motion::Reduced;
+    a.handle(Msg::Search(pending));
+    frame(&mut a, end);
+    let slow = end + crate::app::QUICK_LOAD;
+    assert!(frame(&mut a, slow).contains('░'));
+    assert_eq!(a.next_wake(slow), None, "reduced motion stays still");
+}
+
+#[test]
+fn a_quick_search_has_no_fade_and_leaving_a_slow_one_stops_its_clock() {
+    let mut a = app();
+    a.go(View::Search);
+    let now = moment();
+    draw(&mut a, 100, 30);
+    a.handle(Msg::Data(Req::Browse, Ok(Data::Browse(Default::default()))));
+    draw(&mut a, 100, 30);
+    assert_eq!(a.next_wake(now), None);
+    a.search.text = "one".into();
+    a.handle(Msg::Search(nori_core::search::SearchView {
+        query: "one".into(), answer: nori_core::search::SearchShown::Asking { index: None }, ..Default::default()
+    }));
+    draw(&mut a, 100, 30);
+    let slow = now + crate::app::QUICK_LOAD;
+    assert!(draw_at(&mut a, 100, 30, None, slow).contains('░'));
+    a.handle(Msg::Search(answered("one", Default::default(), None)));
+    draw_at(&mut a, 100, 30, None, slow);
+    a.go(View::Home);
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(Vec::new()))));
+    let home = draw_at(&mut a, 100, 30, None, slow);
+    assert!(home.contains("Nothing here yet") && !home.contains('░'));
+    assert_eq!(a.next_wake(slow), None);
+}
+
+#[test]
 fn search_results_list() {
     let mut a = app();
     key(&mut a, KeyCode::Char('/'));
@@ -1988,15 +2066,17 @@ fn clock_wakes_only_where_drawn() {
     let now = moment();
     a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
-    // Home is still read: past the quick-load time its placeholders are drawn, and nothing more wakes for them.
+    // A still sketch leaves the clock as the only reason to wake.
+    a.reduced_motion = true;
     draw(&mut a, 60, 10);
     let sketched = a.sketch_from.expect("the placeholders wait to show") + crate::app::QUICK_LOAD;
     assert_eq!(a.next_wake(now), Some(sketched), "the placeholders wake once, to show");
     let later = sketched + Duration::from_millis(1);
+    draw_at(&mut a, 60, 10, None, later);
     assert_eq!(a.next_wake(later), None, "a bar without a clock needs no tick");
-    draw(&mut a, 100, 40);
+    draw_at(&mut a, 100, 40, None, later);
     assert!(a.next_wake(later).is_some(), "the bar's clock ticks each second");
-    draw(&mut a, 60, 10);
+    draw_at(&mut a, 60, 10, None, later);
     assert_eq!(a.next_wake(later), None, "a resize back drops the tick");
 }
 
@@ -5076,6 +5156,10 @@ fn an_empty_search_browses_genres_and_decades() {
     let mut a = app();
     key(&mut a, KeyCode::Char('/'));
     assert!(a.cmds.contains(&Cmd::Load(Req::Browse)), "{:?}", a.cmds);
+    let quick = draw(&mut a, 120, 36);
+    assert!(!quick.contains('░'));
+    let slow = draw_at(&mut a, 120, 36, None, moment() + crate::app::QUICK_LOAD);
+    assert!(slow.contains('░') && !slow.contains("Nothing found"));
     let tile = |name: &str, n| nori_core::browse::GenreTile { name: name.into(), song_count: n, cover_art: None };
     let browse = crate::app::SearchBrowse { recent: vec!["blue".into()], genres: vec![tile("Jazz", 22)], decades: vec![nori_core::browse::Decade { start: 1990, song_count: 12 }] };
     a.handle(Msg::Data(Req::Browse, Ok(Data::Browse(browse))));

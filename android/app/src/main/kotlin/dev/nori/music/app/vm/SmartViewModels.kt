@@ -67,12 +67,14 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
 }
 
 class HistoryViewModel(app: Application) : NoriViewModel(app) {
-    private val _entries = MutableStateFlow(Grown.empty<HistoryEntry>())
-    val entries: StateFlow<List<HistoryEntry>> = _entries
-    private val _stats = MutableStateFlow<StatsPage?>(null)
+    private val _entries = MutableStateFlow<Load<Grown<HistoryEntry>>>(Load.Loading)
+    val entries: StateFlow<Load<List<HistoryEntry>>> = _entries
+    private val _stats = MutableStateFlow<Load<StatsPage>>(Load.Loading)
     /** The stats with their words and tiles, all the core's. */
-    val stats: StateFlow<StatsPage?> = _stats
-    private val pages = Pager(viewModelScope)
+    val stats: StateFlow<Load<StatsPage>> = _stats
+    private val pages = Pager(viewModelScope) { e ->
+        if (_entries.value !is Load.Ready) _entries.value = Load.Failed(say.pageFailure(e))
+    }
     /** Where the next page starts; null: at the first. */
     private var after: HistoryAfter? = null
 
@@ -81,7 +83,8 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
     fun loadMore() = pages.next {
         val next = withContext(Dispatchers.IO) { nori.core.historyPage(after) }
         after = next.next
-        _entries.value = _entries.value.plus(next.entries)
+        val current = (_entries.value as? Load.Ready)?.data ?: Grown.empty()
+        _entries.value = Load.Ready(current.plus(next.entries))
         after != null
     }
 
@@ -90,15 +93,22 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
     val server: StateFlow<ServerHistory?> = _server
 
     /** The server's new plays are asked for once, when they are first shown. */
-    fun loadStats(period: StatsPeriod, source: StatsSource) = viewModelScope.launch {
+    suspend fun loadStats(period: StatsPeriod, source: StatsSource) {
+        _stats.value = Load.Loading
         if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = logged("server history") { client().serverHistorySync() }
         val tzOffset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
-        _stats.value = runCatching { withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) } }.getOrNull()
+        _stats.value = try {
+            Load.Ready(withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Load.Failed(say.pageFailure(e))
+        }
     }
 
     fun clear() = viewModelScope.launch {
         runCatching { nori.library.clearHistory() }
-            .onSuccess { pages.end(); _entries.value = Grown.empty() }
+            .onSuccess { pages.end(); _entries.value = Load.Ready(Grown.empty()) }
             .onFailure { dev.nori.music.NoriLog.w("history could not be cleared", it) }
     }
 }

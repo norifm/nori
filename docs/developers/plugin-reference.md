@@ -1,7 +1,7 @@
 # Plugin reference
 
 This page lists the manifest, rows, strings, the package, the extension points, the host interfaces,
-permissions, limits and repos of plugin API 8. For what a plugin is, see [Plugins](plugins.md).
+permissions, limits and repos of plugin API 9. For what a plugin is, see [Plugins](plugins.md).
 
 The API is the WIT in `wit/`. `types.wit`, `host.wit` and `net.wit` hold what a plugin calls.
 `plugin.wit` holds what it exports, and the `plugin` world. The SDK, `crates/plugin-sdk`, is that WIT as
@@ -297,7 +297,7 @@ with `refused`, and nori logs why.
 | `subsonic` | The open profile's Subsonic API, signed by nori | `Permission::Subsonic` |
 | `timers` | Wakes after a time, once or repeating | `Permission::Schedule`, outside an active session |
 | `sign-in` | The client's sign-in page for its provider's profile | `signin` |
-| `parts` | A page shown before its read ends: a long playlist as far as it came | A `provider.read` running |
+| `parts` | Early search matches or the first songs of a long playlist | A `provider.read` running |
 | `wake` | Its wake receivers on or off | `wake` |
 | `sockets` | TCP with optional TLS, and UDP | `net`, and `lan` for private addresses and multicast |
 | `pipes` | A stream to another program on the computer, by its pipe's name | `pipes` |
@@ -333,6 +333,11 @@ off, ending any read or write waiting on it.
 The SDK's `fetching` module runs `http.start` requests from async code: `fetching::send` makes a request
 future, and `fetching::run` waits for it. Requests polled together, as by a `join_all`, are on their way
 at once.
+
+Set `search_parts: true` in the manifest to use `parts.show-search`. During a search, call it
+with matches that listeners can open or play while the rest load. Include each item's ID.
+The complete answer replaces these matches, so return the full result from `provider.read`.
+nori discards early matches when the query changes.
 
 A provider whose read takes many requests one after another calls `parts.show-playlist` before each
 next request. It passes what it has so far, and the page shows it while the rest come. Each part holds the
@@ -434,15 +439,14 @@ seek or song.
 
 ## API version
 
-A plugin runs only on a nori with the same plugin API version. The API is 8: `API` in the SDK. The WIT
-is the `nori:plugin@7.0.0` package in `wit/`. A changed record, function or export makes a new API. A
-new host interface does not, since a plugin built before it still runs; an older nori refuses a plugin
-that calls it, as `Needs`. `pipes` is the exception: a package that names pipes is API 8, which a nori
-before 1.3.1 doesn't list, and one that doesn't is still API 7 (`API_WITHOUT_PIPES`), which this nori
-runs too. A new manifest field, such as `cover_sizes`, does not make a new API either. An older nori
-reads the manifest up to the fields it knows and ignores the rest.
+nori runs plugins for APIs 7, 8 and 9. The SDK writes the oldest API that supports the imports
+the plugin uses. A provider that sets `search_parts` needs API 9. Other plugins that name pipes
+need API 8. The rest use API 7. Older hosts skip updates that need a newer API.
 
-A plugin built for an older API stays installed with its store, but it runs nothing. Its profile waits,
+The WIT package remains `nori:plugin@7.0.0` in `wit/`. Changing an existing record, function or
+export requires a new API. An older host can ignore new manifest fields such as `cover_sizes`.
+
+A plugin built for an unsupported API stays installed with its store, but it runs nothing. Its profile waits,
 and nori looks for its update at once, even when the user keeps its version. A repo lists the versions
 built for each API, so each nori installs the newest version it runs.
 
