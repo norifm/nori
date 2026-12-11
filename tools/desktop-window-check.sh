@@ -98,6 +98,10 @@ x11_steps() {
   launch "$dir" || return 1
   mpris_call Quit
   check "MPRIS Quit quits" wait_until 20 gone $app
+
+  launch "$dir" || return 1
+  xdotool windowfocus --sync "$(window)" key ctrl+q
+  check "Ctrl+Q quits" wait_until 20 gone $app
   return $fail
 }
 

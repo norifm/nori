@@ -328,7 +328,7 @@ decide.
 
 The desktop app is the only client with a window it can close while it plays on. With Settings,
 then Appearance, then Keep playing when closed, its close button hides the window. A later launch,
-MPRIS's Raise or the tray icon shows it again. On macOS the app is hidden, so the Dock shows it too.
+MPRIS's Raise or the tray icon shows it again. Ctrl+Q quits on Linux and Windows, as ⌘Q does on macOS. On macOS the app is hidden, so the Dock shows it too.
 Wayland hides no window, so there the window's surface is unmapped and mapped again
 (`compositor/mapping.rs`). The surface stays, because the GL context and every texture belong to it.
 Show in the tray adds `nori-mpris`'s tray icon: a StatusNotifierItem on Linux, an icon in the

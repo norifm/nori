@@ -1120,6 +1120,12 @@ impl Runner {
     }
 
     fn key(&self, event: &winit::event::KeyEvent) {
+        // Ctrl+Q quits, as ⌘Q does from the macOS menu bar, wherever the keys go.
+        #[cfg(not(target_os = "macos"))]
+        if event.state == ElementState::Pressed && self.modifiers.control_key() && matches!(&event.logical_key, WKey::Character(c) if c.eq_ignore_ascii_case("q")) {
+            let _ = self.shared.proxy.send_event(Wake::Quit);
+            return;
+        }
         let Some(to) = self.keys() else { return };
         let Some(text) = key_text(event) else { return };
         let e = match (event.state, event.repeat) {
