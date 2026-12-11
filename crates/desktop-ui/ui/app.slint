@@ -6170,7 +6170,7 @@ component Chooser inherits Rectangle {
     in property <bool> enabled: true;
     callback picked(int);
     // As Android's choice row: the value quiet, a chevron, and the choices in a popover, the one chosen checked.
-    width: row.preferred-width;
+    width: min(row.preferred-width, MenuShape.width);
     height: 32px;
     border-radius: 16px;
     background: ca.has-hover ? Theme.hover : transparent;
@@ -6183,6 +6183,7 @@ component Chooser inherits Rectangle {
             text: root.chosen >= 0 && root.chosen < root.options.length ? root.options[root.chosen] : "—";
             color: Theme.dim;
             font-size: 13.5px;
+            overflow: elide;
             vertical-alignment: center;
         }
         Icon {

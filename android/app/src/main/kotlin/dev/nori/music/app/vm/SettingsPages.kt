@@ -301,6 +301,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
     }
     is RowItem.Action -> when (item.action) {
         SettingsAction.SYNC_LIBRARY -> R.string.settings_offline_search to R.string.settings_hint_offline_search
+        SettingsAction.DOWNLOAD_FOLDER -> R.string.settings_download_folder to R.string.settings_hint_download_folder
         SettingsAction.DOWNLOAD_LIBRARY -> R.string.settings_download_library to 0
         SettingsAction.CLEAR_STREAM -> R.string.settings_streamed to R.string.settings_hint_streamed
         SettingsAction.CLEAR_COVERS -> R.string.settings_covers to R.string.settings_hint_covers
@@ -701,6 +702,14 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 ) + if (indexed.picturesFailed > 0u) "\n" + say.coversFailed(indexed.picturesFailed.toInt()) else ""
                 val t = str(R.string.settings_offline_search)
                 SettingRow.Action(settingKey(t), t, sync.error ?: counts, str(if (sync.running) R.string.settings_updating else R.string.settings_update), enabled, sync.error != null, "sync-library")
+            }
+            SettingsAction.DOWNLOAD_FOLDER -> {
+                val title = str(R.string.settings_download_folder)
+                val options = listOf(SettingOption(str(R.string.settings_internal_storage), "")) +
+                    f.storage.downloadVolumes.map { (path, label) -> SettingOption(label, path) }
+                val selected = p.downloadFolders.selected.orEmpty()
+                val shown = options.firstOrNull { it.value == selected }?.label ?: str(R.string.settings_storage_unavailable)
+                SettingRow.Choice(settingKey(title), "downloadFolder", title, options, shown, enabled && (options.size > 1 || selected.isNotEmpty()))
             }
             SettingsAction.DOWNLOAD_LIBRARY -> actionRow(R.string.settings_download_library, str(R.string.settings_download_library_detail), str(R.string.settings_download), enabled, "download-library")
             SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")

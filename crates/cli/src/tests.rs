@@ -944,6 +944,34 @@ fn about_credits_the_libraries_and_data() {
 }
 
 #[test]
+fn the_download_folder_can_be_chosen_and_reset() {
+    let mut a = app();
+    a.go(View::Settings);
+    draw(&mut a, 132, 32);
+    let data = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data)).unwrap();
+    a.settings.jump(data);
+    select_row(&mut a, |r| matches!(r, Row::Action { action: crate::settings_view::Act::DownloadFolder(_), .. }));
+    let page = draw(&mut a, 132, 32);
+    dump("download-folder", &page);
+    assert!(page.contains("App storage"), "{page}");
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, "/Music");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("downloadFolder".into(), "/Music".into())));
+    a.prefs.download_folders.selected = Some("/Music".into());
+    a.settings.invalidate();
+    let page = draw(&mut a, 132, 32);
+    dump("download-folder-selected", &page);
+    assert!(page.contains("/Music"), "{page}");
+    key(&mut a, KeyCode::Enter);
+    for _ in "/Music".chars() {
+        key(&mut a, KeyCode::Backspace);
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("downloadFolder".into(), String::new())));
+}
+
+#[test]
 fn settings_page() {
     let mut a = app();
     a.go(View::Settings);

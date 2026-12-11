@@ -122,14 +122,58 @@ class ResizableEvictor(
  * by URL, so a replayed track costs no radio time at all.
  */
 @UnstableApi
-class MediaSources(context: Context, private val clientOf: () -> Client, private val http: Http, private val settings: Settings) {
+class MediaSources(private val context: Context, private val clientOf: () -> Client, private val http: Http, private val settings: Settings) {
     private val client get() = clientOf()
     val database = StandaloneDatabaseProvider(context)
     val streamEvictor = ResizableEvictor(settings.effective.value.cacheMb * 1024L * 1024L, ::added)
     val streamCache = SimpleCache(File(context.cacheDir, "stream"), streamEvictor, database)
-    /** Where downloads are kept. */
-    val downloadDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
-    val downloadCache = SimpleCache(downloadDir, Arrivals(::added), database)
+    private val primary = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
+    private val local = SimpleCache(primary, Arrivals(::added), database)
+    private val cards = java.util.concurrent.ConcurrentHashMap<String, SimpleCache>()
+    @Volatile private var mounted = if (settings.value.downloadFolders == dev.nori.music.ffi.settings.DownloadFolders(null, emptyList())) emptyMap() else cardFolders()
+
+    private fun cardFolders(): Map<String, File> = context.getExternalFilesDirs(null).drop(1).filterNotNull()
+        .filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED && it.canWrite() }
+        .associate { it.path to File(it, "downloads") }
+
+    /** Android grants these app folders without permission to browse the rest of the card. */
+    fun downloadVolumes(): Map<String, String> {
+        val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        val folders = cardFolders()
+        mounted = folders
+        return folders.mapValues { (path, _) -> storage?.getStorageVolume(File(path))?.getDescription(context) ?: File(path).parentFile?.name.orEmpty() }
+    }
+
+    val downloadDir: File? get() {
+        val selected = settings.value.downloadFolders.selected ?: return primary
+        return mounted[selected]?.parentFile
+    }
+
+    private fun card(path: String): SimpleCache? {
+        val folder = mounted[path] ?: return null
+        return cards.computeIfAbsent(path) { SimpleCache(folder, Arrivals(::added), database) }
+    }
+
+    private fun caches(): List<SimpleCache> {
+        val folders = settings.value.downloadFolders
+        return buildList {
+            add(local)
+            folders.selected?.let { card(it)?.let(::add) }
+            folders.previous.mapNotNullTo(this, ::card)
+        }
+    }
+
+    /** A partial download resumes on its original volume, even after a change of destination. */
+    internal fun downloadTarget(key: String): SimpleCache? {
+        val folders = settings.value.downloadFolders
+        if (folders.selected == null && folders.previous.isEmpty()) return local
+        caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }?.let { return it }
+        return card(folders.selected ?: return local)
+    }
+
+    internal fun downloadCache(key: String): Cache = downloadTarget(key) ?: local
+
+    internal fun downloadKeys(): Set<String> = caches().flatMapTo(mutableSetOf()) { it.keys }
 
     private val motionDir = File(context.cacheDir, "motion")
 
@@ -182,10 +226,11 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     val streamCached: CacheDataSource.Factory = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(audioNetwork)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    private val cached: DataSource.Factory = CacheDataSource.Factory()
-        .setCache(downloadCache)
+    private fun cached(key: String, stream: DataSource.Factory): DataSource.Factory = CacheDataSource.Factory()
+        .setCache(downloadCache(key))
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         .setCacheWriteDataSinkFactory(null)
-        .setUpstreamDataSourceFactory(streamCached)
+        .setUpstreamDataSourceFactory(stream)
 
     /**
      * Whether someone holds the first stretch of [key] the stream cache is missing: the player, loading it.
@@ -231,12 +276,12 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
      * The same sources as [cached], over a network whose every OkHttp call [ticket] can cancel: made per
      * request the Rust player may call off, a few builders and nothing else.
      */
-    private fun cancellable(ticket: Ticket, kept: Boolean): DataSource.Factory {
+    private fun cancellable(ticket: Ticket, key: String): DataSource.Factory {
         val net = audioSource(okhttp3.Call.Factory { http.streamFactory.newCall(it).also(ticket::track) })
-        if (!kept) return net
+        if (key.isEmpty()) return net
         val stream = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(net)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        return CacheDataSource.Factory().setCache(downloadCache).setCacheWriteDataSinkFactory(null).setUpstreamDataSourceFactory(stream)
+        return cached(key, stream)
     }
 
     /**
@@ -254,7 +299,7 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     internal fun openResolved(url: String, key: String, from: Long, end: Long, t: Ticket?): Pair<DataSource, Long> {
         applyStreamLimit()
         val kept = key.isNotEmpty()
-        val source = (if (t == null) (if (kept) cached else audioNetwork) else cancellable(t, kept)).createDataSource()
+        val source = (if (t == null) (if (kept) cached(key, streamCached) else audioNetwork) else cancellable(t, key)).createDataSource()
         try {
             t?.opening()
             if (t?.cancelled == true) throw java.io.InterruptedIOException("called off")
@@ -366,11 +411,11 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     }
 
     fun streamBytes(): Long = runCatching { streamCache.cacheSpace }.getOrDefault(0L)
-    fun downloadBytes(): Long = runCatching { downloadCache.cacheSpace }.getOrDefault(0L)
+    fun downloadBytes(): Long = caches().sumOf { runCatching { it.cacheSpace }.getOrDefault(0L) }
 
     /** What the downloads saved under [names] (the core's `ProfileDownloads::files`) hold in the download cache. */
     fun downloadBytes(names: Collection<String>): Long =
-        names.sumOf { runCatching { downloadCache.getCachedBytes(dev.nori.music.ffi.net.downloadKey(it), 0, Long.MAX_VALUE) }.getOrDefault(0L) }
+        caches().sumOf { cache -> names.sumOf { runCatching { cache.getCachedBytes(dev.nori.music.ffi.net.downloadKey(it), 0, Long.MAX_VALUE) }.getOrDefault(0L) } }
 
     /**
      * Forgets every streamed copy of [id], whatever quality it was fetched at. A finished download is

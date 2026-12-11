@@ -747,6 +747,10 @@ impl Runner {
             Msg::Rules => self.account_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
+            Msg::DownloadFolder(result) => return match result {
+                Ok(()) => prefs_changed(app),
+                Err(_) => app.say(tr("Choose a folder nori can write to"), true),
+            },
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
             Msg::Restored(Ok(r)) => {
                 let said = crate::text::restored(r);
@@ -1141,6 +1145,13 @@ impl Runner {
                 let how = if app.login.editing.is_some() { nori_core::settings::SignIn::Edited } else { nori_core::settings::SignIn::Added };
                 std::thread::spawn(move || {
                     let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft, how)));
+                });
+                return;
+            }
+            Cmd::Setting(name, value) if name == "downloadFolder" && !value.is_empty() => {
+                let (root, tx) = (self.root.clone(), self.tx.clone());
+                nori_host::spawn("nori-download-folder", move || {
+                    let _ = tx.send(Msg::DownloadFolder(root.download_folder(std::path::Path::new(&value))));
                 });
                 return;
             }

@@ -249,6 +249,10 @@
     </plurals>
     <string name="settings_quality_download">Calidad para descargas</string>
     <string name="settings_quality_original">Original</string>
+    <string name="settings_download_folder">Nuevas descargas</string>
+    <string name="settings_hint_download_folder">Ubicación, almacenamiento, tarjeta SD</string>
+    <string name="settings_internal_storage">Almacenamiento interno</string>
+    <string name="settings_storage_unavailable">Almacenamiento no disponible</string>
     <string name="settings_download_library">Descargar toda la biblioteca</string>
     <string name="settings_download_library_detail">Todas las canciones, con la calidad de descarga.</string>
     <string name="settings_download">Descargar</string>

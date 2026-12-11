@@ -183,6 +183,7 @@ pub enum Msg {
     PluginsUpdated(nori_plugins::Looked),
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control, changed.
     PluginsChanged,
+    DownloadFolder(std::io::Result<()>),
     /// A backup saved, or why not.
     BackedUp(Result<(), nori_host::desktop::BackupFailure>),
     /// What a backup restored, or why it couldn't.

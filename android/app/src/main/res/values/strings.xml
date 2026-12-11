@@ -298,6 +298,10 @@
     <string name="settings_quality_original">Original</string>
     <string name="settings_quality_mp3" translatable="false">MP3 %1$d</string>
     <string name="settings_quality_opus" translatable="false">Opus %1$d</string>
+    <string name="settings_download_folder">New downloads</string>
+    <string name="settings_hint_download_folder">Location, storage, SD card</string>
+    <string name="settings_internal_storage">Internal storage</string>
+    <string name="settings_storage_unavailable">Storage unavailable</string>
     <string name="settings_download_library">Download the whole library</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
     <string name="settings_download">Download</string>

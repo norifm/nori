@@ -1851,7 +1851,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         let ui = ui.as_weak();
         move || {
             if let Some(ui) = ui.upgrade() {
-                crate::form::pick_folder(&ui);
+                let ui = ui.as_weak();
+                crate::form::pick_folder(move |path| {
+                    let _ = ui.upgrade_in_event_loop(move |ui| ui.invoke_folder_picked(path.to_string_lossy().as_ref().into()));
+                });
             }
         }
     });
@@ -2065,6 +2068,15 @@ impl App {
     }
 
     fn setting_chosen(&mut self, name: &str, i: usize) {
+        if name == crate::settings::DOWNLOAD_FOLDER {
+            if i == 0 {
+                self.setting(name, "");
+            } else if i > self.root.app.settings.prefs(|p| usize::from(p.download_folders.selected.is_some())) {
+                let (root, tx) = (self.root.clone(), self.tx.clone());
+                crate::form::pick_folder(move |path| tx.send(Msg::DownloadFolder(root.download_folder(&path))));
+            }
+            return;
+        }
         if name == crate::settings::APPEARANCE {
             self.setting("theme", crate::settings::appearance_theme(i));
             return;
@@ -6711,6 +6723,10 @@ impl App {
                 self.devices_shown();
             }
             Msg::PicturePicked { id, picked } => self.picture_picked(&id, picked),
+            Msg::DownloadFolder(result) => match result {
+                Ok(()) => self.settings_shown(),
+                Err(_) => self.say(crate::i18n_gen::tr("Choose a folder nori can write to"), true),
+            },
             Msg::BackedUp(r) => match r {
                 Ok(()) => self.say(words::backup_saved(), false),
                 Err(f) => self.say(&words::backup_failed(&f), true),
@@ -9313,6 +9329,43 @@ pub(crate) mod tests {
                 click(1039.0, y + 42.0 + 32.0 * at as f32);
             }
             assert_eq!(*did.borrow(), values, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn the_download_folder_shows_the_selected_location_and_a_way_back() {
+        use crate::settings::{self, Tab};
+        let ui = shown_window(1280.0, 1220.0);
+        ui.global::<crate::Chrome>().set_top_x(120.0);
+        ui.global::<crate::Chrome>().set_top_w(1040.0);
+        let facts = settings::Facts::default();
+        let tabs = settings::tabs(&facts.rules.settings);
+        let tab = tabs.iter().position(|t| *t == Tab::Page(nori_core::settings_pages::SettingsPage::Data)).unwrap() as i32;
+        ui.set_settings_tabs(strings(&tabs.iter().map(|t| settings::tab_name(*t)).collect::<Vec<_>>()));
+        ui.set_settings_tab(tab);
+        ui.set_view(View::Settings);
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        ui.on_setting_chosen(move |name, index| seen.borrow_mut().push((name.to_string(), index)));
+        ui.show().unwrap();
+        let mut prefs = nori_core::settings::StoredPrefs::default();
+        for (folder, label, choice) in [(None, "App storage", 1), (Some("/Volumes/SD Card/Music"), "/Volumes/SD Card/Music", 0)] {
+            prefs.download_folders.selected = folder.map(str::to_string);
+            ui.set_settings(settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today::now()));
+            let shot = settled(&ui);
+            let row = ui.get_settings().iter().find(|r| r.name == settings::DOWNLOAD_FOLDER).expect("folder choice");
+            assert_eq!(row.options.row_data(row.chosen as usize).unwrap(), label);
+            assert_eq!(row.options.row_data(0).unwrap(), "App storage");
+            assert_eq!(row.options.iter().last().unwrap(), "Choose folder…");
+            keep_shot(&shot, if folder.is_some() { "download-folder-selected" } else { "download-folder" });
+            let lines = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SettingLine").collect();
+            let line = line_named(ui.get_settings(), lines, settings::DOWNLOAD_FOLDER);
+            let y = line.absolute_position().y + line.size().height / 2.0;
+            let x = line.absolute_position().x + line.size().width - 40.0;
+            press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+            settled(&ui);
+            press(ui.window(), x, y + 42.0 + 32.0 * choice as f32, slint::platform::PointerEventButton::Left);
+            assert_eq!(picked.borrow_mut().pop(), Some((settings::DOWNLOAD_FOLDER.into(), choice)));
         }
     }
 

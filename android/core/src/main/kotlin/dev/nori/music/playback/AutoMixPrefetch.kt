@@ -152,7 +152,7 @@ class AutoMixPrefetch(
      * a download's, or else a streamed copy's. Null while any of it is missing.
      */
     private fun whole(id: ItemKey): Array<String>? =
-        sources.downloadKey(id)?.let { files(sources.downloadCache, it) } ?: runCatching { sources.streamKey(id) }.getOrNull()?.let { files(sources.streamCache, it) }
+        sources.downloadKey(id)?.let { files(sources.downloadCache(it), it) } ?: runCatching { sources.streamKey(id) }.getOrNull()?.let { files(sources.streamCache, it) }
 
     internal companion object {
         /**

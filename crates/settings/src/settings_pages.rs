@@ -123,6 +123,7 @@ pub enum SettingsLink {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SettingsAction {
     SyncLibrary,
+    DownloadFolder,
     DownloadLibrary,
     ClearStream,
     ClearCovers,
@@ -523,7 +524,7 @@ impl Page<'_> {
             streaming.push(self.setting("songsAheadMobile").under());
         }
         streaming.push(self.setting("cacheMb"));
-        let mut downloads = vec![self.setting("download"), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
+        let mut downloads = vec![self.setting("download"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }

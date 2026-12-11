@@ -238,14 +238,14 @@ class Downloads(
      * What comes from the network is analysed as it downloads (MeasuringSink): AutoMix, the lyrics' sync and
      * the loudness of an untagged song read it later, and a song so measured is not read back from the disk.
      */
-    private fun downloaders(owner: String?): DownloaderFactory {
+    private fun downloaders(owner: String?, cache: androidx.media3.datasource.cache.Cache): DownloaderFactory {
         val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.downloadNetwork(owner)) { spec ->
             spec.withUri(Uri.parse(clientOf().resolveStreamUrl(spec.uri.toString(), spec.position.toULong())))
         }
         val measured = androidx.media3.datasource.DataSource.Factory {
             androidx.media3.datasource.TeeDataSource(resolved.createDataSource(), dev.nori.music.playback.MeasuringSink(analyses()))
         }
-        val upstream = CacheDataSource.Factory().setCache(sources.downloadCache).setUpstreamDataSourceFactory(measured)
+        val upstream = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(measured)
         return DefaultDownloaderFactory(upstream, Runnable::run)
     }
 
@@ -326,7 +326,7 @@ class Downloads(
         io.execute {
             // Saved songs are read back from the download cache (their analysis, the beat model), whether or not
             // the playback service runs.
-            val saved = dev.nori.music.playback.MeasureBridge({ id -> sources.downloadKey(id)?.let { dev.nori.music.playback.AutoMixPrefetch.files(sources.downloadCache, it) } })
+            val saved = dev.nori.music.playback.MeasureBridge({ id -> sources.downloadKey(id)?.let { dev.nori.music.playback.AutoMixPrefetch.files(sources.downloadCache(it), it) } })
             runCatching { dev.nori.music.playback.MeasureJni.processStart(saved, analyses()) }.onFailure { Log.w(TAG, "downloads will not be read back", it) }
             dev.nori.music.logged("opening the profile") { core }
         }
@@ -387,7 +387,7 @@ class Downloads(
         dev.nori.music.logged("download names") {
             val names = c.downloadNamesUnsettled()
             if (names.isEmpty()) return@logged
-            val saved = sources.downloadCache.keys
+            val saved = sources.downloadKeys()
             val states = DefaultDownloadIndex(sources.database).getDownloads().use { d -> buildMap { while (d.moveToNext()) put(d.download.request.id, d.download.state) } }
             c.downloadNamesSettled(names.filter { n ->
                 val state = states[n.name]
@@ -692,7 +692,7 @@ class Downloads(
      * (`download_queue`); one asked again that media3 is still working on is left to it.
      */
     /** The room left where downloads are kept; null when it can't be read. */
-    fun freeBytes(): Long? = runCatching { android.os.StatFs(sources.downloadDir.path).availableBytes }.getOrNull()
+    fun freeBytes(): Long? = runCatching { sources.downloadDir?.let { android.os.StatFs(it.path).availableBytes } }.getOrNull()
 
     suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
         if (playlist == null) queued(core.downloadQueue(songs)) else applyKept(core.downloadPlaylist(playlist, songs))
@@ -1050,7 +1050,13 @@ class Downloads(
      */
     private inner class TrackedDownloaders : DownloaderFactory {
         override fun createDownloader(request: DownloadRequest): Downloader {
-            val downloader = downloaders(downloadOwner(request.id)).createDownloader(request)
+            val key = request.customCacheKey ?: dev.nori.music.ffi.net.downloadKey(request.id)
+            val cache = sources.downloadTarget(key) ?: return object : Downloader {
+                override fun download(listener: Downloader.ProgressListener?) = throw CacheException("Download storage unavailable")
+                override fun cancel() = Unit
+                override fun remove() = Unit
+            }
+            val downloader = downloaders(downloadOwner(request.id), cache).createDownloader(request)
             // Another profile's download, not yet stopped for it ([claim]): its requests are refused, and nothing here follows it.
             val h = DownloadsJni.h
             val id = request.keyIn(h) ?: return downloader
@@ -1066,7 +1072,7 @@ class Downloads(
                     }
                     // Returning is what has media3 and the core write the song down as downloaded, both durably;
                     // its bytes must be on the disk first, or a phone dying now keeps a song that is empty files.
-                    syncToDisk(request.customCacheKey ?: dev.nori.music.ffi.net.downloadKey(request.id))
+                    syncToDisk(cache, key)
                 }
                 override fun cancel() = downloader.cancel()
                 override fun remove() = downloader.remove()
@@ -1075,9 +1081,9 @@ class Downloads(
     }
 
     /** Writes a downloaded song's files, and the folders listing them, through to the disk. */
-    private fun syncToDisk(key: String) {
+    private fun syncToDisk(cache: androidx.media3.datasource.cache.Cache, key: String) {
         val dirs = HashSet<File>()
-        for (span in sources.downloadCache.getCachedSpans(key)) {
+        for (span in cache.getCachedSpans(key)) {
             val file = span.file ?: continue
             RandomAccessFile(file, "r").use { it.fd.sync() }
             file.parentFile?.let(dirs::add)

@@ -74,6 +74,7 @@ fn sample() -> StoredPrefs {
         active_server_id: "a1".into(),
         wifi: SavedQuality { bit_rate: 320, format: "mp3".into() },
         mobile: SavedQuality { bit_rate: 96, format: "opus".into() },
+        download_folders: nori_settings::settings::DownloadFolders { selected: Some("/card".into()), previous: vec!["/music".into()] },
         download: SavedQuality { bit_rate: 128, format: "opus".into() },
         songs_ahead_wifi: 5,
         songs_ahead_mobile: 2,

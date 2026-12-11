@@ -146,6 +146,22 @@ impl Root {
         Ok(prefs)
     }
 
+    /// Checks the chosen folder on the picking thread, before it becomes the destination.
+    pub fn download_folder(&self, parent: &Path) -> std::io::Result<()> {
+        use std::{fs, io};
+        if !parent.is_absolute() || !parent.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let path = parent.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        let folder = nori_engine::store::download_folder(&crate::music_dir(&self.data), parent);
+        fs::create_dir_all(&folder)?;
+        let probe = folder.join(nori_core::settings::new_server_id());
+        drop(fs::File::create_new(&probe)?);
+        fs::remove_file(probe)?;
+        self.app.settings.edit_by_name("downloadFolder", path).ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(())
+    }
+
     /// Saved profile `id` showing the picture in the file at `from` on its circle, made square and kept
     /// under the data directory (`nori_covers::profile_picture_file_kept`).
     pub fn profile_picture_picked(&self, id: &str, from: &Path) -> Result<(), nori_covers::PictureError> {
@@ -202,8 +218,9 @@ impl Root {
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.
     fn forget(&self, id: &str) {
         let (data, server) = (self.data.clone(), id.to_string());
+        let folders = self.app.settings.prefs(|p| p.download_folders.clone());
         crate::spawn("nori-forget", move || {
-            if let Err(e) = crate::forget_profile(&data, &server) {
+            if let Err(e) = crate::forget_profile(&data, &server, &folders) {
                 nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
             }
         });
@@ -714,6 +731,26 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_folders_are_writable_and_separate_for_each_app() {
+        let home = nori_testdir::TempDir::new("download-folders");
+        let music = home.path().join("Music");
+        std::fs::create_dir(&music).unwrap();
+        for client in ["nori", "nori-terminal"] {
+            let root = Root::new(&home.path().join(client));
+            std::fs::create_dir(root.data()).unwrap();
+            root.open_settings().unwrap();
+            root.download_folder(&music).unwrap();
+            let store = nori_engine::Store::open_for(crate::music_dir(root.data()), root.app.settings.clone()).unwrap();
+            let song = store.download_path("track");
+            assert!(song.starts_with(&music));
+            assert!(!song.exists(), "each app owns its downloads");
+            std::fs::write(&song, client).unwrap();
+            assert!(root.download_folder(&song).is_err());
+            assert_eq!(store.downloaded("track"), Some(song));
+        }
+    }
 
     /// What a session says while it opens comes with it, in order; another session's is given back,
     /// and an open another took the place of is stale.

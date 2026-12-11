@@ -137,6 +137,7 @@ pub enum Msg {
     PluginsChanged,
     /// Provider plugin `plugin` asks for its sign-in page at `url`, for its account of profile `profile`.
     PluginSignIn { plugin: String, profile: String, url: String },
+    DownloadFolder(std::io::Result<()>),
     /// A backup saved, or why not.
     BackedUp(Result<(), nori_host::desktop::BackupFailure>),
     /// What a backup restored, or why it couldn't.
@@ -215,6 +216,7 @@ impl Msg {
             Msg::Updated(u) => format!("{} plugins updated, {} waiting", u.updated.len(), u.waiting.len()),
             Msg::PluginsChanged => "plugins changed".into(),
             Msg::PluginSignIn { plugin, .. } => format!("plugin {plugin} asks to sign in"),
+            Msg::DownloadFolder(r) => format!("download folder: {r:?}"),
             Msg::BackedUp(r) => format!("backed up: {r:?}"),
             Msg::Restored(r) => format!("restored: {:?}", r.as_ref().map(|r| &r.plugins)),
             Msg::Readme { id, blocks } => format!("{id}'s readme, {} blocks", blocks.len()),

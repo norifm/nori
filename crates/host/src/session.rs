@@ -534,7 +534,7 @@ impl Session {
         let level = o.volume;
         let output = o.output;
         let store = match o.keeps_music {
-            true => Some(Store::open(crate::music_dir(o.data), prefs.cache_mb.max(0) as u64 * 1024 * 1024).map_err(|e| format!("the music directory: {e}"))?),
+            true => Some(Store::open_for(crate::music_dir(o.data), o.queue.settings.clone()).map_err(|e| format!("the music directory: {e}"))?),
             false => None,
         };
         let bytes: Arc<dyn ByteSource> = Arc::new(Audio::new(o.http.clone(), o.offline));
@@ -1267,7 +1267,7 @@ impl Handle {
 
     /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first.
     fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
-        let free = self.store.as_ref().and_then(|s| crate::free_bytes(s.dir()));
+        let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
         let Some(ask) = self.core.download_ask(songs.to_vec(), free) else { return false };
         *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string) });
         (self.out)(Said::DownloadAsk(ask));
@@ -1496,8 +1496,8 @@ impl Handle {
             // Its row names the file: read before the row goes.
             let name = self.core.download_name(id);
             let _ = self.core.download_remove(id.clone());
-            if let Some(store) = &self.store {
-                let _ = std::fs::remove_file(store.download_path(&name));
+            if let Some(path) = self.store.as_ref().and_then(|store| store.downloaded(&name)) {
+                let _ = std::fs::remove_file(path);
             }
         }
         self.keep_download_covers();

@@ -261,6 +261,10 @@
     </plurals>
     <string name="settings_quality_download">Jakość pobierania</string>
     <string name="settings_quality_original">Oryginalny</string>
+    <string name="settings_download_folder">Nowe pobrania</string>
+    <string name="settings_hint_download_folder">Lokalizacja, pamięć, karta SD</string>
+    <string name="settings_internal_storage">Pamięć wewnętrzna</string>
+    <string name="settings_storage_unavailable">Pamięć niedostępna</string>
     <string name="settings_download_library">Pobierz całą bibliotekę</string>
     <string name="settings_download_library_detail">Wszystkie utwory w wybranej jakości pobierania.</string>
     <string name="settings_download">Pobierz</string>

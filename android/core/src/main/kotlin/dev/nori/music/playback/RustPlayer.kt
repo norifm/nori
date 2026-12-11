@@ -1134,7 +1134,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return RustBody(source, if (length == C.LENGTH_UNSET.toLong()) -1 else length) { tickets.end(ticket); loaded(-1) }
     }
 
-    internal fun downloaded(key: String): Array<String>? = wholeFiles(nori.sources.downloadCache, key)
+    internal fun downloaded(key: String): Array<String>? = wholeFiles(nori.sources.downloadCache(key), key)
     internal fun streamed(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key)
     private fun wholeFiles(cache: Cache, key: String): Array<String>? =
         runCatching { AutoMixPrefetch.files(cache, key, tail = 0) }.getOrNull()?.let { it.copyOfRange(1, it.size) }

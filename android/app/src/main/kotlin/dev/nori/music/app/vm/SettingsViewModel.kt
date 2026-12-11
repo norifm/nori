@@ -140,6 +140,7 @@ data class SyncUi(val running: Boolean = false, val indexed: IngestStats = Inges
 
 /** What lives on the phone: streamed music, covers, lyrics found online, finished downloads and the library index. */
 data class StorageUi(
+    val downloadVolumes: Map<String, String> = emptyMap(),
     val streamBytes: Long = 0L,
     val coverBytes: Long = 0L,
     val lyricsBytes: Long = 0L,
@@ -457,6 +458,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val unsent = runCatching { nori.client.unsent() }.getOrNull()
         val profiles = runCatching { nori.core.downloadsByProfile() }.getOrDefault(emptyList())
         _storage.value = StorageUi(
+            downloadVolumes = nori.sources.downloadVolumes(),
             streamBytes = nori.sources.streamBytes(),
             coverBytes = dirBytes(java.io.File(app.cacheDir, dev.nori.music.data.CoverLoader.DIR)),
             lyricsBytes = runCatching { nori.core.lyricsCacheBytes() }.getOrDefault(0L),

@@ -775,7 +775,7 @@ impl Downloader {
             let body = match self.bytes.open(&url, have) {
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(&name)).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part, &name).map(|()| writing).map_err(storage),
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) => Failure::Authentication,
@@ -818,7 +818,7 @@ impl Downloader {
                 file.flush().map_err(storage)?;
                 #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
                 drop(file);
-                let kept = std::fs::rename(&part, self.store.download_path(&name)).map_err(storage);
+                let kept = Store::finish_download(&part, &name).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }

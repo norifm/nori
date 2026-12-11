@@ -281,7 +281,7 @@ pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
 fn forget(dir: &Path, id: &str) {
     let (data, server) = (dir.to_path_buf(), id.to_string());
     nori_host::spawn("nori-forget", move || {
-        if let Err(e) = nori_host::forget_profile(&data, &server) {
+        if let Err(e) = nori_host::forget_profile(&data, &server, &Default::default()) {
             nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
         }
     });
