@@ -6,6 +6,7 @@
   // name or artist has it (the core's `filter_rows`). `head` goes above (a page's places and orders).
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
+  import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { itemHref, itemKey } from "../state/route.svelte";
   import type { Album, LibraryFilter } from "../state/types";
@@ -50,17 +51,8 @@
   });
   const read = $derived([...(first.data?.albums ?? []), ...rest]);
   /** Those the filter keeps. */
-  let albums = $state.raw<Album[]>([]);
-  $effect(() => {
-    const all = read;
-    const f = filter;
-    if (!f.trim()) return void (albums = all);
-    let gone = false;
-    void ask<string>("filter_rows", JSON.stringify(all.map((a) => [a.name, a.artist])), f).then((r) => !gone && (albums = (JSON.parse(r) as number[]).map((i) => all[i])));
-    return () => {
-      gone = true;
-    };
-  });
+  const kept = found(() => read, (a) => [a.name, a.artist], () => filter);
+  const albums = $derived(kept.rows);
   /** In the Artist order: where each artist's shelf starts in `of` (the core's `artist_rows`). */
   let grouped = $state.raw<{ of: Album[]; starts: number[] }>({ of: [], starts: [] });
   $effect(() => {

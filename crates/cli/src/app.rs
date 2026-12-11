@@ -610,7 +610,7 @@ impl Page {
 }
 
 /// A list's filter, typed after `/`: its text, and whether keys go to it. A row stays when the core's `Find`
-/// keeps it; a long playlist offers one (`pages::filter_offered`), the artists always, as Android's.
+/// keeps it; a long playlist offers one (`pages::filter_offered`), the library's lists always, as Android's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub text: String,
@@ -629,11 +629,6 @@ impl Filter {
         (0..songs.len()).filter(|&i| find.keeps_song(&songs[i])).collect()
     }
 
-    /// The places in `artists` it keeps, by name.
-    pub fn artists(&self, artists: &[Artist]) -> Vec<usize> {
-        let find = nori_core::pages::Find::new(&self.text);
-        (0..artists.len()).filter(|&i| find.keeps(&[&artists[i].name])).collect()
-    }
 }
 
 /// The listening stats (from History): how far back and whose plays they count, how the server account's
@@ -826,7 +821,8 @@ pub struct Library {
     pub album_shelves: Vec<u32>,
     pub artists: Load<Vec<Artist>>,
     pub artists_sel: Sel,
-    pub artists_filter: Filter,
+    /// The filter over the section open.
+    pub find: Filter,
     pub playlists: Load<Vec<Playlist>>,
     /// Index in `playlists` where shared playlists begin (`== len` when there are none).
     pub playlists_shared_at: usize,
@@ -872,7 +868,7 @@ impl Default for Library {
             album_shelves: Vec::new(),
             artists: Load::Idle,
             artists_sel: Sel::default(),
-            artists_filter: Filter::default(),
+            find: Filter::default(),
             artist_sort: nori_core::browse::artist_sort_saved(Default::default()),
             playlists: Load::Idle,
             playlists_shared_at: 0,
@@ -2231,15 +2227,26 @@ impl App {
     /// albums under a line for each artist.
     pub fn library_lines(&self) -> Vec<LibLine> {
         let l = &self.library;
-        let kept = (self.view == View::Artists).then(|| l.artists.ready().map(|v| l.artists_filter.artists(v)).unwrap_or_default());
         let entries = match self.view {
             View::All => l.all.ready().map_or(0, Vec::len),
             View::Albums => l.albums.ready().map_or(0, Vec::len),
-            View::Artists => kept.as_ref().map_or(0, Vec::len),
+            View::Artists => l.artists.ready().map_or(0, Vec::len),
             View::Songs => l.songs.ready().map_or(0, Vec::len),
             View::Playlists => l.playlists.ready().map_or(0, Vec::len),
             View::Genres => l.genres.ready().map_or(0, Vec::len),
             _ => 0,
+        };
+        let find = nori_core::pages::Find::new(&l.find.text);
+        let keeps = |k: usize| {
+            l.find.text.is_empty()
+                || match self.view {
+                    View::Albums => l.albums.ready().is_some_and(|v| find.keeps(&[&v[k].name, &v[k].artist])),
+                    View::Artists => l.artists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                    View::Songs => l.songs.ready().is_some_and(|v| find.keeps_song(&v[k])),
+                    View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                    View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                    _ => true,
+                }
         };
         let mut out: Vec<LibLine> = self.shuffles(self.view).then_some(LibLine::Place(Place::Shuffle)).into_iter().collect();
         if !out.is_empty() && entries > 0 {
@@ -2249,23 +2256,33 @@ impl App {
             let starts: Vec<usize> = l.album_shelves.iter().map(|s| *s as usize).filter(|s| *s < entries).collect();
             for (k, &start) in starts.iter().enumerate() {
                 let end = starts.get(k + 1).copied().unwrap_or(entries);
-                out.push(LibLine::Shelf(start));
-                out.extend((start..end).map(LibLine::Entry));
+                let kept: Vec<usize> = (start..end).filter(|&k| keeps(k)).collect();
+                if !kept.is_empty() {
+                    out.push(LibLine::Shelf(start));
+                    out.extend(kept.into_iter().map(LibLine::Entry));
+                }
             }
         } else if self.view == View::Playlists && l.playlists_shared_at < entries {
-            if l.playlists_shared_at > 0 {
+            let mine: Vec<usize> = (0..l.playlists_shared_at).filter(|&k| keeps(k)).collect();
+            let shared: Vec<usize> = (l.playlists_shared_at..entries).filter(|&k| keeps(k)).collect();
+            if !mine.is_empty() {
                 out.push(LibLine::PlaylistSection(false));
-                out.extend((0..l.playlists_shared_at).map(LibLine::Entry));
+                out.extend(mine.into_iter().map(LibLine::Entry));
                 out.push(LibLine::Gap);
             }
-            out.push(LibLine::PlaylistSection(true));
-            out.extend((l.playlists_shared_at..entries).map(LibLine::Entry));
-        } else if let Some(kept) = kept {
-            out.extend(kept.into_iter().map(LibLine::Entry));
+            if !shared.is_empty() {
+                out.push(LibLine::PlaylistSection(true));
+                out.extend(shared.into_iter().map(LibLine::Entry));
+            }
         } else {
-            out.extend((0..entries).map(LibLine::Entry));
+            out.extend((0..entries).filter(|&k| keeps(k)).map(LibLine::Entry));
         }
         out
+    }
+
+    /// The places in the favorite songs the filter keeps.
+    pub fn favorite_places(&self) -> Vec<usize> {
+        self.library.favorites.ready().map_or_else(Vec::new, |v| self.library.find.songs(v))
     }
 
     /// Selects the first entry of the library's section `view` once its first page came, past its places,
@@ -2354,7 +2371,7 @@ impl App {
         self.follow_sound_page();
         self.dirty = true;
         // A list opens unfiltered.
-        self.library.artists_filter = Filter::default();
+        self.library.find = Filter::default();
         // What the downloads weigh, beside their place.
         if self.sections().contains(&view) && self.places().contains(&Place::Downloads) {
             self.cmds.push(Cmd::Load(Req::DownloadsSize));
@@ -3542,7 +3559,17 @@ impl App {
                 _ => None,
             };
         }
-        (self.view == View::Artists && self.library.artists.ready().is_some()).then_some(&mut self.library.artists_filter)
+        let l = &self.library;
+        let loaded = match self.view {
+            View::Albums => l.albums.ready().is_some(),
+            View::Artists => l.artists.ready().is_some(),
+            View::Songs => l.songs.ready().is_some(),
+            View::Playlists => l.playlists.ready().is_some(),
+            View::Genres => l.genres.ready().is_some(),
+            View::Favorites => l.favorites.ready().is_some(),
+            _ => false,
+        };
+        loaded.then_some(&mut self.library.find)
     }
 
     /// Typing into a list's filter: the list narrows with each key; enter keeps it, esc clears it, and `/` in
@@ -3570,8 +3597,10 @@ impl App {
         match self.pages.last_mut() {
             Some(p) => *p.sel() = Sel::default(),
             None => {
-                self.library.artists_sel = Sel::default();
-                self.onto_entries(View::Artists);
+                if let Some((sel, _)) = self.list() {
+                    *sel = Sel::default();
+                }
+                self.onto_entries(self.view);
             }
         }
     }
@@ -5005,7 +5034,7 @@ impl App {
         }
         let lines = self.library_lines().len();
         let l = &self.library;
-        let (favorites, history) = (l.favorites.ready().map_or(0, Vec::len), l.history.ready().map_or(0, Vec::len));
+        let (favorites, history) = (self.favorite_places().len(), l.history.ready().map_or(0, Vec::len));
         Some(match self.view {
             View::Albums => (&mut self.library.albums_sel, lines),
             View::Artists => (&mut self.library.artists_sel, lines),
@@ -5188,7 +5217,10 @@ impl App {
                 },
                 LibLine::Place(_) | LibLine::Gap | LibLine::PlaylistSection(_) => None,
             },
-            View::Favorites => l.favorites.ready().filter(|s| l.favorites_sel.at < s.len()).map(|s| Item::Song(s.clone(), l.favorites_sel.at)),
+            View::Favorites => {
+                let kept: Vec<Song> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
+                (l.favorites_sel.at < kept.len()).then_some(Item::Song(kept, l.favorites_sel.at))
+            }
             View::History => l.history.ready().filter(|h| l.history_sel.at < h.len()).map(|h| Item::Song(h.iter().map(|e| e.song.clone()).collect(), l.history_sel.at)),
             View::Search => match self.search.rows().get(self.search.sel.at)? {
                 // Search songs play alone: the list is no page's queue and may hold provider songs.

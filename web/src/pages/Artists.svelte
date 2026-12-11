@@ -6,6 +6,7 @@
   // phone as Android's: a row each, its picture round, opening its page.
   import { itemMark } from "../state/menus";
   import { ask, read } from "../rpc";
+  import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { sources } from "../state/sources.svelte";
@@ -35,17 +36,8 @@
     return read<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed }).then((p) => p.artists ?? []);
   });
   let filter = $state("");
-  let shown = $state.raw<Artist[]>([]);
-  $effect(() => {
-    const all = page.data ?? [];
-    const f = filter;
-    if (!f.trim()) return void (shown = all);
-    let gone = false;
-    void ask<string>("filter_rows", JSON.stringify(all.map((a) => [a.name])), f).then((r) => !gone && (shown = (JSON.parse(r) as number[]).map((i) => all[i])));
-    return () => {
-      gone = true;
-    };
-  });
+  const kept = found(() => page.data ?? [], (a) => [a.name], () => filter);
+  const shown = $derived(kept.rows);
 
   /** The artist picked, by `itemKey`. */
   let picked = $state<string | null>(null);

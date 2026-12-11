@@ -1475,8 +1475,8 @@ pub fn search_fallback(reason: Option<&str>) -> String {
 pub mod hints {
     type Hints = &'static [(&'static str, &'static str)];
     pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
-    pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
-    pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "filter"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
+    pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("F", "player"), ("?", "keys")];
+    pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "filter"), ("[ ]", "section"), ("/", "find"), ("F", "player"), ("?", "keys")];
     pub const ALL: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "kind"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const OFFER: Hints = &[("enter", "resume"), ("d", "close"), ("/", "search"), ("1-9", "go"), ("?", "keys")];
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];

@@ -256,6 +256,7 @@ export const W = localized({
   sortBy: "Sort by",
   filterArtists: "Filter artists",
   filterAlbums: "Filter albums",
+  find: "Find",
   /** An artist's shelf, by the core's `ReleaseKind`. */
   shelf: (kind: string) =>
     t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? ""),

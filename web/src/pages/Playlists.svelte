@@ -2,6 +2,7 @@
   // Every playlist, and a new one.
   import { ui } from "../state/ui.svelte";
   import { ask, read } from "../rpc";
+  import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { newPlaylist } from "../state/menus";
   import { proxyAnswers } from "../plugins/host.svelte";
@@ -10,6 +11,7 @@
   import type { ImportList, Playlist } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
+  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
@@ -68,14 +70,17 @@
     go("import");
   }
 
-  const mine = $derived((page.data ?? []).filter((p) => !p.shared));
-  const shared = $derived((page.data ?? []).filter((p) => p.shared));
+  let find = $state("");
+  const kept = found(() => page.data ?? [], (p) => [p.name], () => find);
+  const mine = $derived(kept.rows.filter((p) => !p.shared));
+  const shared = $derived(kept.rows.filter((p) => p.shared));
 </script>
 
 <Page section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
     <button class="pill small quiet" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>
+    <FindField bind:value={find} label={W.find} />
     <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   {/snippet}
   {#if sort}
@@ -91,7 +96,9 @@
       </button>
     </div>
   {/if}
-  {#if !page.data?.length}
+  {#if page.data?.length && !kept.rows.length}
+    <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
+  {:else if !page.data?.length}
     <p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>
   {:else if shared.length}
     {#if mine.length}
@@ -101,7 +108,7 @@
     <SectionTitle title={W.sharedPlaylists} />
     <Cards playlists={shared} />
   {:else}
-    <Cards playlists={page.data} />
+    <Cards playlists={kept.rows} />
   {/if}
 </Page>
 

@@ -480,7 +480,7 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Playing => h::PLAYING,
         };
     }
-    let filtering = app.page().is_none() && app.view == View::Artists && app.library.artists_filter.typing
+    let filtering = app.page().is_none() && app.library.find.typing
         || matches!(app.page(), Some(Page::Playlist { filter, .. }) if filter.typing);
     if filtering {
         return h::FILTERING;
@@ -771,14 +771,14 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
         body = below(area, 1);
     }
-    if view == View::Artists && l.artists_filter.shown() {
-        filter_line(f, row_of(body, 0), &l.artists_filter, t);
+    if l.find.shown() {
+        filter_line(f, row_of(body, 0), &l.find, t);
         body = below(body, 2);
     }
     match loaded {
         Err(e) => return failed(f, body, t, &e),
         Ok(None) => return sketch(f, body, t, shown, reading, false),
-        Ok(Some(_)) if lines.is_empty() && ((l.artists_filter.shown() && view == View::Artists) || filtered) => return empty(f, body, t, tr("Nothing matches")),
+        Ok(Some(_)) if lines.is_empty() && (l.find.shown() || filtered) => return empty(f, body, t, tr("Nothing matches")),
         Ok(Some(_)) if lines.is_empty() => return empty(f, body, t, tr("Nothing here yet")),
         Ok(Some(_)) => {}
     }
@@ -1025,13 +1025,24 @@ fn favorites(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let caption = l.favorites.ready().map_or(String::new(), |v| crate::text::count(v.len() as u64, "song", "songs"));
-    let body = heading(f, area, View::Favorites.name(), &caption, t);
+    let mut body = heading(f, area, View::Favorites.name(), &caption, t);
+    if l.find.shown() {
+        filter_line(f, row_of(body, 0), &l.find, t);
+        body = below(body, 2);
+    }
     match &l.favorites {
         Load::Ready(v) if v.is_empty() => empty(f, body, t, tr("No favorites yet · f marks one")),
         Load::Ready(v) => {
+            let kept = l.find.songs(v);
+            if kept.is_empty() {
+                return empty(f, body, t, tr("Nothing matches"));
+            }
             let body = table_head(f, body, t, true);
-            let row = |i: usize, w: usize| song_line(&v[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i], p)), true);
-            list(f, body, &mut l.favorites_sel, v.len(), ListRef::Favorites, hits, t, focused, &row);
+            let row = |i: usize, w: usize| {
+                let s = &v[kept[i]];
+                song_line(s, &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), true)
+            };
+            list(f, body, &mut l.favorites_sel, kept.len(), ListRef::Favorites, hits, t, focused, &row);
         }
         Load::Failed(e) => failed(f, body, t, e),
         // The terminal lists the favorite songs alone.

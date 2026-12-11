@@ -3,12 +3,14 @@
   // runs, which opens the others (the core's `song_sorts`; picking the one in use turns it around, kept by
   // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs.
   import { ask, read } from "../rpc";
+  import { found } from "../state/find.svelte";
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
+  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -44,6 +46,9 @@
     return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter }).then((p) => p.songs ?? []);
   });
 
+  let find = $state("");
+  const kept = found(() => page.data ?? [], (s) => [s.title, s.artist, s.album], () => find);
+
   async function choose(name: string) {
     sort = JSON.parse(await ask<string>("pick_song_sort", name));
   }
@@ -52,8 +57,9 @@
 <Page section="Songs" sketch="Songs" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <div class="actions">
-      <button class="pill small" onclick={() => void player.play(page.data ?? [], 0, false, "Songs", "")}><Icon name="play-solid" />{W.play}</button>
+      <button class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" />{W.play}</button>
       <button class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" />{W.shuffle}</button>
+      <FindField bind:value={find} label={W.find} />
     </div>
   {/snippet}
   {#if sort}
@@ -82,7 +88,7 @@
       {/each}
     </div>
   {/if}
-  {#if page.data?.length}<SongList songs={page.data} kind="Songs" />{:else}<p class="empty">{!filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else}<p class="empty">{find.trim() ? W.nothingMatches(find.trim()) : !filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
   {#if filterOpen}
     <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}
@@ -91,6 +97,7 @@
 <style>
   .actions {
     display: flex;
+    align-items: center;
     gap: 8px;
   }
   /* As the Albums page's bar: the order raised, the filter quiet until it is on. */

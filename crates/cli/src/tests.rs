@@ -3908,13 +3908,13 @@ fn the_open_list_keeps_its_place_when_the_index_fills() {
     assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "read again: {:?}", a.cmds);
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Wave Rider") && !s.contains("Kestrel"), "still shown, filtered:\n{s}");
-    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at));
+    assert_eq!((a.library.find.text.as_str(), a.library.artists_sel.at), ("wave", at));
     // The index found one more, shown through the same filter.
     artists.push(artist("4", "Waveform"));
     a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists))));
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
-    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
+    assert_eq!((a.library.find.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
 }
 
 /// A list scrolled past its first page, read again once the index fills, keeps its rows and its cursor
@@ -5028,6 +5028,55 @@ fn artists_filter_as_typed() {
     key(&mut a, KeyCode::Char('/'));
     key(&mut a, KeyCode::Char('/'));
     assert_eq!(a.view, View::Search);
+}
+
+/// Every library list narrows as `/` is typed into, its own rows only; the playlists keep their headings
+/// only over playlists kept, and the favorites play the songs kept.
+#[test]
+fn library_lists_filter_as_typed() {
+    let mut a = app();
+    let playlists = nori_core::browse::SplitPlaylists {
+        mine: vec![nori_core::Playlist { id: "p1".into(), name: "Night Drive".into(), ..Default::default() }],
+        shared: vec![nori_core::Playlist { id: "p2".into(), name: "Morning".into(), ..Default::default() }],
+    };
+    let genre = |name: &str| nori_core::browse::GenreTile { name: name.into(), song_count: 3, cover_art: None };
+    let cases = [
+        (View::Albums, "night", "Night Moves", "Daybreak"),
+        (View::Songs, "night", "Night Song", "Day Song"),
+        (View::Playlists, "night", "Night Drive", "Morning"),
+        (View::Genres, "jazz", "Jazz", "Metal"),
+        (View::Favorites, "night", "Night Seal", "Day Seal"),
+    ];
+    for (view, typed, kept, gone) in cases {
+        a.go(view);
+        match view {
+            View::Albums => a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("a1", "Night Moves"), album("a2", "Daybreak")])))),
+            View::Songs => a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![song("s1", "Night Song", 100), song("s2", "Day Song", 100)], true)))),
+            View::Playlists => a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(playlists.clone())))),
+            View::Genres => a.handle(Msg::Data(Req::Genres, Ok(Data::Genres(vec![genre("Jazz"), genre("Metal")])))),
+            _ => a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(vec![song("f1", "Day Seal", 100), song("f2", "Night Seal", 100)])))),
+        }
+        key(&mut a, KeyCode::Char('/'));
+        chars(&mut a, typed);
+        let s = draw(&mut a, 120, 36);
+        assert!(s.contains(kept) && !s.contains(gone), "{view:?}:\n{s}");
+        if view == View::Playlists {
+            assert!(!s.contains(crate::text::shared_playlists()), "no heading over none:\n{s}");
+        }
+        if view == View::Favorites {
+            key(&mut a, KeyCode::Enter);
+            key(&mut a, KeyCode::Enter);
+            let played = a.cmds.iter().find_map(|c| match c {
+                Cmd::Play { songs, start, .. } => Some((songs.iter().map(|s| s.title.clone()).collect::<Vec<_>>(), *start)),
+                _ => None,
+            });
+            assert_eq!(played, Some((vec!["Night Seal".to_string()], 0)));
+        }
+        key(&mut a, KeyCode::Esc);
+        key(&mut a, KeyCode::Esc);
+        let s = draw(&mut a, 120, 36);
+        assert!(s.contains(gone), "{view:?} cleared:\n{s}");
+    }
 }
 
 /// A year of listening, as the core counts it.
