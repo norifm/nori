@@ -169,7 +169,8 @@ pub fn login_hint(what: nori_core::providers::FormField) -> &'static str {
         LegacyAuth => tr("Sends the password instead of a token. Set automatically when the server requires it."),
         SelfSigned => tr("Accepts this server’s own certificate. Not needed for installed certificates."),
         WifiOnly => tr("Not over mobile data."),
-        Name | Address | User | Password | ClientCert | Proxy | Folders => "",
+        Folders => tr("One per line."),
+        Name | Address | User | Password | ClientCert | Proxy => "",
     }
 }
 
@@ -179,8 +180,8 @@ pub fn login_keys(what: nori_core::providers::FormField, editing: bool) -> &'sta
     match (crate::app::login_option(what), what, editing) {
         (LoginOption::Text { .. }, _, false) => tr("tab next field · enter connect · esc choose again"),
         (LoginOption::Text { .. }, _, true) => tr("tab next field · enter save · esc back"),
-        (LoginOption::Lines, _, false) => tr("tab next field · enter new line · esc choose again"),
-        (LoginOption::Lines, _, true) => tr("tab next field · enter new line · esc back"),
+        (LoginOption::Lines, _, false) => tr("tab next field · enter new line, twice go on · esc choose again"),
+        (LoginOption::Lines, _, true) => tr("tab next field · enter new line, twice go on · esc back"),
         (LoginOption::Switch, _, false) => tr("tab next · enter or space switch · esc choose again"),
         (LoginOption::Switch, _, true) => tr("tab next · enter or space switch · esc back"),
         (LoginOption::Entry, nori_core::providers::FormField::Proxy, false) => tr("tab next · enter set the proxy · esc choose again"),

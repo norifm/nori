@@ -1045,6 +1045,8 @@ pub struct Login {
     pub typed: SavedServer,
     /// The extra headers as typed, one per line.
     pub headers: String,
+    /// A local profile's folders as typed, one per line.
+    pub folders: String,
     pub focus: LoginLine,
     /// Its Advanced lines show.
     pub advanced: bool,
@@ -1129,9 +1131,9 @@ pub fn login_option(what: nori_core::providers::FormField) -> LoginOption {
     match what {
         Password => LoginOption::Text { hidden: true },
         Name | Address | User | SecondAddress | ApiKey => LoginOption::Text { hidden: false },
-        Headers => LoginOption::Lines,
+        Headers | Folders => LoginOption::Lines,
         LegacyAuth | SelfSigned | WifiOnly => LoginOption::Switch,
-        ClientCert | Proxy | Folders => LoginOption::Entry,
+        ClientCert | Proxy => LoginOption::Entry,
     }
 }
 
@@ -1148,7 +1150,8 @@ impl Login {
             SecondAddress => &p.alt_url,
             ApiKey => &p.api_key,
             Headers => &self.headers,
-            LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy | Folders => return None,
+            Folders => &self.folders,
+            LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy => return None,
         })
     }
 
@@ -1163,7 +1166,8 @@ impl Login {
             SecondAddress => &mut p.alt_url,
             ApiKey => &mut p.api_key,
             Headers => &mut self.headers,
-            LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy | Folders => return None,
+            Folders => &mut self.folders,
+            LegacyAuth | SelfSigned | WifiOnly | ClientCert | Proxy => return None,
         })
     }
 
@@ -3606,11 +3610,11 @@ impl App {
         self.settings.own.kinds.providers().into_iter().find(|i| i.kind == *kind)
     }
 
-    /// The fields the form shows, in the core's order: those the kind lists that a computer honors
-    /// (`form_fields`).
+    /// The fields the form shows, in the core's order: those the kind lists that a computer honors, a saved
+    /// profile's as it is edited (`form_fields`).
     pub fn login_fields(&self) -> Vec<nori_core::providers::FieldSpec> {
         let Some(info) = self.login_info() else { return Vec::new() };
-        nori_core::providers::form_fields(&info, nori_core::providers::Platform::Computer, &self.login.typed, true)
+        nori_core::providers::form_fields(&info, nori_core::providers::Platform::Computer, &self.login.typed, self.login.editing.is_none())
     }
 
     /// The form's lines in order: its plain fields on a page that is the form, then, where the kind has
@@ -3796,6 +3800,7 @@ impl App {
         let Some(saved) = self.prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
         self.login.flow.on(AddEvent::Edit { kind: saved.kind.clone() });
         self.login.headers = nori_core::settings::server_headers_text(saved.headers.clone());
+        self.login.folders = saved.folders.join("\n");
         self.login.typed = saved;
         self.login.editing = Some(id.to_string());
         self.login.on_list = false;
@@ -3809,6 +3814,7 @@ impl App {
         if self.login.typed.kind != info.kind || self.login.typed.id.is_empty() {
             self.login.typed = SavedServer { id: nori_core::settings::new_server_id(), kind: info.kind.clone(), ..Default::default() };
             self.login.headers.clear();
+            self.login.folders.clear();
         }
         self.login.focus = self.login_lines().first().copied().unwrap_or_default();
         if then == AddDo::Connect {
@@ -3999,7 +4005,7 @@ impl App {
             LoginLine::Advanced => None,
         };
         // Enter on a text goes on to the next text, and on the last one connects; on lines of text it starts
-        // another.
+        // another, and on an empty last line goes on as on a text.
         let next_text = at.and_then(|i| lines.get(i + 1)).filter(|l| matches!(l, LoginLine::Field(w) if matches!(login_option(*w), LoginOption::Text { .. } | LoginOption::Lines))).copied();
         let control = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
@@ -4013,15 +4019,22 @@ impl App {
                     self.login.focus = lines[(i + lines.len() - 1) % lines.len()];
                 }
             }
-            KeyCode::Enter => match (typing, next_text) {
-                (Some(nori_core::providers::FormField::Headers), _) => self.login.headers.push('\n'),
-                (None, _) => {
-                    let line = self.login.focus;
-                    self.login_line_pressed(line);
+            KeyCode::Enter => {
+                if let Some(t) = typing.filter(|w| login_option(*w) == LoginOption::Lines).and_then(|w| self.login.text_mut(w)) {
+                    if !t.is_empty() && !t.ends_with('\n') {
+                        return t.push('\n');
+                    }
+                    t.truncate(t.trim_end_matches('\n').len());
                 }
-                (Some(_), Some(next)) => self.login.focus = next,
-                (Some(_), None) => self.connect(AfterAdding::Remind),
-            },
+                match (typing, next_text) {
+                    (None, _) => {
+                        let line = self.login.focus;
+                        self.login_line_pressed(line);
+                    }
+                    (Some(_), Some(next)) => self.login.focus = next,
+                    (Some(_), None) => self.connect(AfterAdding::Remind),
+                }
+            }
             KeyCode::Char(' ') if typing.is_none() && at.is_some() => {
                 let line = self.login.focus;
                 self.login_line_pressed(line);
@@ -4058,13 +4071,16 @@ impl App {
         let fields = self.login_fields();
         let l = &self.login;
         let mut typed = nori_core::settings::server_from_form(l.typed.clone(), l.headers.clone());
+        typed.folders = l.folders.lines().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect();
         let url = typed.url.trim_end_matches('/');
         typed.url = if url.is_empty() || url.contains("://") { url.to_string() } else { format!("https://{url}") };
         for text in [&mut typed.name, &mut typed.user, &mut typed.api_key] {
             *text = text.trim().to_string();
         }
-        let base = SavedServer { id: l.typed.id.clone(), kind: info.kind.clone(), ..Default::default() };
-        let draft = nori_core::providers::form_taken(base, &typed, &fields);
+        // A saved profile keeps what its form doesn't show: its scrobbling accounts, its icon.
+        let saved = l.editing.as_ref().and_then(|id| self.prefs.servers.iter().find(|s| &s.id == id)).cloned();
+        let base = saved.unwrap_or_else(|| SavedServer { id: l.typed.id.clone(), ..Default::default() });
+        let draft = SavedServer { kind: info.kind.clone(), ..nori_core::providers::form_taken(base, &typed, &fields) };
         let list = nori_core::settings::ServerList { servers: self.prefs.servers.clone(), active_server_id: self.prefs.active_server_id.clone() };
         let added = self.settings.own.kinds.adds_profile(list, draft.clone()).then_some(after);
         let ready = self.settings.own.kinds.server_ready(draft.clone());
