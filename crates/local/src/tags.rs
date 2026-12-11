@@ -12,7 +12,7 @@ use symphonia::core::codecs::audio::well_known::{CODEC_ID_PCM_F32LE, CODEC_ID_PC
 use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{Attachment, FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag, StandardVisualKey, Visual};
+use symphonia::core::meta::{MetadataOptions, MetadataRevision, RawTag, RawValue, StandardTag, StandardVisualKey, Visual};
 use symphonia_metadata::{ape::ApeReader, id3v1::Id3v1Reader, id3v2::Id3v2Reader};
 
 use crate::Fnv;
@@ -177,7 +177,12 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     let mut artists = Vec::new();
     for tag in &revision.media.tags {
-        let Some(std) = &tag.std else { continue };
+        let Some(std) = &tag.std else {
+            if let Some(id) = ufid_recording(&tag.raw) {
+                tags.recording = Some(id);
+            }
+            continue;
+        };
         match std {
             StandardTag::TrackTitle(s) => tags.title = text(s).or(tags.title.take()),
             StandardTag::Artist(s) => artists.extend(text(s)),
@@ -222,6 +227,9 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
             StandardTag::ReplayGainAlbumGain(s) => gain(tags).album_gain = decibels(s),
             StandardTag::ReplayGainAlbumPeak(s) => gain(tags).album_peak = decibels(s),
             StandardTag::MusicBrainzRecordingId(s) => tags.recording = text(s),
+            // MusicBrainz Picard writes the recording's id under the key symphonia reads as the track's
+            // (Vorbis and APE `MUSICBRAINZ_TRACKID`, iTunes `MusicBrainz Track Id`).
+            StandardTag::MusicBrainzTrackId(s) => tags.recording = tags.recording.take().or_else(|| text(s)),
             StandardTag::Bpm(n) => tags.bpm = Some(*n as u32),
             StandardTag::Comment(s) => tags.comment = tags.comment.take().or_else(|| text(s)),
             _ => {}
@@ -232,6 +240,16 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
         tags.artists = artists;
     }
     tags.picture |= !revision.media.visuals.is_empty();
+}
+
+/// The MusicBrainz recording an ID3 `UFID` frame of MusicBrainz's names, where Picard writes it in an MP3;
+/// None for another tag.
+fn ufid_recording(raw: &RawTag) -> Option<String> {
+    let owner = raw.sub_fields.as_deref()?.iter().find(|f| f.field == "OWNER")?;
+    let musicbrainz = matches!(&owner.value, RawValue::String(o) if o.as_str() == "http://musicbrainz.org");
+    let RawValue::Binary(id) = &raw.value else { return None };
+    let id = std::str::from_utf8(id).ok()?.trim();
+    (raw.key == "UFID" && musicbrainz && !id.is_empty()).then(|| id.to_string())
 }
 
 fn gain(tags: &mut Tags) -> &mut ReplayGain {
@@ -291,6 +309,25 @@ mod tests {
         assert!(read(Box::new(Cursor::new(wav)), "wav").is_err());
         let r = read(Box::new(Cursor::new(nori_player::files::wav(8000, &nori_player::files::sine(8000, 440.0, 0.5, 8000.0)))), "wav").unwrap();
         assert_eq!((r.tags.duration_ms, r.tags.title), (500, None), "a WAV plays, untagged");
+    }
+
+    /// Picard's key for the recording in a FLAC file is MUSICBRAINZ_TRACKID; one tagged as the recording
+    /// stands over it.
+    #[test]
+    fn the_recording_is_read_where_picard_writes_it() {
+        let recording = |comments: &[&str]| read_flac(flac(440.0, comments, None)).unwrap().tags.recording;
+        assert_eq!(recording(&["MUSICBRAINZ_TRACKID=ab-12"]).as_deref(), Some("ab-12"));
+        assert_eq!(recording(&["MUSICBRAINZ_RECORDINGID=cd-34", "MUSICBRAINZ_TRACKID=ab-12"]).as_deref(), Some("cd-34"));
+        assert_eq!(recording(&["MUSICBRAINZ_TRACKID=ab-12", "MUSICBRAINZ_RECORDINGID=cd-34"]).as_deref(), Some("cd-34"));
+        assert_eq!(recording(&["MUSICBRAINZ_RELEASETRACKID=ef-56"]), None, "a release's track is no recording");
+    }
+
+    #[test]
+    fn an_mp3s_musicbrainz_ufid_names_its_recording() {
+        let ufid = |owner: &str, id: &[u8]| RawTag::new_with_sub_fields("UFID", id, vec![symphonia::core::meta::RawTagSubField::new("OWNER", owner)].into_boxed_slice());
+        assert_eq!(ufid_recording(&ufid("http://musicbrainz.org", b"ab-12")).as_deref(), Some("ab-12"));
+        assert_eq!(ufid_recording(&ufid("http://www.cddb.com/id3/taginfo1.html", b"ab-12")), None, "another owner's id");
+        assert_eq!(ufid_recording(&RawTag::new("TXXX", "ab-12")), None);
     }
 
     #[test]
