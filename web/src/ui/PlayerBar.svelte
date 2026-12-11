@@ -1,9 +1,8 @@
 <script lang="ts">
   // The player bar on a wide screen, as the desktop's player pill: one outline along the bottom. The song
   // on the left (its cover opens the full player, a right click its menu); shuffle, previous, play, next
-  // and repeat with the seek bar under them in the middle; on the right the seal by the transport, as
-  // Android's mini player has it beside play, then at the end where it plays, the lyrics and the queue (each
-  // opening the side sheet, lit while it shows) and the volume. A narrow bar gives way in turn: the volume, the
+  // and repeat with the seek bar under them in the middle; on the right, together at its end, the seal, where
+  // it plays, the lyrics and the queue (each opening the side sheet, lit while it shows) and the volume. A narrow bar gives way in turn: the volume, the
   // transport's place in the middle, the song's words (its cover stays), then the seek bar's length.
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
@@ -56,7 +55,6 @@
   </div>
   <div class="right">
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
-    <span class="gap"></span>
     {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>
@@ -172,10 +170,8 @@
   .right {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 2px;
-  }
-  .gap {
-    flex: 1;
   }
   .right :global(.glyph),
   .right :global(.output) {

@@ -4480,9 +4480,9 @@ component OutputLine inherits Rectangle {
 }
 
 // The player pill's content: the song on the left; shuffle, previous, play, next and repeat in the middle with the
-// seek bar and both times under them; on the right the seal and the noise control by the transport, as Android's
-// mini player has them beside play, then at the end the speaker (the devices; the jam in its place), lyrics, the
-// queue and the volume. A narrow pill gives way in turn: the volume slider, the transport's place in the middle,
+// seek bar and both times under them; on the right, together at its end, the noise control and the seal, as
+// Android's mini player has them, then the speaker (the devices; the jam in its place), lyrics, the queue and the
+// volume. A narrow pill gives way in turn: the volume slider, the transport's place in the middle,
 // the song's words (its cover stays), the seek bar's length, and last lyrics and the queue, but never an open one.
 component PlayerControls inherits Rectangle {
     // The seek bar's width, which paces its steps.
@@ -4561,7 +4561,8 @@ component PlayerControls inherits Rectangle {
     // shown), and the volume.
     property <bool> sealed: root.has-song && !root.guest;
     property <bool> panel-open: root.inspector == Panel.lyrics || root.inspector == Panel.queue;
-    property <length> right-least: 4px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0) + (root.devices-on ? 44px : 0) + (root.panel-open ? 36px : 0);
+    // The closed noise control keeps its gap.
+    property <length> right-least: 2px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0) + (root.devices-on ? 44px : 0) + (root.panel-open ? 36px : 0);
     property <length> panels-w: root.panel-open ? 36px : 72px;
     property <length> volume-w: 122px;
     // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
@@ -4778,11 +4779,18 @@ component PlayerControls inherits Rectangle {
                 }
             }
         }
-        // The right: the seal and the noise control by the transport, then at the end where the sound goes, lyrics,
-        // the queue and the volume.
+        // The right: the noise control and the seal, then where the sound goes, lyrics, the queue and the volume.
         HorizontalLayout {
             width: root.right-w;
+            alignment: end;
             spacing: 2px;
+            NoiseButton {
+                y: (parent.height - self.height) / 2;
+                on: root.noise-on && root.sealed;
+                mode: root.noise-mode;
+                label: root.noise-label;
+                clicked => { root.noise-next(); }
+            }
             // The device glyphs are drawn to the seal's height and line, and both at the size of the icons beside
             // them, so every line in the row is as thick.
             if root.sealed: Seal {
@@ -4795,16 +4803,6 @@ component PlayerControls inherits Rectangle {
                 accessible-role: button;
                 accessible-label: L10n.t("Favorite");
                 clicked => { root.star(); }
-            }
-            NoiseButton {
-                y: (parent.height - self.height) / 2;
-                on: root.noise-on && root.sealed;
-                mode: root.noise-mode;
-                label: root.noise-label;
-                clicked => { root.noise-next(); }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
             }
             if root.devices-on: OutputLine {
                 y: (parent.height - self.height) / 2;
