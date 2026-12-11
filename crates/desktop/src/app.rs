@@ -2036,8 +2036,7 @@ impl App {
             self.tray = None;
         }
         let Some(mpris) = self.mpris.as_ref().filter(|_| shown && self.tray.is_none()) else { return };
-        let icon = nori_mpris::TrayIcon { name: crate::APP_ID.into(), rgba: crate::icon::rgba().unwrap_or_default(), side: crate::icon::SIDE };
-        match mpris.tray(Arc::new(self.compositor.remote()), icon, words::tray()) {
+        match mpris.tray(Arc::new(self.compositor.remote()), crate::icon::tray(), words::tray()) {
             Ok(tray) => self.tray = Some(tray),
             Err(e) => nori_core::alog::info(&format!("no tray icon: {e}")),
         }

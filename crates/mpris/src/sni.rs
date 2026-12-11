@@ -4,7 +4,7 @@
 //! restarted). Closing the connection takes it away: a sandbox lets an app own no item name.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures_lite::StreamExt;
 use zbus::connection::Builder;
@@ -13,42 +13,14 @@ use zbus::interface;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Value};
 use zbus::{Connection, Task};
 
-use super::{Act, Controls, TrayIcon, TrayWords, Window};
+use super::{tray_act, Act, Controls, TrayIcon, TrayReach, TrayWords, Window, TRAY_MENU};
 
 const ITEM: &str = "/StatusNotifierItem";
 const MENU: &str = "/MenuBar";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
-/// The menu's items from dbusmenu id 1, a separator as None; 0 is the menu itself.
-const ITEMS: [Option<Act>; 7] = [Some(Act::Show), None, Some(Act::Toggle), Some(Act::Next), Some(Act::Previous), None, Some(Act::Quit)];
-
-/// What item `id` does; None for the menu, a separator or no item.
-fn act(id: i32) -> Option<Act> {
-    usize::try_from(id - 1).ok().and_then(|i| ITEMS.get(i).copied().flatten())
-}
-
-/// What the tray's clicks and menu reach.
-struct Reach {
-    controls: Arc<dyn Controls>,
-    window: Arc<dyn Window>,
-    /// The token the panel gave for the next click to bring the window forward with.
-    activation: Mutex<Option<String>>,
-}
-
-impl Reach {
-    fn act(&self, act: Act) {
-        match act {
-            Act::Show => self.window.show(self.activation.lock().unwrap_or_else(|p| p.into_inner()).take()),
-            Act::Toggle => self.controls.toggle(),
-            Act::Next => self.controls.next(),
-            Act::Previous => self.controls.previous(),
-            Act::Quit => self.window.quit(),
-        }
-    }
-}
-
 struct Item {
-    reach: Arc<Reach>,
+    reach: Arc<TrayReach>,
     icon: TrayIcon,
 }
 
@@ -58,8 +30,7 @@ type Pixmap = (i32, i32, Vec<u8>);
 #[interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
-        let activation = self.reach.activation.lock().unwrap_or_else(|p| p.into_inner()).take();
-        self.reach.window.toggle(activation);
+        self.reach.clicked();
     }
     fn secondary_activate(&self, _x: i32, _y: i32) {
         self.reach.act(Act::Toggle);
@@ -116,8 +87,7 @@ impl Item {
 }
 
 struct Menu {
-    reach: Arc<Reach>,
-    words: TrayWords,
+    reach: Arc<TrayReach>,
 }
 
 /// A menu item: its id, properties and children, as dbusmenu lays them out.
@@ -126,22 +96,17 @@ type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 impl Menu {
     fn properties(&self, id: i32) -> HashMap<String, OwnedValue> {
         let value = |v: Value<'_>| OwnedValue::try_from(v).expect("a plain value");
-        let label = |label: &str| HashMap::from([("label".to_string(), value(label.into()))]);
         if id == 0 {
             return HashMap::from([("children-display".to_string(), value("submenu".into()))]);
         }
-        match act(id) {
-            Some(Act::Show) => label(&self.words.show),
-            Some(Act::Toggle) => label(&self.words.play_pause),
-            Some(Act::Next) => label(&self.words.next),
-            Some(Act::Previous) => label(&self.words.previous),
-            Some(Act::Quit) => label(&self.words.quit),
+        match tray_act(id) {
+            Some(act) => HashMap::from([("label".to_string(), value(self.reach.words.of(act).into()))]),
             None => HashMap::from([("type".to_string(), value("separator".into()))]),
         }
     }
 
     fn known(id: i32) -> bool {
-        (0..=ITEMS.len() as i32).contains(&id)
+        (0..=TRAY_MENU.len() as i32).contains(&id)
     }
 
     fn item(&self, id: i32) -> OwnedValue {
@@ -150,7 +115,7 @@ impl Menu {
     }
 
     fn clicked(&self, id: i32, event: &str) {
-        if let Some(act) = act(id).filter(|_| event == "clicked") {
+        if let Some(act) = tray_act(id).filter(|_| event == "clicked") {
             self.reach.act(act);
         }
     }
@@ -162,7 +127,7 @@ impl Menu {
         if !Menu::known(parent_id) {
             return Err(zbus::fdo::Error::InvalidArgs(format!("no item {parent_id}")));
         }
-        let children = if parent_id == 0 { (1..=ITEMS.len() as i32).map(|id| self.item(id)).collect() } else { Vec::new() };
+        let children = if parent_id == 0 { (1..=TRAY_MENU.len() as i32).map(|id| self.item(id)).collect() } else { Vec::new() };
         Ok((1, (parent_id, self.properties(parent_id), children)))
     }
     fn get_group_properties(&self, ids: Vec<i32>, _property_names: Vec<String>) -> Vec<(i32, HashMap<String, OwnedValue>)> {
@@ -221,11 +186,11 @@ impl Tray {
     /// Serves the icon on `builder`'s connection and registers it with the watcher if there is one, and
     /// with each that starts later.
     pub(crate) fn start(builder: Builder<'static>, controls: Arc<dyn Controls>, window: Arc<dyn Window>, icon: TrayIcon, words: TrayWords) -> Result<Tray, String> {
-        let reach = Arc::new(Reach { controls, window, activation: Mutex::new(None) });
+        let reach = Arc::new(TrayReach::new(controls, window, words));
         let builder = builder
             .internal_executor(false)
             .serve_at(ITEM, Item { reach: reach.clone(), icon })
-            .and_then(|b| b.serve_at(MENU, Menu { reach, words }))
+            .and_then(|b| b.serve_at(MENU, Menu { reach }))
             .map_err(|e| e.to_string())?;
         let conn = super::bus::running(builder, "nori-tray")?;
         let watching = conn.clone();
@@ -265,6 +230,7 @@ impl Drop for Tray {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
 
     use futures_lite::future::block_on;
     use zbus::names::BusName;
