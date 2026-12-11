@@ -24,6 +24,13 @@ pub trait Controls: Send + Sync + 'static {
     fn now(&self) -> Now;
 }
 
+/// The app's window, for the system's controls that show it or quit the app, called on their thread.
+pub trait Window: Send + Sync + 'static {
+    /// Shows the window, raised and focused.
+    fn show(&self);
+    fn quit(&self);
+}
+
 /// Playback state and current song.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Now {
@@ -93,7 +100,7 @@ mod bus {
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
     use zbus::Connection;
 
-    use super::{Controls, Now, Status};
+    use super::{Controls, Now, Status, Window};
 
     const OBJECT: &str = "/org/mpris/MediaPlayer2";
     const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -161,12 +168,22 @@ mod bus {
     struct Root {
         /// The app's .desktop file, without `.desktop`: its name and icon in the desktop's controls.
         desktop_entry: String,
+        /// A windowed app's window: Raise shows it and Quit quits.
+        window: Option<Arc<dyn Window>>,
     }
 
     #[interface(name = "org.mpris.MediaPlayer2")]
     impl Root {
-        fn raise(&self) {}
-        fn quit(&self) {}
+        fn raise(&self) {
+            if let Some(w) = &self.window {
+                w.show();
+            }
+        }
+        fn quit(&self) {
+            if let Some(w) = &self.window {
+                w.quit();
+            }
+        }
         #[zbus(property)]
         fn identity(&self) -> String {
             "nori".into()
@@ -177,11 +194,11 @@ mod bus {
         }
         #[zbus(property)]
         fn can_quit(&self) -> bool {
-            false
+            self.window.is_some()
         }
         #[zbus(property)]
         fn can_raise(&self) -> bool {
-            false
+            self.window.is_some()
         }
         #[zbus(property)]
         fn has_track_list(&self) -> bool {
@@ -388,16 +405,16 @@ mod bus {
 
     impl Served {
         #[cfg(target_os = "linux")]
-        pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>) -> Result<Served, String> {
-            let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls)?;
+        pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> Result<Served, String> {
+            let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls, window)?;
             block_on(served.conn.request_name(bus_name(desktop_entry))).map_err(|e| e.to_string())?;
             Ok(served)
         }
 
-        fn on(builder: Builder<'static>, desktop_entry: &str, controls: Arc<dyn Controls>) -> Result<Served, String> {
+        fn on(builder: Builder<'static>, desktop_entry: &str, controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> Result<Served, String> {
             let builder = builder
                 .internal_executor(false)
-                .serve_at(OBJECT, Root { desktop_entry: desktop_entry.to_string() })
+                .serve_at(OBJECT, Root { desktop_entry: desktop_entry.to_string(), window })
                 .and_then(|b| b.serve_at(OBJECT, Player(controls.clone())))
                 .map_err(|e| e.to_string())?;
             Ok(Served { conn: running(builder, "nori-mpris")?, controls })
@@ -468,11 +485,25 @@ mod bus {
             Now { playing: true, loaded: true, index: Some(2), title: "T".into(), artist: "A".into(), album: "B".into(), length_ms: 200_000, position_ms: 30_000, ..Now::default() }
         }
 
+        impl Window for Asked {
+            fn show(&self) {
+                self.ask("show".into());
+            }
+            fn quit(&self) {
+                self.ask("quit".into());
+            }
+        }
+
         /// `controls` served over a socket pair, and the client on its other end.
         fn served(controls: Arc<Asked>) -> (Served, Connection) {
+            served_with(controls, None)
+        }
+
+        /// As [`served`], for an app with `window`.
+        fn served_with(controls: Arc<Asked>, window: Option<Arc<dyn Window>>) -> (Served, Connection) {
             let (server, client) = UnixStream::pair().unwrap();
             let guid = Guid::generate();
-            let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls));
+            let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls, window));
             let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
             (served.join().unwrap().unwrap(), client)
         }
@@ -518,10 +549,23 @@ mod bus {
             call(&client, PLAYER, "Seek", &-60_000_000i64).unwrap();
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_2"), 90_000_000i64)).unwrap();
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_1"), 10_000_000i64)).unwrap();
-            call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
-            call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
             let asked = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
             assert_eq!(asked, ["play", "pause", "toggle", "pause", "next", "previous", "seek 35000", "seek 0", "seek 90000"]);
+        }
+
+        #[test]
+        fn raise_and_quit_reach_a_windowed_apps_window() {
+            for windowed in [false, true] {
+                let asked = Arc::new(Asked::default());
+                let (_served, client) = served_with(asked.clone(), windowed.then(|| asked.clone() as Arc<dyn Window>));
+                for property in ["CanRaise", "CanQuit"] {
+                    assert_eq!(bool::try_from(get(&client, "org.mpris.MediaPlayer2", property)).unwrap(), windowed, "{property}");
+                }
+                call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
+                call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
+                let heard = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                assert_eq!(heard, if windowed { vec!["show", "quit"] } else { vec![] }, "windowed: {windowed}");
+            }
         }
 
         #[test]
@@ -858,36 +902,41 @@ impl Mpris {
     /// `desktop_entry`: the app's .desktop file without `.desktop`, empty for one without (the terminal's).
     /// Errors without a session bus, or off Linux.
     pub fn start(desktop_entry: &str) -> Result<Mpris, String> {
+        Mpris::started(desktop_entry, None)
+    }
+
+    fn started(desktop_entry: &str, window: Option<Arc<dyn Window>>) -> Result<Mpris, String> {
         let _running = running()?;
         let current = Arc::new(Current::default());
         #[cfg(target_os = "linux")]
-        return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone())?, current });
+        return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone(), window)?, current });
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (desktop_entry, current);
+            let _ = (desktop_entry, current, window);
             Err("MPRIS is Linux's".into())
         }
     }
 
     /// [`Mpris::start`] for a windowed app, whose main thread runs the system's event loop: on macOS, Now
     /// Playing and the media keys (their commands arrive on that loop); on Windows, call [`Mpris::attach`]
-    /// once the main window's HWND is created. Called on the main thread.
-    pub fn for_app(desktop_entry: &str) -> Result<Mpris, String> {
+    /// once the main window's HWND is created; on Linux, MPRIS with `window` raised and quit through it.
+    /// Called on the main thread.
+    pub fn for_app(desktop_entry: &str, window: Arc<dyn Window>) -> Result<Mpris, String> {
         #[cfg(target_os = "macos")]
         {
             let _running = running()?;
-            let _ = desktop_entry;
+            let _ = (desktop_entry, window);
             let current = Arc::new(Current::default());
             mac::listen(current.clone());
             Ok(Mpris { current })
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = desktop_entry;
+            let _ = (desktop_entry, window);
             Ok(Mpris { current: Arc::new(Current::default()), win: win::Handle::new() })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        Mpris::start(desktop_entry)
+        Mpris::started(desktop_entry, Some(window))
     }
 
     /// Binds Windows SMTC, `WM_APPCOMMAND`, and taskbar thumbnail buttons to the main window's `hwnd`.

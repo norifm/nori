@@ -88,6 +88,7 @@ pub enum SectionId {
     HomeRows,
     /// Home's rows not shown.
     HomeHidden,
+    /// The phone's screen; the desktop app's window.
     Screen,
     Motion,
     Display,
@@ -411,6 +412,10 @@ impl Page<'_> {
             theme.push(self.setting("systemTitleBar"));
         }
         let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows })];
+        if self.client == SettingsClient::Desktop {
+            let window = vec![self.setting("closeKeepsPlaying"), self.setting("trayIcon")];
+            return vec![(SectionId::Theme, theme), (SectionId::Home, home), (SectionId::Screen, window)];
+        }
         if !self.phone() {
             return vec![(SectionId::Theme, theme), (SectionId::Home, home)];
         }
@@ -639,9 +644,8 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
-        // The equalizer's own screen has these, and the Plugins page its switch.
-        // The desktop's Look page has its window's title bar.
-        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar"];
+        // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's.
+        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -699,7 +703,14 @@ mod tests {
         assert!(!terminal.iter().any(|n| n == "soundBypass" || n == "autoEqAuto"));
         // The terminal paints its page in the season's colors, light, dark or black.
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
-        assert!(names(&every_row(SettingsClient::Desktop, &d, &facts()), false).iter().any(|n| n == "soundBypass"));
+        let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);
+        assert!(desktop.iter().any(|n| n == "soundBypass"));
+        for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Web] {
+            let has = names(&every_row(client, &d, &facts()), false);
+            for window in ["closeKeepsPlaying", "trayIcon"] {
+                assert!(desktop.iter().any(|n| n == window) && !has.iter().any(|n| n == window), "{window} offered by {client:?}");
+            }
+        }
         // Not on a car's screen: no side for the controls.
         let parked = PageFacts { car: false, ..facts() };
         assert!(!names(&every_row(SettingsClient::Phone, &d, &parked), false).iter().any(|n| n == "controlsSide"));

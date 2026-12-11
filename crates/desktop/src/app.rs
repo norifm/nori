@@ -924,9 +924,8 @@ fn caption(compositor: &Compositor) -> Option<CaptionBar> {
     bar.on_minimize_window(move || c.minimize_window());
     let c = compositor.clone();
     bar.on_zoom_window(move || c.zoom_window());
-    bar.on_close_window(|| {
-        let _ = slint::quit_event_loop();
-    });
+    let c = compositor.clone();
+    bar.on_close_window(move || c.close_window());
     let weak = bar.as_weak();
     compositor.on_maximized(move |maximized| {
         if let Some(bar) = weak.upgrade() { bar.set_window_maximized(maximized); }
@@ -1134,6 +1133,18 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
     });
 }
 
+/// The window as the system's controls reach it, from their threads: `0` shows it.
+struct SystemWindow<F>(F);
+
+impl<F: Fn() + Send + Sync + 'static> nori_mpris::Window for SystemWindow<F> {
+    fn show(&self) {
+        (self.0)();
+    }
+    fn quit(&self) {
+        let _ = slint::quit_event_loop();
+    }
+}
+
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 /// Starts the app in `ui`; `crashed` is what the run before left of its crash, when this run was started
 /// again after it, offered for a report.
@@ -1162,7 +1173,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let (pick_art, pick_app) = (art.clone(), me.clone());
         let pick_compositor = compositor.clone();
         ui.on_pick_art(move |covers, _rev| pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images)));
-        let mpris = nori_mpris::Mpris::for_app(crate::APP_ID).ok().map(Arc::new);
+        let mpris = nori_mpris::Mpris::for_app(crate::APP_ID, Arc::new(SystemWindow(compositor.raiser()))).ok().map(Arc::new);
         #[cfg(target_os = "windows")]
         if let Some(m) = mpris.clone() {
             compositor.on_window(move |hwnd| m.attach(hwnd));
@@ -1348,6 +1359,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 if forward { m.invoke_forward_step() } else { m.invoke_back_step() }
             }
         });
+        let me = a.me.clone();
+        a.compositor.on_close(move || me.with(|a| a.close_window()));
         let me = a.me.clone();
         a.compositor.on_shown(move |shown| me.with(|a| {
             a.hidden = !shown;
@@ -2012,6 +2025,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
 }
 
 impl App {
+    /// The window's close button: the window hidden while closing keeps nori playing, else nori quits.
+    fn close_window(&self) {
+        if self.root.app.settings.prefs(|p| p.close_keeps_playing) {
+            self.compositor.hide_window();
+        } else {
+            let _ = slint::quit_event_loop();
+        }
+    }
+
     fn ui(&self) -> AppWindow {
         self.ui.upgrade().expect("the window is open while its state is")
     }
