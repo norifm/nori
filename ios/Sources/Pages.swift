@@ -57,6 +57,7 @@ final class ItemCell: UITableViewCell {
     private let bar = UIProgressView(progressViewStyle: .bar)
     private let line = hairlineView()
     private var coverWidth: NSLayoutConstraint!
+    private var rowHeight: NSLayoutConstraint!
     private var textStart: NSLayoutConstraint!
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -79,6 +80,7 @@ final class ItemCell: UITableViewCell {
             contentView.addSubview(v)
         }
         coverWidth = cover.widthAnchor.constraint(equalToConstant: 44)
+        rowHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 60)
         textStart = text.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: Space.row)
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Space.gutter),
@@ -91,6 +93,7 @@ final class ItemCell: UITableViewCell {
             textStart,
             text.trailingAnchor.constraint(equalTo: trail.leadingAnchor, constant: -8),
             text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            text.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 6),
             bar.leadingAnchor.constraint(equalTo: text.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: text.trailingAnchor),
             bar.topAnchor.constraint(equalTo: text.bottomAnchor, constant: 4),
@@ -99,7 +102,7 @@ final class ItemCell: UITableViewCell {
             trail.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             saved.widthAnchor.constraint(equalToConstant: 15),
             mark.widthAnchor.constraint(equalToConstant: 15),
-            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            rowHeight,
             line.leadingAnchor.constraint(equalTo: text.leadingAnchor),
             line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Space.gutter),
             line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
@@ -109,7 +112,12 @@ final class ItemCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError() }
 
     /// `numbered`: the album page's rows show the track number instead of a cover. `look`: the page's.
-    func show(_ item: Item, numbered: Bool, current: Bool = false, look: PageLook = Theme.page) {
+    func show(_ item: Item, numbered: Bool, current: Bool = false, look: PageLook = Theme.page, featured: Bool = false) {
+        contentView.alpha = item.disabled ? 0.4 : 1
+        isUserInteractionEnabled = !item.disabled
+        title.numberOfLines = featured ? 2 : 1
+        title.font = featured ? Fonts.font(18, .semibold, .headline) : Fonts.font(16)
+        rowHeight.constant = featured ? 80 : 60
         let line: String
         switch item.kind {
         case "song" where item.progress != nil:
@@ -143,7 +151,7 @@ final class ItemCell: UITableViewCell {
         detail.attributedText = remoteText(line, remote: item.external && !line.isEmpty, font: detail.font, colour: look.quiet)
         number.textColor = current ? look.accent : look.quiet
         self.line.backgroundColor = look.hairline
-        self.line.isHidden = item.kind == "song"
+        self.line.isHidden = featured || item.kind == "song"
         asked.textColor = look.quiet
         asked.isHidden = !Core.shared.isAsked(item)
         let song = item.kind == "song"
@@ -162,10 +170,11 @@ final class ItemCell: UITableViewCell {
         cover.isHidden = bare
         number.isHidden = !numbered
         number.text = item.track > 0 ? "\(item.track)" : ""
-        coverWidth.constant = bare ? 24 : 44
-        cover.layer.cornerRadius = item.kind == "artist" ? 22 : Radius.cover
+        let side: CGFloat = featured ? 64 : 44
+        coverWidth.constant = bare ? 24 : side
+        cover.layer.cornerRadius = item.kind == "artist" ? side / 2 : Radius.cover
         if !cover.isHidden {
-            cover.show(item.cover, points: 44)
+            cover.show(item.cover, points: side)
             cover.showSource(item.mark)
         }
         accessoryType = .none
@@ -227,6 +236,7 @@ final class CardCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ item: Item, width: CGFloat, look: PageLook) {
+        contentView.alpha = item.disabled ? 0.4 : 1
         // A page answers twice as it opens (stored, then the server's): the same card stays, its covers
         // going on loading.
         let key = "\(item.id) \(item.count) \(item.covers) \(width)"
@@ -465,12 +475,12 @@ final class ShelfCell: UITableViewCell, UICollectionViewDataSource, UICollection
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        picked?(items[indexPath.item])
+        if !items[indexPath.item].disabled { picked?(items[indexPath.item]) }
     }
 
     @objc private func pressed(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let path = strip.indexPathForItem(at: g.location(in: strip)) else { return }
-        held?(items[path.item])
+        if !items[path.item].disabled { held?(items[path.item]) }
     }
 }
 
@@ -509,7 +519,7 @@ final class PairCell: UITableViewCell {
         selectionStyle = .none
         let row = UIStackView(arrangedSubviews: [left, right])
         row.axis = .horizontal
-        row.alignment = .top
+        row.alignment = .fill
         row.distribution = .fillEqually
         row.spacing = Space.row
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -528,15 +538,20 @@ final class PairCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    static var width: CGFloat { (UIScreen.main.bounds.width - Space.gutter * 2 - Space.row) / 2 }
+    static func width(in row: CGFloat) -> CGFloat { (row - Space.gutter * 2 - Space.row) / 2 }
 
     /// The row's height: a print and its words, or a mix's card.
-    static func height(mixes: Bool) -> CGFloat { mixes ? width * MixCard.tall + Space.row : width + 44 + Space.row }
+    static func height(in row: CGFloat, mixes: Bool) -> CGFloat {
+        let side = width(in: row)
+        return (mixes ? side * MixCard.tall : side + 44) + Space.row
+    }
 
-    func show(_ a: Item, _ b: Item?, look: PageLook) {
-        left.show(a, width: PairCell.width, look: look)
-        right.isHidden = b == nil
-        if let b { right.show(b, width: PairCell.width, look: look) }
+    func show(_ a: Item, _ b: Item?, in row: CGFloat, look: PageLook) {
+        let side = PairCell.width(in: row)
+        left.show(a, width: side, look: look)
+        // Keep both columns in the stack when the last print stands alone.
+        right.alpha = b == nil ? 0 : 1
+        if let b { right.show(b, width: side, look: look) }
     }
 
     @objc private func tapped(_ b: CardButton) {
@@ -552,7 +567,6 @@ final class PairCell: UITableViewCell {
 /// A print that is a button, in a grid.
 final class CardButton: UIControl {
     private let card = CardCell(frame: .zero)
-    private var tall: NSLayoutConstraint!
     private(set) var item: Item?
 
     override init(frame: CGRect) {
@@ -560,13 +574,11 @@ final class CardButton: UIControl {
         card.isUserInteractionEnabled = false
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
-        tall = card.heightAnchor.constraint(equalToConstant: PairCell.height(mixes: false) - Space.row)
         NSLayoutConstraint.activate([
             card.leadingAnchor.constraint(equalTo: leadingAnchor),
             card.trailingAnchor.constraint(equalTo: trailingAnchor),
             card.topAnchor.constraint(equalTo: topAnchor),
-            tall,
-            heightAnchor.constraint(greaterThanOrEqualTo: card.heightAnchor),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -578,7 +590,7 @@ final class CardButton: UIControl {
 
     func show(_ item: Item, width: CGFloat, look: PageLook) {
         self.item = item
-        tall.constant = PairCell.height(mixes: item.kind == "mix") - Space.row
+        isUserInteractionEnabled = !item.disabled
         card.show(item, width: width, look: look)
         accessibilityLabel = item.kind == "mix" ? Say.mix(item.count) : item.title
         isAccessibilityElement = true

@@ -238,6 +238,7 @@ pub enum Cmd {
     SearchUsed,
     /// A kind chip picked (None: All).
     SearchPick(Option<nori_core::search::SearchKind>),
+    SearchLibrary(bool),
     /// Forgets what this device played (`Core::history_clear`); the history is read again after it.
     ClearHistory,
     /// The song heard's lyrics looked up again.
@@ -979,6 +980,16 @@ pub enum SearchTitle {
 }
 
 impl Search {
+    pub fn dimmed(&self, row: &SearchRow<'_>) -> bool {
+        self.view.as_ref().is_some_and(|v| v.library_only) && match row {
+            SearchRow::Song(s) => s.is_external,
+            SearchRow::Artist(a) => a.is_external,
+            SearchRow::Album(a) => a.is_external,
+            SearchRow::Playlist(p) => nori_core::is_provider_id(&p.id),
+            _ => false,
+        }
+    }
+
     /// The results as one list, as the core laid them out: on All the top result, then the songs beside
     /// it and a row of each other kind, each under its title; with a kind picked, all of that kind.
     /// Before anything is typed: the recent searches, the biggest genres and a way to all of them, the
@@ -1035,15 +1046,14 @@ impl Search {
         (to != at as usize).then_some(chips[to])
     }
 
-    /// Moves the selection off a title in direction `down`.
+    /// Skip headings and grayed results, including a whole section of them at either end.
     pub(crate) fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let title = |i: usize| matches!(rows.get(i), Some(SearchRow::Title(..)));
-        let mut at = self.sel.at;
-        if title(at) {
-            at = if (down || at == 0) && at + 1 < rows.len() { at + 1 } else { at.saturating_sub(1) };
-        }
-        self.sel.at = at;
+        let selectable = |&i: &usize| rows.get(i).is_some_and(|row| !matches!(row, SearchRow::Title(..)) && !self.dimmed(row));
+        let at = self.sel.at.min(rows.len().saturating_sub(1));
+        let before = || (0..=at).rev().find(selectable);
+        let after = || (at..rows.len()).find(selectable);
+        self.sel.at = if down { after().or_else(before) } else { before().or_else(after) }.unwrap_or(at);
     }
 }
 
@@ -1862,6 +1872,8 @@ pub enum Hit {
     Volume,
     Button(Button),
     SearchField,
+    SearchLibrary,
+    SearchKind(Option<nori_core::search::SearchKind>),
     LoginLine(LoginLine),
     /// Index into `settings_view::groups()`.
     Group(usize),
@@ -4727,6 +4739,11 @@ impl App {
                 self.stats_choose(self.stats.period, all[(at + 1) % all.len()]);
             }
             Action::Favorites => self.favorites_toggle(),
+            Action::Filter if self.view == View::Search && self.pages.is_empty() && !self.full => {
+                if let Some(v) = self.search.view.as_ref().filter(|v| v.library_offered) {
+                    self.cmds.push(Cmd::SearchLibrary(!v.library_only));
+                }
+            }
             Action::Filter => self.open_filter(),
             Action::Radio => {
                 if let Some(s) = self.song.as_ref().filter(|_| self.rules.radio) {
@@ -5292,6 +5309,7 @@ impl App {
             }
             View::History => l.history.ready().filter(|h| l.history_sel.at < h.len()).map(|h| Item::Song(h.iter().map(|e| e.song.clone()).collect(), l.history_sel.at)),
             View::Search => match self.search.rows().get(self.search.sel.at)? {
+                row if self.search.dimmed(row) => None,
                 // Search songs play alone: the list is no page's queue and may hold provider songs.
                 SearchRow::Song(s) => Some(Item::Song(vec![(*s).clone()], 0)),
                 SearchRow::Album(a) => Some(Item::Album((*a).clone())),
@@ -6507,6 +6525,11 @@ impl App {
             Hit::Volume => {
                 self.drag = Some(Drag::Volume);
                 self.set_volume(share(self.volume_rect, col));
+            }
+            Hit::SearchLibrary => self.do_action(Action::Filter),
+            Hit::SearchKind(kind) => {
+                self.cmds.push(Cmd::SearchPick(kind));
+                self.search.sel = Sel::default();
             }
             Hit::SearchField => {
                 if self.view != View::Search {

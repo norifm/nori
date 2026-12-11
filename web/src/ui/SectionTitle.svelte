@@ -4,11 +4,13 @@
   // folds it again.
   import Icon from "./Icon.svelte";
 
-  let { title, href, toggle, open = false }: { title: string; href?: string; toggle?: () => void; open?: boolean } = $props();
+  let { title, href, select, toggle, open = false }: { title: string; href?: string; select?: () => void; toggle?: () => void; open?: boolean } = $props();
 </script>
 
 {#if href}
   <a class="section-title" {href}><span>{title}</span><Icon name="nav-arrow-right" /></a>
+{:else if select}
+  <button class="section-title" onclick={select}><span>{title}</span><Icon name="nav-arrow-right" /></button>
 {:else if toggle}
   <button class="section-title" aria-expanded={open} onclick={toggle}><span>{title}</span><Icon name={open ? "nav-arrow-down" : "nav-arrow-right"} /></button>
 {:else}

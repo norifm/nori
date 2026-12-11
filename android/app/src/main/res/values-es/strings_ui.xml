@@ -823,8 +823,6 @@
     <string name="sort_title">Título</string>
     <string name="sort_album">Álbum</string>
     <string name="sort_longest">La más larga</string>
-    <string name="scope_everything">Todo</string>
-    <string name="scope_in_library">En la biblioteca</string>
     <string name="search_fallback">La búsqueda del servidor falló: %1$s — mostrando resultados fuera de línea</string>
     <string name="search_all">Todos</string>
     <string name="library_all">Todos</string>

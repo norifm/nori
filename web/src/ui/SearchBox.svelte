@@ -1,7 +1,8 @@
 <script lang="ts">
   // The top bar's search: a field that widens when focused and, as you type, a preview under it of the
   // results page in small (the core's `search_preview`: the top result, the best few of each kind), then
-  // a way to every result. Arrows walk the preview, Enter opens the line walked to or the search page,
+  // a way to every result. Focusing it leaves the page as it is. Arrows walk the preview, Enter opens the
+  // line walked to or the search page (with nothing typed, what to browse),
   // Escape shuts the preview, then on the search page clears the field, then leaves. The answers are the
   // shared search's (state/search.svelte.ts). Not on the search page, which shows the answer itself.
   import { fly } from "svelte/transition";
@@ -41,8 +42,17 @@
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
   const walk = (i: number) => (walked = { of: lines, at: i });
-  /** The lines the arrows stop on: all but the groups' heads. */
-  const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" ? [] : [i])));
+  function disabled(l: Line) {
+    if (!found?.libraryOnly) return false;
+    switch (l.line) {
+      case "artist": return !!found.artists[l.at].isExternal;
+      case "album": return !!found.albums[l.at].isExternal;
+      case "playlist": return !!found.playlists[l.at].remote;
+      case "song": return !!found.songs[l.at].isExternal;
+      default: return false;
+    }
+  }
+  const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" || disabled(l) ? [] : [i])));
 
   const close = () => {
     open = false;
@@ -120,10 +130,10 @@
     e.preventDefault();
     if (shown && at >= 0) return choose(lines[at]);
     close();
-    if (query.trim()) {
-      remember();
-      searchFor(query);
-    }
+    // Nothing typed: the search page, with what to browse.
+    if (!query.trim()) return go("search", "");
+    remember();
+    searchFor(query);
   }
 
   const heads: Record<Kind, string> = { artists: W.artists, albums: W.albums, playlists: W.playlists, songs: W.songs };
@@ -145,7 +155,7 @@
       autocomplete="off"
       bind:value={query}
       oninput={edited}
-      onfocus={() => ((focused = true), route.top === "search" || go("search", query.trim()))}
+      onfocus={() => ((focused = true), (open = route.top !== "search" && !!query.trim()))}
       onblur={() => (focused = false)}
       onkeydown={keys}
     />
@@ -160,7 +170,7 @@
           <div class="cap" class:first={i === 0}>{heads[l.kind]}</div>
         {:else}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div class="res" class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
+          <div class="res" inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
             {#if l.line === "artist"}
               {@const a = found.artists[l.at]}
               <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
@@ -185,6 +195,9 @@
 </div>
 
 <style>
+  .res[inert] {
+    opacity: 0.4;
+  }
   .box {
     position: relative;
   }

@@ -1,51 +1,58 @@
 package dev.nori.music.app.ui
 
-import dev.nori.music.data.key
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.app.vm.SearchUi
 import dev.nori.music.app.vm.SearchViewModel
 import dev.nori.music.app.vm.results
-import androidx.compose.runtime.remember
+import dev.nori.music.data.key
+import dev.nori.music.ffi.library.SearchKind
+import dev.nori.music.ffi.model.SearchResult
+import dev.nori.music.ffi.model.Song
+import dev.nori.music.ffi.model.isProviderId
 
 @Composable
 fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val downloads by actions.downloads.collectAsState()
     val nav = LocalNav.current
-    val menu = LocalSongMenu.current
-    val scopes = remember { dev.nori.music.ffi.library.searchScopes().map { it to say.searchScope(it) } }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Opening the page shows what an empty search offers; Search tapped again, or the field, brings the keyboard.
     val taps = searchFocusKey()
@@ -66,18 +73,34 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             Text(said, Modifier.padding(horizontal = Space.gutter), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
 
-        // The kind chips, All first, then the scope chips where providers' results are mixed in: picking one
-        // shows it in place. As far below the field as the library's chips are below its title, the progress
-        // line's room counted.
-        if (ui.answer.results != null && ui.kinds.isNotEmpty()) LazyRow(
-            Modifier.remoteRestores().bleedsToEdges().padding(top = 8.dp).testTag("search-kinds"), contentPadding = edgePadding(horizontal = Space.gutter),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        if (ui.kinds.isNotEmpty() || ui.libraryOffered) Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search-kinds"),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
-            items(ui.kinds, key = { it.name }) { k -> Chip(say.searchKind(k), ui.kind == k) { vm.pick(k) } }
-            if (ui.scopesOffered) {
-                item(key = "gap") { Box(Modifier.padding(horizontal = 4.dp).width(HAIRLINE).height(20.dp).background(MaterialTheme.colorScheme.outlineVariant)) }
-                items(scopes, key = { it.first.name }) { (scope, label) -> Chip(label, ui.scope == scope) { vm.narrow(scope) } }
+            val chips = rememberLazyListState()
+            // A shelf heading can select a chip outside the visible part of the row.
+            LaunchedEffect(ui.kind, ui.kinds) {
+                val index = ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0
+                val info = chips.layoutInfo
+                val visible = info.visibleItemsInfo.any { it.index == index && it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
+                if (!visible && ui.kinds.isNotEmpty()) {
+                    if (AppMotion.reduce) chips.scrollToItem(index) else chips.animateScrollToItem(index)
+                }
+            }
+            LazyRow(
+                Modifier.weight(1f).remoteRestores(), chips, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.gutter),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (ui.kinds.isNotEmpty()) item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
+                items(ui.kinds, key = { it.name }) { k -> Chip(say.searchKind(k), ui.kind == k, itemMotion()) { vm.pick(k) } }
+            }
+            if (ui.libraryOffered) Row(
+                Modifier.padding(end = Space.gutter).testTag("search-library")
+                    .toggleable(ui.libraryOnly, role = Role.Switch, onValueChange = vm::libraryOnly),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(say.library, style = MaterialTheme.typography.labelLarge)
+                NoriSwitch(ui.libraryOnly, null)
             }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.
@@ -86,11 +109,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         // A first answer on its way: its results' places, the answer fading in over them.
         val reading = ui.answer is dev.nori.music.ffi.library.SearchShown.Asking && ui.answer.results == null
         LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SEARCH) }) {
-        // Taken together, outside the lazy lists: their content runs again on a newer `ui` while it measures,
-        // and a newer layout's places read in an older answer run past its end.
-        val r = ui.answer.results
-        val layout = ui.layout
-        if (r == null) {
+        if (ui.answer.results == null) {
             // Before a search: the recent searches, then ways in that need no words, the library's biggest
             // genres and its decades.
             val browse by vm.browse.collectAsStateWithLifecycle()
@@ -123,83 +142,97 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             return@LoadBox
         }
         if (ui.answer is dev.nori.music.ffi.library.SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
-        val play = { song: dev.nori.music.ffi.model.Song ->
-            // One tap plays one song: a search result list is not an album, and with octo-fiesta queueing
-            // the rest would make the server download every provider track in it.
-            vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, ui.query))
-        }
-        val (onRight, onLeft) = actions.swipes
-        // The same two swipes every other list of songs has: a result is a song like any other.
-        val songRow: @Composable (dev.nori.music.ffi.model.Song) -> Unit = { s ->
-            SongRow(
-                s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
-                downloaded = s.key in downloads.doneIds,
-                swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
-            )
-        }
-        val picked = ui.kind
-        if (picked != null && picked != dev.nori.music.ffi.library.SearchKind.SONGS) return@LoadBox WholeKind(picked, r, vm)
-        val list = rememberLazyListState()
-        val found = rememberSealed(r.songs, actions)
-        androidx.compose.runtime.LaunchedEffect(ui.query, ui.scope, ui.kind) { list.requestScrollToItem(0) }
-        LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
-            if (picked == dev.nori.music.ffi.library.SearchKind.SONGS) {
-                items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
-                return@LazyColumn
-            }
-            fun items(kind: dev.nori.music.ffi.library.SearchKind) = layout.sections.firstOrNull { it.kind == kind }?.items.orEmpty().map { it.toInt() }
-            var firstResult = true
-            fun claimFirst(): Boolean = firstResult.also { firstResult = false }
-            layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult, first = claimFirst()); TopResultCard(t, r, vm, actions, play) } }
-            val songs = items(dev.nori.music.ffi.library.SearchKind.SONGS)
-            if (songs.isNotEmpty()) item(key = "songs") { SectionTitle(say.songs, first = claimFirst()) }
-            items(songs.map { found[it] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
-            val albums = items(dev.nori.music.ffi.library.SearchKind.ALBUMS).map { r.albums[it] }
-            if (albums.isNotEmpty()) item(key = "albums") {
-                SectionTitle(say.albums, first = claimFirst())
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(albums, key = { it.rowKey }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { vm.remember(); nav.album(a.id, a) }, itemMotion()) }
-                }
-            }
-            val artists = items(dev.nori.music.ffi.library.SearchKind.ARTISTS).map { r.artists[it] }
-            if (artists.isNotEmpty()) item(key = "artists") {
-                SectionTitle(say.artists, first = claimFirst())
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(artists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(artists, key = { it.rowKey }) { a -> FoundArtist(a, vm, 96.dp, itemMotion()) }
-                }
-            }
-            val playlists = items(dev.nori.music.ffi.library.SearchKind.PLAYLISTS).map { r.playlists[it] }
-            if (playlists.isNotEmpty()) item(key = "playlists") {
-                SectionTitle(say.playlists, first = claimFirst())
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.first().id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(playlists, key = { it.rowKey }) { p -> FoundPlaylist(p, vm, itemMotion().width(120.dp)) }
-                }
-            }
-        }
+        // A kind fades out with its own layout and answer. The Library switch keeps the same lists and scroll positions.
+        AnimatedContent(
+            targetState = ui, contentKey = { it.kind }, label = "search kind",
+            transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },
+        ) { page -> SearchResults(page, vm, actions) }
         }
     }
 }
 
+@Composable
+private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsViewModel) {
+    val r = page.answer.results ?: return
+    val layout = page.layout
+    val picked = page.kind
+    val opacity = animateFloatAsState(if (page.libraryOnly) 0.38f else 1f, AppMotion.fadeIn(), label = "cloud results")
+    val cloud = remember(page.libraryOnly, opacity) { CloudResults(page.libraryOnly, opacity) }
+    if (picked != null && picked != SearchKind.SONGS) return WholeKind(picked, r, vm, cloud)
+    val downloads by actions.downloads.collectAsState()
+    val menu = LocalSongMenu.current
+    val play = { song: Song ->
+        // Queueing the other results would make the server download every provider song in them.
+        vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, page.query))
+    }
+    val (onRight, onLeft) = actions.swipes
+    val songRow: @Composable (Song, Modifier) -> Unit = { s, modifier ->
+        SongRow(
+            s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
+            modifier = modifier.then(cloud.style(s.isExternal)), enabled = cloud.enabled(s.isExternal),
+            downloaded = s.key in downloads.doneIds,
+            swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
+        )
+    }
+    val list = rememberLazyListState()
+    val found = rememberSealed(r.songs, actions)
+    LaunchedEffect(page.query) { list.requestScrollToItem(0) }
+    LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
+        if (picked == SearchKind.SONGS) {
+            items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s, itemMotion()) }
+            return@LazyColumn
+        }
+        layout.top?.let { t ->
+            item(key = "top") {
+                SectionTitle(say.topResult, first = true)
+                TopResultCard(t, r, vm, actions, play, cloud)
+            }
+        }
+        layout.sections.forEachIndexed { index, section ->
+            val kind = section.kind
+            val more: (() -> Unit)? = if (section.more) ({ vm.pick(kind) }) else null
+            item(key = kind.name) {
+                SectionTitle(say.searchKind(kind), onMore = more, first = layout.top == null && index == 0)
+                when (kind) {
+                    SearchKind.SONGS -> Unit
+                    SearchKind.ALBUMS -> SearchShelf(section.items.map { r.albums[it.toInt()] }, { it.rowKey }) { a -> FoundAlbum(a, vm, cloud, itemMotion()) }
+                    SearchKind.ARTISTS -> SearchShelf(section.items.map { r.artists[it.toInt()] }, { it.rowKey }) { a -> FoundArtist(a, vm, cloud, 96.dp, itemMotion()) }
+                    SearchKind.PLAYLISTS -> SearchShelf(section.items.map { r.playlists[it.toInt()] }, { it.rowKey }) { p -> FoundPlaylist(p, vm, cloud, itemMotion()) }
+                }
+            }
+            if (kind == SearchKind.SONGS) {
+                items(section.items.map { found[it.toInt()] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s, itemMotion()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> SearchShelf(cards: List<T>, key: (T) -> String, card: @Composable androidx.compose.foundation.lazy.LazyItemScope.(T) -> Unit) {
+    LazyRow(
+        Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(cards.firstOrNull()?.let(key)),
+        contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) { items(cards, key = key, itemContent = card) }
+}
+
 /** A kind picked whole, as a grid under the chips: artists three across, the rest two. */
 @Composable
-private fun WholeKind(kind: dev.nori.music.ffi.library.SearchKind, r: dev.nori.music.ffi.model.SearchResult, vm: SearchViewModel) {
-    val nav = LocalNav.current
+private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cloud: CloudResults) {
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    val artists = kind == dev.nori.music.ffi.library.SearchKind.ARTISTS
+    val artists = kind == SearchKind.ARTISTS
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.gutter, end = Space.gutter, top = 12.dp, bottom = Space.gutter + LocalChromeInset.current),
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
     ) {
         when (kind) {
-            dev.nori.music.ffi.library.SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { r.artists[it].rowKey }) { i ->
-                androidx.compose.foundation.layout.BoxWithConstraints { FoundArtist(r.artists[i], vm, maxWidth) }
+            SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { r.artists[it].rowKey }) { i ->
+                androidx.compose.foundation.layout.BoxWithConstraints { FoundArtist(r.artists[i], vm, cloud, maxWidth) }
             }
-            dev.nori.music.ffi.library.SearchKind.ALBUMS -> keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
-                val a = r.albums[i]
-                AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 0.dp, { vm.remember(); nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
+            SearchKind.ALBUMS -> keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
+                FoundAlbum(r.albums[i], vm, cloud, Modifier.fillMaxWidth(), fill = true)
             }
-            else -> keyedItems(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, Modifier.fillMaxWidth(), fill = true) }
+            else -> keyedItems(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, cloud, Modifier.fillMaxWidth(), fill = true) }
         }
     }
 }
@@ -209,27 +242,28 @@ private fun WholeKind(kind: dev.nori.music.ffi.library.SearchKind, r: dev.nori.m
  * small capitals, its name in Literata, its line and Play. A tap opens it (a song plays).
  */
 @Composable
-private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: dev.nori.music.ffi.model.SearchResult, vm: SearchViewModel, actions: ActionsViewModel, play: (dev.nori.music.ffi.model.Song) -> Unit) {
+private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchResult, vm: SearchViewModel, actions: ActionsViewModel, play: (Song) -> Unit, cloud: CloudResults) {
     val nav = LocalNav.current
     val at = t.at.toInt()
     data class Top(val name: String, val line: String, val cover: String?, val remote: Boolean, val open: () -> Unit, val playIt: () -> Unit)
     val top = when (t.kind) {
-        dev.nori.music.ffi.library.SearchKind.SONGS -> r.songs[at].let { s -> Top(say.title(s.title), s.artist, s.coverArt, s.isExternal, { play(s) }, { play(s) }) }
-        dev.nori.music.ffi.library.SearchKind.ALBUMS -> r.albums[at].let { a -> Top(a.name, a.subtitle, a.coverArt, a.isExternal, { vm.remember(); nav.album(a.id, a) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }) }
-        dev.nori.music.ffi.library.SearchKind.ARTISTS -> r.artists[at].let { a ->
+        SearchKind.SONGS -> r.songs[at].let { s -> Top(say.title(s.title), s.artist, s.coverArt, s.isExternal, { play(s) }, { play(s) }) }
+        SearchKind.ALBUMS -> r.albums[at].let { a -> Top(a.name, a.subtitle, a.coverArt, a.isExternal, { vm.remember(); nav.album(a.id, a) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }) }
+        SearchKind.ARTISTS -> r.artists[at].let { a ->
             Top(a.name, a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty(), a.coverArt, a.isExternal, { vm.remember(); nav.artist(a.id, a) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfArtist(a)) })
         }
-        dev.nori.music.ffi.library.SearchKind.PLAYLISTS -> r.playlists[at].let { p ->
-            Top(p.name, if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty(), p.coverArt, false, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
+        SearchKind.PLAYLISTS -> r.playlists[at].let { p ->
+            Top(p.name, if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty(), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
         }
     }
     val scheme = MaterialTheme.colorScheme
+    val enabled = cloud.enabled(top.remote)
     val page = scheme.surfaceContainerHigh
     val ink = scheme.onSurface
     val url = vm.cover(top.cover, CoverSize.CARD)
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).clip(TileShape).background(page)
-            .clickable(onClick = top.open).testTag("search-top"),
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).then(cloud.style(top.remote)).clip(TileShape).background(page)
+            .clickable(enabled = enabled, onClick = top.open).testTag("search-top"),
     ) {
         Row {
             Box(Modifier.size(TOP_HEIGHT)) {
@@ -250,7 +284,7 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: dev.nori.
                     RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
                 }
                 Row(
-                    Modifier.height(38.dp).clip(PillShape).background(ink).clickable(onClick = top.playIt).padding(horizontal = 14.dp),
+                    Modifier.height(38.dp).clip(PillShape).background(ink).clickable(enabled = enabled, onClick = top.playIt).padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     androidx.compose.material3.Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
@@ -263,25 +297,52 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: dev.nori.
 
 private val TOP_HEIGHT = 178.dp
 
+private val GRAY = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0f) })
+
+/** One fade for every cloud item. Actions follow the switch immediately. */
+private class CloudResults(private val libraryOnly: Boolean, opacity: State<Float>) {
+    private val shade = Modifier.graphicsLayer {
+        alpha = opacity.value
+        colorFilter = if (libraryOnly) GRAY else null
+    }
+
+    fun enabled(remote: Boolean) = !libraryOnly || !remote
+    fun style(remote: Boolean) = if (remote) shade else Modifier
+}
+
+@Composable
+private fun FoundAlbum(a: dev.nori.music.ffi.model.Album, vm: SearchViewModel, cloud: CloudResults, modifier: Modifier, fill: Boolean = false) {
+    val nav = LocalNav.current
+    AlbumCard(
+        a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { vm.remember(); nav.album(a.id, a) },
+        modifier.then(cloud.style(a.isExternal)), fill = fill, enabled = cloud.enabled(a.isExternal),
+    )
+}
+
 /** An artist found: how many albums, and the cloud for a provider's, so two of one name are told apart. */
 @Composable
-private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel, cloud: CloudResults, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
     ArtistCard(
         a.name, remember(a.albumCount) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
-        onClick = { vm.remember(); nav.artist(a.id, a) }, modifier = modifier, remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-        mark = a.source,
+        onClick = { vm.remember(); nav.artist(a.id, a) }, modifier = modifier.then(cloud.style(a.isExternal)), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
+        mark = a.source, enabled = cloud.enabled(a.isExternal),
     )
 }
 
 /** A playlist found. A provider's is not counted until opened: its own line (who made it) instead. */
 @Composable
-private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewModel, modifier: Modifier, fill: Boolean = false) {
+private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewModel, cloud: CloudResults, modifier: Modifier, fill: Boolean = false) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
     val line = remember(p.songCount, p.comment) { if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty() }
-    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+    val remote = remember(p.id) { isProviderId(p.id) }
+    CoverCard(
+        p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) },
+        modifier.then(cloud.style(remote)), fill = fill, remote = remote, enabled = cloud.enabled(remote),
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source,
+    )
 }
 
 /** The tile a genre is browsed from: its name in Literata on the surface, a cover of its songs running into the paper at the end. */

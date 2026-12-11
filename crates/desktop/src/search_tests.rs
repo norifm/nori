@@ -156,8 +156,8 @@ impl Rig {
 
 /// The view of `query` answered with the fixture's answer, with `kind` picked.
 fn answered(query: &str, kind: Option<nori_core::search::SearchKind>) -> SearchView {
-    use nori_core::search::{search_split, Answer, Session};
-    let mut s = Session { text: query.into(), answer: Answer::Server(search_split(fixture(query), query)), ..Default::default() };
+    use nori_core::search::{search_ranked, Answer, Session};
+    let mut s = Session { text: query.into(), answer: Answer::Server(search_ranked(fixture(query), query)), ..Default::default() };
     s.pick(kind);
     s.view()
 }
@@ -198,6 +198,41 @@ fn the_page_draws_the_cores_layout_and_a_kind_picked_whole() {
     r.settle();
     assert!(ui.get_search_nothing());
     assert_eq!(ui.get_search_chips().row_count(), 0, "nothing to narrow");
+}
+
+#[test]
+fn search_library_keeps_cloud_results_but_blocks_their_actions() {
+    use nori_core::search::{search_ranked, Answer, Session};
+    let r = rig(1280.0, 800.0, true);
+    let mut found = fixture("alpha");
+    found.artists[0].is_external = true;
+    found.songs[0].is_external = true;
+    found.albums[0].is_external = true;
+    let mut session = Session { text: "alpha".into(), answer: Answer::Server(search_ranked(found, "alpha")), ..Default::default() };
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let record = actions.clone();
+    r.ui.on_search_top_open(move || record.borrow_mut().push("top"));
+    let record = actions.clone();
+    r.ui.on_song(move |_, _, _, _| record.borrow_mut().push("song"));
+    let record = actions.clone();
+    r.ui.on_search_library_changed(move |_| record.borrow_mut().push("switch"));
+    let click = |x, y| super::tests::press(r.ui.window(), x, y, slint::platform::PointerEventButton::Left);
+    show(&r, session.view());
+    r.shot("desktop-mixed");
+    click(230.0, 240.0);
+    click(630.0, 215.0);
+    click(1140.0, 101.0);
+    assert_eq!(*actions.borrow(), ["top", "song", "switch"]);
+    actions.borrow_mut().clear();
+    session.library_only = true;
+    show(&r, session.view());
+    r.shot("desktop-library");
+    assert_eq!(r.ui.get_search_songs().row_count(), 4);
+    click(230.0, 240.0);
+    click(630.0, 215.0);
+    assert!(actions.borrow().is_empty());
+    click(630.0, 271.0);
+    assert_eq!(*actions.borrow(), ["song"]);
 }
 
 #[test]

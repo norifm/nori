@@ -26,8 +26,9 @@
     shown,
     moved,
     one = false,
+    libraryOnly = false,
     extra = () => [],
-  }: { songs: Song[]; kind?: string; id?: string; numbered?: boolean; rows?: number[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
+  }: { songs: Song[]; kind?: string; id?: string; numbered?: boolean; rows?: number[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
@@ -54,7 +55,7 @@
   {#each drawn as i (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
@@ -62,7 +63,7 @@
           <span class="art"><Cover src={s.cover} radius="var(--row-art)" mark={sources.mark(s)} /></span>
         {/if}
         <span class="title clip">{s.title}</span>
-        <span class="artist clip">{s.artist}</span>
+        <span class="artist clip">{#if one && s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span>
         {#if !numbered}<span class="album clip">{s.album}</span>{/if}
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>

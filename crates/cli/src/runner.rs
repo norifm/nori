@@ -1586,6 +1586,10 @@ impl Runner {
                 s.search_server(q);
             }
             Cmd::SearchUsed => s.search_used(),
+            Cmd::SearchLibrary(on) => {
+                app.search.view = Some(s.search_library_only(on));
+                app.search.settle(true);
+            }
             Cmd::SearchPick(kind) => {
                 app.search.view = Some(s.search_pick(kind));
                 app.search.settle(true);

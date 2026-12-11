@@ -966,11 +966,10 @@ impl Nori {
         Ok(pages::search_view(&client, self.search.pick(kind)))
     }
 
-    /// The scope chip `scope` (`library`, `providers`) tapped: the view as `search_typed` gives it.
-    pub fn search_narrow(&self, scope: String) -> Result<String, JsValue> {
+    /// The results with the Library switch set to `on`.
+    pub fn search_library_only(&self, on: bool) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let scope = pages::search_scope(&scope).ok_or_else(|| error(format!("no scope {scope}")))?;
-        Ok(pages::search_view(&client, self.search.narrow(scope)))
+        Ok(pages::search_view(&client, self.search.library_only(on)))
     }
 
     /// Keeps `query` in the recent searches: it was sent, or a result of it was acted on.

@@ -1655,7 +1655,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_search_escaped, h, |a| a.search_escaped());
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
-    on!(ui.on_search_scope_tapped, h, |a, i| a.search_scope(i as usize));
+    on!(ui.on_search_library_changed, h, |a, on| {
+        if let Some(s) = &a.session {
+            a.show_search(s.search_library_only(on));
+        }
+    });
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
@@ -4076,14 +4080,6 @@ impl App {
         }
     }
 
-    /// Scope chip `i` tapped: the answer narrowed to it, or to everything again.
-    fn search_scope(&mut self, i: usize) {
-        let Some(&scope) = nori_core::search::search_scopes().get(i) else { return };
-        let Some(s) = &self.session else { return };
-        let v = s.search_narrow(scope);
-        self.show_search(v);
-    }
-
     /// The top result opened (a song plays), or played.
     fn search_top(&mut self, play: bool) {
         use nori_core::search::SearchKind;
@@ -4139,7 +4135,7 @@ impl App {
         if !ui.get_search_preview_open() {
             return;
         }
-        ui.set_search_preview_at(preview_step(&self.search_preview, ui.get_search_preview_at(), by));
+        ui.set_search_preview_at(preview_step(&ui.get_search_preview(), ui.get_search_library_only(), ui.get_search_preview_at(), by));
     }
 
     /// Enter in the search field: the preview's line walked to, or the search page.
@@ -8530,14 +8526,18 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
-    // The chips: All and the kinds found; the scopes where providers' results are mixed in.
     let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::all()).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
-    let scopes = nori_core::search::search_scopes();
-    let offered: Vec<SharedString> = if v.scopes_offered { scopes.iter().map(|&s| SharedString::from(words::search_scope(s))).collect() } else { Vec::new() };
-    ui.set_search_scopes(ModelRc::new(VecModel::from(offered)));
-    ui.set_search_scope(scopes.iter().position(|&s| s == v.scope).map_or(-1, |i| i as i32));
+    ui.set_search_library_offered(v.library_offered);
+    ui.set_search_library_only(v.library_only);
+    let mut links = vec![0; nori_core::search::SEARCH_KINDS.len()];
+    for section in v.layout.sections.iter().filter(|s| s.more) {
+        if let Some(i) = v.kinds.iter().position(|&k| k == section.kind) {
+            links[kind_number(section.kind) as usize] = i as i32 + 1;
+        }
+    }
+    ui.set_search_links(ModelRc::new(VecModel::from(links)));
     ui.set_search_picked(v.kind.map_or(-1, kind_number));
     ui.set_search_has_top(v.layout.top.is_some());
     if let Some(t) = v.layout.top {
@@ -8572,8 +8572,8 @@ fn preview_cards(lines: &[nori_core::search::PreviewLine], found: &nori_core::Se
 }
 
 /// The preview's line `by` lines on from `at` (-1 for none), past the groups' heads and round its ends.
-fn preview_step(lines: &[nori_core::search::PreviewLine], at: i32, by: i32) -> i32 {
-    let stops: Vec<i32> = lines.iter().enumerate().filter(|(_, l)| !matches!(l, nori_core::search::PreviewLine::Top | nori_core::search::PreviewLine::Head { .. })).map(|(i, _)| i as i32).collect();
+fn preview_step(cards: &ModelRc<Card>, library_only: bool, at: i32, by: i32) -> i32 {
+    let stops: Vec<i32> = cards.iter().enumerate().filter(|(_, c)| c.kind >= 0 && !(library_only && c.remote)).map(|(i, _)| i as i32).collect();
     if stops.is_empty() {
         return -1;
     }
@@ -11343,6 +11343,9 @@ pub(crate) mod tests {
         bar.show().unwrap();
         let typed = Rc::new(RefCell::new(Vec::<String>::new()));
         let typing = Rc::new(std::cell::Cell::new(false));
+        let went = Rc::new(RefCell::new(Vec::<View>::new()));
+        let g = went.clone();
+        bar.on_go(move |v| g.borrow_mut().push(v));
         let t = typed.clone();
         bar.on_search_edited(move |s| t.borrow_mut().push(s.into()));
         let k = typing.clone();
@@ -11362,6 +11365,7 @@ pub(crate) mod tests {
         bar.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button });
         settle();
         assert!(typing.get(), "a click gives the field the keys");
+        assert!(went.borrow().is_empty(), "the page stays, so what is typed shows in the preview");
         key("a");
         key("b");
         assert_eq!(bar.get_search_text(), "ab");
@@ -11497,10 +11501,14 @@ pub(crate) mod tests {
     fn the_search_preview_steps_past_its_heads_and_round_its_ends() {
         use nori_core::search::{SearchKind, PreviewLine as L};
         let lines = [L::Top, L::Artist { at: 0 }, L::Head { kind: SearchKind::Songs }, L::Song { at: 0 }, L::Song { at: 1 }, L::All];
+        let mut found = search_tests::fixture("alpha");
+        found.songs[0].is_external = true;
+        let cards = ModelRc::new(VecModel::from(preview_cards(&lines, &found)));
+        assert_eq!(preview_step(&cards, true, 1, 1), 4, "Library skips the cloud song");
         for (at, by, to) in [(-1, 1, 1), (-1, -1, 5), (1, 1, 3), (3, -1, 1), (5, 1, 1), (1, -1, 5)] {
-            assert_eq!(preview_step(&lines, at, by), to, "from {at} by {by}");
+            assert_eq!(preview_step(&cards, false, at, by), to, "from {at} by {by}");
         }
-        assert_eq!(preview_step(&[], -1, 1), -1);
+        assert_eq!(preview_step(&ModelRc::default(), false, -1, 1), -1);
     }
 
     #[test]

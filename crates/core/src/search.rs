@@ -1,4 +1,4 @@
-//! Search from the index and the server. Result splitting is nori-library's.
+//! Search from the index and the server. Ranking and the screen's state are nori-library's.
 
 use crate::{Core, Result, SearchResult};
 
@@ -30,27 +30,25 @@ impl SearchSession {
         s.text = text;
         if !same {
             self.asking.lock().drain(..).for_each(std::task::Waker::wake);
-        }
-        if !same {
             s.kind = None;
         }
         if s.query().is_empty() {
             s.answer = Answer::Blank;
         } else if !same {
-            s.answer = Answer::Asking(s.answer.take_split());
+            s.answer = Answer::Asking(s.answer.take_result());
         }
         s.view()
     }
 
     /// Applies the index's answer to `query` unless stale or the server already answered.
     pub fn local(&self, core: std::sync::Arc<Core>, query: String, limit: u32) -> Result<Option<SearchView>> {
-        let split = core.local_search_split(query.clone(), limit)?;
+        let found = core.local_search_ranked(query.clone(), limit)?;
         let mut s = self.session.lock();
         if s.query() != query {
             return Ok(None);
         }
         match &mut s.answer {
-            Answer::Asking(index) | Answer::Failed { index, .. } => *index = Some(split),
+            Answer::Asking(index) | Answer::Failed { index, .. } => *index = Some(found),
             Answer::Blank | Answer::Server(_) => return Ok(None),
         }
         Ok(Some(s.view()))
@@ -60,16 +58,16 @@ impl SearchSession {
     /// (a copy of its library) found something did not search it (Navidrome skips one letter): the index's
     /// answer stands as the server's.
     pub fn server(&self, query: String, result: SearchResult) -> Option<SearchView> {
-        let split = search_split(result, &query);
+        let found = search_ranked(result, &query);
         let mut s = self.session.lock();
         if s.query() != query {
             return None;
         }
-        let split = match s.answer.take_split() {
-            Some(index) if found_nothing(&split.everything) && !found_nothing(&index.everything) => index,
-            _ => split,
+        let found = match s.answer.take_result() {
+            Some(index) if found_nothing(&found) && !found_nothing(&index) => index,
+            _ => found,
         };
-        s.answer = Answer::Server(split);
+        s.answer = Answer::Server(found);
         Some(s.view())
     }
 
@@ -102,15 +100,15 @@ impl SearchSession {
         if s.query() != query || matches!(s.answer, Answer::Blank | Answer::Server(_)) {
             return None;
         }
-        let index = s.answer.take_split();
+        let index = s.answer.take_result();
         s.answer = Answer::Failed { index, fallback: SearchFallback { reason } };
         Some(s.view())
     }
 
-    /// The scope chip `scope` tapped: the answer narrowed to it, or to everything again.
-    pub fn narrow(&self, scope: SearchScope) -> SearchView {
+    /// Sets the Library switch without changing the order or the selected kind.
+    pub fn library_only(&self, on: bool) -> SearchView {
         let mut s = self.session.lock();
-        s.narrow(scope);
+        s.library_only = on;
         s.view()
     }
 
@@ -161,9 +159,9 @@ impl SearchSession {
             return view;
         }
         let limit = crate::browse::library_sizes().local_search;
-        let Ok(split) = core.local_search_split(view.query.clone(), limit) else { return self.failed(view.query.clone(), None).unwrap_or(view) };
+        let Ok(found) = core.local_search_ranked(view.query.clone(), limit) else { return self.failed(view.query.clone(), None).unwrap_or(view) };
         let mut s = self.session.lock();
-        s.answer = Answer::Server(split);
+        s.answer = Answer::Server(found);
         s.view()
     }
 
@@ -211,10 +209,10 @@ impl crate::client::Client {
 }
 
 impl Core {
-    /// Index search, ranked and split like the server's.
-    pub(crate) fn local_search_split(&self, query: String, limit: u32) -> Result<SearchSplit> {
+    /// Index search, ranked like the server's.
+    pub(crate) fn local_search_ranked(&self, query: String, limit: u32) -> Result<SearchResult> {
         let found = self.local_search(query.clone(), limit)?;
-        Ok(split(ranked(found, &query)))
+        Ok(ranked(found, &query))
     }
 }
 
@@ -244,14 +242,14 @@ pub(crate) mod tests {
         assert!(s.local(core.clone(), "dog".into(), 30).unwrap().is_none(), "stale");
         assert!(s.local(core.clone(), "dogs".into(), 30).unwrap().is_some());
         let v = s.server("dogs".into(), result()).unwrap();
-        assert!(v.scopes_offered);
+        assert!(v.library_offered);
         let SearchShown::Found { result: found } = &v.answer else { panic!("{:?}", v.answer) };
         assert_eq!(found.songs.len(), 3);
         assert!(s.local(core, "dogs".into(), 30).unwrap().is_none(), "server answer stands");
-        assert_eq!(s.narrow(SearchScope::Providers).answer.result().unwrap().songs.len(), 1);
-        assert_eq!(s.narrow(SearchScope::Library).answer.result().unwrap().songs.len(), 2);
-        assert_eq!(s.narrow(SearchScope::Library).scope, SearchScope::Everything, "the chip lit, tapped again, is everything");
-        s.narrow(SearchScope::Library);
+        let on = s.library_only(true);
+        assert_eq!((on.answer.result().unwrap().songs.len(), on.library_only), (3, true), "the provider song stays, to be grayed");
+        assert!(!s.library_only(false).library_only);
+        s.library_only(true);
         assert!(s.server("cats".into(), result()).is_none());
         s.typed("cats".into());
         let failed = s.failed("cats".into(), Some("timeout".into())).unwrap();
@@ -260,16 +258,15 @@ pub(crate) mod tests {
         assert!(index.is_some(), "the last answer stays");
         let v = s.typed("  ".into());
         assert!(matches!(v.answer, SearchShown::Blank));
-        assert!(!s.narrow(SearchScope::Library).scopes_offered, "back to everything, with nothing to narrow");
+        assert!(!s.library_only(false).library_offered, "turned off, with nothing to gray");
         let none = s.typed("x".into());
         assert!(matches!(none.answer, SearchShown::Asking { .. }));
         let v = s.server("x".into(), SearchResult::default()).unwrap();
         assert!(matches!(v.answer, SearchShown::NothingFound));
         let only_playlists = SearchResult { playlists: vec![crate::Playlist { id: "yt-VLa".into(), ..Default::default() }], ..Default::default() };
         assert!(matches!(s.server("x".into(), only_playlists).unwrap().answer, SearchShown::Found { .. }));
-        assert_eq!(s.narrow(SearchScope::Library).answer.result().map_or(0, |r| r.songs.len()), 0);
+        assert!(!s.library_only(false).library_offered, "a library playlist has no cloud to gray");
         // The index found something the server did not search for: its answer stays.
-        s.narrow(SearchScope::Library);
         let indexed = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         crate::db::index(&mut indexed.db.lock(), &[], &[], &[crate::Song { id: "1".into(), title: "Dogs".into(), ..Default::default() }]).unwrap();
         assert!(matches!(s.typed_with_index(indexed.clone(), "d".into()).answer, SearchShown::Asking { index: Some(_) }));

@@ -284,6 +284,7 @@ pub fn is_lossless(suffix: &str) -> bool {
 /// ids may start with `pl-` too (gonic's playlists, Navidrome's playlist covers `pl-<id>_<timestamp>`).
 /// The id is all there is to go by: octo-fiesta answers with its server's `type` and marks its provider
 /// playlists by nothing else.
+#[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_provider_id(id: &str) -> bool {
     if id.starts_with("ext-") {
         return true;

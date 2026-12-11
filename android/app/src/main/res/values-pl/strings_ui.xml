@@ -851,8 +851,6 @@
     <string name="sort_title">Tytuł</string>
     <string name="sort_album">Album</string>
     <string name="sort_longest">Najdłuższy</string>
-    <string name="scope_everything">Wszystko</string>
-    <string name="scope_in_library">W bibliotece</string>
     <string name="search_fallback">Błąd wyszukiwania na serwerze: %1$s. Wyświetlono wyniki offline</string>
     <string name="search_all">Wszystkie</string>
     <string name="library_all">Wszystkie</string>

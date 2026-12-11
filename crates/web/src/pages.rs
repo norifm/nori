@@ -226,26 +226,7 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
     }
 }
 
-/// A scope's name in the page's words to the worker: `everything`, `library`, `providers`.
-pub fn search_scope(name: &str) -> Option<nori_core::search::SearchScope> {
-    use nori_core::search::SearchScope;
-    [("everything", SearchScope::Everything), ("library", SearchScope::Library), ("providers", SearchScope::Providers)].into_iter().find(|(n, _)| *n == name).map(|(_, s)| s)
-}
-
-fn scope_name(scope: nori_core::search::SearchScope) -> &'static str {
-    use nori_core::search::SearchScope;
-    match scope {
-        SearchScope::Everything => "everything",
-        SearchScope::Library => "library",
-        SearchScope::Providers => "providers",
-    }
-}
-
-/// What the search box and page show of the search session's `view`: `{ state, query, artists, albums,
-/// playlists, songs, preview, layout, kinds, kind, scope, scopes, fallback }`, the results on screen as
-/// pages read them; `state` one of `blank`, `asking`, `failed`, `found`, `nothing`; `layout` the core's
-/// results page over them, `kinds` the kind chips after All and `kind` the one lit (null for All), `scopes`
-/// the scope chips offered (none: empty) and `scope` the one lit.
+/// The box and results page share one answer, layout, preview and set of controls.
 pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> String {
     use nori_core::search::SearchShown;
     let state = match &view.answer {
@@ -269,9 +250,8 @@ pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> Stri
         m.insert("layout".into(), json!(view.layout));
         m.insert("kinds".into(), json!(view.kinds));
         m.insert("kind".into(), json!(view.kind));
-        m.insert("scope".into(), json!(scope_name(view.scope)));
-        let scopes: Vec<&str> = if view.scopes_offered { nori_core::search::search_scopes().into_iter().map(scope_name).collect() } else { Vec::new() };
-        m.insert("scopes".into(), json!(scopes));
+        m.insert("libraryOnly".into(), json!(view.library_only));
+        m.insert("libraryOffered".into(), json!(view.library_offered));
         m.insert("fallback".into(), json!(fallback));
     }
     v.to_string()

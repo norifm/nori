@@ -35,7 +35,6 @@ import dev.nori.music.ffi.library.MixName
 import dev.nori.music.ffi.library.ReleaseGroup
 import dev.nori.music.ffi.library.ReleaseKind
 import dev.nori.music.ffi.library.RowSwipeAct
-import dev.nori.music.ffi.library.SearchScope
 import dev.nori.music.ffi.library.SleepChoice
 import dev.nori.music.ffi.library.SongAction
 import dev.nori.music.ffi.model.AutoEqEntry
@@ -1289,13 +1288,6 @@ class Say(private val r: Resources) {
         LibrarySection.FOLDERS -> folders
         LibrarySection.RADIO -> radio
         LibrarySection.DOWNLOADS -> downloads
-    }
-
-    /** A search scope's chip, after the kinds'. */
-    fun searchScope(s: SearchScope): String = when (s) {
-        SearchScope.EVERYTHING -> r.getString(R.string.scope_everything)
-        SearchScope.LIBRARY -> r.getString(R.string.scope_in_library)
-        SearchScope.PROVIDERS -> notInLibraryYet
     }
 
     val searchAll: String get() = r.getString(R.string.search_all)

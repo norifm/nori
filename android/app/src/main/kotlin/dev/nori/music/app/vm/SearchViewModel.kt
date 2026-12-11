@@ -4,7 +4,6 @@ import android.app.Application
 import dev.nori.music.ffi.model.SearchResult
 import dev.nori.music.ffi.library.SearchKind
 import dev.nori.music.ffi.library.SearchLayout
-import dev.nori.music.ffi.library.SearchScope
 import dev.nori.music.ffi.SearchSession
 import dev.nori.music.ffi.library.SearchShown
 import dev.nori.music.ffi.library.SearchView
@@ -25,10 +24,9 @@ import kotlinx.coroutines.withContext
 /** What the search screen shows: the core's view of the search (`search.rs`), and the recent searches. */
 data class SearchUi(
     val query: String = "",
-    /** Where the answer stands, narrowed to the scope. */
     val answer: SearchShown = SearchShown.Blank,
-    val scope: SearchScope = SearchScope.EVERYTHING,
-    val scopesOffered: Boolean = false,
+    val libraryOnly: Boolean = false,
+    val libraryOffered: Boolean = false,
     /** The kind chips after All, and the one lit (null: All). */
     val kinds: List<SearchKind> = emptyList(),
     val kind: SearchKind? = null,
@@ -38,7 +36,7 @@ data class SearchUi(
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
     // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = copy(answer = v.answer, scope = v.scope, scopesOffered = v.scopesOffered, kinds = v.kinds, kind = v.kind, layout = v.layout)
+    internal fun with(v: SearchView) = copy(answer = v.answer, libraryOnly = v.libraryOnly, libraryOffered = v.libraryOffered, kinds = v.kinds, kind = v.kind, layout = v.layout)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */
@@ -140,11 +138,16 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         _ui.update { it.copy(history = history) }
     }
 
-    /** A scope chip tapped: the answer narrowed to it, or to everything again. */
-    fun narrow(s: SearchScope) { val v = session.narrow(s); _ui.update { it.with(v) } }
+    fun libraryOnly(on: Boolean) = change { session.libraryOnly(on) }
 
-    /** A kind chip picked (null: All). */
-    fun pick(kind: SearchKind?) { val v = session.pick(kind); _ui.update { it.with(v) } }
+    fun pick(kind: SearchKind?) = change { session.pick(kind) }
+
+    private fun change(select: () -> SearchView) {
+        viewModelScope.launch {
+            val view = logged("search selection") { withContext(Dispatchers.Default) { select() } } ?: return@launch
+            _ui.update { it.with(view) }
+        }
+    }
 
     fun clearHistory() = viewModelScope.launch {
         try {

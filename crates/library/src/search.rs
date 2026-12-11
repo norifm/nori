@@ -1,5 +1,5 @@
-//! Search results ranked and split once per answer into everything, the library's and the providers'
-//! (`isExternal`), and the search screen's state.
+//! Search results ranked once per answer, and the search screen's state: which of them the Library switch
+//! grays (the providers' items, `isExternal`).
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -7,33 +7,15 @@ use std::hash::Hash;
 
 use nori_model::{is_provider_id, Album, ItemKey, Keyed, Playlist, SearchResult, Song};
 
-#[derive(Debug, Clone, Default)]
-pub struct SearchSplit {
-    pub everything: SearchResult,
-    /// Only the library's items; None when that is everything (there are no provider items).
-    pub library: Option<SearchResult>,
-    /// Only the providers' items; None when there are none.
-    pub providers: Option<SearchResult>,
-}
-
 /// No song, album, artist or playlist.
 pub fn found_nothing(r: &SearchResult) -> bool {
     r.songs.is_empty() && r.albums.is_empty() && r.artists.is_empty() && r.playlists.is_empty()
 }
 
-pub fn split(r: SearchResult) -> SearchSplit {
-    let has_providers = r.songs.iter().any(|s| s.is_external) || r.albums.iter().any(|a| a.is_external) || r.artists.iter().any(|a| a.is_external) || r.playlists.iter().any(|p| is_provider_id(&p.id));
-    if !has_providers {
-        return SearchSplit { everything: r, library: None, providers: None };
-    }
-    let part = |external: bool| SearchResult {
-        artists: r.artists.iter().filter(|a| a.is_external == external).cloned().collect(),
-        albums: r.albums.iter().filter(|a| a.is_external == external).cloned().collect(),
-        songs: r.songs.iter().filter(|s| s.is_external == external).cloned().collect(),
-        playlists: r.playlists.iter().filter(|p| is_provider_id(&p.id) == external).cloned().collect(),
-    };
-    let (library, providers) = (part(false), part(true));
-    SearchSplit { everything: r, library: Some(library), providers: Some(providers) }
+/// `r` has something not in the library yet: a provider's (`isExternal`, a provider playlist's id), which
+/// every client marks with the cloud.
+fn has_outside_library(r: &SearchResult) -> bool {
+    r.songs.iter().any(|s| s.is_external) || r.albums.iter().any(|a| a.is_external) || r.artists.iter().any(|a| a.is_external) || r.playlists.iter().any(|p| is_provider_id(&p.id))
 }
 
 /// The first of each item, told apart by `key`.
@@ -42,10 +24,10 @@ pub fn distinct<T, K: Hash + Eq>(list: impl IntoIterator<Item = T>, key: impl Fn
     list.into_iter().filter(|x| seen.insert(key(x))).collect()
 }
 
-/// The server's answer to `query` ranked and split, the first of each repeated id kept (merged provider
-/// results repeat ids).
-pub fn search_split(result: SearchResult, query: &str) -> SearchSplit {
-    split(ranked(
+/// The server's answer to `query` ranked, the first of each repeated id kept (merged provider results
+/// repeat ids).
+pub fn search_ranked(result: SearchResult, query: &str) -> SearchResult {
+    ranked(
         SearchResult {
             artists: distinct(result.artists, Keyed::key),
             albums: distinct(result.albums, Keyed::key),
@@ -53,7 +35,7 @@ pub fn search_split(result: SearchResult, query: &str) -> SearchSplit {
             playlists: distinct(result.playlists, Keyed::key),
         },
         query,
-    ))
+    )
 }
 
 /// The answer ordered around its top song, as a music app's search reads: songs whose title and artist
@@ -176,40 +158,11 @@ pub(crate) fn fold(c: char) -> char {
     }
 }
 
-/// Which of the answer the search screen shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum SearchScope {
-    #[default]
-    Everything,
-    /// Only what is in the library already; everything when there are no provider items.
-    Library,
-    /// Only what the providers offer; nothing when there is none.
-    Providers,
-}
-
-/// The scope chips, in their order after the kinds' (everything is none of them lit); the client names each.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn search_scopes() -> Vec<SearchScope> {
-    vec![SearchScope::Library, SearchScope::Providers]
-}
-
 /// The server could not be asked and the offline answer stays; `reason` as `SearchSession::failed` gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SearchFallback {
     pub reason: Option<String>,
-}
-
-impl SearchSplit {
-    /// The answer narrowed to `scope`.
-    fn shown(&self, scope: SearchScope) -> SearchResult {
-        match scope {
-            SearchScope::Everything => self.everything.clone(),
-            SearchScope::Library => self.library.clone().unwrap_or_else(|| self.everything.clone()),
-            SearchScope::Providers => self.providers.clone().unwrap_or_default(),
-        }
-    }
 }
 
 /// What the search screen shows now.
@@ -221,9 +174,11 @@ pub struct SearchView {
     /// The query that is asked: the text trimmed. Empty for none.
     pub query: String,
     pub answer: SearchShown,
-    pub scope: SearchScope,
-    /// The scope chips are offered: there are provider items, or a scope other than everything is on.
-    pub scopes_offered: bool,
+    /// The Library switch is on: what is not in the library yet (the items with the cloud) stays in its
+    /// place, grayed.
+    pub library_only: bool,
+    /// The Library switch is offered: the answer has items not in the library, or it is on.
+    pub library_offered: bool,
     /// The kind chips after All, in their order: the kinds the answer shown has.
     pub kinds: Vec<SearchKind>,
     /// The kind chip lit; None for All.
@@ -232,7 +187,7 @@ pub struct SearchView {
     pub layout: SearchLayout,
 }
 
-/// Where the answer on the search screen stands, narrowed to the scope.
+/// Where the answer on the search screen stands.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SearchShown {
@@ -276,28 +231,20 @@ pub enum Answer {
     #[default]
     Blank,
     /// The server is being asked; the index's answer shows meanwhile (the previous query's until it has one).
-    Asking(Option<SearchSplit>),
+    Asking(Option<SearchResult>),
     /// The server could not be asked; the index's answer stays.
-    Failed { index: Option<SearchSplit>, fallback: SearchFallback },
+    Failed { index: Option<SearchResult>, fallback: SearchFallback },
     /// The server's answer, which nothing else replaces for the same query.
-    Server(SearchSplit),
+    Server(SearchResult),
 }
 
 impl Answer {
-    fn split(&self) -> Option<&SearchSplit> {
-        match self {
-            Answer::Blank => None,
-            Answer::Asking(split) | Answer::Failed { index: split, .. } => split.as_ref(),
-            Answer::Server(split) => Some(split),
-        }
-    }
-
     /// The answer shown, taken out, leaving [`Answer::Blank`].
-    pub fn take_split(&mut self) -> Option<SearchSplit> {
+    pub fn take_result(&mut self) -> Option<SearchResult> {
         match std::mem::take(self) {
             Answer::Blank => None,
-            Answer::Asking(split) | Answer::Failed { index: split, .. } => split,
-            Answer::Server(split) => Some(split),
+            Answer::Asking(r) | Answer::Failed { index: r, .. } => r,
+            Answer::Server(r) => Some(r),
         }
     }
 }
@@ -307,7 +254,7 @@ impl Answer {
 pub struct Session {
     pub text: String,
     pub answer: Answer,
-    pub scope: SearchScope,
+    pub library_only: bool,
     /// The kind picked for the query; None for all of them.
     pub kind: Option<SearchKind>,
 }
@@ -318,11 +265,6 @@ impl Session {
         self.kind = if kind == self.kind { None } else { kind };
     }
 
-    /// The scope chip `scope` tapped: it narrows the answer to it, or back to everything if it already did.
-    pub fn narrow(&mut self, scope: SearchScope) {
-        self.scope = if scope == self.scope { SearchScope::Everything } else { scope };
-    }
-
     /// The query the field holds: its text without the spaces around it.
     pub fn query(&self) -> &str {
         self.text.trim()
@@ -330,32 +272,24 @@ impl Session {
 
     /// What the screen shows now.
     pub fn view(&self) -> SearchView {
-        let split = self.answer.split();
-        let has_providers = split.is_some_and(|s| s.providers.is_some());
-        let shown = |s: &Option<SearchSplit>| s.as_ref().map(|s| s.shown(self.scope));
         let answer = match &self.answer {
             Answer::Blank => SearchShown::Blank,
-            Answer::Asking(index) => SearchShown::Asking { index: shown(index) },
-            Answer::Failed { index, fallback } => SearchShown::Failed { index: shown(index), fallback: fallback.clone() },
-            Answer::Server(split) => {
-                let result = split.shown(self.scope);
-                if found_nothing(&result) {
-                    SearchShown::NothingFound
-                } else {
-                    SearchShown::Found { result }
-                }
-            }
+            Answer::Asking(index) => SearchShown::Asking { index: index.clone() },
+            Answer::Failed { index, fallback } => SearchShown::Failed { index: index.clone(), fallback: fallback.clone() },
+            Answer::Server(r) if found_nothing(r) => SearchShown::NothingFound,
+            Answer::Server(r) => SearchShown::Found { result: r.clone() },
         };
+        let outside = answer.result().is_some_and(has_outside_library);
         let kinds = answer.result().map(kinds_found).unwrap_or_default();
-        // A kind picked that the answer lacks (a scope narrowed it away) shows all.
+        // A kind picked that the answer lacks shows all.
         let kind = self.kind.filter(|k| kinds.contains(k));
         let layout = answer.result().map(|r| kind.map_or_else(|| search_layout(r, self.query()), |k| whole_kind(r, k))).unwrap_or_default();
         SearchView {
             text: self.text.clone(),
             query: self.query().to_string(),
             answer,
-            scope: self.scope,
-            scopes_offered: has_providers || self.scope != SearchScope::Everything,
+            library_only: self.library_only,
+            library_offered: outside || self.library_only,
             kinds,
             kind,
             layout,
@@ -394,7 +328,7 @@ pub fn kinds_found(r: &SearchResult) -> Vec<SearchKind> {
 
 /// `kind`'s results in `r` whole: the page with that chip picked.
 fn whole_kind(r: &SearchResult, kind: SearchKind) -> SearchLayout {
-    SearchLayout { top: None, sections: vec![SearchSection { kind, items: (0..count_of(r, kind) as u32).collect() }] }
+    SearchLayout { top: None, sections: vec![SearchSection { kind, items: (0..count_of(r, kind) as u32).collect(), more: false }] }
 }
 
 /// One result by its kind and its place in that kind's list of the answer.
@@ -411,6 +345,8 @@ pub struct SearchItem {
 pub struct SearchSection {
     pub kind: SearchKind,
     pub items: Vec<u32>,
+    /// Picking this kind reveals results beyond the top result and this section.
+    pub more: bool,
 }
 
 /// The results page of an answer. On All: the one result that answers the query best, first and largest,
@@ -472,7 +408,8 @@ pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
         .filter_map(|&kind| {
             let most = if kind == SearchKind::Songs { SONGS_BESIDE_TOP } else { SHELF_MOST };
             let items: Vec<u32> = (0..count_of(r, kind) as u32).filter(|&at| top != Some(SearchItem { kind, at })).take(most).collect();
-            (!items.is_empty()).then_some(SearchSection { kind, items })
+            let shown = items.len() + usize::from(top.is_some_and(|t| t.kind == kind));
+            (!items.is_empty()).then_some(SearchSection { kind, items, more: shown < count_of(r, kind) })
         })
         .collect();
     SearchLayout { top, sections }
@@ -602,23 +539,24 @@ mod tests {
             [(Songs, vec![0, 1, 2, 3]), (Albums, (0..SHELF_MOST as u32).collect()), (Playlists, vec![0])],
             "the best few songs, a row of albums; the artist, alone in its kind, leaves no artists' row"
         );
+        assert_eq!(l.sections.iter().filter(|s| s.more).map(|s| s.kind).collect::<Vec<_>>(), [Songs, Albums]);
         // A top song is not listed again beside itself.
         let l = search_layout(&answer(&songs[..5], &[], &[], &[]), "alpha 0");
         assert_eq!(l.top, Some(SearchItem { kind: Songs, at: 0 }));
-        assert_eq!(l.sections, [SearchSection { kind: Songs, items: vec![1, 2, 3, 4] }]);
+        assert_eq!(l.sections, [SearchSection { kind: Songs, items: vec![1, 2, 3, 4], more: false }]);
     }
 
     #[test]
     fn a_kind_picked_shows_that_kind_whole() {
         use SearchKind::*;
         let r = answer(&[("One", "A"), ("Two", "A")], &[], &(0..14).map(|_| "Album").collect::<Vec<_>>(), &[]);
-        let mut s = Session { text: "a".into(), answer: Answer::Server(search_split(r, "a")), ..Default::default() };
+        let mut s = Session { text: "a".into(), answer: Answer::Server(search_ranked(r, "a")), ..Default::default() };
         let v = s.view();
         assert_eq!((v.kinds.as_slice(), v.kind), ([Songs, Albums].as_slice(), None));
         s.pick(Some(Albums));
         let v = s.view();
         assert_eq!(v.kind, Some(Albums));
-        assert_eq!(v.layout, SearchLayout { top: None, sections: vec![SearchSection { kind: Albums, items: (0..14).collect() }] });
+        assert_eq!(v.layout, SearchLayout { top: None, sections: vec![SearchSection { kind: Albums, items: (0..14).collect(), more: false }] });
         s.pick(Some(Albums));
         assert_eq!(s.view().kind, None, "the chip lit, picked again, is All");
         s.pick(Some(Artists));
@@ -660,26 +598,34 @@ mod tests {
 
     #[test]
     fn server_answers() {
-        let r = search_split(result(), "");
-        assert!(r.providers.is_some());
-        assert_eq!(ids(&r.everything.songs, |s| &s.id), ["1", "ext-2", "3"]);
-        assert_eq!(ids(&r.everything.albums, |a| &a.id), ["al", "ext-al"]);
-        assert_eq!(ids(&r.everything.playlists, |p| &p.id), ["yt-VLa", "pl-deezer-b"]);
-        let (lib, prov) = (r.library.unwrap(), r.providers.unwrap());
-        assert_eq!(ids(&lib.songs, |s| &s.id), ["1", "3"]);
-        assert_eq!(lib.artists.len(), 1);
-        assert_eq!(ids(&prov.songs, |s| &s.id), ["ext-2"]);
-        assert_eq!(ids(&prov.albums, |a| &a.id), ["ext-al"]);
-        assert!(prov.artists.is_empty());
-        assert_eq!((ids(&lib.playlists, |p| &p.id), ids(&prov.playlists, |p| &p.id)), (vec!["yt-VLa"], vec!["pl-deezer-b"]));
+        let r = search_ranked(result(), "");
+        assert_eq!(ids(&r.songs, |s| &s.id), ["1", "ext-2", "3"]);
+        assert_eq!(ids(&r.albums, |a| &a.id), ["al", "ext-al"]);
+        assert_eq!(ids(&r.playlists, |p| &p.id), ["yt-VLa", "pl-deezer-b"]);
+    }
 
-        // A library only answer is not copied.
+    /// The Library switch leaves the answer as it is (the clients gray what has the cloud); it is offered
+    /// only when there is such a thing, or while it is on.
+    #[test]
+    fn the_library_switch_keeps_every_result_in_place() {
+        let mut s = Session { text: "a".into(), answer: Answer::Server(search_ranked(result(), "a")), ..Default::default() };
+        let off = s.view();
+        assert!(off.library_offered && !off.library_only);
+        s.library_only = true;
+        let on = s.view();
+        assert!(on.library_only);
+        let songs = |v: &SearchView| v.answer.result().map(|r| r.songs.len());
+        assert_eq!(songs(&on), songs(&off), "nothing leaves the page");
+        assert_eq!(on.layout, off.layout, "nothing moves");
+
         let mut r = result();
         r.songs.retain(|s| !s.is_external);
         r.albums.retain(|a| !a.is_external);
         r.playlists.retain(|p| !is_provider_id(&p.id));
-        let s = search_split(r, "");
-        assert!(s.library.is_none() && s.providers.is_none());
+        s.answer = Answer::Server(search_ranked(r, "a"));
+        assert!(s.view().library_offered, "on, it stays offered to be turned off");
+        s.library_only = false;
+        assert!(!s.view().library_offered, "a library-only answer has nothing to gray");
     }
 
     #[test]
@@ -740,8 +686,8 @@ mod tests {
         );
         assert_eq!(r.albums.iter().map(|a| (a.id.as_str(), a.source.as_deref())).collect::<Vec<_>>(), [("mmlp2", Some("yt")), ("mmlp2", None)]);
         assert_eq!(r.artists.iter().map(|a| a.source.as_deref()).collect::<Vec<_>>(), [Some("yt"), None]);
-        let one = search_split(SearchResult { songs: vec![real.clone(), theirs(real.clone()), real.clone()], ..Default::default() }, "");
-        assert_eq!(one.everything.songs.len(), 2, "one of each source's");
+        let one = search_ranked(SearchResult { songs: vec![real.clone(), theirs(real.clone()), real.clone()], ..Default::default() }, "");
+        assert_eq!(one.songs.len(), 2, "one of each source's");
 
         // A query naming the artist and the song finds it by both.
         let r = ranked(SearchResult { songs: vec![song("cover", "Eminem Rap God karaoke", ("k", "Karaoke"), "k", 0), song("real", "Rap God", eminem, "mmlp2", 0)], ..Default::default() }, "eminem rap god");

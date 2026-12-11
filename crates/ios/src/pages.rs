@@ -580,20 +580,35 @@ fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
     let list = keep_list(token, r.songs.clone(), Some(PageOrigin::new(OriginKind::Search, v.query.as_str())));
     let item = |kind: SearchKind, at: u32| {
         let at = at as usize;
-        match kind {
+        let mut row = match kind {
             SearchKind::Songs => song_json(&r.songs[at], at),
             SearchKind::Albums => album_json(&r.albums[at]),
             SearchKind::Artists => artist_json(&r.artists[at]),
-            SearchKind::Playlists => playlist_json(&r.playlists[at]),
+            SearchKind::Playlists => {
+                let p = &r.playlists[at];
+                let mut value = playlist_json(p);
+                value["x"] = json!(nori_core::is_provider_id(&p.id));
+                value
+            }
+        };
+        if v.library_only && row["x"] == true {
+            row["disabled"] = json!(true);
         }
+        row
     };
     let top = v.layout.top.map(|t| section("top", false, vec![item(t.kind, t.at)]));
-    let sections: Vec<Value> = top.into_iter().chain(v.layout.sections.iter().map(|s| section(kind_key(s.kind), false, s.items.iter().map(|&at| item(s.kind, at)).collect()))).collect();
+    let sections: Vec<Value> = top.into_iter().chain(v.layout.sections.iter().map(|s| {
+        let mut row = section(kind_key(s.kind), s.kind != SearchKind::Songs, s.items.iter().map(|&at| item(s.kind, at)).collect());
+        row["more"] = json!(s.more);
+        row
+    })).collect();
     json!({
         "server": server,
         "sections": sections,
         "kinds": v.kinds.iter().map(|&k| kind_key(k)).collect::<Vec<_>>(),
         "kind": v.kind.map(kind_key),
+        "libraryOnly": v.library_only,
+        "libraryOffered": v.library_offered,
         "list": list,
     })
 }
@@ -1351,12 +1366,11 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let recent = core.search_history().unwrap_or_default();
                 return send(token, &json!({ "recent": recent, "sections": [] }));
             }
-            if view.answer.result().is_some() {
-                send(token, &found(token, &view, false));
-            }
-            // The server already answered this query (a chip picked asks it again): its answer stands.
             if matches!(view.answer, SearchShown::Found { .. } | SearchShown::NothingFound) {
                 return send(token, &found(token, &view, true));
+            }
+            if view.answer.result().is_some() {
+                send(token, &found(token, &view, false));
             }
             let Some(answered) = with_session(|s| s.search_server_now(view.query.clone(), search_failure)).flatten() else { return };
             match answered.answer {
@@ -1521,14 +1535,23 @@ pub extern "C" fn nori_ios_tap_song(list: u64, index: i32) -> i32 {
     })
 }
 
-/// The search's kind chip picked: -1 All, 0 songs, 1 albums, 2 artists, 3 playlists. The page reads the
-/// search again to show it.
+/// The key of the kind picked, empty for All. Only kinds with results have a chip.
+///
+/// # Safety
+/// `key` is NUL-terminated UTF-8.
 #[no_mangle]
-pub extern "C" fn nori_ios_search_pick(kind: i32) {
+pub unsafe extern "C" fn nori_ios_search_pick(key: *const c_char) {
     nori_core::door::door(|| {
-        use nori_core::search::SearchKind;
-        let kind = usize::try_from(kind).ok().and_then(|k| [SearchKind::Songs, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists].get(k).copied());
+        let key = c_text(key);
+        let kind = nori_core::search::SEARCH_KINDS.into_iter().find(|&k| kind_key(k) == key);
         with_session(|s| s.search_pick(kind));
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn nori_ios_search_library_only(on: i32) {
+    nori_core::door::door(|| {
+        with_session(|s| s.search_library_only(on != 0));
     })
 }
 
@@ -2867,6 +2890,22 @@ mod tests {
     }
 
     #[test]
+    fn search_keeps_provider_playlists_under_the_library_switch() {
+        let _turn = lock(&ABI_IN_USE);
+        let playlists = (0..15).map(|i| Playlist { id: format!("pl-music-{i}"), ..Default::default() }).collect();
+        let r = nori_core::SearchResult { playlists, ..Default::default() };
+        let session = nori_core::search::Session { text: "mix".into(), answer: nori_core::search::Answer::Server(r), library_only: true, ..Default::default() };
+        let v = found(77, &session.view(), true);
+        assert_eq!(v["kinds"], json!(["playlists"]));
+        assert_eq!(v["libraryOffered"], true);
+        assert_eq!(v["libraryOnly"], true);
+        assert_eq!(v["sections"][0]["items"][0]["x"], true);
+        assert_eq!(v["sections"][1]["more"], true);
+        assert_eq!(v["sections"][1]["grid"], true);
+        assert_eq!(v["sections"][1]["items"][0]["disabled"], true);
+    }
+
+    #[test]
     fn a_search_answer_keeps_its_songs_for_a_tap() {
         let _turn = lock(&ABI_IN_USE);
         forget_lists();
@@ -2874,7 +2913,7 @@ mod tests {
             songs: vec![song("a"), song("b"), song("c")],
             ..nori_core::SearchResult::default()
         };
-        let session = nori_core::search::Session { text: "x".into(), answer: nori_core::search::Answer::Server(nori_core::search::search_split(r, "x")), ..Default::default() };
+        let session = nori_core::search::Session { text: "x".into(), answer: nori_core::search::Answer::Server(nori_core::search::search_ranked(r, "x")), ..Default::default() };
         let v = found(77, &session.view(), true);
         let list = v["list"].as_u64().expect("the answer names its list");
         assert_eq!((v["sections"][0]["key"].as_str(), v["sections"][1]["key"].as_str()), (Some("top"), Some("songs")));

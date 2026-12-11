@@ -26,6 +26,7 @@ struct Item {
     let count: Int
     let year: Int
     let external: Bool
+    let disabled: Bool
     let starred: Bool
     let track: Int
     let disc: Int
@@ -63,6 +64,7 @@ struct Item {
         count = d["n"] as? Int ?? 0
         year = d["y"] as? Int ?? 0
         external = d["x"] as? Bool ?? false
+        disabled = d["disabled"] as? Bool ?? false
         starred = d["st"] as? Bool ?? false
         track = d["n"] as? Int ?? 0
         disc = d["disc"] as? Int ?? 0

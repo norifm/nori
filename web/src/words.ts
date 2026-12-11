@@ -405,7 +405,6 @@ export const W = localized({
   /** What the search's top result is, over its name. */
   topKind: { songs: "Song", albums: "Album", artists: "Artist", playlists: "Playlist" } as Record<string, string>,
   /** A scope's chip on the search page, as Android's. */
-  searchScope: { everything: "Everything", library: "In library", providers: "Not in library yet" } as Record<string, string>,
   notInLibraryYet: "Not in library yet",
   searchFallback: (reason: string) => (reason ? tf("Server search failed: %1$s — showing offline results", reason) : t("Server search failed — showing offline results")),
   recentSearches: "Recent searches",

@@ -1,5 +1,5 @@
 // The search, one for the top bar's field and the search page: the core's search session in the worker
-// (`search_typed`, `search_ask`, `search_pick`, `search_narrow`). Every key is answered from the offline
+// (`search_typed`, `search_ask`, `search_pick`, `search_library_only`). Every key is answered from the offline
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { ask } from "../rpc";
@@ -7,7 +7,6 @@ import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
 export type Kind = "songs" | "albums" | "artists" | "playlists";
-export type Scope = "everything" | "library" | "providers";
 export type Item = { kind: Kind; at: number };
 export type Line = { line: "top" } | { line: "head"; kind: Kind } | { line: "artist" | "album" | "playlist" | "song"; at: number } | { line: "all" };
 export type View = {
@@ -18,11 +17,11 @@ export type View = {
   playlists: Playlist[];
   songs: Song[];
   preview: Line[];
-  layout: { top: Item | null; sections: { kind: Kind; items: number[] }[] };
+  layout: { top: Item | null; sections: { kind: Kind; items: number[]; more: boolean }[] };
   kinds: Kind[];
   kind: Kind | null;
-  scope: Scope;
-  scopes: Scope[];
+  libraryOnly: boolean;
+  libraryOffered: boolean;
   fallback: string | null;
 };
 
@@ -66,9 +65,8 @@ export async function pick(kind: Kind | null) {
   await show(() => ask<string>("search_pick", kind));
 }
 
-/** Scope chip `scope` tapped. */
-export async function narrow(scope: Scope) {
-  await show(() => ask<string>("search_narrow", scope));
+export async function libraryOnly(on: boolean) {
+  await show(() => ask<string>("search_library_only", on));
 }
 
 /** The query in the field is worth keeping in the recent searches: it was sent, or acted on. */

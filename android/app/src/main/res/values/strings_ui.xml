@@ -869,8 +869,6 @@
     <string name="sort_album">Album</string>
     <string name="sort_longest">Longest</string>
     <!-- Search. -->
-    <string name="scope_everything">Everything</string>
-    <string name="scope_in_library">In library</string>
     <string name="search_fallback">Server search failed: %1$s — showing offline results</string>
     <string name="search_all">All</string>
     <string name="library_all">All</string>

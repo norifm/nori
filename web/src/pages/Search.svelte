@@ -1,7 +1,7 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
-  // found) and, where providers' results are mixed in, the scope chips; on All the top result with the best
+  // found) and, where providers' results are mixed in, the Library switch; on All the top result with the best
   // songs beside it (under it on a phone), then a row of albums, artists and playlists; with a kind picked,
   // all of it in place. A click on a song plays that song alone (a search's results are not an album).
   import { facts, read } from "../rpc";
@@ -10,10 +10,11 @@
   import { songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, narrow, pick, remember, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearches, libraryOnly, pick, remember, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
+  import { come, go } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -44,6 +45,7 @@
     );
   });
   const items = (view: View, kind: Kind) => view.layout.sections.find((s) => s.kind === kind)?.items ?? [];
+  const showAll = (view: View, kind: Kind) => view.layout.sections.some((s) => s.kind === kind && s.more) ? () => void pick(kind) : undefined;
   $effect(() => {
     if (!ui.wide) field?.focus();
   });
@@ -86,7 +88,7 @@
 </script>
 
 <!-- Before a search, a narrow page: in the top bar's column, as the desktop's. -->
-<Page title={W.search} narrow={!route.arg.trim()} error={page.error}>
+<Page title={W.search} narrow error={page.error}>
   {#if !ui.wide}
     <label class="field search-field box"><Icon name="search" /><input bind:this={field} type="search" placeholder={W.searchHint} aria-label={W.search} value={route.arg} oninput={(e) => searchFor(e.currentTarget.value)} onkeydown={(e) => e.key === "Enter" && (remember(), e.currentTarget.blur())} /></label>
   {/if}
@@ -119,77 +121,84 @@
     {/if}
   {:else if v}
     {#if v.kinds.length}
-      <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
+      <div class="filters">
+        <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
         {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}</button>{/each}
-        {#if v.scopes.length}
-          <span class="gap" aria-hidden="true"></span>
-          {#each v.scopes as sc (sc)}<button class="chip" class:on={v.scope === sc} aria-pressed={v.scope === sc} data-scope={sc} onclick={() => void narrow(sc)}>{W.searchScope[sc]}</button>{/each}
+        </div>
+        {#if v.libraryOffered}
+          <label>{W.library}<input class="switch" type="checkbox" role="switch" checked={v.libraryOnly} onchange={(e) => void libraryOnly(e.currentTarget.checked)} /></label>
         {/if}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
-    {#if v.state === "nothing"}
-      <p class="empty"><Icon name="search" />{W.noResults}</p>
-    {:else if v.kind === null}
-      {@const songs = items(v, "songs")}
-      {#if v.layout.top || songs.length}
-        <div class="best" class:alone={!v.layout.top}>
-          {#if v.layout.top}
-            {@const t = v.layout.top}
-            {@const c = top(v, t)}
-            <section class="top-col">
-              <SectionTitle title={W.topResult} />
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-              <div class="top" onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
-                <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
-                <div class="words">
-                  <span class="label">{W.topKind[t.kind]}</span>
-                  <span class="title">{c.name}</span>
-                  <span class="line clip">{#if c.remote}<Icon name="cloud-download" />{/if}{c.line}</span>
-                  <button
-                    class="play"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      playTop(v, t);
-                    }}><Icon name="play-solid" />{W.play}</button
-                  >
-                </div>
+    <div class="results">
+      {#key v.kind}
+        <div in:come out:go>
+          {#if v.state === "nothing"}
+            <p class="empty"><Icon name="search" />{W.noResults}</p>
+          {:else if v.kind === null}
+            {@const songs = items(v, "songs")}
+            {#if v.layout.top || songs.length}
+              <div class="best" class:alone={!v.layout.top}>
+                {#if v.layout.top}
+                  {@const t = v.layout.top}
+                  {@const c = top(v, t)}
+                  <section class="top-col">
+                    <SectionTitle title={W.topResult} />
+                    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                    <div class="top" inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
+                      <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
+                      <div class="words">
+                        <span class="label">{W.topKind[t.kind]}</span>
+                        <span class="title">{c.name}</span>
+                        <span class="line clip">{#if c.remote}<Icon name="cloud-download" />{/if}{c.line}</span>
+                        <button
+                          class="play"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            playTop(v, t);
+                          }}><Icon name="play-solid" />{W.play}</button
+                        >
+                      </div>
+                    </div>
+                  </section>
+                {/if}
+                {#if songs.length}
+                  <section class="songs-col">
+                    <SectionTitle title={W.songs} select={showAll(v, "songs")} />
+                    <ol class="few">
+                      {#each songs as i, ki (keyAt(songs, ki, (i) => v.songs[i].key))}
+                        {@const s = v.songs[i]}
+                        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                        <li inert={v.libraryOnly && !!s.isExternal} class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
+                          <button onclick={() => playOne(s)}>
+                            <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
+                            <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>
+                            <span class="len">{W.time(s.duration * 1000)}</span>
+                          </button>
+                        </li>
+                      {/each}
+                    </ol>
+                  </section>
+                {/if}
               </div>
-            </section>
-          {/if}
-          {#if songs.length}
-            <section class="songs-col">
-              <SectionTitle title={W.songs} />
-              <ol class="few">
-                {#each songs as i, ki (keyAt(songs, ki, (i) => v.songs[i].key))}
-                  {@const s = v.songs[i]}
-                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
-                    <button onclick={() => playOne(s)}>
-                      <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
-                      <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>
-                      <span class="len">{W.time(s.duration * 1000)}</span>
-                    </button>
-                  </li>
-                {/each}
-              </ol>
-            </section>
+            {/if}
+            {#if items(v, "albums").length}<SectionTitle title={W.albums} select={showAll(v, "albums")} /><Cards libraryOnly={v.libraryOnly} albums={items(v, "albums").map((i) => v.albums[i])} row />{/if}
+            {#if items(v, "artists").length}<SectionTitle title={W.artists} select={showAll(v, "artists")} /><div class="artists"><Cards libraryOnly={v.libraryOnly} artists={items(v, "artists").map((i) => v.artists[i])} row /></div>{/if}
+            {#if items(v, "playlists").length}<SectionTitle title={W.playlists} select={showAll(v, "playlists")} /><Cards libraryOnly={v.libraryOnly} playlists={items(v, "playlists").map((i) => v.playlists[i])} row />{/if}
+          {:else if v.kind === "songs"}
+            {#key v.query}<SongList libraryOnly={v.libraryOnly} songs={v.songs} kind="Search" id={v.query} one />{/key}
+          {:else if v.kind === "albums"}
+            <Cards libraryOnly={v.libraryOnly} albums={v.albums} />
+          {:else if v.kind === "artists"}
+            <Cards libraryOnly={v.libraryOnly} artists={v.artists} />
+          {:else}
+            <Cards libraryOnly={v.libraryOnly} playlists={v.playlists} />
           {/if}
         </div>
-      {/if}
-      {#if items(v, "albums").length}<SectionTitle title={W.albums} /><Cards albums={items(v, "albums").map((i) => v.albums[i])} row />{/if}
-      {#if items(v, "artists").length}<SectionTitle title={W.artists} /><div class="artists"><Cards artists={items(v, "artists").map((i) => v.artists[i])} row /></div>{/if}
-      {#if items(v, "playlists").length}<SectionTitle title={W.playlists} /><Cards playlists={items(v, "playlists").map((i) => v.playlists[i])} row />{/if}
-    {:else if v.kind === "songs"}
-      {#key v.query}<SongList songs={v.songs} kind="Search" id={v.query} one />{/key}
-    {:else if v.kind === "albums"}
-      <Cards albums={v.albums} />
-    {:else if v.kind === "artists"}
-      <Cards artists={v.artists} />
-    {:else}
-      <Cards playlists={v.playlists} />
-    {/if}
+      {/key}
+    </div>
   {/if}
 </Page>
 
@@ -231,11 +240,32 @@
   .chips .chip:not(.on):hover {
     color: var(--ink);
   }
-  .gap {
-    flex: none;
-    width: 1px;
-    margin: 8px 4px;
-    background: var(--hair);
+  .filters, .filters label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .filters .chips {
+    margin: 0 auto 0 0;
+    padding-inline: 0;
+  }
+  .filters label {
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .results {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .results > div {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  .results :global([inert]) {
+    opacity: 0.4;
+  }
+  .results :global(.cell), .results :global(.songs li), .top, .few li {
+    transition: opacity var(--move-ms);
   }
   .note {
     margin: 0 0 12px;

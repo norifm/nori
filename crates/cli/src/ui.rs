@@ -1078,10 +1078,22 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     // the search is doing.
     let mut line: Vec<Span> = Vec::new();
     if let Some(v) = view.filter(|v| !v.kinds.is_empty()) {
-        let chips = std::iter::once((crate::text::search_all(), v.kind.is_none())).chain(v.kinds.iter().map(|&k| (crate::text::search_title(crate::app::SearchTitle::Kind(k)), v.kind == Some(k))));
-        for (name, lit) in chips {
+        let mut x = area.x;
+        let mut chip = |name: &str, lit: bool, hit: Hit| {
+            let width = name.width() as u16 + 2;
+            let rect = Rect { x, width, ..row_of(area, 1) }.intersection(area);
+            app.hits.push((rect, hit));
             line.push(Span::styled(format!(" {name} "), if lit { t.current() } else { t.dim() }));
             line.push(Span::raw(" "));
+            x += width + 1;
+        };
+        if v.library_offered {
+            let mark = if v.library_only { "●" } else { "○" };
+            chip(&format!("T {mark} {}", tr("Library")), v.library_only, Hit::SearchLibrary);
+        }
+        chip(crate::text::search_all(), v.kind.is_none(), Hit::SearchKind(None));
+        for &k in &v.kinds {
+            chip(crate::text::search_title(crate::app::SearchTitle::Kind(k)), v.kind == Some(k), Hit::SearchKind(Some(k)));
         }
     }
     if !words.is_empty() {
@@ -1107,8 +1119,12 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             line.spans.insert(0, Span::raw("  "));
             line
         };
-        match &rows[i] {
-            SearchRow::Title(title, n) => spread(vec![Span::styled(crate::text::search_title(*title).to_string(), bold().fg(t.ink))], Span::styled(format!("{n} "), t.dim()), w),
+        let mut line = match &rows[i] {
+            SearchRow::Title(title, n) => {
+                let more = matches!(title, crate::app::SearchTitle::Kind(k) if s.view.as_ref().is_some_and(|v| v.layout.sections.iter().any(|section| section.kind == *k && section.more)));
+                let count = if more { format!("{n}+ ") } else { format!("{n} ") };
+                spread(vec![Span::styled(crate::text::search_title(*title).to_string(), bold().fg(t.ink))], Span::styled(count, t.dim()), w)
+            }
             SearchRow::Song(song) => song_line(song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(*song, p)), true),
             SearchRow::Album(a) => entry(Item::Album((*a).clone())),
             SearchRow::Artist(a) => entry(Item::Artist((*a).clone())),
@@ -1117,7 +1133,13 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             SearchRow::Recent(q) => Line::from(vec![Span::styled("  ↺ ", t.dim()), Span::styled(q.to_string(), Style::default().fg(t.ink))]),
             SearchRow::AllGenres => Line::from(vec![Span::raw("  "), Span::styled(format!("{} →", crate::text::all_genres()), t.dim())]),
             SearchRow::Decade(d) => spread(vec![Span::raw("  "), Span::styled(crate::text::decade(d.start), Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(d.song_count as u64, "song", "songs")), t.dim()), w),
+        };
+        if s.dimmed(&rows[i]) {
+            for span in &mut line.spans {
+                span.style = t.dim().add_modifier(Modifier::DIM);
+            }
         }
+        line
     };
     list(f, body, &mut sel, len, ListRef::Search, hits, t, lit, &row);
     drop(rows);

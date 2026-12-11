@@ -133,6 +133,7 @@ class PageController: TablePage {
         guard g.state == .began, let path = tableView.indexPathForRow(at: g.location(in: tableView)),
               rows[path.section].layout == .list else { return }
         let item = rows[path.section].section.items[path.row]
+        guard !item.disabled else { return }
         guard item.kind == "song" else { return menu(for: item) }
         SongMenu.show(item, token: list, index: item.index, from: self, edited: { [weak self] in self?.reload() }) { [weak self] page in
             self?.navigationController?.pushViewController(page, animated: true)
@@ -514,6 +515,7 @@ class PageController: TablePage {
 
     private func layout(for s: Section) -> Layout {
         guard s.grid else { return .list }
+        if kind == NORI_PAGE_SEARCH { return answer?.raw["kind"] is String ? .grid : .shelf }
         return (given != nil || PageController.grids.contains(kind)) && s.key != "artistRow" ? .grid : .shelf
     }
 
@@ -571,7 +573,7 @@ class PageController: TablePage {
             guard rows.indices.contains(path.section), rows[path.section].layout == .list,
                   let cell = tableView.cellForRow(at: path) as? ItemCell else { continue }
             let item = rows[path.section].section.items[path.row]
-            cell.show(item, numbered: numbered, current: isCurrent(item), look: look)
+            cell.show(item, numbered: numbered, current: isCurrent(item), look: look, featured: kind == NORI_PAGE_SEARCH && rows[path.section].section.key == "top")
         }
     }
 
@@ -607,7 +609,7 @@ class PageController: TablePage {
     }
 
     /// What a section's arrow opens: a Home row in full, an artist's shelf as a grid, an artist's albums.
-    private func whole(_ section: Int) -> (() -> Void)? {
+    func whole(_ section: Int) -> (() -> Void)? {
         let s = rows[section].section
         let words = heading(section) ?? ""
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
@@ -646,11 +648,13 @@ class PageController: TablePage {
         switch r.layout {
         case .list: return UITableView.automaticDimension
         case .shelf: return ShelfCell.height(r.section.items, side: shelfSide(r.section)) + Space.tight
-        case .grid: return PairCell.height(mixes: r.section.items.first?.kind == "mix")
+        case .grid: return PairCell.height(in: tableView.bounds.width, mixes: r.section.items.first?.kind == "mix")
         }
     }
 
-    private func shelfSide(_ s: Section) -> CGFloat { s.key == "artistRow" ? ShelfCell.small : ShelfCell.print }
+    private func shelfSide(_ s: Section) -> CGFloat {
+        s.key == "artistRow" || s.key == "artists" ? ShelfCell.small : ShelfCell.print
+    }
 
     func isCurrent(_ item: Item) -> Bool {
         guard let song = Core.shared.now.song else { return false }
@@ -669,7 +673,7 @@ class PageController: TablePage {
         case .grid:
             let cell = tableView.dequeueReusableCell(withIdentifier: PairCell.id, for: indexPath) as! PairCell
             let i = indexPath.row * 2
-            cell.show(r.section.items[i], i + 1 < r.section.items.count ? r.section.items[i + 1] : nil, look: look)
+            cell.show(r.section.items[i], i + 1 < r.section.items.count ? r.section.items[i + 1] : nil, in: tableView.bounds.width, look: look)
             cell.picked = { [weak self] in self?.open($0) }
             cell.held = { [weak self] in self?.menu(for: $0) }
             return cell
@@ -680,7 +684,7 @@ class PageController: TablePage {
         case .list:
             let cell = tableView.dequeueReusableCell(withIdentifier: ItemCell.id, for: indexPath) as! ItemCell
             let item = r.section.items[indexPath.row]
-            cell.show(item, numbered: numbered, current: isCurrent(item), look: look)
+            cell.show(item, numbered: numbered, current: isCurrent(item), look: look, featured: kind == NORI_PAGE_SEARCH && r.section.key == "top")
             return cell
         }
     }
@@ -694,6 +698,7 @@ class PageController: TablePage {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let item = rows[indexPath.section].section.items[indexPath.row]
+        guard !item.disabled else { return }
         if item.kind == "bio" {
             biographyWhole.toggle()
             tableView.reloadRows(at: [indexPath], with: .automatic)
@@ -745,7 +750,7 @@ class PageController: TablePage {
         let r = rows[indexPath.section]
         guard r.layout == .list else { return none }
         let item = r.section.items[indexPath.row]
-        guard item.kind == "song" else { return none }
+        guard item.kind == "song", !item.disabled else { return none }
         let (index, list) = (Int32(item.index), self.list)
         let action: UIContextualAction
         if left && nori_ios_playlist_edits(list, index) & NORI_EDIT_REMOVE != 0 {

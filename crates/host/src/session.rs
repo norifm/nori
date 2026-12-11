@@ -1705,9 +1705,9 @@ impl Handle {
         self.search.pick(kind)
     }
 
-    /// The search's scope chip `scope` tapped.
-    pub fn search_narrow(&self, scope: nori_core::search::SearchScope) -> SearchView {
-        self.search.narrow(scope)
+    /// The search's Library switch turned `on`.
+    pub fn search_library_only(&self, on: bool) -> SearchView {
+        self.search.library_only(on)
     }
 
     /// Searches the server in the background. `error` words a failure for the results.

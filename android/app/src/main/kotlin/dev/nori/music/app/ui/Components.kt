@@ -469,10 +469,10 @@ fun SongRow(
     number: Int? = null, playing: Boolean = false, downloaded: Boolean = false, pageWhole: Boolean = false,
     selected: Boolean = false, onLongClick: (() -> Unit)? = null, swipeRight: RowSwipe? = null, swipeLeft: RowSwipe? = null,
     /** The second line: the song's own (its explicit mark and artist), or what the page makes of it (an album's, without its own artist). */
-    line: String = song.line,
+    line: String = song.line, enabled: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val swipe = if (swipeRight != null || swipeLeft != null) remember { SwipeState() } else null
+    val swipe = if (enabled && (swipeRight != null || swipeLeft != null)) remember { SwipeState() } else null
     val place = remember { RowPlace() }
     val head = LocalPinnedHead.current
     val links = rememberRowLinks()
@@ -483,7 +483,7 @@ fun SongRow(
             Modifier.fillMaxWidth()
                 .then(if (swipe != null) Modifier.swipeable(swipe, swipeRight, swipeLeft, if (selected) scheme.secondaryContainer else scheme.background, shown = { place.inSight(head) }) else Modifier)
                 .remoteRow(links)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
                 .padding(start = Space.gutter, end = MENU_INSET, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -521,7 +521,7 @@ fun SongRow(
                 words(R.string.jam_asked_mark), Modifier.padding(start = MARK_GAP),
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurface, maxLines = 1, softWrap = false,
             )
-            IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp).remoteRowControls(links)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
+            IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp).remoteRowControls(links), enabled = enabled) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
         }
       }
     }
@@ -794,9 +794,9 @@ private object SwipeActs {
 @OptIn(ExperimentalFoundationApi::class)
 fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
-    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null,
+    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true,
 ) {
-    Column((if (fill) modifier else modifier.width(size)).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
+    Column((if (fill) modifier else modifier.width(size)).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
         if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
         else Cover(coverUrl, size, radius = Radius.card, mark = mark)
         Text(
@@ -831,8 +831,8 @@ fun RemoteLine(
 
 /** A round portrait, for artists; [remote] leads the line under it with the cloud, as a [CoverCard]'s. */
 @Composable
-fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null) {
-    Column(modifier.width(size).combinedClickable(onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
+fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true) {
+    Column(modifier.width(size).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(coverUrl, size, radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
         // Always two, so a shelf keeps its height while longer names scroll in.
@@ -846,14 +846,14 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
 
 /** A long press opens its menu, unless [menu] is off (a downloaded album plays from the phone). */
 @Composable
-fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true) {
+fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true) {
     val open = LocalCardMenu.current
     CoverCard(
         album.name,
         album.subtitle,
         coverUrl, size, onClick, modifier, fill, remote = album.isExternal,
         onLongClick = if (menu) { { open(dev.nori.music.app.vm.CardItem.OfAlbum(album)) } } else null,
-        mark = album.source,
+        mark = album.source, enabled = enabled,
     )
 }
 

@@ -1818,10 +1818,39 @@ fn search_results_list() {
     assert!(a.cmds.contains(&Cmd::SearchUsed), "and one whose result is opened");
 }
 
+#[test]
+fn search_library_keeps_cloud_rows_and_skips_them() {
+    let mut a = app();
+    a.view = View::Search;
+    a.focus = Focus::Main;
+    a.mouse = true;
+    a.search.text = "Blue".into();
+    let mut outside = song("ext-blue", "Blue", 30);
+    outside.is_external = true;
+    let found = nori_core::SearchResult { songs: vec![outside, song("inside", "Blue sky", 20)], ..Default::default() };
+    let mut view = answered("Blue", found, None);
+    a.search.view = Some(view.clone());
+    draw(&mut a, 120, 32);
+    let r = hit_rect(&a, Hit::SearchLibrary);
+    click(&mut a, r.x, r.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SearchLibrary(true)));
+    view.library_only = true;
+    a.search.view = Some(view);
+    a.search.sel.at = 1;
+    assert!(a.selected().is_none());
+    a.search.settle(true);
+    assert!(matches!(a.selected(), Some(Item::Song(s, 0)) if s[0].id == "inside"));
+    let shown = draw(&mut a, 120, 32);
+    assert!(shown.contains("● Library") && shown.contains("Blue sky") && shown.contains("Top result"), "{shown}");
+    dump("search-library", &shown);
+    key(&mut a, KeyCode::Char('T'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::SearchLibrary(false)));
+}
+
 /// The search's view of `found` for `query`, as the core gives it, with `kind` picked.
 fn answered(query: &str, found: nori_core::SearchResult, kind: Option<nori_core::search::SearchKind>) -> nori_core::search::SearchView {
-    use nori_core::search::{search_split, Answer, Session};
-    let mut s = Session { text: query.into(), answer: Answer::Server(search_split(found, query)), ..Default::default() };
+    use nori_core::search::{search_ranked, Answer, Session};
+    let mut s = Session { text: query.into(), answer: Answer::Server(search_ranked(found, query)), ..Default::default() };
     s.pick(kind);
     s.view()
 }

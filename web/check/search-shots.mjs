@@ -36,9 +36,14 @@ async function search(q) {
     at = await page.$$eval("input[type=search]", (all) => all.findIndex((i) => i.getBoundingClientRect().width > 0));
   }
   const field = (await page.$$("input[type=search]"))[at];
+  const preview = await field.evaluate((el) => el.getAttribute("role") === "combobox");
   await field.click({ clickCount: 3 });
   await page.keyboard.press("Backspace");
   await page.keyboard.type(q, { delay: 40 });
+  if (preview) {
+    await page.waitForSelector("#search-preview", { visible: true, timeout: 10000 });
+    if ((await page.evaluate(() => window.nori.page)) !== "home") throw new Error("Focusing search left the current page");
+  }
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => window.nori.page === "search", { timeout: 30000 });
   await wait(2500);

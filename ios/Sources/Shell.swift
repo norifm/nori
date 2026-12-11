@@ -629,9 +629,12 @@ final class DownloadsPage: PageController {
 
 /// The index at every key, the server after a typing pause. Under the field, the kind chips (All, then
 /// the kinds found): one picked shows that kind whole (the core's layout, as every client's).
-final class SearchPage: PageController, UISearchBarDelegate {
-    private let search = UISearchBar()
-    private let chips = UISegmentedControl()
+final class SearchPage: PageController, UITextFieldDelegate {
+    private let search = UITextField()
+    private let chips = ChipStrip(spacing: 6)
+    private let filters = UIStackView()
+    private let libraryOnly = UISwitch()
+    private let libraryRow = UIStackView()
     /// The kinds the chips after All stand for, as the page names them.
     private var kinds: [String] = []
     private var pending: DispatchWorkItem?
@@ -646,43 +649,106 @@ final class SearchPage: PageController, UISearchBarDelegate {
         super.viewDidLoad()
         refreshControl = nil
         tableView.keyboardDismissMode = .onDrag
-        search.placeholder = Say.searchHint
-        search.barStyle = Theme.bar
+        search.delegate = self
+        search.returnKeyType = .search
+        search.autocapitalizationType = .none
+        search.autocorrectionType = .no
         search.keyboardAppearance = Theme.keyboard
         search.tintColor = Theme.accent
-        search.searchBarStyle = .minimal
-        search.delegate = self
-        search.sizeToFit()
-        chips.tintColor = Theme.accent
-        chips.isHidden = true
-        chips.addTarget(self, action: #selector(picked), for: .valueChanged)
-        let chipsRow = UIStackView(arrangedSubviews: [chips])
-        chipsRow.isLayoutMarginsRelativeArrangement = true
-        chipsRow.layoutMargins = UIEdgeInsets(top: 0, left: Space.gutter, bottom: 8, right: Space.gutter)
-        let head = UIStackView(arrangedSubviews: [search, chipsRow])
-        head.axis = .vertical
-        underName = head
+        search.textColor = Theme.label
+        search.font = Fonts.font(16)
+        search.adjustsFontForContentSizeCategory = true
+        search.attributedPlaceholder = NSAttributedString(string: Say.searchHint, attributes: [.foregroundColor: Theme.secondary])
+        search.accessibilityLabel = Say.search
+        search.addTarget(self, action: #selector(edited), for: .editingChanged)
+        search.backgroundColor = Theme.row
+        search.layer.cornerRadius = 22
+        search.layer.borderColor = Theme.hairline.cgColor
+        search.layer.borderWidth = hairlineWidth
+        search.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let glass = UIImageView(image: Glyph.search)
+        glass.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        glass.contentMode = .center
+        glass.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        glass.tintColor = Theme.secondary
+        search.leftView = glass
+        search.leftViewMode = .always
+        let clear = GlyphButton(Glyph.xmark, Say.clear, quiet: true, side: 44)
+        clear.frame = glass.frame
+        clear.tapped = { [weak self] in
+            self?.search.text = ""
+            self?.edited()
+            self?.search.becomeFirstResponder()
+        }
+        search.rightView = clear
+        search.rightViewMode = .never
+        let field = UIStackView(arrangedSubviews: [search])
+        field.isLayoutMarginsRelativeArrangement = true
+        field.layoutMargins = UIEdgeInsets(top: 8, left: Space.gutter, bottom: 0, right: Space.gutter)
+        filters.axis = .vertical
+        filters.spacing = 8
+        filters.addArrangedSubview(field)
+        chips.picked = { [weak self] i in
+            guard let self else { return }
+            self.pick(self.kinds[safe: i - 1] ?? "")
+        }
+        libraryOnly.onTintColor = Theme.switchOn
+        libraryOnly.accessibilityLabel = Say.library
+        libraryOnly.addTarget(self, action: #selector(libraryChanged), for: .valueChanged)
+        let title = label(Fonts.font(14, .medium, .subheadline), Theme.label)
+        title.text = Say.library
+        title.isAccessibilityElement = false
+        libraryRow.addArrangedSubview(title)
+        libraryRow.addArrangedSubview(libraryOnly)
+        libraryRow.spacing = Space.tight
+        libraryRow.alignment = .center
+        libraryRow.isLayoutMarginsRelativeArrangement = true
+        libraryRow.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: Space.gutter - Space.tight)
+        libraryRow.isHidden = true
+        nameEnd = [libraryRow]
+        underName = filters
     }
 
-    /// A chip picked: the search read again shows that kind (-1 All).
-    @objc private func picked() {
-        nori_ios_search_pick(Int32(chips.selectedSegmentIndex - 1))
+    private func pick(_ key: String) {
+        key.withCString { nori_ios_search_pick($0) }
         query(typed)
     }
 
-    /// The chips as the answer has them: shown with two kinds or more to choose between.
+    override func whole(_ section: Int) -> (() -> Void)? {
+        guard let rows = answer?.sections, rows.indices.contains(section), rows[section].raw["more"] as? Bool == true else { return nil }
+        let key = rows[section].key
+        return { [weak self] in self?.pick(key) }
+    }
+
+    @objc private func libraryChanged() {
+        nori_ios_search_library_only(libraryOnly.isOn ? 1 : 0)
+        query(typed)
+    }
+
     private func showChips(_ a: PageAnswer) {
         let found = a.raw["kinds"] as? [String] ?? []
+        let chosen = (a.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
         if found != kinds {
             kinds = found
-            chips.removeAllSegments()
-            for (i, k) in ([Say.searchAll] + found.map { Say.shelf($0) }).enumerated() { chips.insertSegment(withTitle: k, at: i, animated: false) }
+            chips.set([Say.searchAll] + found.map { Say.shelf($0) }, chosen: chosen)
+        } else {
+            for chip in chips.chips { chip.chosen = chip.tag == chosen }
         }
-        chips.selectedSegmentIndex = (a.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
-        let hidden = found.isEmpty || typed.isEmpty
-        if chips.isHidden != hidden {
-            chips.isHidden = hidden
-            writeHead()
+        let show = !found.isEmpty && !typed.isEmpty
+        libraryOnly.setOn(a.raw["libraryOnly"] as? Bool == true, animated: false)
+        libraryRow.isHidden = !show || a.raw["libraryOffered"] as? Bool != true
+        let bottom: CGFloat = chosen == 0 ? 0 : Space.row
+        if show != (chips.superview != nil) || filters.layoutMargins.bottom != bottom {
+            if show && chips.superview == nil { filters.addArrangedSubview(chips) }
+            if !show { chips.removeFromSuperview() }
+            filters.isLayoutMarginsRelativeArrangement = true
+            filters.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+            // Reparenting the search field while typing dismisses the keyboard.
+            if let header = tableView.tableHeaderView { tableView.tableHeaderView = sized(header) }
+        }
+        if show, let chip = chips.chips[safe: chosen] {
+            chips.layoutIfNeeded()
+            chips.scrollRectToVisible(chip.convert(chip.bounds, to: chips).insetBy(dx: -Space.gutter, dy: 0), animated: !Motion.plain)
         }
     }
 
@@ -703,6 +769,14 @@ final class SearchPage: PageController, UISearchBarDelegate {
     }
 
     override func took(_ a: PageAnswer, appending: Bool) {
+        let changed = (a.raw["kind"] as? String) != (answer?.raw["kind"] as? String) ||
+            (a.raw["libraryOnly"] as? Bool ?? false) != (answer?.raw["libraryOnly"] as? Bool ?? false)
+        if changed && !Motion.plain {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.18
+            tableView.layer.add(fade, forKey: "search")
+        }
         showChips(a)
         if let recent = a.raw["recent"] as? [String], typed.isEmpty {
             let items = recent.map { ["k": "recent", "id": $0, "t": $0] }
@@ -712,7 +786,9 @@ final class SearchPage: PageController, UISearchBarDelegate {
         super.took(a, appending: appending)
     }
 
-    func searchBar(_ searchBar: UISearchBar, textDidChange text: String) {
+    @objc private func edited() {
+        let text = search.text ?? ""
+        search.rightViewMode = text.isEmpty ? .never : .always
         guard text != typed else { return }
         typed = text
         pending?.cancel()
@@ -721,17 +797,19 @@ final class SearchPage: PageController, UISearchBarDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        let text = searchBar.text ?? ""
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        let text = textField.text ?? ""
         text.withCString { nori_ios_remember($0) }
         pending?.cancel()
         query(text)
+        return true
     }
 
     override func open(_ item: Item) {
         if item.kind == "recent" {
             search.text = item.id
-            searchBar(search, textDidChange: item.id)
+            edited()
             return
         }
         if !typed.isEmpty { typed.withCString { nori_ios_remember($0) } }

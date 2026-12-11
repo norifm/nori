@@ -805,16 +805,6 @@ pub fn top_kind(kind: nori_core::search::SearchKind) -> &'static str {
     }
 }
 
-/// A scope's chip on the search page, as Android's.
-pub fn search_scope(scope: nori_core::search::SearchScope) -> &'static str {
-    use nori_core::search::SearchScope;
-    match scope {
-        SearchScope::Everything => tr("Everything"),
-        SearchScope::Library => tr("In library"),
-        SearchScope::Providers => tr("Not in library yet"),
-    }
-}
-
 /// The server search failed and the offline answer stays, as Android says it.
 pub fn search_fallback(reason: Option<&str>) -> String {
     match reason {

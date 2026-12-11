@@ -2495,10 +2495,20 @@ component CollectionMenu inherits PopupWindow {
     }
 }
 
+// A grayed result keeps its place. The surface covers every action, including links and menus.
+component ResultFace inherits Rectangle {
+    in property <bool> dimmed;
+    out property <float> strength: root.dimmed ? 0.4 : 1;
+    animate strength { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+    opacity: root.strength;
+    @children
+    if root.dimmed: TouchArea {}
+}
+
 // An item of a Home section that a newer answer moves (`Card::shift`, `Card::new`): one it kept slides from
 // its old place to `at`, its new one, in a section of `rows` to a column, columns `step` apart and rows `drop`
 // apart; a new one fades in. A scroll, which changes `at`, moves nothing. Placed elsewhere (no `at`), it stays.
-component Moving inherits Rectangle {
+component Moving inherits ResultFace {
     in property <Card> card;
     in property <int> at: -1;
     in property <int> rows: 1;
@@ -2514,7 +2524,7 @@ component Moving inherits Rectangle {
     property <bool> jump;
     animate moved { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
     animate shown { duration: self.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
-    opacity: root.shown;
+    opacity: root.shown * root.strength;
     changed card => {
         if root.at >= 0 && root.at == root.seen && (root.card.shift != 0 || root.card.new) {
             root.jump = true;
@@ -2963,6 +2973,7 @@ component Remembered inherits Flickable {
 }
 
 component Grid inherits Remembered {
+    in property <bool> library-only;
     in property <[Card]> cards;
     in property <int> rev;
     in property <bool> round;
@@ -3111,6 +3122,7 @@ component Grid inherits Remembered {
             y: (self.down || self.up) && self.gone < self.leave ? self.yo : self.yn;
             side: root.side;
             card: self.c;
+            dimmed: root.library-only && self.c.remote;
             round: root.round || self.c.kind == 1;
             picture: root.art(self.c.art, 0, root.rev);
             open => { root.open(self.c); }
@@ -3877,7 +3889,7 @@ component SongPopup inherits PopupWindow {
     }
 }
 
-component SongLine inherits Rectangle {
+component SongLine inherits ResultFace {
     in property <SongRow> song;
     in property <int> number;
     in property <bool> show-album: true;
@@ -4067,7 +4079,7 @@ component SongLine inherits Rectangle {
 
 // A search's top result, as Home's Continue card: raised paper, the artwork running into it at its start,
 // what it is in small capitals, its name in Literata, its line and Play. A click opens it (a song plays).
-component TopResult inherits Rectangle {
+component TopResult inherits ResultFace {
     in property <Card> card;
     in property <string> kind;
     in property <image> picture;
@@ -9579,10 +9591,11 @@ component TopContent inherits Rectangle {
             touch-search := TouchArea {
                 enabled: !input.has-focus;
                 mouse-cursor: text;
-                // One click opens the search page, which shows what to browse until something is typed.
+                // A click gives it the keys where the page is: what is typed shows in the preview under it, and
+                // Enter opens the search page (with nothing typed, what to browse). Text already typed shows again.
                 clicked => {
                     input.focus();
-                    if root.view != View.search { root.go(View.search); }
+                    if root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
                 }
             }
         }
@@ -9824,20 +9837,22 @@ export component AppWindow inherits Window {
     in property <[Card]> favorite-artists;
 
     // The search's results page (the core's `search_layout`): the kind chips (All first) and the one lit,
-    // the scope chips offered (none: empty) and the one lit (-1 none), the top result, the songs listed and a
+    // the Library switch, the top result, the songs listed and a
     // row (or with a kind picked, the whole) of each other kind. `search-picked`: the kind picked, 0 songs,
     // 1 albums, 2 artists, 3 playlists, -1 All.
     in property <[string]> search-chips;
     in property <int> search-chip;
-    in property <[string]> search-scopes;
-    in property <int> search-scope: -1;
+    in property <bool> search-library-offered;
+    in property <bool> search-library-only;
+    // The chip each section title opens, in SEARCH_KINDS order.
+    in property <[int]> search-links;
     in property <int> search-picked: -1;
     in property <bool> search-has-top;
     in property <Card> search-top;
     // The top result's kind as its card names it.
     in property <string> search-top-kind;
     callback search-chip-picked(int);
-    callback search-scope-tapped(int);
+    callback search-library-changed(bool);
     callback search-top-open();
     callback search-top-play();
     in property <[Card]> search-artists;
@@ -11417,8 +11432,8 @@ export component AppWindow inherits Window {
                     // The server is still being asked: a sliver sweeping under the top pill, over the page.
                     if root.search-busy: Rectangle {
                         y: Chrome.top-room - 6px;
-                        x: root.page-gutter;
-                        width: parent.width - 2 * root.page-gutter;
+                        x: Frame.column-x(root.page-w);
+                        width: Frame.column-w(root.page-w);
                         height: 3px;
                         border-radius: 1.5px;
                         clip: true;
@@ -11444,16 +11459,15 @@ export component AppWindow inherits Window {
                             content-height: found.preferred-height;
                             found := VerticalLayout {
                                 // Beside the top result while there is room for both, else under it.
-                                property <bool> side-by-side: self.width - 2 * root.page-gutter >= 820px;
-                                width: parent.width;
+                                property <bool> side-by-side: self.width >= 820px;
+                                x: Frame.column-x(root.page-w);
+                                width: Frame.column-w(root.page-w);
                                 padding-top: Chrome.top-room + 8px;
                                 padding-bottom: 100px;
                                 // Before a search, as Android's: the searches made before, newest first, then ways in
                                 // that need no words, the library's biggest genres and its decades. In the page's column,
                                 // under the top pill.
                                 if root.search-blank && (root.recent-searches.length > 0 || root.search-genres.length > 0 || root.decades.length > 0): HorizontalLayout {
-                                    padding-left: Frame.column-x(root.page-w);
-                                    padding-right: root.page-w - Frame.column-x(root.page-w) - Frame.column-w(root.page-w);
                                     browse := VerticalLayout {
                                         spacing: 28px;
                                         if root.recent-searches.length > 0: VerticalLayout {
@@ -11547,36 +11561,23 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                // The kind chips, All first, then the scope chips after a gap: picking one shows it in place.
                                 if root.search-chips.length > 0: HorizontalLayout {
-                                    padding-left: root.page-gutter;
-                                    padding-right: root.page-gutter;
                                     padding-bottom: 24px;
                                     spacing: 8px;
-                                    alignment: start;
                                     for c[i] in root.search-chips: Chip {
                                         text: c;
                                         lit: i == root.search-chip;
                                         clicked => { root.search-chip-picked(i); }
                                     }
-                                    if root.search-scopes.length > 0: Rectangle {
-                                        width: 17px;
-                                        Rectangle {
-                                            x: 8px;
-                                            y: 8px;
-                                            width: 1px;
-                                            height: parent.height - 16px;
-                                            background: Theme.hairline;
-                                        }
-                                    }
-                                    for c[i] in root.search-scopes: Chip {
-                                        text: c;
-                                        lit: i == root.search-scope;
-                                        clicked => { root.search-scope-tapped(i); }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.search-library-offered: ToggleLine {
+                                        title: L10n.t("Library");
+                                        horizontal-stretch: 0;
+                                        on: root.search-library-only;
+                                        toggled(on) => { root.search-library-changed(on); }
                                     }
                                 }
                                 if root.search-note != "": HorizontalLayout {
-                                    padding-left: root.page-gutter;
                                     padding-bottom: 16px;
                                     Text {
                                         text: root.search-note;
@@ -11586,162 +11587,183 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                 }
-                                // All: the top result with the best songs beside it (or under it), then a row of each kind.
-                                if root.search-picked < 0 && (root.search-has-top || root.search-songs.length > 0): best := Rectangle {
-                                    property <length> room: self.width - 2 * root.page-gutter;
-                                    property <length> top-w: found.side-by-side ? min(520px, (self.room - 32px) * 0.45) : self.room;
-                                    property <length> songs-x: found.side-by-side && root.search-has-top ? root.page-gutter + self.top-w + 32px : root.page-gutter;
-                                    property <length> songs-y: found.side-by-side || !root.search-has-top ? 0 : 46px + 224px + 36px;
-                                    height: (root.search-has-top ? 46px + 224px : 0) + (found.side-by-side || !root.search-has-top ? max(0px, 46px + root.search-songs.length * 56px - (root.search-has-top ? 46px + 224px : 0)) : 36px + 46px + root.search-songs.length * 56px) + 52px;
-                                    if root.search-has-top: Rectangle {
-                                        x: root.page-gutter;
-                                        width: best.top-w;
-                                        height: 46px + 224px;
-                                        y: 0;
-                                        SectionTitle {
+                                VerticalLayout {
+                                    property <int> picked: root.search-picked;
+                                    property <float> shown: 1;
+                                    opacity: self.shown;
+                                    property <duration> fade: Motion.fade-in;
+                                    animate shown { duration: Motion.reduced ? 0ms : self.fade; easing: Curves.fade-in; }
+                                    changed picked => {
+                                        self.fade = 0ms;
+                                        self.shown = 0;
+                                        self.fade = Motion.fade-in;
+                                        self.shown = 1;
+                                    }
+                                    // All: the top result with the best songs beside it (or under it), then a row of each kind.
+                                    if root.search-picked < 0 && (root.search-has-top || root.search-songs.length > 0): best := Rectangle {
+                                        property <length> top-w: found.side-by-side && root.search-songs.length > 0 ? min(520px, (self.width - 32px) * 0.45) : self.width;
+                                        property <length> top-h: root.search-has-top ? 46px + 224px : 0px;
+                                        property <length> songs-x: found.side-by-side && root.search-has-top ? self.top-w + 32px : 0px;
+                                        property <length> songs-y: found.side-by-side || !root.search-has-top ? 0 : self.top-h + 36px;
+                                        property <length> songs-h: root.search-songs.length > 0 ? self.songs-y + 46px + root.search-songs.length * 56px : 0px;
+                                        height: max(self.top-h, self.songs-h) + 36px;
+                                        if root.search-has-top: Rectangle {
+                                            x: 0;
+                                            width: best.top-w;
+                                            height: best.top-h;
                                             y: 0;
-                                            width: parent.width;
-                                            text: L10n.t("Top result");
+                                            SectionTitle {
+                                                y: 0;
+                                                width: parent.width;
+                                                text: L10n.t("Top result");
+                                            }
+                                            TopResult {
+                                                y: 46px;
+                                                height: 224px;
+                                                dimmed: root.search-library-only && root.search-top.remote;
+                                                card: root.search-top;
+                                                kind: root.search-top-kind;
+                                                picture: root.art(root.search-top.art, 0, root.covers-rev);
+                                                open => { root.search-top-open(); }
+                                                play => { root.search-top-play(); }
+                                            }
                                         }
-                                        TopResult {
-                                            y: 46px;
-                                            height: 224px;
-                                            card: root.search-top;
-                                            kind: root.search-top-kind;
-                                            picture: root.art(root.search-top.art, 0, root.covers-rev);
-                                            open => { root.search-top-open(); }
-                                            play => { root.search-top-play(); }
+                                        if root.search-songs.length > 0: Rectangle {
+                                            x: best.songs-x;
+                                            y: best.songs-y;
+                                            width: best.width - self.x;
+                                            height: 46px + root.search-songs.length * 56px;
+                                            SectionTitle {
+                                                y: 0;
+                                                width: parent.width;
+                                                text: L10n.t("Songs");
+                                                more: root.search-links[0] > 0;
+                                                clicked => { root.search-chip-picked(root.search-links[0]); }
+                                            }
+                                            for s[i] in root.search-songs: ShelfSong {
+                                                dimmed: root.search-library-only && s.remote;
+                                                y: 46px + i * 56px;
+                                                width: parent.width;
+                                                card: { id: s.art, title: s.title, sub: s.artist, art: s.art, sub-artist: s.artist-id, kind: 3, remote: s.remote };
+                                                time: s.time;
+                                                playing: s.playing;
+                                                picture: root.art(s.art, 0, root.covers-rev);
+                                                play => { root.song(2, i, s.id, -1); }
+                                                menu => { return root.song-menu(2, i, s.id); }
+                                                act(kind, id) => { root.song(2, i, s.id, kind); }
+                                            }
                                         }
                                     }
-                                    if root.search-songs.length > 0: Rectangle {
-                                        x: best.songs-x;
-                                        y: best.songs-y;
-                                        width: best.width - self.x - root.page-gutter;
-                                        height: 46px + root.search-songs.length * 56px;
-                                        SectionTitle {
-                                            y: 0;
-                                            width: parent.width;
-                                            text: L10n.t("Songs");
+                                    if root.search-picked < 0 && root.search-albums.length > 0: albums-found := ShelfView {
+                                        flow: root.slide-flow;
+                                        lag: root.page-lag;
+                                        swing: root.slide-swing;
+                                        pad: 0;
+                                        least: Frame.least;
+                                        title: L10n.t("Albums");
+                                        count: root.search-albums.length;
+                                        more: root.search-links[1] > 0;
+                                        show-all => { root.search-chip-picked(root.search-links[1]); }
+                                        for c[i] in root.search-albums: CardView {
+                                            dimmed: root.search-library-only && c.remote;
+                                            x: albums-found.gap + i * albums-found.step;
+                                            side: albums-found.side;
+                                            card: c;
+                                            picture: root.art(c.art, 0, root.covers-rev);
+                                            open => { root.open-album(c); }
+                                            play => { root.play-album(c.id, c.source); }
                                         }
-                                        for s[i] in root.search-songs: ShelfSong {
-                                            y: 46px + i * 56px;
-                                            width: parent.width;
-                                            card: { id: s.art, title: s.title, sub: s.artist, art: s.art, sub-artist: s.artist-id, kind: 3, remote: s.remote };
-                                            time: s.time;
-                                            playing: s.playing;
+                                    }
+                                    if root.search-picked < 0 && root.search-artists.length > 0: artists-found := ShelfView {
+                                        flow: root.slide-flow;
+                                        lag: root.page-lag;
+                                        swing: root.slide-swing;
+                                        pad: 0;
+                                        least: Frame.least;
+                                        title: L10n.t("Artists");
+                                        count: root.search-artists.length;
+                                        more: root.search-links[2] > 0;
+                                        show-all => { root.search-chip-picked(root.search-links[2]); }
+                                        round: true;
+                                        for c[i] in root.search-artists: CardView {
+                                            dimmed: root.search-library-only && c.remote;
+                                            x: artists-found.gap + i * artists-found.step;
+                                            side: artists-found.side;
+                                            card: c;
+                                            round: true;
+                                            picture: root.art(c.art, 0, root.covers-rev);
+                                            open => { root.open-artist(c); }
+                                            play => { root.play-artist(c.id, c.source); }
+                                        }
+                                    }
+                                    if root.search-picked < 0 && root.search-playlists.length > 0: playlists-found := ShelfView {
+                                        flow: root.slide-flow;
+                                        lag: root.page-lag;
+                                        swing: root.slide-swing;
+                                        pad: 0;
+                                        least: Frame.least;
+                                        title: L10n.t("Playlists");
+                                        count: root.search-playlists.length;
+                                        more: root.search-links[3] > 0;
+                                        show-all => { root.search-chip-picked(root.search-links[3]); }
+                                        for c[i] in root.search-playlists: CardView {
+                                            dimmed: root.search-library-only && c.remote;
+                                            x: playlists-found.gap + i * playlists-found.step;
+                                            side: playlists-found.side;
+                                            card: c;
+                                            picture: root.art(c.art, 0, root.covers-rev);
+                                            open => { root.open-playlist(c); }
+                                            play => { root.play-playlist(c.id, c.source, c.mixed); }
+                                        }
+                                    }
+                                    // Songs picked: every song, as the library's lists have them.
+                                    if root.search-picked == 0: VerticalLayout {
+                                        padding-left: -8px;
+                                        padding-right: -8px;
+                                        for s[i] in root.search-songs: SongLine {
+                                            dimmed: root.search-library-only && s.remote;
+                                            song: s;
+                                            number: i + 1;
+                                            thumb: true;
                                             picture: root.art(s.art, 0, root.covers-rev);
                                             play => { root.song(2, i, s.id, -1); }
                                             menu => { return root.song-menu(2, i, s.id); }
                                             act(kind, id) => { root.song(2, i, s.id, kind); }
                                         }
                                     }
-                                }
-                                if root.search-picked < 0 && root.search-albums.length > 0: albums-found := ShelfView {
-                                    flow: root.slide-flow;
-                                    lag: root.page-lag;
-                                    swing: root.slide-swing;
-                                    pad: root.page-gutter;
-                                    to-pad: root.gutter-to;
-                                    from-pad: root.gutter-from;
-                                    least: Frame.least;
-                                    title: L10n.t("Albums");
-                                    count: root.search-albums.length;
-                                    for c[i] in root.search-albums: CardView {
-                                        x: albums-found.gap + i * albums-found.step;
-                                        side: albums-found.side;
-                                        card: c;
-                                        picture: root.art(c.art, 0, root.covers-rev);
-                                        open => { root.open-album(c); }
-                                        play => { root.play-album(c.id, c.source); }
-                                    }
-                                }
-                                if root.search-picked < 0 && root.search-artists.length > 0: artists-found := ShelfView {
-                                    flow: root.slide-flow;
-                                    lag: root.page-lag;
-                                    swing: root.slide-swing;
-                                    pad: root.page-gutter;
-                                    to-pad: root.gutter-to;
-                                    from-pad: root.gutter-from;
-                                    least: Frame.least;
-                                    title: L10n.t("Artists");
-                                    count: root.search-artists.length;
-                                    round: true;
-                                    for c[i] in root.search-artists: CardView {
-                                        x: artists-found.gap + i * artists-found.step;
-                                        side: artists-found.side;
-                                        card: c;
-                                        round: true;
-                                        picture: root.art(c.art, 0, root.covers-rev);
-                                        open => { root.open-artist(c); }
-                                        play => { root.play-artist(c.id, c.source); }
-                                    }
-                                }
-                                if root.search-picked < 0 && root.search-playlists.length > 0: playlists-found := ShelfView {
-                                    flow: root.slide-flow;
-                                    lag: root.page-lag;
-                                    swing: root.slide-swing;
-                                    pad: root.page-gutter;
-                                    to-pad: root.gutter-to;
-                                    from-pad: root.gutter-from;
-                                    least: Frame.least;
-                                    title: L10n.t("Playlists");
-                                    count: root.search-playlists.length;
-                                    for c[i] in root.search-playlists: CardView {
-                                        x: playlists-found.gap + i * playlists-found.step;
-                                        side: playlists-found.side;
-                                        card: c;
-                                        picture: root.art(c.art, 0, root.covers-rev);
-                                        open => { root.open-playlist(c); }
-                                        play => { root.play-playlist(c.id, c.source, c.mixed); }
-                                    }
-                                }
-                                // Songs picked: every song, as the library's lists have them.
-                                if root.search-picked == 0: VerticalLayout {
-                                    padding-left: root.page-gutter - 8px;
-                                    padding-right: root.page-gutter - 8px;
-                                    for s[i] in root.search-songs: SongLine {
-                                        song: s;
-                                        number: i + 1;
-                                        thumb: true;
-                                        picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(2, i, s.id, -1); }
-                                        menu => { return root.song-menu(2, i, s.id); }
-                                        act(kind, id) => { root.song(2, i, s.id, kind); }
-                                    }
-                                }
-                                // Albums, artists or playlists picked: all of them, as a grid.
-                                if root.search-picked > 0: HorizontalLayout {
-                                    padding-left: root.page-gutter;
-                                    padding-right: root.page-gutter;
-                                    Grid {
-                                        flow: root.slide-flow;
-                                        lag: root.inner-lag;
-                                        swing: root.inner-swing;
-                                        height: self.content-height;
-                                        pad: 0;
-                                        bottom: 0;
-                                        interactive: false;
-                                        remember: false;
-                                        round: root.search-picked == 2;
-                                        cards: root.search-picked == 1 ? root.search-albums : root.search-picked == 2 ? root.search-artists : root.search-playlists;
-                                        rev: root.covers-rev;
-                                        art(a, size, r) => { return root.art(a, size, r); }
-                                        open(c) => {
-                                            if c.kind == 1 {
-                                                root.open-artist(c);
-                                            } else if c.kind == 2 {
-                                                root.open-playlist(c);
-                                            } else {
-                                                root.open-album(c);
+                                    // Albums, artists or playlists picked: all of them, as a grid.
+                                    if root.search-picked > 0: HorizontalLayout {
+                                        Grid {
+                                            flow: root.slide-flow;
+                                            lag: root.inner-lag;
+                                            swing: root.inner-swing;
+                                            height: self.content-height;
+                                            pad: 0;
+                                            bottom: 0;
+                                            interactive: false;
+                                            remember: false;
+                                            library-only: root.search-library-only;
+                                            round: root.search-picked == 2;
+                                            cards: root.search-picked == 1 ? root.search-albums : root.search-picked == 2 ? root.search-artists : root.search-playlists;
+                                            rev: root.covers-rev;
+                                            art(a, size, r) => { return root.art(a, size, r); }
+                                            open(c) => {
+                                                if c.kind == 1 {
+                                                    root.open-artist(c);
+                                                } else if c.kind == 2 {
+                                                    root.open-playlist(c);
+                                                } else {
+                                                    root.open-album(c);
+                                                }
                                             }
-                                        }
-                                        play(c) => {
-                                            if c.kind == 1 {
-                                                root.play-artist(c.id, c.source);
-                                            } else if c.kind == 2 {
-                                                root.play-playlist(c.id, c.source, c.mixed);
-                                            } else {
-                                                root.play-album(c.id, c.source);
+                                            play(c) => {
+                                                if c.kind == 1 {
+                                                    root.play-artist(c.id, c.source);
+                                                } else if c.kind == 2 {
+                                                    root.play-playlist(c.id, c.source, c.mixed);
+                                                } else {
+                                                    root.play-album(c.id, c.source);
+                                                }
                                             }
                                         }
                                     }
@@ -16748,8 +16770,7 @@ export component AppWindow inherits Window {
             animate y { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
             width: Chrome.search-w;
             border-radius: Chrome.top-radius;
-            // The pill's paper where nothing under it is blurred (Chrome's 88 %), and its outline.
-            background: Theme.ground.with-alpha(0.88);
+            background: Theme.ground;
             border-width: 1px;
             border-color: Theme.outline;
             height: min(hits.preferred-height, root.height - Chrome.top-room - Chrome.bottom-room + 12px);
@@ -16772,7 +16793,8 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                         }
                     }
-                    for c[i] in root.search-preview: hit := Rectangle {
+                    for c[i] in root.search-preview: hit := ResultFace {
+                        dimmed: root.search-library-only && c.remote;
                         property <bool> lit: c.kind >= 0 && i == root.search-preview-at;
                         height: c.kind == -1 ? (i == 0 ? 24px : 38px) : c.kind == 5 ? 46px : 48px;
                         // A group after another, and every result, stand a hairline apart.
