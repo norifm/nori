@@ -41,6 +41,8 @@ pub struct Client {
     pub(crate) autoeq_fetching: AtomicBool,
     /// When the last AutoEQ index fetch failed (profiles.rs).
     pub(crate) autoeq_failed_ms: parking_lot::Mutex<Option<i64>>,
+    /// When ListenBrainz Labs last failed: it rests a while after (similar.rs).
+    pub(crate) labs_failed_ms: parking_lot::Mutex<Option<i64>>,
     /// When the playlists kept downloaded were last looked at (transfers.rs).
     pub(crate) kept_checked_ms: parking_lot::Mutex<Option<i64>>,
     /// The sources whose favourites the restored queue's seals still wait for: they could not be reached
@@ -120,7 +122,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), second_on: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), second_on: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.
@@ -205,6 +207,10 @@ pub(crate) mod tests {
         /// Answers every request whose URL contains `part` with `body`, before the ordered answers.
         pub fn route(&self, part: &str, body: &str) {
             self.routes.lock().push((part.into(), body.into()));
+        }
+        /// Stops answering requests whose URL contains `part` by a route.
+        pub fn unroute(&self, part: &str) {
+            self.routes.lock().retain(|(p, _)| p != part);
         }
         pub fn fail(&self, kind: FailureKind) {
             self.answers.lock().push_back(Err(kind));

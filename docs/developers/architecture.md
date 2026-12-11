@@ -97,10 +97,11 @@ index.
 - What is near a seed: the source's similar artists in the library (`getArtistInfo2`, up to 100) and
   its similar songs (`getSimilarSongs` by the song's id; gonic's `getSimilarSongs2` takes only an
   artist's). Where the source names similar artists, its songs by other artists are dropped: a source
-  that knows no better names songs alike only in genre. With the `similarListenBrainz` switch (off by
+  that knows no better names songs alike only in genre. With the `similarListenBrainz` switch (on by
   default, under the lookups switch) ListenBrainz Labs is asked too, by the seed's artist and title:
   its similar artists are found in the library by name, its recordings by MusicBrainz id or artist and
-  title. Its answers are kept for four weeks.
+  title. Its answers are kept for four weeks. Each request may take three seconds; after a failure (Labs
+  down, or its answers changed) Labs rests for an hour, and the answers kept last stand in, however old.
 - The draw: one song per artist while there are artists enough, the nearer first. An artist's radio
   plays that artist every third song, its songs drawn as below. An artist heard in
   the last eight hours, skipped then, or among the queue's last ten songs weighs less. A song the source

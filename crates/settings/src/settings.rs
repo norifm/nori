@@ -851,8 +851,8 @@ pub struct StoredPrefs {
     #[setting("autoFillRemote", FLAG, default = false, show = K::Switch)]
     pub auto_fill_remote: bool,
     /// Radios and autofill also ask ListenBrainz what is like a seed, sending its artist and title (nori-core
-    /// similar.rs). Under the lookups switch, and off until the user turns it on.
-    #[setting("similarListenBrainz", FLAG, default = false, show = K::Switch, lookups)]
+    /// similar.rs). Under the lookups switch.
+    #[setting("similarListenBrainz", FLAG, default = true, show = K::Switch, lookups)]
     pub similar_listenbrainz: bool,
     #[setting("bridgeOffline", FLAG, default = false, show = K::Switch)]
     pub bridge_offline: bool,

@@ -23,6 +23,10 @@ const LABS: &str = "https://labs.api.listenbrainz.org";
 const ALGORITHM: &str = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
 /// How long a ListenBrainz answer is kept: what is alike changes slowly.
 const LABS_KEPT_MS: i64 = 28 * 86_400_000;
+/// How long one Labs request may take: it answers in a fraction of a second, and a radio waits for it.
+const LABS_TIMEOUT_MS: u32 = 3_000;
+/// How long Labs is left alone after failing (down, or its answers changed).
+const LABS_REST_MS: i64 = 3_600_000;
 
 /// What a radio follows on from.
 pub(crate) enum Seed {
@@ -194,23 +198,36 @@ impl Client {
         })
     }
 
-    /// ListenBrainz Labs' answer at `path` to `query`, kept for [`LABS_KEPT_MS`].
-    async fn labs<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> NetResult<T> {
+    /// ListenBrainz Labs' answer at `path` to `query`, kept for [`LABS_KEPT_MS`]. While Labs rests after
+    /// failing ([`LABS_REST_MS`]), or when it fails now, the answer kept last however old, else none.
+    async fn labs<T: DeserializeOwned + Default>(&self, path: &str, query: &[(&str, &str)]) -> NetResult<T> {
         let query = nori_net::api::form(&query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>());
         let key = format!("listenbrainz:{path}?{query}");
         let parsed = |body: &[u8]| serde_json::from_slice::<T>(body).map_err(|e| NetError::Parse { reason: e.to_string() });
-        if self.core.cache_fresh(key.clone(), LABS_KEPT_MS)? {
-            if let Some(Ok(kept)) = self.core.cache_get(key.clone())?.map(|b| parsed(&b)) {
-                return Ok(kept);
+        let kept = self.core.cache_get(key.clone())?.and_then(|b| parsed(&b).ok());
+        let now = db::now_ms();
+        let resting = self.labs_failed_ms.lock().is_some_and(|t| now >= t && now - t < LABS_REST_MS);
+        let fresh = kept.is_some() && self.core.cache_fresh(key.clone(), LABS_KEPT_MS)?;
+        if resting || fresh {
+            return Ok(kept.unwrap_or_default());
+        }
+        let asked = async {
+            let r = self.transport.send(Exchange { url: format!("{LABS}/{path}/json?{query}"), timeout_ms: LABS_TIMEOUT_MS, ..Default::default() }).await?;
+            if !(200..300).contains(&r.status) {
+                return Err(NetError::Http { status: r.status });
+            }
+            Ok((parsed(&r.body)?, r.body))
+        };
+        match asked.await {
+            Ok((answer, body)) => {
+                self.core.cache_put(key, body)?;
+                Ok(answer)
+            }
+            Err(e) => {
+                *self.labs_failed_ms.lock() = Some(now);
+                kept.ok_or(e)
             }
         }
-        let r = self.transport.send(Exchange { url: format!("{LABS}/{path}/json?{query}"), ..Default::default() }).await?;
-        if !(200..300).contains(&r.status) {
-            return Err(NetError::Http { status: r.status });
-        }
-        let answer = parsed(&r.body)?;
-        self.core.cache_put(key, r.body)?;
-        Ok(answer)
     }
 }
 
@@ -251,45 +268,66 @@ mod tests {
         (c, fake)
     }
 
-    /// Turns similar music from ListenBrainz on for `c`, its settings kept in `dir`.
-    fn listening(c: &Client, dir: &nori_testdir::TempDir) {
+    /// Sets setting `name` to `value` for `c`, its settings kept in `dir`.
+    fn set(c: &Client, dir: &nori_testdir::TempDir, name: &str, value: &str) {
         c.settings().open(&dir.join("settings.db").to_string_lossy()).unwrap();
-        c.settings().edit_by_name("similarListenBrainz", "true");
+        c.settings().edit_by_name(name, value);
     }
 
     fn labs_asked(fake: &Fake) -> Vec<String> {
         fake.asked().into_iter().filter(|u| u.starts_with(LABS)).collect()
     }
 
+    fn autofill(c: &Client) -> Vec<String> {
+        block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs.into_iter().map(|s| s.id).collect()
+    }
+
     #[test]
-    fn listenbrainz_is_asked_only_when_switched_on() {
+    fn listenbrainz_is_asked_unless_switched_off() {
         let (c, fake) = heard_library();
-        block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
-        assert!(labs_asked(&fake).is_empty(), "off by default");
-
-        let dir = nori_testdir::TempDir::new("similar-asked");
-        listening(&c, &dir);
-        c.settings().edit_by_name("thirdPartyLookups", "false");
-        block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
-        assert!(labs_asked(&fake).is_empty(), "nor with all lookups off");
-
-        c.settings().edit_by_name("similarListenBrainz", "true");
-        block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
+        autofill(&c);
         let asked = labs_asked(&fake);
         assert!(asked[0].contains("acr-lookup") && asked[0].contains("artist_credit_name=Boards%20of%20Canada") && asked[0].contains("recording_name=Roygbiv"), "{asked:?}");
         assert!(asked.iter().any(|u| u.contains("similar-artists") && u.contains("artist_mbids=mb-boc")), "{asked:?}");
         assert!(asked.iter().any(|u| u.contains("similar-recordings") && u.contains("recording_mbids=mb-roygbiv")), "{asked:?}");
-
-        block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
+        assert!(fake.asked.lock().iter().filter(|(u, _)| u.starts_with(LABS)).all(|(_, timeout)| *timeout > 0), "a Labs that hangs can't hold up a radio");
+        autofill(&c);
         assert_eq!(labs_asked(&fake).len(), asked.len(), "kept: asked once");
+
+        for switch in ["similarListenBrainz", "thirdPartyLookups"] {
+            let (c, fake) = heard_library();
+            let dir = nori_testdir::TempDir::new("similar-off");
+            set(&c, &dir, switch, "false");
+            autofill(&c);
+            assert!(labs_asked(&fake).is_empty(), "{switch} off");
+        }
+    }
+
+    #[test]
+    fn a_failing_labs_rests_and_its_old_answers_stand_in() {
+        let (c, fake) = heard_library();
+        autofill(&c);
+        let asked = labs_asked(&fake).len();
+        c.core.db.lock().execute("UPDATE cache SET ts=0 WHERE key LIKE 'listenbrainz:%'", []).unwrap();
+        for part in ["acr-lookup", "similar-artists", "similar-recordings"] {
+            fake.unroute(part);
+        }
+
+        let got = autofill(&c);
+        assert!(got.contains(&"xtal".to_string()) && got.contains(&"angel".to_string()), "the answers kept, however old: {got:?}");
+        assert_eq!(labs_asked(&fake).len(), asked + 1, "the first failure rests Labs");
+        autofill(&c);
+        assert_eq!(labs_asked(&fake).len(), asked + 1, "resting: not asked");
+
+        *c.labs_failed_ms.lock() = Some(db::now_ms() - LABS_REST_MS - 1);
+        autofill(&c);
+        assert_eq!(labs_asked(&fake).len(), asked + 2, "asked again an hour later");
     }
 
     #[test]
     fn what_listenbrainz_finds_is_drawn_from_the_library() {
         let (c, _) = heard_library();
-        let dir = nori_testdir::TempDir::new("similar-drawn");
-        listening(&c, &dir);
-        let got: Vec<String> = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs.into_iter().map(|s| s.id).collect();
+        let got = autofill(&c);
         assert!(got.contains(&"xtal".to_string()), "the recording found by its MusicBrainz id: {got:?}");
         assert!(got.contains(&"angel".to_string()), "the artist found by its name: {got:?}");
         assert!(!got.contains(&"photo".to_string()), "never an artist no one found alike: {got:?}");
@@ -301,11 +339,8 @@ mod tests {
         let seed = Song { id: "s".into(), title: "T".into(), artist: "A".into(), ..Default::default() };
         c.core.session.register(vec![seed]);
         c.core.session.set(vec![ItemKey::own("s")], Some(0), false, None);
-        let dir = nori_testdir::TempDir::new("similar-failing");
-        listening(&c, &dir);
         fake.route("getSimilarSongs?", r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[{"id":"n","title":"n"}]}}}"#);
         fake.route("acr-lookup", "<html>Verifying your browser</html>");
-        let got: Vec<String> = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs.into_iter().map(|s| s.id).collect();
-        assert_eq!(got, ["n"]);
+        assert_eq!(autofill(&c), ["n"]);
     }
 }
