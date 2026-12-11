@@ -62,6 +62,11 @@ if [ -n "${NORI_NAVIDROME_URL:-}" ]; then
   NAVIDROME_URL="$(validate_origin NORI_NAVIDROME_URL "$NORI_NAVIDROME_URL")"
 fi
 
+SERVER_URL=""
+if [ -n "${NORI_SERVER_URL:-}" ]; then
+  SERVER_URL="$(validate_origin NORI_SERVER_URL "$NORI_SERVER_URL")"
+fi
+
 PROXY_ALL="$(parse_bool NORI_NAVIDROME_PROXY_ALL "${NORI_NAVIDROME_PROXY_ALL:-false}")"
 if [ "$PROXY_ALL" = "true" ] && [ -z "$NAVIDROME_URL" ]; then
   fail "NORI_NAVIDROME_PROXY_ALL=true requires NORI_NAVIDROME_URL to be set"
@@ -76,13 +81,14 @@ if [ "$AUTO_LOGIN" = "true" ]; then
   [ -n "$AUTO_PASS" ] || fail "NORI_DANGEROUS_AUTO_LOGIN=true requires NORI_DANGEROUS_PASSWORD"
   if [ -n "${NORI_DANGEROUS_SERVER_URL:-}" ]; then
     AUTO_URL="$(validate_origin NORI_DANGEROUS_SERVER_URL "$NORI_DANGEROUS_SERVER_URL")"
-  elif [ -z "$NAVIDROME_URL" ]; then
-    fail "NORI_DANGEROUS_AUTO_LOGIN=true requires NORI_NAVIDROME_URL or NORI_DANGEROUS_SERVER_URL"
+  elif [ -z "$NAVIDROME_URL" ] && [ -z "$SERVER_URL" ]; then
+    fail "NORI_DANGEROUS_AUTO_LOGIN=true requires NORI_NAVIDROME_URL, NORI_SERVER_URL or NORI_DANGEROUS_SERVER_URL"
   fi
   echo "nori-web: WARNING: NORI_DANGEROUS_AUTO_LOGIN is enabled for user '$AUTO_USER'. Anyone who can reach this URL will be signed in automatically. Use only on a private network, VPN, or behind SSO." >&2
 fi
 
 SKIP_SETUP="$(parse_bool NORI_SKIP_SETUP "${NORI_SKIP_SETUP:-false}")"
+SKIP_WELCOME="$(parse_bool NORI_SKIP_WELCOME "${NORI_SKIP_WELCOME:-false}")"
 SETTINGS="${NORI_SETTINGS:-}"
 if [ -n "$SETTINGS" ] && ! printf '%s' "$SETTINGS" | grep -Eq '^[A-Za-z0-9_]+=[^,=]+(,[A-Za-z0-9_]+=[^,=]+)*$'; then
   fail "NORI_SETTINGS must be name=value pairs separated by commas (for example autoMix=DJ,theme=DARK)"
@@ -110,6 +116,12 @@ if [ "$AUTO_LOGIN" = "true" ]; then
 fi
 if [ "$SKIP_SETUP" = "true" ]; then
   config_parts="${config_parts:+$config_parts,}\"skipSetup\":true"
+fi
+if [ "$SKIP_WELCOME" = "true" ]; then
+  config_parts="${config_parts:+$config_parts,}\"skipWelcome\":true"
+fi
+if [ -n "$SERVER_URL" ]; then
+  config_parts="${config_parts:+$config_parts,}\"server\":$(json_quote "$SERVER_URL")"
 fi
 if [ -n "$SETTINGS" ]; then
   config_parts="${config_parts:+$config_parts,}\"settings\":$(json_quote "$SETTINGS")"

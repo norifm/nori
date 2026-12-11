@@ -356,9 +356,16 @@ with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxyin
   and internal APIs (`/app/*`, `/auth/*`, `/api/*`, `/share/*`, `/ping`), redirects `/navi` to
   `/app/`, and shows an Open in Navidrome button in the web client. Never exposes `/metrics`.
 - `NORI_DANGEROUS_AUTO_LOGIN=true` with `NORI_DANGEROUS_USER` and `NORI_DANGEROUS_PASSWORD` (and
-  `NORI_DANGEROUS_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
+  `NORI_DANGEROUS_SERVER_URL` or `NORI_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
   credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
   LAN, or SSO.
+- `NORI_SERVER_URL` (for example `https://music.example.com`): the Subsonic server the sign-in signs in
+  to, its address not asked for. Each person still signs in with their own name and password. The
+  server must allow requests from the page's origin (CORS), as Navidrome and gonic do. Without it, the
+  page's own address is the server when it answers there (`NORI_NAVIDROME_URL`, or a proxy passing
+  `/rest/` on); otherwise the sign-in asks for the address.
+- `NORI_SKIP_WELCOME=true`: a browser's first visit opens the server's sign-in without asking where the
+  music is, for a page that only plays from one Subsonic server (`NORI_SERVER_URL`, or the page's own).
 - `NORI_SKIP_SETUP=true`: a browser's first sign-in skips the first-run questions (AutoMix, appearance),
   leaving those settings at their defaults. Each can still be changed in Settings.
 - `NORI_SETTINGS` (for example `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`): settings a browser
