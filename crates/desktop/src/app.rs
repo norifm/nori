@@ -10418,6 +10418,43 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["album al", "song 0 0 14"]);
     }
 
+    /// A click on a page's song row plays it, as on the web and Android; so does one on a queue row.
+    #[test]
+    fn a_click_on_a_song_row_plays_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Page);
+        ui.set_has_song(true);
+        ui.set_page_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
+        ui.set_queue(ModelRc::new(VecModel::from((0..6).map(|i| SongRow { title: format!("Song {i}").into(), index: 100 + i, playing: i == 0, ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_inspector(Panel::Queue);
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let seen = did.clone();
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        let seen = did.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(format!("jump {i}")));
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        settle();
+        use slint::platform::PointerEventButton::Left;
+        press(ui.window(), 400.0, 400.0, Left);
+        settle();
+        press(ui.window(), 1100.0, 271.0, Left);
+        settle();
+        let did = did.borrow();
+        assert_eq!(did.len(), 2, "{did:?}");
+        assert_eq!(did[0], "song 0 0 -1");
+        let i: i32 = did[1].trim_start_matches("jump ").parse().unwrap_or_else(|_| panic!("the queue's row: {did:?}"));
+        assert!((100..106).contains(&i), "{did:?}");
+    }
+
     /// What a click acts on is drawn pressed while it is held, as Android's ripple: a card's cover, its play
     /// button and a song row each look other than under the pointer alone, and wholly so the moment the button
     /// goes down, so a short click shows it too. `NORI_DESKTOP_SHOTS` keeps both.
@@ -11200,11 +11237,9 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         settle();
-        // A double click plays the row under it.
+        // A click plays the row under it.
         let play_at = || {
-            use slint::platform::PointerEventButton::Left;
-            press(ui.window(), 1100.0, 271.0, Left);
-            press(ui.window(), 1100.0, 271.0, Left);
+            press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
             settle();
         };
         play_at();

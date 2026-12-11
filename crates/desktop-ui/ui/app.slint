@@ -3956,9 +3956,9 @@ component SongLine inherits ResultFace {
     border-radius: 7px;
     background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
-    // A right press opens the song's menu where it was pressed, drawn as the app's own menus are.
+    // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
-        double-clicked => { root.play(); }
+        clicked => { root.play(); }
         pointer-event(e) => {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                 root.menu-x = self.mouse-x + Chrome.menu-flip(self.absolute-position.x + self.mouse-x, MenuShape.width);
@@ -6115,10 +6115,15 @@ component QueueView inherits Rectangle {
                     // Already played: quieter.
                     opacity: (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
                     // The row's content inside it, so the row stays hovered over its links and buttons.
-                    // A song still to come is dragged to another place: pressed, it follows the pointer once it
-                    // has moved a few pixels, and lands on the row it is let go over.
+                    // A click plays it. A song still to come is dragged to another place: pressed, it follows the
+                    // pointer once it has moved a few pixels, and lands on the row it is let go over. A click comes
+                    // before the release's pointer event, so a drag is still `dragging` there.
                     qt := TouchArea {
-                        double-clicked => { root.jump(s.index); }
+                        clicked => {
+                            if !root.dragging {
+                                root.jump(s.index);
+                            }
+                        }
                         pointer-event(e) => {
                             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                                 root.menu(s, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
