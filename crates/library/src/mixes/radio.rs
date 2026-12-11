@@ -32,6 +32,8 @@ const STALE: f64 = 0.1;
 const PER_ARTIST: usize = 2;
 /// An artist's songs read from the index to choose from.
 const ARTIST_POOL: usize = 60;
+/// An artist's radio plays its own artist once in this many songs.
+const OWN_EVERY: usize = 3;
 
 /// What the sources said is near the seeds.
 #[derive(Debug, Default)]
@@ -45,6 +47,8 @@ pub struct Neighborhood {
     named: Vec<Vec<Song>>,
     /// Songs whose surroundings in the index fill up a short draw.
     fill: Vec<String>,
+    /// The artist an artist's radio is of: every [`OWN_EVERY`]th song is its own, outside the draw.
+    own: Option<String>,
 }
 
 /// What a draw leaves out and follows on from.
@@ -72,9 +76,10 @@ impl Neighborhood {
         self.fill.push(id.to_string());
     }
 
-    /// Artist `id` seeds the radio.
+    /// The radio is artist `id`'s: every [`OWN_EVERY`]th song is its own, the songs between near it.
     pub fn seed_artist(&mut self, id: &str) {
         *self.artists.entry(id.to_string()).or_default() += SEED;
+        self.own = Some(id.to_string());
     }
 
     /// A source's artists similar to a seed, by their library ids, best first, each with the source's
@@ -100,7 +105,18 @@ impl Neighborhood {
         let mut rng = Rng::new(d.seed);
         let songs_lately = songs_heard_since(c, d.now_ms - SONG_LATELY_MS)?;
         let mut named = self.named_by_artist(d.left_out, &songs_lately);
-        let artists = self.weighed(c, d.tail, d.now_ms)?;
+        let mut artists = self.weighed(c, d.tail, d.now_ms)?;
+        let mut own_songs = Vec::new();
+        if let Some(own) = &self.own {
+            artists.retain(|(k, _)| k != own);
+            own_songs = named.remove(own).unwrap_or_default();
+            own_songs.extend(artist_songs(c, own, d.left_out, &mut rng, d.now_ms)?);
+            let mut seen = HashSet::new();
+            own_songs.retain(|s| seen.insert(s.key()));
+            own_songs.truncate(d.count / OWN_EVERY);
+        }
+        let count = d.count - own_songs.len();
+        let is_own = |s: &Song| self.own.is_some() && artist_key(s) == self.own;
 
         // Each round of artists in a weighted order without replacement (Efraimidis-Spirakis: the
         // largest `ln(u)/w` first).
@@ -110,12 +126,12 @@ impl Neighborhood {
         }
         slots.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
 
-        let mut taken: HashSet<ItemKey> = HashSet::new();
+        let mut taken: HashSet<ItemKey> = own_songs.iter().map(Keyed::key).collect();
         // Each artist's songs in the index, read when first wanted.
         let mut indexed: HashMap<usize, Vec<Song>> = HashMap::new();
-        let mut out = Vec::with_capacity(d.count);
+        let mut out = Vec::with_capacity(count);
         for (_, _, i) in slots {
-            if out.len() == d.count {
+            if out.len() == count {
                 break;
             }
             let key = &artists[i].0;
@@ -136,19 +152,19 @@ impl Neighborhood {
 
         // Too few artists: what surrounds the seeds in the index (genre, artist, decade).
         for seed in &self.fill {
-            if out.len() >= d.count {
+            if out.len() >= count {
                 break;
             }
-            for s in instant(c, seed, d.count * 2, rng.next_u64(), d.now_ms)?.into_iter().skip(1) {
-                if out.len() == d.count {
+            for s in instant(c, seed, count * 2, rng.next_u64(), d.now_ms)?.into_iter().skip(1) {
+                if out.len() == count {
                     break;
                 }
-                if !d.left_out.contains(&s.key()) && taken.insert(s.key()) {
+                if !d.left_out.contains(&s.key()) && !is_own(&s) && taken.insert(s.key()) {
                     out.push(s);
                 }
             }
         }
-        Ok(spread(out, &mut rng, d.tail.last()))
+        Ok(every_nth(spread(out, &mut rng, d.tail.last()), own_songs, OWN_EVERY))
     }
 
     /// The named songs by artist, best first and those heard lately last; their artists gain weight, and
@@ -259,6 +275,20 @@ pub fn songs_of(c: &Connection, recordings: &[Recording]) -> rusqlite::Result<Ve
         by_name.entry((name_key(&s.artist), name_key(&s.title))).or_insert(s);
     }
     Ok(recordings.iter().filter_map(|r| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned()).collect())
+}
+
+/// `others` with one of `own` after each `n - 1` of them; the rest of `own` last.
+fn every_nth(others: Vec<Song>, own: Vec<Song>, n: usize) -> Vec<Song> {
+    let mut own = own.into_iter();
+    let mut out = Vec::with_capacity(others.len() + own.len());
+    for (i, s) in others.into_iter().enumerate() {
+        out.push(s);
+        if (i + 1) % (n - 1) == 0 {
+            out.extend(own.next());
+        }
+    }
+    out.extend(own);
+    out
 }
 
 /// The first of `list` that `fits`, taken out of it.
@@ -386,6 +416,23 @@ mod tests {
 
         let day_later = firsts(&heard, &[], NOW + DAY);
         assert!(day_later["B"] * 10 > base["B"] * 9, "forgotten a day later: {day_later:?} {base:?}");
+    }
+
+    #[test]
+    fn an_artists_radio_plays_the_artist_every_third_song() {
+        // A was heard just now, which holds an artist back anywhere else.
+        let mut c = library();
+        record(&mut c, &song("a1", "t", "A", "a-album", "Jazz", 1962), NOW - 60_000, 200_000, 0, NOW).unwrap();
+        let first = song("a0", "t", "A", "a-album", "Jazz", 1962);
+        for seed in 0..20 {
+            let mut n = Neighborhood::default();
+            n.seed_artist("ar-a");
+            n.similar_artists(["b", "c", "d", "e", "f", "g"].iter().enumerate().map(|(i, a)| (format!("ar-{a}"), 6.0 - i as f64)).collect());
+            let got = draw(n, &c, 12, &["a0"], std::slice::from_ref(&first), seed);
+            let own: Vec<usize> = got.iter().enumerate().filter(|(_, s)| s.artist == "A").map(|(i, _)| i).collect();
+            assert_eq!(own, [2, 5, 8, 11], "seed {seed}: {:?}", artists(&got));
+            assert!(got.windows(2).all(|w| w[0].artist != w[1].artist), "seed {seed}: {:?}", artists(&got));
+        }
     }
 
     #[test]

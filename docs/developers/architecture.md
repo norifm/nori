@@ -101,7 +101,8 @@ index.
   default, under the lookups switch) ListenBrainz Labs is asked too, by the seed's artist and title:
   its similar artists are found in the library by name, its recordings by MusicBrainz id or artist and
   title. Its answers are kept for four weeks.
-- The draw: one song per artist while there are artists enough, the nearer first. An artist heard in
+- The draw: one song per artist while there are artists enough, the nearer first. An artist's radio
+  plays that artist every third song, its songs drawn as below. An artist heard in
   the last eight hours, skipped then, or among the queue's last ten songs weighs less. A song the source
   named is its artist's pick, else one from the index, the better liked and the longer unheard the
   sooner. Too few artists: the seed's genre, artist and decade in the index fill up. No artist plays
