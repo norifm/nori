@@ -1,8 +1,9 @@
 <script lang="ts">
   // The player bar on a wide screen, as the desktop's player pill: one outline along the bottom. The song
   // on the left (its cover opens the full player, a right click its menu); shuffle, previous, play, next
-  // and repeat with the seek bar under them in the middle; where it plays, the seal, the lyrics and the
-  // queue (each opening the side sheet, lit while it shows) and the volume on the right.
+  // and repeat with the seek bar under them in the middle; on the right, together at its end, the seal, where
+  // it plays, the lyrics and the queue (each opening the side sheet, lit while it shows) and the volume. A narrow bar gives way in turn: the volume, the
+  // transport's place in the middle, the song's words (its cover stays), then the seek bar's length.
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
   import { itemHref } from "../state/route.svelte";
@@ -53,8 +54,8 @@
     {#if s}<Seek inline times={!ui.full} />{/if}
   </div>
   <div class="right">
-    {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+    {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>
     {/each}
@@ -72,8 +73,9 @@
     height: 64px;
     z-index: 30;
     display: grid;
-    /* Equal sides, so the transport sits in the middle whatever the song is called. */
-    grid-template-columns: minmax(0, 1fr) clamp(260px, 34%, 420px) minmax(0, 1fr);
+    /* Equal sides, so the transport sits in the middle whatever the song is called, while the buttons fit in
+       one; past that the song's side gives them their room down to its cover, then the seek bar shortens. */
+    grid-template-columns: minmax(52px, 1fr) minmax(216px, clamp(260px, 34%, 420px)) minmax(max-content, 1fr);
     align-items: center;
     gap: 12px;
     /* The cover sits 6px in; the corner is its 14px corner plus that. */
@@ -82,10 +84,18 @@
     border: 1px solid var(--outline);
   }
   .song {
+    container: song / inline-size;
     display: flex;
     align-items: center;
     gap: 10px;
     min-width: 0;
+  }
+  /* The song's words go where they would say too little. */
+  @container song (max-width: 157px) {
+    .text,
+    .song > .title {
+      display: none;
+    }
   }
   .art {
     width: 52px;
@@ -162,7 +172,6 @@
     align-items: center;
     justify-content: flex-end;
     gap: 2px;
-    min-width: 0;
   }
   .right :global(.glyph),
   .right :global(.output) {

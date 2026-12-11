@@ -11277,18 +11277,60 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let shot = bar.window().take_snapshot().unwrap();
-            // Right of the transport: where the sound goes, then the seal.
-            let found = glyphs(&shot, 840..1200, 8..56);
-            let (speaker, seal) = (found[0], found[1]);
+            // Right of the transport: the seal, then where the sound goes.
+            let found = glyphs(&shot, 806..1200, 8..56);
+            let (seal, speaker) = (found[0], found[1]);
             let height = |g: (usize, usize, usize, usize)| g.3 - g.2 + 1;
             assert!(height(seal).abs_diff(height(speaker)) <= 1, "dark {dark}: seal {seal:?}, speaker {speaker:?}");
             // A glyph's ink: its pixel furthest from the pill under it.
-            let ground = shot.as_slice()[8 * 1200 + 840];
+            let ground = shot.as_slice()[8 * 1200 + 806];
             let apart = |p: Rgba8Pixel, q: Rgba8Pixel| (p.r as i32 - q.r as i32).abs() + (p.g as i32 - q.g as i32).abs() + (p.b as i32 - q.b as i32).abs();
             let ink = |g: (usize, usize, usize, usize)| (g.2..=g.3).flat_map(|y| (g.0..=g.1).map(move |x| (x, y)))
                 .map(|(x, y)| shot.as_slice()[y * 1200 + x]).max_by_key(|&p| apart(p, ground)).unwrap();
             assert!(apart(ink(seal), ink(speaker)) <= 24, "dark {dark}: seal {:?}, speaker {:?}", ink(seal), ink(speaker));
         }
+    }
+
+    /// However narrow the pill, its buttons stay in it and clear of the seek bar: the song's words go before
+    /// them, and lyrics and the queue go last, an open one never.
+    #[test]
+    fn the_pills_buttons_fit_however_narrow() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() },
+        ))).unwrap();
+        let mut seen = Vec::new();
+        for room in [440.0f32, 540.0, 620.0, 1200.0] {
+            for open in [Panel::None, Panel::Queue] {
+                let bar = pill();
+                bar.window().set_size(slint::LogicalSize::new(room, 64.0));
+                bar.set_room(room);
+                bar.set_has_song(true);
+                bar.set_devices_on(true);
+                bar.set_now_title("Paper Boats".into());
+                bar.set_duration_ms(183_000);
+                bar.set_inspector(open);
+                bar.show().unwrap();
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+                slint::platform::update_timers_and_animations();
+                let span = |label: &str| {
+                    i_slint_backend_testing::ElementHandle::find_by_accessible_label(&bar, label)
+                        .find(|e| e.is_valid() && e.computed_opacity() > 0.99)
+                        .map(|e| (e.absolute_position().x, e.absolute_position().x + e.size().width))
+                };
+                let case = format!("room {room}, {open:?}");
+                let seek_end = span("3:03").expect(&case).1;
+                let shown: Vec<_> = ["Favorite", "Devices", "Lyrics", "Queue"].into_iter().filter(|l| span(l).is_some()).collect();
+                for label in &shown {
+                    let (from, to) = span(label).unwrap();
+                    assert!(from >= seek_end && to <= room - 12.0 + 0.5, "{case}: {label} spans {from}..{to}, the seek bar ends at {seek_end}");
+                }
+                seen.push((room, open, span("Paper Boats").is_some(), shown));
+            }
+        }
+        let panels = |o: Panel| seen.iter().filter(|s| s.1 == o).map(|s| (s.0, s.2, s.3.len())).collect::<Vec<_>>();
+        // (room, the song's words shown, buttons shown): the words go first, then lyrics and the queue but an open one.
+        assert_eq!(panels(Panel::None), [(440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+        assert_eq!(panels(Panel::Queue), [(440.0, false, 3), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
     }
 
     #[test]
