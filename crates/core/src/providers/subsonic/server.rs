@@ -286,8 +286,9 @@ impl Client {
         }
     }
 
-    /// The server's library now: its scan status, and the album added last (a moved folder is added
-    /// anew, so its album changes this where the server's count of songs stays the same).
+    /// The server's library now: its scan status, and the newest album. gonic dates an album by its
+    /// files' creation, so files copied in or moved from another disk make a new newest album where the
+    /// count of songs stays the same; a folder moved within one disk keeps its date and goes unseen.
     pub(crate) async fn subsonic_library_state(&self) -> NetResult<LibraryState> {
         let Some(scan) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok(LibraryState::Scanning) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
@@ -911,7 +912,7 @@ mod tests {
 
         doubt();
         library_now(&fake, "al2");
-        assert!(block(c.sync_due()), "a song failed: asked at once, and a moved folder's album is added anew");
+        assert!(block(c.sync_due()), "a song failed: asked at once, and the newest album is another");
 
         doubt();
         fake.answer(SCANNING);

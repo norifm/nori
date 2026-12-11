@@ -163,8 +163,12 @@ A full sync reads the whole library, about a hundred requests for 50,000 songs, 
 source for its `library_state` and compares it with the one read before the index's last full sync,
 kept in the source's `kv` rows. A Subsonic server's is its scan status (`getScanStatus`: gonic counts
 its songs, Navidrome also says when it last scanned) and the album added last (`getAlbumList2`,
-`newest`). gonic gives a moved folder new ids and adds its album anew, so a move changes the newest
-album where the count stays the same. The core does not ask while a sync runs or on a metered network.
+`newest`). gonic dates an album by its files' creation (their birth time, else their modification
+time), not by when it scanned them. Files copied in, or moved from another disk, make a new newest album
+where the count stays the same. A folder moved within one disk keeps its dates: gonic gives its songs
+new ids, but nothing here changes until something else does. Signals that would catch it, such as the
+last song in `search3`'s order, rest on an order no server promises; one that changes between answers
+would start a full sync at every check. The core does not ask while a sync runs or on a metered network.
 It asks at most once an hour, but at once after a song would not play from its source
 (`Session::index_doubted`). A server still scanning is asked again next time, and a sync it runs during
 a scan keeps no state, so the next check syncs again.
