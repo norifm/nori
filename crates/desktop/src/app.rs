@@ -575,6 +575,8 @@ pub struct App {
     inbox: mpsc::Receiver<Msg>,
     /// Media controls for the process; each session drives them while open.
     mpris: Option<Arc<nori_mpris::Mpris>>,
+    /// The icon in the system tray, while the settings show it.
+    tray: Option<nori_mpris::Tray>,
     /// The queue session over the settings, and the plugins.
     root: Arc<Root>,
     session: Option<Session>,
@@ -1133,12 +1135,12 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
     });
 }
 
-/// The window as the system's controls reach it, from their threads: `0` shows it.
-struct SystemWindow<F>(F);
-
-impl<F: Fn(Option<String>) + Send + Sync + 'static> nori_mpris::Window for SystemWindow<F> {
+impl nori_mpris::Window for crate::compositor::Remote {
     fn show(&self, activation: Option<String>) {
-        (self.0)(activation);
+        crate::compositor::Remote::show(self, activation);
+    }
+    fn toggle(&self, activation: Option<String>) {
+        crate::compositor::Remote::toggle(self, activation);
     }
     fn quit(&self) {
         let _ = slint::quit_event_loop();
@@ -1173,7 +1175,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let (pick_art, pick_app) = (art.clone(), me.clone());
         let pick_compositor = compositor.clone();
         ui.on_pick_art(move |covers, _rev| pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images)));
-        let mpris = nori_mpris::Mpris::for_app(crate::APP_ID, Arc::new(SystemWindow(compositor.raiser()))).ok().map(Arc::new);
+        let mpris = nori_mpris::Mpris::for_app(crate::APP_ID, Arc::new(compositor.remote())).ok().map(Arc::new);
         #[cfg(target_os = "windows")]
         if let Some(m) = mpris.clone() {
             compositor.on_window(move |hwnd| m.attach(hwnd));
@@ -1189,6 +1191,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             tx,
             inbox,
             mpris,
+            tray: None,
             root,
             session: None,
             art,
@@ -1410,6 +1413,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 }
             })
         });
+        a.tray_shown(false);
         let prefs = a.root.app.settings.current().unwrap_or_default();
         match prefs.active_server().cloned() {
             Some(p) => a.open(p, None),
@@ -2025,6 +2029,20 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
 }
 
 impl App {
+    /// The tray icon there while the settings show it; `reworded`: made again in the language set.
+    fn tray_shown(&mut self, reworded: bool) {
+        let shown = self.root.app.settings.prefs(|p| p.tray_icon);
+        if !shown || reworded {
+            self.tray = None;
+        }
+        let Some(mpris) = self.mpris.as_ref().filter(|_| shown && self.tray.is_none()) else { return };
+        let icon = nori_mpris::TrayIcon { name: crate::APP_ID.into(), rgba: crate::icon::rgba().unwrap_or_default(), side: crate::icon::SIDE };
+        match mpris.tray(Arc::new(self.compositor.remote()), icon, words::tray()) {
+            Ok(tray) => self.tray = Some(tray),
+            Err(e) => nori_core::alog::info(&format!("no tray icon: {e}")),
+        }
+    }
+
     /// The window's close button: the window hidden while closing keeps nori playing, else nori quits.
     fn close_window(&self) {
         if self.root.app.settings.prefs(|p| p.close_keeps_playing) {
@@ -7255,6 +7273,7 @@ impl App {
         if changed.is_none() {
             self.say(&format!("{name}: not a setting"), true);
         }
+        self.tray_shown(name == "language");
         if name == "language" {
             if let Some(p) = self.root.app.settings.current() {
                 crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));

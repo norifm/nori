@@ -79,6 +79,8 @@ enum Wake {
     Show { ask: Option<Ask>, activation: Option<String> },
     /// The window off screen while the app runs on.
     Hide,
+    /// The window hidden if it is in front, else shown as by [`Wake::Show`].
+    Toggle(Option<String>),
     /// The GPU finished the last frame it was given.
     #[cfg(not(target_os = "linux"))]
     Drawn,
@@ -489,6 +491,25 @@ impl Shared {
 #[derive(Clone)]
 pub struct Compositor(Rc<Shared>);
 
+/// The window as other threads reach it ([`Compositor::remote`]).
+pub struct Remote(std::sync::Mutex<EventLoopProxy<Wake>>);
+
+impl Remote {
+    /// Shows the window as [`Compositor::shower`] does, with the system's token for coming forward.
+    pub fn show(&self, activation: Option<String>) {
+        self.send(Wake::Show { ask: None, activation });
+    }
+
+    /// Hides the window if it is in front, else shows it.
+    pub fn toggle(&self, activation: Option<String>) {
+        self.send(Wake::Toggle(activation));
+    }
+
+    fn send(&self, wake: Wake) {
+        let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).send_event(wake);
+    }
+}
+
 struct Platform {
     shared: Rc<Shared>,
     event_loop: RefCell<Option<EventLoop<Wake>>>,
@@ -510,7 +531,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] holds: None, #[cfg(target_os = "linux")] mapping: None };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] holds: None, #[cfg(target_os = "linux")] mapping: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -619,17 +640,13 @@ impl Compositor {
         }
     }
 
-    /// Shows the window as [`Compositor::shower`] does, for the system's controls, from any thread,
-    /// with the activation token they were given.
-    pub fn raiser(&self) -> impl Fn(Option<String>) + Send + Sync + 'static {
-        let proxy = std::sync::Mutex::new(self.0.proxy.clone());
-        move |activation| {
-            let _ = proxy.lock().unwrap_or_else(|p| p.into_inner()).send_event(Wake::Show { ask: None, activation });
-        }
+    /// The window as the system's controls reach it, from any thread.
+    pub fn remote(&self) -> Remote {
+        Remote(std::sync::Mutex::new(self.0.proxy.clone()))
     }
 
     /// Takes the window off screen while the app runs on; [`Compositor::shower`]'s asks and
-    /// [`Compositor::raiser`] show it again.
+    /// [`Remote::show`] show it again.
     pub fn hide_window(&self) {
         let _ = self.0.proxy.send_event(Wake::Hide);
     }
@@ -1020,6 +1037,8 @@ struct Runner {
     /// The window's surface taken off screen and put back, on Wayland, which hides no window.
     #[cfg(target_os = "linux")]
     mapping: Option<mapping::Mapping>,
+    /// The window has the keyboard.
+    focused: bool,
 }
 
 impl Runner {
@@ -1456,6 +1475,13 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             Wake::Hide => self.hide_window(),
+            Wake::Toggle(activation) => {
+                if self.focused && !self.shared.hidden.get() {
+                    self.hide_window();
+                } else {
+                    self.show_window(activation);
+                }
+            }
         }
     }
 
@@ -1486,6 +1512,7 @@ impl ApplicationHandler<Wake> for Runner {
             // The size that goes with the new scale comes after, in Resized: the next frame lays the layers out.
             E::ScaleFactorChanged { .. } => redraw(&self.shared),
             E::Focused(on) => {
+                self.focused = on;
                 for role in [Role::Page, Role::Top] {
                     if let Some(l) = self.layer(role) {
                         l.window.dispatch_event(WindowEvent::WindowActiveChanged(on));

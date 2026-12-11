@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod sni;
 #[cfg(any(target_os = "windows", test))]
 mod win;
 
@@ -28,7 +30,44 @@ pub trait Controls: Send + Sync + 'static {
 pub trait Window: Send + Sync + 'static {
     /// Shows the window, raised and focused, with the system's `activation` token where it gave one.
     fn show(&self, activation: Option<String>);
+    /// Hides the window if it is in front, else shows it as [`Window::show`] does.
+    fn toggle(&self, activation: Option<String>);
     fn quit(&self);
+}
+
+/// The tray menu's words, in the client's language.
+pub struct TrayWords {
+    pub show: String,
+    pub play_pause: String,
+    pub next: String,
+    pub previous: String,
+    pub quit: String,
+}
+
+/// The tray's icon: its name in the icon theme (the app id), and the picture for where the theme has
+/// none, `side` by `side` straight RGBA.
+pub struct TrayIcon {
+    pub name: String,
+    pub rgba: Vec<u8>,
+    pub side: u32,
+}
+
+/// What a tray menu item does.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Show,
+    /// Plays or pauses.
+    Toggle,
+    Next,
+    Previous,
+    Quit,
+}
+
+/// The app's icon in the system tray, there while this lives.
+pub struct Tray {
+    #[cfg(target_os = "linux")]
+    _item: sni::Tray,
 }
 
 /// Playback state and current song.
@@ -303,7 +342,7 @@ mod bus {
     /// The session bus. Its Unix socket is connected here: zbus would connect it on the `blocking` crate's
     /// pool, whose thread then stays and wakes twice a second.
     #[cfg(target_os = "linux")]
-    fn session() -> zbus::Result<Builder<'static>> {
+    pub(crate) fn session() -> zbus::Result<Builder<'static>> {
         use std::os::linux::net::SocketAddrExt;
         use std::os::unix::net::{SocketAddr, UnixStream};
         use zbus::address::transport::{Transport, UnixSocket};
@@ -320,7 +359,7 @@ mod bus {
 
     /// `builder`'s connection, its executor run on a thread of its own named `name`, where its objects
     /// are called.
-    fn running(builder: Builder<'static>, name: &str) -> Result<Connection, String> {
+    pub(crate) fn running(builder: Builder<'static>, name: &str) -> Result<Connection, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name(name.into())
@@ -488,6 +527,9 @@ mod bus {
         impl Window for Asked {
             fn show(&self, _: Option<String>) {
                 self.ask("show".into());
+            }
+            fn toggle(&self, _: Option<String>) {
+                self.ask("toggle window".into());
             }
             fn quit(&self) {
                 self.ask("quit".into());
@@ -937,6 +979,18 @@ impl Mpris {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Mpris::started(desktop_entry, Some(window))
+    }
+
+    /// Puts the app's icon in the system tray: a click shows or hides `window`, a middle click plays or
+    /// pauses, and its menu shows the window, plays, skips and quits.
+    pub fn tray(&self, window: Arc<dyn Window>, icon: TrayIcon, words: TrayWords) -> Result<Tray, String> {
+        #[cfg(target_os = "linux")]
+        return Ok(Tray { _item: sni::Tray::start(bus::session().map_err(|e| e.to_string())?, self.current.clone(), window, icon, words)? });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (window, icon, words);
+            Err("no tray here yet".into())
+        }
     }
 
     /// Binds Windows SMTC, `WM_APPCOMMAND`, and taskbar thumbnail buttons to the main window's `hwnd`.
