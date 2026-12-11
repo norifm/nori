@@ -55,15 +55,17 @@ pub enum SettingsPage {
     LyricsSources,
     /// Home's rows to show, hide and order (reached from Look). The phone draws its own.
     HomeRows,
+    /// The first run's page of online lookups, each its own switch, all of them also on their own pages.
+    SetupOnline,
     Library,
     Data,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 10] = {
+    pub const ALL: [SettingsPage; 11] = {
         use SettingsPage::*;
-        [Servers, Playing, Sound, Look, HomeRows, Lyrics, LyricsSources, Library, Data, About]
+        [Servers, Playing, Sound, Look, HomeRows, SetupOnline, Lyrics, LyricsSources, Library, Data, About]
     };
 }
 
@@ -220,7 +222,7 @@ pub struct PageFacts {
 
 /// The pages `client` has, in the order the root lists them; those the profile opens.
 pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage> {
-    let offered = |p: SettingsPage| p != SettingsPage::HomeRows && match client {
+    let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::SetupOnline) && match client {
         SettingsClient::Phone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
         SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Data | SettingsPage::About),
@@ -232,7 +234,7 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
     use SettingsPart::*;
     match page {
         SettingsPage::Servers => &[Profiles],
-        SettingsPage::Playing => &[Playback],
+        SettingsPage::Playing | SettingsPage::SetupOnline => &[Playback],
         SettingsPage::Sound => &[Sound],
         SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
@@ -308,6 +310,7 @@ impl Page<'_> {
             SettingsPage::Sound => self.sound(),
             SettingsPage::Look => self.look(),
             SettingsPage::HomeRows => self.home_rows(),
+            SettingsPage::SetupOnline => self.setup_online(),
             SettingsPage::Lyrics => self.lyrics(),
             SettingsPage::LyricsSources => self.lyrics_sources(),
             SettingsPage::Library => self.library(),
@@ -468,6 +471,17 @@ impl Page<'_> {
         let mut ranked: Vec<SettingsRow> = (0..self.s.lyrics_sources.len() as u32).map(|index| row(RowItem::LyricsSource { index })).collect();
         ranked.push(row(RowItem::Note { note: SettingsNote::LyricsSources }));
         vec![(SectionId::AskedOrder, ranked)]
+    }
+
+    /// Each online lookup's own switch, the same whatever the profile (the settings are the app's); AutoEQ's
+    /// only where there is AutoEQ (phone and desktop). The master switch stays on Library's page.
+    fn setup_online(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+        let mut rows = vec![self.setting("lyricsOnline")];
+        if self.windowed() {
+            rows.push(self.setting("autoEqDownload"));
+        }
+        rows.push(self.setting("similarListenBrainz"));
+        vec![(SectionId::Online, rows)]
     }
 
     fn library(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -728,6 +742,24 @@ mod tests {
         let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
         let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");
+    }
+
+    #[test]
+    fn the_first_runs_online_page_holds_each_lookups_own_switch() {
+        let d = StoredPrefs::default();
+        let s = state(&d, Output::default(), &model());
+        let windowed = ["lyricsOnline", "autoEqDownload", "similarListenBrainz"];
+        let others = ["lyricsOnline", "similarListenBrainz"];
+        for (client, want) in [(SettingsClient::Phone, &windowed[..]), (SettingsClient::Desktop, &windowed), (SettingsClient::Terminal, &others), (SettingsClient::Web, &others)] {
+            assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::SetupOnline), "{client:?}: not a category of its own");
+            let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, client, &d, &s, &facts()).into_iter().flat_map(|s| s.rows).collect();
+            assert_eq!(names(&rows, true), want, "{client:?}");
+            let settings = names(&every_row(client, &d, &facts()), true);
+            assert!(want.iter().all(|n| settings.iter().any(|s| s == n)), "{client:?}: each also on a page of Settings, to change later");
+        }
+        let no_lyrics = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| *p != SettingsPart::Lyrics).collect(), ..facts() };
+        let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, SettingsClient::Phone, &d, &s, &no_lyrics).into_iter().flat_map(|s| s.rows).collect();
+        assert_eq!(names(&rows, true), windowed, "the same switches whatever the profile: the settings are the app's");
     }
 
     #[test]

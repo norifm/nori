@@ -1,11 +1,13 @@
 <script lang="ts">
   // The first run's questions once its first profile is in, over the app opening under them, one to a page
   // (the core's `setup_steps`). A question shows what the answer chosen does on four covers, its
-  // answers as rows: a pick is taken at once and plays across the preview, Continue moves on. The look is
-  // Settings' own, taken as it is picked, and Start listening ends the run.
+  // answers as rows: a pick is taken at once and plays across the preview, Continue moves on. The online
+  // lookups are Settings' own switches (the core's `SetupOnline` page) and the look is Settings' own, each
+  // taken as it is picked; Start listening ends the run.
   import { Tween } from "svelte/motion";
   import { cubicOut } from "svelte/easing";
   import { ask } from "../rpc";
+  import type { SettingsSection } from "../state/types";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import Look from "./Look.svelte";
@@ -26,6 +28,17 @@
   function go(by: number) {
     way = by;
     at += by;
+  }
+
+  /** The online lookups' switches, read again after each flip. */
+  let online = $state<SettingsSection[]>([]);
+  const readOnline = async () => (online = JSON.parse(await ask<string>("settings_page", "SetupOnline")) as SettingsSection[]);
+  $effect(() => {
+    if (shown.step === "Online") void readOnline();
+  });
+  async function flip(name: string, on: boolean) {
+    await ask("setting", name, on ? "true" : "false");
+    await readOnline();
   }
 
   /** Picks played so far: each one runs the playhead once across the preview. */
@@ -113,6 +126,21 @@
             </button>
           {/each}
         </div>
+      {:else if shown.step === "Online"}
+        {#each online as sec (sec.id)}
+          <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
+          <div class="group">
+            {#each sec.rows.filter((r) => r.shown) as r, i (i)}
+              {#if r.item.kind === "setting"}
+                {@const it = r.item}
+                <label class="group-row" class:off={!r.enabled} data-setting={it.name}>
+                  <span class="words">{W.settingNames[it.name] ?? it.name}</span>
+                  <input type="checkbox" class="switch" aria-label={W.settingNames[it.name] ?? it.name} checked={it.value === "true"} disabled={!r.enabled} onchange={(e) => void flip(it.name, e.currentTarget.checked)} />
+                </label>
+              {/if}
+            {/each}
+          </div>
+        {/each}
       {:else}
         <Look showLanguage={false} />
       {/if}
@@ -120,7 +148,7 @@
   {/key}
   <div class="start">
     {#if last}<button class="pill" id="setup-start" onclick={end}>{W.setupStart}</button>
-    {:else}<button class="pill" id="setup-continue" disabled={!chosen} onclick={() => go(1)}>{W.continueOn}</button>{/if}
+    {:else}<button class="pill" id="setup-continue" disabled={shown.answers.length > 0 && !chosen} onclick={() => go(1)}>{W.continueOn}</button>{/if}
   </div>
 </div>
 

@@ -2608,8 +2608,14 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let Some(s) = app.setup.clone() else { return };
     let step = s.step();
     let look = step == nori_core::setup::SetupStep::Look;
+    let rows = app.setup_rows();
     let answers = nori_core::setup::setup_answers(step);
-    let height = if look { 17 } else { 14 + 3 * answers.len() as u16 };
+    // The online lookups' rows: each section's title, its rows and a line after, then Continue.
+    let height = match (look, rows.is_empty()) {
+        (true, _) => 17,
+        (false, false) => 7 + rows.iter().map(|s| s.rows.len() as u16 + 2).sum::<u16>(),
+        (false, true) => 14 + 3 * answers.len() as u16,
+    };
     let col = centred(Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area }, 64, height);
     // The bar: Back while there is a page before, the steps as dots (the one shown a pill in the accent), Skip.
     if s.at > 0 {
@@ -2629,8 +2635,8 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
     text(f, row_of(col, 2), crate::text::setup_step(step), bold().fg(t.ink));
     let body = below(col, 4);
-    if look {
-        look_page(f, body, app, &s, t);
+    if !rows.is_empty() {
+        rows_page(f, body, app, &s, &rows, look, t);
     } else {
         let chosen = s.answered(step);
         let preview = Rect { height: 5, ..body };
@@ -2661,7 +2667,7 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         pill(f, continues, crate::text::setup_continue(), chosen.is_some(), s.line == answers.len(), t);
         app.hits.push((continues, Hit::Button(Button::SetupContinue)));
     }
-    text(f, row_of(col, height - 1), &format!("  {}", crate::text::setup_keys(look, s.at > 0)), t.dim());
+    text(f, row_of(col, height - 1), &format!("  {}", crate::text::setup_keys(!rows.is_empty(), s.at > 0)), t.dim());
 }
 
 /// A grouped card's outline on the raised surface.
@@ -2721,13 +2727,12 @@ fn listening_preview(f: &mut Frame, r: Rect, chosen: Option<nori_core::setup::Se
     }
 }
 
-/// The look: Settings' own season and appearance sections as Settings draws them, each change taken at
-/// once; then Start listening.
-fn look_page(f: &mut Frame, area: Rect, app: &mut App, s: &crate::app::Setup, t: &Theme) {
-    let sections = app.setup_look();
+/// A page of Settings' own sections as Settings draws them, each change taken at once: the online
+/// lookups, then Continue; or the look's season and appearance, then Start listening.
+fn rows_page(f: &mut Frame, area: Rect, app: &mut App, s: &crate::app::Setup, sections: &[crate::settings_view::Section], look: bool, t: &Theme) {
     let mut y = area.y;
     let mut at = 0;
-    for section in &sections {
+    for section in sections {
         put(f, Paragraph::new(setting_line(&SLine::Title(&section.title), None, area.width as usize, t)), Rect { y, height: 1, ..area });
         y += 1;
         for row in &section.rows {
@@ -2744,9 +2749,10 @@ fn look_page(f: &mut Frame, area: Rect, app: &mut App, s: &crate::app::Setup, t:
         }
         y += 1;
     }
-    let start = Rect { y, height: 1, ..area };
-    pill(f, start, crate::text::setup_start(), true, s.line == at, t);
-    app.hits.push((start, Hit::Button(Button::SetupStart)));
+    let r = Rect { y, height: 1, ..area };
+    let (words, button) = if look { (crate::text::setup_start(), Button::SetupStart) } else { (crate::text::setup_continue(), Button::SetupContinue) };
+    pill(f, r, words, true, s.line == at, t);
+    app.hits.push((r, Hit::Button(button)));
 }
 
 /// The chosen kind's page: its form, or with an account and nothing to fill, two ways on.

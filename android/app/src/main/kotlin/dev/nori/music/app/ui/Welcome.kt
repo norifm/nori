@@ -256,7 +256,11 @@ fun SetupPages(vm: SettingsViewModel, setup: SetupUi) {
                 label = "setup",
             ) { at ->
                 val step = setup.steps[at]
-                if (step == SetupStep.LOOK) LookStep(vm) else AnswerStep(vm, step, setup.answers[step])
+                when (step) {
+                    SetupStep.LOOK -> LookStep(vm)
+                    SetupStep.ONLINE -> OnlineStep(vm)
+                    else -> AnswerStep(vm, step, setup.answers[step])
+                }
             }
         }
     }
@@ -460,6 +464,24 @@ private fun waveform(n: Int, steps: Int): List<Float> = List(n) { i ->
     val t = i * 22f / n
     val v = 0.25f + 0.75f * abs(sin(t * 0.55f) * cos(t * 0.21f + 0.4f))
     if (steps > 0) (kotlin.math.ceil(v * steps) / steps).coerceAtMost(1f) else v
+}
+
+/** The online lookups, each Settings' own switch, taken as it is flipped; Continue goes on. */
+@Composable
+private fun OnlineStep(vm: SettingsViewModel) {
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val facts by vm.settingsFacts.collectAsStateWithLifecycle()
+    val res = androidx.compose.ui.platform.LocalResources.current
+    val sections = remember(prefs, facts, res) { vm.settingsPage("setup-online", prefs, facts, res)?.sections.orEmpty() }
+    ActionPage(content = {
+        StepTitle(SetupStep.ONLINE)
+        Column(Modifier.takesRemote(SetupStep.ONLINE)) { sections.forEach { SettingsSectionRows(vm, it, null) } }
+    }) { place ->
+        PillButton(
+            say.setupContinue, null, vm::setupNext,
+            place.navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-continue"), prominent = true,
+        )
+    }
 }
 
 /**

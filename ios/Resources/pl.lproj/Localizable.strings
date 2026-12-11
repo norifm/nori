@@ -194,6 +194,7 @@
 "Favorites" = "Ulubione";
 "February" = "Luty";
 "Filling the offline index…" = "Tworzenie indeksu offline…";
+"Find missing lyrics online" = "Szukaj brakujących tekstów w sieci";
 "Finding lyrics for %@…" = "Szukanie tekstu do %@…";
 "Finding songs: %lld of %lld" = "Szukanie utworów: %lld z %lld";
 "Finish in Safari, or scan to pay on your phone" = "Dokończ w Safari lub zeskanuj kod, aby zapłacić telefonem";
@@ -363,6 +364,7 @@
 "Offline index: %@" = "Indeks offline: %@";
 "On" = "Włączone";
 "One per line, as Name: value." = "Jeden w wierszu, jako Nazwa: wartość.";
+"Online extras" = "Dodatki online";
 "Only SOCKS5 proxies work here." = "Tutaj działają tylko serwery proxy SOCKS5.";
 "Open in browser" = "Otwórz w przeglądarce";
 "Optional" = "Opcjonalnie";

@@ -881,6 +881,12 @@ pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::brow
         .collect()
 }
 
+/// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.
+pub fn setup_online(p: &StoredPrefs, own: &Own, rules: nori_core::browse::ProfileRules, today: Day) -> Vec<Section> {
+    let state = settings_model::state(p, settings_model::Output::default(), &own.shared.settings.model);
+    core_sections(SettingsPage::SetupOnline, p, &state, &Facts { rules, ..Facts::default() }, own, today)
+}
+
 /// The terminal's own group.
 fn own_page(o: &Own, f: &Facts) -> Vec<Section> {
     let toggle = |switch, title: &str, detail: &str, on, enabled| Row::Toggle { switch, title: title.into(), detail: detail.into(), on, enabled };

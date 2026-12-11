@@ -161,6 +161,7 @@ private val GROUPS = listOf(
     Triple("look", dev.nori.music.ffi.settings.SettingsPage.LOOK, R.string.settings_group_look to R.string.settings_group_look_summary),
     Triple("lyrics", dev.nori.music.ffi.settings.SettingsPage.LYRICS, R.string.settings_group_lyrics to R.string.settings_group_lyrics_summary),
     Triple("lyrics-sources", dev.nori.music.ffi.settings.SettingsPage.LYRICS_SOURCES, R.string.settings_page_lyrics_sources to 0),
+    Triple("setup-online", dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE, R.string.setup_online to 0),
     Triple("library", dev.nori.music.ffi.settings.SettingsPage.LIBRARY, R.string.settings_group_library to R.string.settings_group_library_summary),
     Triple("data", dev.nori.music.ffi.settings.SettingsPage.DATA, R.string.settings_group_data to R.string.settings_group_data_summary),
     Triple("about", dev.nori.music.ffi.settings.SettingsPage.ABOUT, R.string.settings_group_about to R.string.settings_group_about_summary),
@@ -363,7 +364,8 @@ class SettingsSearch(private val res: Resources, p: StoredPrefs, s: SettingsStat
 fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s: SettingsState, parts: List<SettingsPart>): SettingsPage? {
     if (id == "licences") return SettingsPage(res.getString(R.string.settings_page_licences), emptyList())
     val (_, page, words) = GROUPS.firstOrNull { it.first == id } ?: return null
-    if (page !in dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)) return null
+    // The first run's page is no category of Settings, so the list leaves it out.
+    if (page != dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE && page !in dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)) return null
     val b = PageBuilder(res, p, f, s)
     val sections = dev.nori.music.ffi.settings.settingsPage(page, SettingsClient.PHONE, p, s, pageFacts(res, f, parts))
     // A server's libraries are drawn inside the server in use, not as rows of their own.

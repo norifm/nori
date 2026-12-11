@@ -630,6 +630,7 @@ class Say(private val r: Resources) {
         when (step) {
             dev.nori.music.ffi.settings.SetupStep.LISTENING -> R.string.setup_listening
             dev.nori.music.ffi.settings.SetupStep.DATA -> R.string.setup_data
+            dev.nori.music.ffi.settings.SetupStep.ONLINE -> R.string.setup_online
             dev.nori.music.ffi.settings.SetupStep.LOOK -> R.string.setup_look
         },
     )

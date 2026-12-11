@@ -2429,15 +2429,40 @@ fn setup_steps() -> Vec<SetupStep> {
     nori_core::setup::setup_steps(false)
 }
 
-/// The first run's questions as JSON to free, in order: `[{step, answers}]`, each by its name in the core
-/// (`Listening`, `Look`; `Albums`, `Blended`, ...).
+/// The first run's questions as JSON to free, in order: `[{step, answers, settings}]`, each by its name in the
+/// core (`Listening`, `Online`, `Look`; `Albums`, `Blended`, ...); `settings` the switches a page of Settings'
+/// own rows holds, by name (the online lookups).
 #[no_mangle]
 pub extern "C" fn nori_ios_setup() -> *mut c_char {
     nori_core::door::door(|| {
         let named = |a: &SetupAnswer| format!("{a:?}");
-        let steps: Vec<Value> = setup_steps().into_iter().map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(named).collect::<Vec<_>>() })).collect();
+        let steps: Vec<Value> = setup_steps()
+            .into_iter()
+            .map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(named).collect::<Vec<_>>(), "settings": setup_rows(s) }))
+            .collect();
         owned(&json!(steps))
     })
+}
+
+/// The settings first-run page `step` holds as Settings' own rows, by name: the online lookups as a phone's
+/// page has them, of which the iPod draws those its Settings shows.
+fn setup_rows(step: SetupStep) -> Vec<String> {
+    use nori_core::settings_model::{self, Output};
+    use nori_core::settings_pages::{self, PageFacts, RowItem, SettingsClient, SettingsPage, SettingsPart};
+    if step != SetupStep::Online {
+        return Vec::new();
+    }
+    let p = nori_core::settings::StoredPrefs::default();
+    let state = settings_model::state(&p, Output::default(), &Default::default());
+    let facts = PageFacts { parts: vec![SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics], ..PageFacts::default() };
+    settings_pages::page(SettingsPage::SetupOnline, SettingsClient::Phone, &p, &state, &facts)
+        .into_iter()
+        .flat_map(|s| s.rows)
+        .filter_map(|r| match r.item {
+            RowItem::Setting { spec, .. } => Some(spec.name),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Answer `answer` of question `step` (`nori_ios_setup`'s indices) given: the settings it stands for set as

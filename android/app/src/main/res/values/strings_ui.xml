@@ -362,6 +362,7 @@
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">Loops, tempo bends and drops, like a DJ</string>
     <string name="setup_data">On mobile data</string>
+    <string name="setup_online">Online extras</string>
     <string name="setup_original">Original quality</string>
     <string name="setup_original_detail">Files as they are on your server</string>
     <string name="setup_high">High quality</string>

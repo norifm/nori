@@ -477,8 +477,9 @@ These rules hold behind the answers:
   sheet. Then each source signs in: one picked opens its own page, several are listed, and the app opens
   under them once a profile is in. The questions follow (the mobile data one only where the device has
   it), each answer changed by name as any setting is. The AutoMix question plays the same four covers on
-  every client, and the look is Settings' own appearance and season rows. Profiles added later, and
-  restored ones, skip it.
+  every client. The online extras are Settings' own switches for each lookup (lyrics, the AutoEQ list where
+  the client has AutoEQ, similar music), the same for every profile; the master switch stays in Settings. The
+  look is Settings' own appearance and season rows. Profiles added later, and restored ones, skip it.
 - **The profiles keep the user's order** (`StoredPrefs::servers`). Every list and switcher shows them in
   that order, and switching keeps it.
 

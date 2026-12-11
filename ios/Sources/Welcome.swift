@@ -131,18 +131,20 @@ final class SetupRun {
     struct Question {
         let step: String
         let answers: [String]
+        /// The switches a page of Settings' own rows holds, by name.
+        let settings: [String]
     }
 
     let questions: [Question] = (takenJSON(nori_ios_setup()) as? [[String: Any]] ?? []).map {
-        Question(step: $0["step"] as? String ?? "", answers: $0["answers"] as? [String] ?? [])
+        Question(step: $0["step"] as? String ?? "", answers: $0["answers"] as? [String] ?? [], settings: $0["settings"] as? [String] ?? [])
     }
     var at = 0
     var answers: [Int: Int] = [:]
 }
 
 /// One question to a page under a bar of Back, the run as dots (the one shown in the accent) and Skip: an
-/// answer picked sets what it stands for at once and its preview plays it, Continue goes on; the look is taken
-/// as it is picked, and Start listening ends the run.
+/// answer picked sets what it stands for at once and its preview plays it, Continue goes on; the online lookups
+/// and the look are taken as they are picked, and Start listening ends the run.
 final class SetupPage: UIViewController {
     private let run: SetupRun
     private let back = GlyphButton(Glyph.draw(Iconoir.navArrowLeft, 24), Say.setupBack)
@@ -218,7 +220,7 @@ final class SetupPage: UIViewController {
         }
         let q = run.questions[run.at]
         answering = nil
-        let page = q.answers.isEmpty ? look() : answers(q)
+        let page = !q.answers.isEmpty ? answers(q) : !q.settings.isEmpty ? switches(q) : look()
         page.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(page)
         NSLayoutConstraint.activate([
@@ -314,6 +316,33 @@ final class SetupPage: UIViewController {
         run.answers[run.at] = i
         layAnswers()
         shown.preview.play(shown.question.answers[i])
+    }
+
+    /// The online lookups: Settings' own switches of those this client shows, each set as it is flipped;
+    /// Continue at the foot.
+    private func switches(_ q: SetupRun.Question) -> UIView {
+        let values = Dictionary((takenJSON(nori_ios_settings()) as? [[String: Any]] ?? []).compactMap { r in
+            (r["name"] as? String).map { ($0, r["value"] as? String ?? "") }
+        }, uniquingKeysWith: { a, _ in a })
+        let labels = Dictionary(Say.settings.flatMap { $0.rows }.map { ($0.name, $0.label) }, uniquingKeysWith: { a, _ in a })
+        let rows: [GroupRow] = q.settings.compactMap { name in
+            guard let label = labels[name], let value = values[name] else { return nil }
+            let toggle = UISwitch()
+            toggle.isOn = value == "true"
+            toggle.onTintColor = Theme.switchOn
+            toggle.addAction { [weak toggle] in
+                guard let toggle else { return }
+                _ = name.withCString { n in (toggle.isOn ? "true" : "false").withCString { v in nori_ios_set(n, v) } }
+            }
+            let row = GroupRow(label, trailing: toggle)
+            row.title.numberOfLines = 2
+            return row
+        }
+        let page = scrolling([heading(q.step), GroupCard(rows)], spacing: 0, foot: 78)
+        let next = PillButton(Say.continueLabel, nil)
+        next.addAction { [weak self] in self?.move(1) }
+        pin(next, in: page)
+        return page
     }
 
     /// The look, taken as it is picked, with Settings' own Appearance controls; Start listening at the foot.

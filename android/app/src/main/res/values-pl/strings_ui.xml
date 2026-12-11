@@ -361,6 +361,7 @@
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">Pętle, zmiany tempa i dropy jak u DJ-a</string>
     <string name="setup_data">Przez sieć komórkową</string>
+    <string name="setup_online">Dodatki online</string>
     <string name="setup_original">Jakość oryginalna</string>
     <string name="setup_original_detail">Oryginalne pliki z serwera</string>
     <string name="setup_high">Wysoka jakość</string>

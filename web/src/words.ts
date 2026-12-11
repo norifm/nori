@@ -137,7 +137,7 @@ export const W = localized({
   setupSkip: "Skip",
   setupStart: "Start listening",
   /** A question's title, by the core's `SetupStep`. */
-  setupSteps: { Listening: "Between songs", Look: "Make it yours" } as Record<string, string>,
+  setupSteps: { Listening: "Between songs", Online: "Online extras", Look: "Make it yours" } as Record<string, string>,
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],

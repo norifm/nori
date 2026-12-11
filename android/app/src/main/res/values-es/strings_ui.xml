@@ -353,6 +353,7 @@
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">Bucles, cambios de tempo y bajadas, como un DJ</string>
     <string name="setup_data">Sobre datos móviles</string>
+    <string name="setup_online">Extras en línea</string>
     <string name="setup_original">Calidad original</string>
     <string name="setup_original_detail">Archivos como están en su servidor</string>
     <string name="setup_high">Alta calidad</string>

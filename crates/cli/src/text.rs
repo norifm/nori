@@ -282,6 +282,7 @@ pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
     match step {
         S::Listening => tr("Between songs"),
         S::Data => tr("On mobile data"),
+        S::Online => tr("Online extras"),
         S::Look => tr("Make it yours"),
     }
 }
@@ -301,8 +302,8 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
 
 /// A first-run page's keys: the look's move and pick, a question's pick, continue and skip; back where
 /// there is a page before.
-pub fn setup_keys(look: bool, back: bool) -> String {
-    let mut keys = vec![if look { tr("↑ ↓ ← → move · enter pick") } else { tr("↑ ↓ choose · enter pick · c continue · s skip") }];
+pub fn setup_keys(rows: bool, back: bool) -> String {
+    let mut keys = vec![if rows { tr("↑ ↓ ← → move · enter pick") } else { tr("↑ ↓ choose · enter pick · c continue · s skip") }];
     if back {
         keys.push(tr("esc back"));
     }

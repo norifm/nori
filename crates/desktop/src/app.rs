@@ -7221,7 +7221,7 @@ impl App {
         if view == View::HomeRows {
             ui.set_sub_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
-        self.setup_look_shown(&prefs, today);
+        self.setup_rows_shown(&prefs, today);
     }
 
     fn setting(&mut self, name: &str, value: &str) {
@@ -7273,15 +7273,21 @@ impl App {
             s.show(&ui);
         }
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        self.setup_look_shown(&prefs, crate::look::Today::now());
+        self.setup_rows_shown(&prefs, crate::look::Today::now());
         self.place_player();
     }
 
-    /// The first run's last page's season and appearance, as Settings has them, while it shows.
-    fn setup_look_shown(&self, prefs: &nori_core::settings::StoredPrefs, today: crate::look::Today) {
-        let look = self.setup.as_ref().is_some_and(|s| s.step() == nori_core::setup::SetupStep::Look);
-        let rows = if look { crate::settings::setup_look_rows(&self.root.app.settings.model, prefs, &self.facts, self.kinds(), &self.plugged, today) } else { ModelRc::default() };
-        self.ui().set_setup_look_rows(rows);
+    /// The first run's page of Settings' own rows, as Settings has them, while it shows: the online lookups,
+    /// or the last page's season and appearance.
+    fn setup_rows_shown(&self, prefs: &nori_core::settings::StoredPrefs, today: crate::look::Today) {
+        use nori_core::setup::SetupStep;
+        let model = &self.root.app.settings.model;
+        let rows = match self.setup.as_ref().map(|s| s.step()) {
+            Some(SetupStep::Look) => crate::settings::setup_look_rows(model, prefs, &self.facts, self.kinds(), &self.plugged, today),
+            Some(SetupStep::Online) => crate::settings::setup_online_rows(model, prefs, &self.facts, self.kinds(), &self.plugged, today),
+            _ => ModelRc::default(),
+        };
+        self.ui().set_setup_rows(rows);
     }
 
     /// Takes `event` on the first run's welcome and does what it asks: installs the plugins picked, or, once a
@@ -10204,6 +10210,39 @@ pub(crate) mod tests {
         let (at, size) = (e.absolute_position(), e.size());
         press(ui.window(), at.x + size.width / 2.0, at.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
         settled(ui);
+    }
+
+    /// The first run's online lookups: Settings' own switches, each flipped as Settings flips it, and Continue
+    /// on with nothing to pick.
+    #[test]
+    fn the_online_lookups_are_settings_own_switches() {
+        use nori_core::setup::SetupStep;
+        let ui = testing_window();
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        let mut setup = crate::setup::Setup::new(nori_core::setup::setup_steps(false));
+        assert!(setup.next());
+        assert_eq!(setup.step(), SetupStep::Online);
+        ui.set_first_run_words(words::first_run());
+        ui.set_setup_open(true);
+        setup.show(&ui);
+        let rows = crate::settings::setup_online_rows(&Default::default(), &nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), today);
+        let names: Vec<String> = rows.iter().map(|r| r.name.to_string()).filter(|n| !n.is_empty()).collect();
+        assert_eq!(names, ["lyricsOnline", "autoEqDownload", "similarListenBrainz"]);
+        ui.set_setup_rows(rows);
+        let did = Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen = did.clone();
+        ui.on_setting_toggled(move |name, on| seen.borrow_mut().push(format!("{name} {on}")));
+        let seen = did.clone();
+        ui.on_setup_next(move || seen.borrow_mut().push("next".into()));
+        ui.show().unwrap();
+        keep_shot(&settled(&ui), "setup-online");
+        let lines: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SettingLine").collect();
+        let toggle = line_named(ui.get_setup_rows(), lines, "similarListenBrainz").query_descendants().match_inherits("Toggle").find_first().expect("its switch");
+        click_middle(&ui, &toggle);
+        let pill = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "WidePill").next().expect("Continue");
+        click_middle(&ui, &pill);
+        assert_eq!(*did.borrow(), ["similarListenBrainz false", "next"]);
     }
 
     /// Writes `shot` to `NORI_DESKTOP_SHOTS`/`name`.ppm when that is set.

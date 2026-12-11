@@ -313,6 +313,7 @@ pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
     match step {
         S::Listening => tr("Between songs"),
         S::Data => tr("On mobile data"),
+        S::Online => tr("Online extras"),
         S::Look => tr("Make it yours"),
     }
 }

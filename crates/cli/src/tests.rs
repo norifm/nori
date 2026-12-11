@@ -4826,11 +4826,39 @@ fn the_first_question_previews_how_songs_follow() {
     assert!(a.cmds.ends_with(&picks(SetupAnswer::AutoMix)), "a click picks: {:?}", a.cmds);
     a.cmds.clear();
     key(&mut a, KeyCode::Char('c'));
-    assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Look), "Continue goes on");
+    assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Online), "Continue goes on");
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.setup.as_ref().map(|s| s.line), Some(1), "back on the pick");
     key(&mut a, KeyCode::Char('s'));
-    assert!(a.cmds.is_empty() && a.setup.as_ref().map(|s| s.step()) == Some(SetupStep::Look), "skip keeps the settings");
+    assert!(a.cmds.is_empty() && a.setup.as_ref().map(|s| s.step()) == Some(SetupStep::Online), "skip keeps the settings");
+    key(&mut a, KeyCode::Esc);
+    draw(&mut a, 90, 30);
+    let r = hit_rect(&a, Hit::Button(Button::SetupContinue));
+    click(&mut a, r.x + 1, r.y);
+    assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Online), "and so does a click on it");
+}
+
+/// The online lookups: each one's own switch as Settings has it, flipped at once; Continue goes on.
+#[test]
+fn the_online_lookups_are_switched_as_settings_has_them() {
+    use nori_core::setup::SetupStep;
+    let mut a = app();
+    a.setup_start();
+    key(&mut a, KeyCode::Char('s'));
+    assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Online));
+    let s = draw(&mut a, 90, 30);
+    dump("setup-online", &s);
+    for words in ["Online extras", "Find missing lyrics online", "Similar music from ListenBrainz", "Skip", crate::text::setup_continue()] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.split_off(0), vec![Cmd::Setting("lyricsOnline".into(), "false".into())], "switched off, as Settings does");
+    let rows = a.setup_rows().iter().map(|s| s.rows.len()).sum::<usize>();
+    for _ in 0..rows {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Look), "Continue goes on");
     key(&mut a, KeyCode::Esc);
     draw(&mut a, 90, 30);
     let r = hit_rect(&a, Hit::Button(Button::SetupContinue));
@@ -4849,6 +4877,7 @@ fn the_look_is_taken_as_it_is_picked() {
         a.prefs_changed(p.clone(), p);
         a.setup_start();
         key(&mut a, KeyCode::Char('s'));
+        key(&mut a, KeyCode::Char('s'));
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-look-{name}"), &s);
         for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the calendar", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_start(), "‹ Back"] {
@@ -4859,9 +4888,10 @@ fn the_look_is_taken_as_it_is_picked() {
     let mut a = app();
     a.setup_start();
     key(&mut a, KeyCode::Char('s'));
+    key(&mut a, KeyCode::Char('s'));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.split_off(0), vec![Cmd::Setting("season".into(), "SPRING".into())], "a season, as Settings picks it");
-    let rows = a.setup_look().iter().map(|s| s.rows.len()).sum::<usize>();
+    let rows = a.setup_rows().iter().map(|s| s.rows.len()).sum::<usize>();
     for _ in 1..rows {
         key(&mut a, KeyCode::Down);
     }

@@ -339,6 +339,7 @@ enum Say {
                 ("profilePerOutput", L("Sound profile per output")),
             ]),
             (L("Lyrics"), [
+                ("lyricsOnline", L("Find missing lyrics online")),
                 ("lyricsTranslation", L("Show translations")),
                 ("lyricsPreferWords", L("Prefer word-timed lyrics")),
             ]),
@@ -544,7 +545,13 @@ enum Say {
     static var setupSkip: String { L("Skip") }
     static var setupStart: String { L("Start listening") }
     /// A first-run question's title, by its name in the core. The iPod is never asked about mobile data.
-    static func setupStep(_ step: String) -> String { step == "Listening" ? L("Between songs") : L("Make it yours") }
+    static func setupStep(_ step: String) -> String {
+        switch step {
+        case "Listening": return L("Between songs")
+        case "Online": return L("Online extras")
+        default: return L("Make it yours")
+        }
+    }
     /// A first-run answer's name and the line under it, by its name in the core.
     static func setupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {

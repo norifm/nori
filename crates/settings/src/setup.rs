@@ -12,6 +12,9 @@ pub enum SetupStep {
     Listening,
     /// The quality on mobile data.
     Data,
+    /// Online lookups, Settings' own switches (the `SetupOnline` page), each taken as it is flipped; no
+    /// [`SetupAnswer`].
+    Online,
     /// Appearance and season, each pick taken as it is made; no [`SetupAnswer`].
     Look,
 }
@@ -45,7 +48,7 @@ pub struct SettingPick {
 /// The questions a first run asks, in order; `mobile_data`: the device streams over a mobile network.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn setup_steps(mobile_data: bool) -> Vec<SetupStep> {
-    [SetupStep::Listening, SetupStep::Data, SetupStep::Look].into_iter().filter(|s| mobile_data || *s != SetupStep::Data).collect()
+    [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look].into_iter().filter(|s| mobile_data || *s != SetupStep::Data).collect()
 }
 
 /// The answers `step` offers, in order.
@@ -55,7 +58,7 @@ pub fn setup_answers(step: SetupStep) -> Vec<SetupAnswer> {
     match step {
         SetupStep::Listening => vec![NoMixing, AutoMix, AutoMixDj],
         SetupStep::Data => vec![Original, High, SaveData],
-        SetupStep::Look => Vec::new(),
+        SetupStep::Online | SetupStep::Look => Vec::new(),
     }
 }
 
@@ -112,7 +115,7 @@ mod tests {
 
     #[test]
     fn data_is_asked_only_with_mobile_data() {
-        assert_eq!(setup_steps(true), [SetupStep::Listening, SetupStep::Data, SetupStep::Look]);
-        assert_eq!(setup_steps(false), [SetupStep::Listening, SetupStep::Look]);
+        assert_eq!(setup_steps(true), [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look]);
+        assert_eq!(setup_steps(false), [SetupStep::Listening, SetupStep::Online, SetupStep::Look]);
     }
 }

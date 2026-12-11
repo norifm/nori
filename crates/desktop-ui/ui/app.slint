@@ -10403,12 +10403,15 @@ export component AppWindow inherits Window {
     callback welcome-continue();
     callback welcome-back();
     // The first run's questions (setup.rs): the page shown of `setup-count`, the way it came (1 on, -1 back),
-    // its title and answers; the last page's season and appearance, as Settings has them, instead.
+    // its title and answers; a page of Settings' own rows instead (the online lookups, the last page's season
+    // and appearance) in `setup-rows`.
     in property <bool> setup-open;
     in property <int> setup-at;
     in property <int> setup-count;
     in property <int> setup-way: 1;
     in property <bool> setup-look;
+    // The online lookups' page: nothing to pick, so Continue is always on.
+    in property <bool> setup-online;
     in property <string> setup-title;
     in property <[SetupCard]> setup-answers;
     // The answer picked (-1 none), and how the listening preview plays it with the profile's covers.
@@ -10417,7 +10420,7 @@ export component AppWindow inherits Window {
     in property <float> setup-fade;
     in property <bool> setup-beat;
     in property <[image]> setup-covers;
-    in property <[SettingRow]> setup-look-rows;
+    in property <[SettingRow]> setup-rows;
     callback setup-answer(int);
     callback setup-back();
     // Skip, Continue, and Start listening on the last page.
@@ -14688,16 +14691,19 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    for r in root.setup-look-rows: SettingLine {
-                                        item: r;
-                                        toggled(name, on) => { root.setting-toggled(name, on); }
-                                        chosen(name, i) => { root.setting-chosen(name, i); }
+                                    // Without the page's spacing between them: rows on a plate share it.
+                                    if root.setup-rows.length > 0: VerticalLayout {
+                                        for r in root.setup-rows: SettingLine {
+                                            item: r;
+                                            toggled(name, on) => { root.setting-toggled(name, on); }
+                                            chosen(name, i) => { root.setting-chosen(name, i); }
+                                        }
                                     }
                                     // On once an answer is picked; the last page's starts listening.
                                     WidePill {
                                         across: setup.column;
                                         text: root.setup-look ? root.first-run-words.start : root.first-run-words.next;
-                                        on: root.setup-look || root.setup-chosen >= 0;
+                                        on: root.setup-look || root.setup-online || root.setup-chosen >= 0;
                                         clicked => { root.setup-next(); }
                                     }
                                 }

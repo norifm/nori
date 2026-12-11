@@ -4064,9 +4064,13 @@ impl App {
         self.setup_to(0);
     }
 
-    /// The first run's look: Settings' own season and appearance sections, as the settings stand.
-    pub fn setup_look(&self) -> Vec<crate::settings_view::Section> {
-        crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now())
+    /// The first run's page of Settings' own rows: the online lookups, or the look; none on a question.
+    pub fn setup_rows(&self) -> Vec<crate::settings_view::Section> {
+        match self.setup.as_ref().map(|s| s.step()) {
+            Some(SetupStep::Look) => crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now()),
+            Some(SetupStep::Online) => crate::settings_view::setup_online(&self.prefs, &self.settings.own, self.rules.clone(), crate::art::Day::now()),
+            _ => Vec::new(),
+        }
     }
 
     /// The run's page `at`, the keys on the answer given there before.
@@ -4102,9 +4106,9 @@ impl App {
         self.cmds.extend(nori_core::setup::setup_settings(answer).into_iter().map(|p| Cmd::Setting(p.name, p.value)));
     }
 
-    /// Continue: the next page, once the question shown is answered.
+    /// Continue: the next page, once the question shown is answered; a page with nothing to answer goes on.
     fn setup_continue(&mut self) {
-        if self.setup.as_ref().is_some_and(|s| s.answered(s.step()).is_some()) {
+        if self.setup.as_ref().is_some_and(|s| s.step() == SetupStep::Online || s.answered(s.step()).is_some()) {
             self.setup_next();
         }
     }
@@ -4112,8 +4116,8 @@ impl App {
     fn setup_key(&mut self, k: KeyEvent) {
         let Some(s) = &mut self.setup else { return };
         let step = s.step();
-        if step == SetupStep::Look {
-            return self.look_key(k);
+        if matches!(step, SetupStep::Online | SetupStep::Look) {
+            return self.rows_key(k);
         }
         let answers = nori_core::setup::setup_answers(step);
         match k.code {
@@ -4130,18 +4134,20 @@ impl App {
         }
     }
 
-    /// A key on the look: ↑ ↓ through Settings' rows and Start listening; ← → and enter as Settings
-    /// has them, each change taken at once.
-    fn look_key(&mut self, k: KeyEvent) {
-        let rows: Vec<crate::settings_view::Row> = self.setup_look().into_iter().flat_map(|s| s.rows).collect();
+    /// A key on a page of Settings' rows: ↑ ↓ through them and the pill under them (Continue, or Start
+    /// listening on the look); ← → and enter as Settings has them, each change taken at once.
+    fn rows_key(&mut self, k: KeyEvent) {
+        let rows: Vec<crate::settings_view::Row> = self.setup_rows().into_iter().flat_map(|s| s.rows).collect();
         let Some(s) = &mut self.setup else { return };
+        let look = s.step() == SetupStep::Look;
         let row = rows.get(s.line).cloned();
         match (k.code, row) {
             (KeyCode::Up | KeyCode::Char('k'), _) => s.line = s.line.saturating_sub(1),
             (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1).min(rows.len()),
             (KeyCode::Left | KeyCode::Char('h'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, false, &mut Sel::on(s.line))),
             (KeyCode::Right | KeyCode::Char('l'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, true, &mut Sel::on(s.line))),
-            (KeyCode::Enter | KeyCode::Char(' '), None) => self.setup = None,
+            (KeyCode::Enter | KeyCode::Char(' '), None) if look => self.setup = None,
+            (KeyCode::Enter | KeyCode::Char(' '), None) | (KeyCode::Char('s'), _) if !look => self.setup_next(),
             (KeyCode::Enter | KeyCode::Char(' '), Some(row)) => match crate::settings_view::open_row(row, 0) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),

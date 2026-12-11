@@ -382,6 +382,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::Sound => tr("Sound"),
         SettingsPage::Look => tr("Appearance"),
         SettingsPage::HomeRows => tr("Home rows"),
+        SettingsPage::SetupOnline => tr("Online extras"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
         SettingsPage::Data => tr("Downloads and storage"),
@@ -1030,6 +1031,11 @@ pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs
         })
         .collect();
     self::model(look, p, f, today)
+}
+
+/// The first run's online lookups: each one's own switch, as Settings draws it.
+pub fn setup_online_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
 }
 
 /// `groups` as the page draws them: each heading, then its rows with first and last marked.

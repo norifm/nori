@@ -1780,7 +1780,9 @@ mod tests {
         let questions: serde_json::Value = serde_json::from_str(&copy_c(raw)).unwrap();
         unsafe { crate::nori_ios_free(raw) };
         assert_eq!(questions[0]["step"], "Listening");
-        assert_eq!(questions[1]["step"], "Look", "no question about mobile data: {questions}");
+        assert_eq!(questions[1]["step"], "Online", "no question about mobile data: {questions}");
+        assert!(questions[1]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
+        assert_eq!(questions[2]["step"], "Look");
         assert_eq!(questions[0]["answers"][2], "AutoMixDj");
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 0, "nothing open");
 
@@ -1788,7 +1790,8 @@ mod tests {
         let _close = Close;
         super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 1);
-        assert_eq!(crate::pages::nori_ios_setup_answer(1, 0), 0, "the look offers no answers");
+        assert_eq!(crate::pages::nori_ios_setup_answer(1, 0), 0, "the online lookups offer no answers");
+        assert_eq!(crate::pages::nori_ios_setup_answer(2, 0), 0, "nor does the look");
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
