@@ -98,13 +98,17 @@ type EdgeFrame = (f32, [f32; EDGE_BANDS]);
 
 /// A file's edge from its frames: the median of each power, so a single hit at the seam (a drum on its first beat)
 /// does not stand for it.
-fn edge_of(frames: &[EdgeFrame]) -> Edge {
+fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12]) -> Edge {
     let median = |f: &dyn Fn(&EdgeFrame) -> f32| {
         let mut v: Vec<f32> = frames.iter().map(f).collect();
         v.sort_by(f32::total_cmp);
         10.0 * (v[v.len() / 2] + 1e-12).log10()
     };
-    Edge { db: median(&|x| x.0), bands: (0..EDGE_BANDS).map(|i| median(&|x| x.1[i])).collect() }
+    Edge {
+        db: median(&|x| x.0),
+        bands: (0..EDGE_BANDS).map(|i| median(&|x| x.1[i])).collect(),
+        chroma: chroma.into_iter().map(|v| v as f32).collect(),
+    }
 }
 
 impl Features {
@@ -227,7 +231,7 @@ impl Analyzer {
         }
         let low_bins = ((LOW_HZ / bin_hz) as usize + 1).min(8);
         let bin_of = |hz: f64| ((hz / bin_hz).round() as usize).clamp(1, n / 2);
-        let edge_bins = core::array::from_fn(|i| (bin_of(EDGE_HZ[i]), bin_of(EDGE_HZ[i + 1]).max(bin_of(EDGE_HZ[i]) + 1)));
+        let edge_bins = core::array::from_fn(|i| (bin_of(EDGE_HZ[i]), bin_of(EDGE_HZ[i + 1])));
         let in_voice = |i: &usize| (VOCAL_LO_HZ..=VOCAL_HI_HZ).contains(&(*i as f64 * bin_hz));
         let vocal_bins = (1..n / 2).find(in_voice).map_or(0..0, |lo| lo..(lo..n / 2).take_while(in_voice).last().map_or(lo, |hi| hi + 1));
 
@@ -577,7 +581,8 @@ impl Analyzer {
         // A whole frame (its window all inside the file) counts towards its edges.
         let edge: [f32; EDGE_BANDS] = core::array::from_fn(|i| {
             let (lo, hi) = self.edge_bins[i];
-            self.buf[lo..hi].iter().map(|c| c.norm_sqr()).sum::<f32>() / (hi - lo) as f32 * self.pow_norm
+            // At low sample rates a whole band can lie above Nyquist.
+            bp[lo..hi].iter().sum::<f32>() / (hi - lo).max(1) as f32 * self.pow_norm
         });
         let step = |p: f32| ((10.0 * (p + 1e-12).log10() - TIMBRE_FLOOR_DB) * TIMBRE_STEPS_PER_DB).round().clamp(0.0, 255.0) as u8;
         self.f.timbre.push(edge.map(step));
@@ -682,12 +687,14 @@ impl Analyzer {
             },
         );
         (f.voice, f.voice_loudness) = self.voice.take();
-        if self.whole_frames >= EDGE_FRAMES {
-            (f.head, f.tail) = (Some(edge_of(&self.head)), Some(edge_of(&self.tail)));
-        }
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
         f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         f.duration_s = self.samples as f64 / self.rate;
+        if self.whole_frames >= EDGE_FRAMES {
+            let span = EDGE_FRAMES as f64 / f.fps;
+            f.head = Some(edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span)));
+            f.tail = Some(edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s)));
+        }
         self.reset();
         f
     }

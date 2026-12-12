@@ -1,8 +1,9 @@
 //! Whether a song's ending gets a transition, with which next song and settings, and converting the
 //! planner's answer (`automix::plan`) into the engine's [`Plan`].
 
-use crate::engine::Plan;
 use crate::automix::plan;
+use crate::engine::Plan;
+use crate::key::ItemKey;
 use crate::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionKind, TransitionPlan};
 
 /// A song in the planner's window.
@@ -34,6 +35,7 @@ pub struct TransitionPrefs {
     pub bass_swap: bool,
     pub filter_effects: bool,
     pub keep_pitch: bool,
+    pub keep_albums: bool,
     /// ReplayGain is on, so AutoMix does not match loudness.
     pub replay_gain: bool,
     pub style: MixStyle,
@@ -78,10 +80,9 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// Whether the pair plays gapless: songs of one album in order whose files run on into each other
-    /// ([`plan::runs_on`], from their analyses `a` and `b`); the rest of an album is mixed like any pair.
+    /// Keep a whole album gapless when requested. Otherwise AutoMix can still recognize a continuous recording.
     pub fn gapless(&self, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64) -> bool {
-        self.on_album && plan::runs_on(a, b, out_duration_ms, in_duration_ms)
+        self.settings.gapless || (self.on_album && plan::runs_on(a, b, out_duration_ms, in_duration_ms))
     }
 }
 
@@ -107,16 +108,19 @@ impl Skip {
     }
 }
 
-/// The pair and planner settings for mixing out of `outgoing_id`, given the play-order `window`
-/// (previous song first) and the kind of the transition into it (`previous`).
-pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong], outgoing_id: &str, shuffling: bool, previous: Option<TransitionKind>) -> Result<Pick, Skip> {
+/// The pair and planner settings for mixing out of queue entry `outgoing`, given the play-order `window`
+/// (previous song first) and its entries' sequence numbers `seqs`.
+pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong], seqs: &[u64], outgoing: u64, shuffling: bool) -> Result<Pick, Skip> {
     if transitions_off || (!prefs.auto_mix && prefs.crossfade_s == 0) {
         return Err(Skip::Off { transitions_off, auto_mix: prefs.auto_mix, crossfade_s: prefs.crossfade_s });
     }
     // The previous song is in the window because decoding runs ahead: its ending may still be flowing.
     let out = seqs.iter().position(|&s| s == outgoing).ok_or(Skip::NotInWindow)?;
     let next = out + 1;
-    let (o, n) = (&window[out], window.get(next).ok_or(Skip::NothingAfter)?);
+    let (o, n) = (window.get(out).ok_or(Skip::NotInWindow)?, window.get(next).ok_or(Skip::NothingAfter)?);
+    if seqs.get(next).is_none() {
+        return Err(Skip::NothingAfter);
+    }
     if o.radio || n.radio {
         return Err(Skip::Radio);
     }
@@ -124,6 +128,7 @@ pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong
         return Err(Skip::Durations(o.duration_ms, n.duration_ms));
     }
     let m = prefs.auto_mix;
+    let on_album = follows_on_album(o, n, shuffling);
     let settings = AutoMixSettings {
         max_transition_s: (if m { prefs.auto_mix_max_s } else { prefs.crossfade_s }) as f32,
         beat_match: m && prefs.beat_match,
@@ -131,14 +136,14 @@ pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong
         bass_swap: m && prefs.bass_swap,
         filter_effects: m && prefs.filter_effects,
         keep_pitch: prefs.keep_pitch,
-        gapless: false,
+        gapless: prefs.keep_albums && on_album,
         match_loudness: m && !prefs.replay_gain,
         out_tag_bpm: o.tag_bpm,
         in_tag_bpm: n.tag_bpm,
         style: prefs.style,
-        previous,
+        previous: None,
     };
-    Ok(Pick { out, next, settings, on_album: follows_on_album(o, n, shuffling) })
+    Ok(Pick { out, next, settings, on_album })
 }
 
 /// The engine plan for a planner answer; `None` for gapless.
@@ -172,6 +177,7 @@ mod tests {
             bass_swap: true,
             filter_effects: true,
             keep_pitch: true,
+            keep_albums: true,
             replay_gain: false,
             style: MixStyle::Smooth,
         }
@@ -184,36 +190,42 @@ mod tests {
     #[test]
     fn what_is_not_mixed() {
         let w = [song("a", None, 1), song("b", None, 2)];
-        assert!(pick(&TransitionPrefs { auto_mix: false, ..prefs() }, false, &w, "a", false, None).is_err());
-        assert!(pick(&prefs(), true, &w, "a", false, None).is_err(), "the output forbids touching samples");
-        assert!(pick(&TransitionPrefs { auto_mix: false, crossfade_s: 4, ..prefs() }, false, &w, "a", false, None).is_ok());
+        assert!(pick(&TransitionPrefs { auto_mix: false, ..prefs() }, false, &w, &[1, 2], 1, false).is_err());
+        assert!(pick(&prefs(), true, &w, &[1, 2], 1, false).is_err(), "the output forbids touching samples");
+        assert!(pick(&TransitionPrefs { auto_mix: false, crossfade_s: 4, ..prefs() }, false, &w, &[1, 2], 1, false).is_ok());
 
         // Radio and unknown lengths not mixed.
         let mut w = [song("a", None, 1), song("b", None, 2)];
         w[1].radio = true;
-        assert_eq!(pick(&prefs(), false, &w, "a", false, None).unwrap_err(), Skip::Radio);
+        assert_eq!(pick(&prefs(), false, &w, &[1, 2], 1, false).unwrap_err(), Skip::Radio);
         w[1].radio = false;
         w[0].duration_ms = 0;
-        assert_eq!(pick(&prefs(), false, &w, "a", false, None).unwrap_err(), Skip::Durations(0, 200_000));
+        assert_eq!(pick(&prefs(), false, &w, &[1, 2], 1, false).unwrap_err(), Skip::Durations(0, 200_000));
     }
 
     #[test]
     fn pair_is_outgoing_and_next() {
         let w = [song("before", None, 1), song("a", None, 1), song("b", None, 1)];
-        let p = pick(&prefs(), false, &w, "a", false, None).unwrap();
+        let seqs = [7, 8, 9];
+        let p = pick(&prefs(), false, &w, &seqs, 8, false).unwrap();
         assert_eq!((p.out, p.next), (1, 2));
-        let p = pick(&prefs(), false, &w, "before", false, None).unwrap();
+        let p = pick(&prefs(), false, &w, &seqs, 7, false).unwrap();
         assert_eq!((p.out, p.next), (0, 1));
-        assert_eq!(pick(&prefs(), false, &w, "b", false, None).unwrap_err(), Skip::NothingAfter);
-        assert_eq!(pick(&prefs(), false, &w, "x", false, None).unwrap_err(), Skip::NotInWindow);
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 9, false).unwrap_err(), Skip::NothingAfter);
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 4, false).unwrap_err(), Skip::NotInWindow);
+        // The same song queued twice: each entry ends into what follows it.
+        let w = [song("a", None, 1), song("a", None, 1), song("b", None, 1)];
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 8, false).map(|p| (p.out, p.next)), Ok((1, 2)));
+        assert_eq!(pick(&prefs(), false, &w, &seqs, 7, false).map(|p| (p.out, p.next)), Ok((0, 1)));
     }
 
     #[test]
     fn album_order() {
         let w = [song("a", Some("x"), 3), song("b", Some("x"), 4)];
+        assert!(!pick(&TransitionPrefs { keep_albums: false, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings.gapless);
         assert!(in_album_order(None, &w[0], Some(&w[1]), false) && in_album_order(Some(&w[0]), &w[1], None, false));
         assert!(!in_album_order(None, &song("c", None, 1), None, false));
-        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], "a", false, None).unwrap().on_album;
+        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], &[1, 2], 1, false).unwrap().settings.gapless;
         let tagged = |id: &str, disc: i32, track: i32| WindowSong { disc, ..song(id, Some("x"), track) };
         assert!(in_order(tagged("a", 1, 3), tagged("b", 1, 4)));
         assert!(in_order(tagged("a", 1, 2), tagged("b", 1, 4)), "a track left out");
@@ -235,8 +247,10 @@ mod tests {
         assert!(!in_order(tagged("a", 1, 7), tagged("b", 1, 3)), "back to an earlier track");
         assert!(!in_order(tagged("a", 0, 7), tagged("b", 0, 3)), "back to an earlier track, no discs");
         assert!(in_order(tagged("a", 1, 7), tagged("b", 1, 7)), "the same number twice is not going back");
-        assert!(!in_order(tagged("a", 1, 0), WindowSong { album_id: Some("y".into()), ..tagged("b", 1, 0) }), "another album");
-        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], "a", true, None).unwrap().on_album, "shuffled");
+        assert!(!in_order(tagged("a", 1, 0), WindowSong { album_id: Some(ItemKey::own("y")), ..tagged("b", 1, 0) }), "another album");
+        let elsewhere = Some(ItemKey { source: Some("nd2".into()), id: "x".into() });
+        assert!(!in_order(tagged("a", 1, 3), WindowSong { album_id: elsewhere, ..tagged("b", 1, 4) }), "the same album id in another source");
+        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], &[1, 2], 1, true).unwrap().settings.gapless, "shuffled");
         assert!(!in_order(tagged("a", 1, 12), tagged("b", 1, 1)), "the album queued twice: its end and its start again");
         assert!(!in_album_order(Some(&tagged("p", 1, 5)), &tagged("c", 1, 2), Some(&tagged("n", 1, 1)), false), "ReplayGain's album gain likewise");
         assert!(in_album_order(Some(&tagged("p", 1, 1)), &tagged("c", 1, 2), None, false));
@@ -245,10 +259,10 @@ mod tests {
     #[test]
     fn plain_crossfade() {
         let w = [song("a", None, 1), song("b", None, 2)];
-        let s = pick(&TransitionPrefs { auto_mix: false, crossfade_s: 5, ..prefs() }, false, &w, "a", false, None).unwrap().settings;
+        let s = pick(&TransitionPrefs { auto_mix: false, crossfade_s: 5, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings;
         assert_eq!(s.max_transition_s, 5.0);
         assert!(!s.beat_match && !s.bass_swap && !s.filter_effects && !s.match_loudness);
-        let s = pick(&TransitionPrefs { replay_gain: true, ..prefs() }, false, &w, "a", false, None).unwrap().settings;
+        let s = pick(&TransitionPrefs { replay_gain: true, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings;
         assert!(!s.match_loudness, "replaygain already levels them");
 
     }

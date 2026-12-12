@@ -285,7 +285,7 @@ fn run_listed(kind: &Kind, a: nori_player::sim::Track, b: &[i16], gains: &[(&str
     let prefs = TransitionPrefs { replay_gain, ..kind.prefs };
     let mut p = Player::with_prefs(vec![a, track("b", b)], prefs);
     p.measure_on_move = false;
-    p.app.kinds_into.extend(kind.after.map(|k| ("a".to_string(), k)));
+    p.app.kinds_into.extend(kind.after.map(|k| (1, k)));
     for t in [&kind.a, &kind.b] {
         if !t.song_id.is_empty() {
             p.app.analyses.insert(t.song_id.clone(), t.clone());

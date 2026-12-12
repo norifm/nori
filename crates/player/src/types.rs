@@ -91,11 +91,13 @@ pub struct BarProfile {
     pub repeat8: Option<f32>,
 }
 
-/// A file's first or last 200 ms: its level, dBFS, and its spectrum in eight bands from 30 Hz to 9.6 kHz, dB.
+/// The first or last 200 ms of a recording. Level in dBFS, eight bands in dB from 30 Hz
+/// to 9.6 kHz and a unit vector of the twelve pitch classes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Edge {
     pub db: f32,
     pub bands: Vec<f32>,
+    pub chroma: Vec<f32>,
 }
 
 /// AutoMix analysis of one track (a `track_analysis` row). Times are ms from the file's start. Beat `n`
@@ -982,6 +984,49 @@ fn speed_at(rates: &[Rate], t_ms: f64) -> Option<f64> {
     let (first, last) = (rates.first()?, rates.last()?);
     if t_ms <= first.at_ms {
         return Some(first.speed);
+    }
+    if t_ms >= last.at_ms {
+        return Some(last.speed);
+    }
+    let i = rates.partition_point(|k| k.at_ms <= t_ms);
+    let (a, b) = (rates[i - 1], rates[i]);
+    Some(a.speed + (b.speed - a.speed) * (t_ms - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9))
+}
+
+/// Song time `rates` (not empty) play in the first `t_ms`: their speed integrated, piece by piece.
+fn played(rates: &[Rate], t_ms: f64) -> f64 {
+    let t = t_ms.max(0.0);
+    let first = rates[0];
+    let mut played = t.min(first.at_ms.max(0.0)) * first.speed;
+    for w in rates.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t <= a.at_ms {
+            break;
+        }
+        let end = t.min(b.at_ms);
+        let at_end = a.speed + (b.speed - a.speed) * (end - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9);
+        played += (end - a.at_ms) * (a.speed + at_end) / 2.0;
+    }
+    let last = rates[rates.len() - 1];
+    played + (t - last.at_ms.max(0.0)).max(0.0) * last.speed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MixSpan;
+
+    #[test]
+    fn mix_span_on_bar() {
+        let cases = [
+            ((30_000, 10_000), 40_000, Some((0.75, 1.0))),
+            ((30_000, 20_000), 40_000, Some((0.75, 1.0))),
+            ((20_000, 5_000), 40_000, Some((0.5, 1.0))),
+            ((10_000, 5_000), 0, None),
+            ((50_000, 5_000), 40_000, None),
+        ];
+        for ((start_ms, length_ms), duration_ms, bar) in cases {
+            assert_eq!(MixSpan { start_ms, length_ms }.on_bar(duration_ms), bar, "{start_ms}+{length_ms} of {duration_ms}");
+        }
     }
     if t_ms >= last.at_ms {
         return Some(last.speed);

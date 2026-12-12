@@ -116,6 +116,7 @@ pub struct Stretch {
     input: Vec<Complex32>,
     prev_input: Vec<Complex32>,
     output: Vec<Complex32>,
+    input_energy: Vec<f32>,
     prediction_energy: Vec<f32>,
     prediction_input: Vec<Complex32>,
     /// Each bin's phase turn over one interval, as the original's running product makes it.
@@ -179,6 +180,7 @@ impl Stretch {
             input: zeros.clone(),
             prev_input: zeros.clone(),
             output: zeros.clone(),
+            input_energy: vec![0.0; bands * channels],
             prediction_energy: vec![0.0; bands * channels],
             prediction_input: zeros.clone(),
             rotation,
@@ -405,26 +407,28 @@ impl Stretch {
                 }
             }
         }
-        for (energy, input) in self.input_energy.iter_mut().zip(&self.input) {
-            *energy = input.norm_sqr();
-        }
         let random_low = (time_factor > MAX_CLEAN_STRETCH).then_some(MAX_CLEAN_STRETCH * 2.0 - time_factor);
         if self.freq_multiplier != 1.0 {
+            for (energy, input) in self.input_energy.iter_mut().zip(&self.input) {
+                *energy = input.norm_sqr();
+            }
             self.smooth_energy(smoothing_bins);
             self.find_peaks();
             self.update_output_map();
             self.predict_from_previous_mapped();
+        } else {
+            self.predict_from_previous();
+            if random_low.is_some() {
+                for (b, m) in self.output_map.iter_mut().enumerate() {
+                    *m = (b as f32, 1.0);
+                }
+            }
+        }
+        if self.freq_multiplier == 1.0 && random_low.is_none() {
+            self.predict_bins(time_factor, long_step);
+        } else {
             for b in 0..bands {
                 self.predict_bin(b, random_low, time_factor, long_step);
-            }
-        } else {
-            for (b, m) in self.output_map.iter_mut().enumerate() {
-                *m = (b as f32, 1.0);
-            }
-            self.predict_from_previous();
-            match random_low {
-                Some(_) => (0..bands).for_each(|b| self.predict_bin(b, random_low, time_factor, long_step)),
-                None => self.predict_bins(time_factor, long_step),
             }
         }
         if new_spectrum {
@@ -447,7 +451,7 @@ impl Stretch {
         }
         if let Some(turn) = self.relock {
             // Each prediction turned toward its input by `turn`, or onto it when closer.
-            for (output, (input, energy)) in self.output.iter_mut().zip(self.input.iter().zip(&self.input_energy)) {
+            for (output, (input, energy)) in self.output.iter_mut().zip(self.input.iter().zip(&self.prediction_energy)) {
                 let size = (energy * output.norm_sqr()).sqrt();
                 let toward = mul_conj(*input, *output);
                 if toward.re >= turn.re * size {

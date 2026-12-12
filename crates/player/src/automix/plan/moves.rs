@@ -71,8 +71,8 @@ fn tail(why_not: &str) -> String {
 }
 
 /// The bar of `bars` that `t` (ms) is in.
-fn bar_at(bars: &[BarProfile], t: f64) -> Option<&BarProfile> {
-    let i = bars.iter().rposition(|b| b.start_ms as f64 <= t)?;
+pub(super) fn bar_at(bars: &[BarProfile], t: f64) -> Option<&BarProfile> {
+    let i = bars.partition_point(|b| b.start_ms as f64 <= t).checked_sub(1)?;
     let len = match (bars.get(i + 1), i.checked_sub(1).map(|j| &bars[j])) {
         (Some(n), _) => (n.start_ms - bars[i].start_ms) as f64,
         (None, Some(p)) => (bars[i].start_ms - p.start_ms) as f64,
@@ -172,7 +172,10 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
     };
     let fits = |x: f64| x - beat >= a.silence_start_ms as f64 && !sings_after(a, x - unsung) && ending.skipped(x + fall) <= MAX_SKIP_MS as f64 && alive(a, x - beat, x);
     let all: Vec<f64> = (0..=EXIT_BARS_BACK).map(|n| last - n as f64 * bar).filter(|&x| fits(x)).collect();
-    let lined = all.iter().take(4).copied().find(|&x| on_line(x));
+    // If the last line reaches the closing phrase, keep its final bars. A quiet answer
+    // or a singer following a fade can fall below the level used to mark the last word.
+    let closing = sings_after(a, limit - 4.0 * bar);
+    let lined = all.iter().take(if closing { 1 } else { 4 }).copied().find(|&x| on_line(x));
     lined.into_iter().chain(all.iter().copied().filter(|&x| Some(x) != lined)).map(|x| Exit { at: x, on_line: on_line(x), word: false }).collect()
 }
 
@@ -211,7 +214,7 @@ fn entry(b: Option<&TrackAnalysis>, in_dur: i64) -> (f64, f64) {
     let first = b.filter(|b| grid_ok(b)).and_then(|b| {
         let beat_b = 60_000.0 / b.bpm;
         let d = b.beat_offset_ms + downbeat_from(music, b.beat_offset_ms, beat_b, bar_beats(b), b.downbeat_phase as i64) as f64 * beat_b;
-        (d - music <= beat_b).then_some(d)
+        (d - music <= beat_b && !sings_before(b, d.round())).then_some(d)
     });
     (music, first.unwrap_or(music))
 }
@@ -367,7 +370,7 @@ const FILTER_OUT_TO_HZ: f32 = 1_200.0;
 /// song leaves after its last line or off its last word, the incoming drop or end of intro landing there where its
 /// opening allows. The lows change hands over a bar there, the faders crossing from a bar before it so the two never
 /// sound louder than one, and the outgoing song plays out its outro, darkening through a low-pass. Two voices
-/// together for a bar at most; the longer the ride, the more it is worth.
+/// take turns at the exit. A longer ride is worth more.
 pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
     if !s.filter_effects {
@@ -378,11 +381,10 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     let (music, _) = entry(Some(b), p.room.in_dur);
     let ending = Ending::of(a, p.room.out_dur);
     let x = leave(a, p.room.out_dur, beat, 0.0, 0.0, |x| x - RIDE_MIN_MS >= a.silence_start_ms as f64 && x + beat <= p.room.out_dur as f64 && alive(a, x - RIDE_MIN_MS, x))?;
-    // The lead under the outgoing song, whole bars, within the room; two voices together for a bar at most: the
-    // incoming song, from `from`, may start singing under it once the outgoing one has sung its last line.
+    // Leave one beat between the two lines to allow for pickups and the word detector's resolution.
     let room = |bars: f64| (bars * bar).min(RIDE_MAX_MS).min(p.room.max_len as f64 - bar).min(x.at - a.silence_start_ms as f64);
     let voices = |from: f64| match (a.vocal_end_ms > 0, b.vocal_end_ms > 0) {
-        (true, true) => b.vocal_start_ms as f64 - from + bar + (x.at - a.vocal_end_ms as f64),
+        (true, true) => b.vocal_start_ms as f64 - from - beat + (x.at - a.vocal_end_ms as f64),
         _ => f64::MAX,
     };
     let whole = |ms: f64| (ms / bar).floor() * bar;
@@ -399,7 +401,7 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     let arrival = [(b.drop_ms, "its drop"), (b.intro_end_ms, "the end of its intro")].into_iter().find(|&(t, _)| t as f64 > music);
     let landed = arrival.and_then(|(t, what)| {
         let t = t as f64;
-        let fits = |lead: f64| t - lead - music <= MAX_SKIP_MS as f64 && voices(t - lead) >= lead;
+        let fits = |lead: f64| t - lead - music <= MAX_SKIP_MS as f64 && !sings_before(b, (t - lead).round()) && voices(t - lead) >= lead;
         let lead = phrased(whole(room(RIDE_BARS).min(t - music)), room(RIDE_SECTION_BARS).min(t - music), &fits);
         // A lead on a section may be up to half a beat more than the song has before it arrives: it starts at its top.
         (lead >= RIDE_MIN_MS && fits(lead)).then_some(((t - lead).max(0.0), lead, what))
@@ -791,6 +793,54 @@ const BEATLESS_SUNG_SHARE: f64 = 0.25;
 /// The shortest beatless overlap worth it.
 const BEATLESS_MIN_MS: f64 = 6_000.0;
 
+pub(super) fn lead_voice(bars: &[BarProfile], at: f64) -> bool {
+    bar_at(bars, at).is_some_and(|x| x.voice >= 0.5 && x.level_db >= EFFECT_SOURCE_DB)
+}
+
+/// Seconds of two lead parts in the overlap. A bar must carry voice for at least half
+/// its length on both decks. The first and last word can narrow those bars further.
+pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    if !sings_after(a, m.out_start_ms as f64) || !sings_before(b, m.in_start_ms as f64 + m.in_song_ms(m.duration_ms as f64)) {
+        return 0.0;
+    }
+    let end = m.out_heard_until_ms().min(m.out_fade_end_ms as f64);
+    let mut t = m.in_heard_ms() as f64;
+    let mut both = 0.0;
+    while t < end {
+        let step = (end - t).min(125.0);
+        let mid = t + step * 0.5;
+        let x = m.out_start_ms as f64 + m.out_heard_ms(mid);
+        let y = m.in_start_ms as f64 + m.in_song_ms(mid);
+        if sings_after(a, x) && sings_before(b, y) && lead_voice(&a.outro_bars, x) && lead_voice(&b.intro_bars, y) {
+            both += step;
+        }
+        t += step;
+    }
+    both / 1000.0
+}
+
+/// An opening sung from the first beat and a closing line to the end. Trade the leads over
+/// one beat after the last word, or across the end of the word if the file ends there.
+pub(super) fn last_line(p: &Pair) -> Option<Move> {
+    let (a, b) = (p.a, p.b?);
+    let start = music_start(Some(b), p.room.in_dur);
+    let ending = Ending::of(a, p.room.out_dur);
+    let end = ending.music_end.round() as i64;
+    let beat = beat_of(a)?.0;
+    let dur = (beat.round() as i64).clamp(MIN_FADE_MS, 750).min(p.room.max_len);
+    if ending.stop.is_some() || ending.gap.is_some() || end - dur < a.silence_start_ms
+        || !sings_before(b, (start + dur) as f64) || !sings_after(a, ending.music_end - bar_ms(a))
+        || !lead_voice(&a.outro_bars, a.vocal_end_ms as f64 - beat)
+        || !lead_voice(&b.intro_bars, start as f64 + 0.5 * bar_ms(b))
+    {
+        return None;
+    }
+    let at = a.vocal_end_ms.min(end - dur);
+    let mut plan = blank(TransitionKind::MixRampFade, at, start, dur, "one beat off the last line".into());
+    plan.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    Some(Move { plan, worth: HANDOFF_WORTH })
+}
+
 /// A song that stops cold ([`on_its_stop`]) as a move: the radio's and the rock DJ's answer, end to end. It may also
 /// glow: from a beat before it, its last hit rings into the afterglow's reverb under the next song, and the song itself
 /// falls over the stop's first bar, the reverb carrying it on: a ring held longer breaks off later, a cut under the
@@ -957,8 +1007,8 @@ pub(super) fn loop_ramp(p: &Pair) -> Option<Move> {
         b.bpm,
         tail(p.why_not)
     );
-    if let Some(st) = shift {
-        in_key(&mut m, st, b.bpm);
+    if shift.is_some_and(|st| !in_key(&mut m, st, b, p.room.in_dur)) {
+        return None;
     }
     Some(Move { plan: m, worth: LOOP_RAMP_WORTH })
 }

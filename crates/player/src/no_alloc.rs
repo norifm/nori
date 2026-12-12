@@ -124,7 +124,7 @@ fn short_plan() -> TransitionPlan {
 /// Song "a" held at gain `a` up to `t`, then "b" mixed in at gain `b`: the allocations while holding (after 16
 /// buffers) and switching to "b", and the mixing buffers after the first `warm` that allocated.
 fn hold_and_mix(t: &TransitionPlan, a: f32, b: f32, warm: usize) -> (u64, u64, Vec<(usize, u64)>) {
-    let p = Plan { incoming_id: "b".into(), mixer: t.clone() };
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false };
     let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
     e.configure(&mut d, &mut h, stream("a", FMT));
     e.set_gain(a);

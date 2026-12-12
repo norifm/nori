@@ -126,11 +126,15 @@ impl Plan {
         let frames = |ms: i64| (ms.max(0) as f64 * rate as f64 / 1000.0).round() as usize;
         self.mixer.out_loop.map(|l| HeldLoop { at: frames(l.at_ms), len: frames(l.ms).max(1), rounds: l.rounds.map(|n| n.max(0) as usize), seam: None })
     }
-    /// Whether the outgoing song changes speed: a bend, a glide or rates.
+    /// Outgoing bytes held when entering this transition `late_us` in.
+    fn hold_bytes(&self, late_us: i64, out: Format) -> usize {
+        let late = late_us.clamp(0, self.duration_us());
+        let late_hold = if self.mixer.out_loop.is_some() { 0 } else { (self.mixer.out_song_ms(late as f64 / 1000.0) * 1000.0).round() as i64 };
+        out.bytes((self.hold_us() + self.seam_us() - late_hold).max(0))
+    }
     fn out_stretching(&self) -> bool {
         self.mixer.bend.is_some() || self.mixer.out_glide.is_some() || !self.mixer.out_rates.is_empty()
     }
-
     fn stretching(&self) -> bool {
         (self.tempo_ratio() - 1.0).abs() > 1e-4 || self.mixer.in_rates.iter().any(|k| (k.speed - 1.0).abs() > 1e-4) || self.mixer.in_key.is_some()
     }
@@ -1056,18 +1060,6 @@ impl TransitionEngine {
             self.flight.ending = Ending::LetGo;
             return Some(self.pass(down, buf, whole, pts_us, gain));
         }
-        let late_us = mix_phase.unwrap_or_else(|| {
-            if late { -start_frame * 1_000_000 / out.rate as i64 } else { 0 }
-        });
-        // Nothing of the overlap is left to hold: play the remainder unmixed instead of swallowing it.
-        if self.plan().is_some_and(|p| p.hold_bytes(late_us, out) == 0) {
-            return Some(self.pass(down, buf, whole, pts_us, gain));
-        }
-        let before = start_frame.max(0) as usize * fb;
-        if before > 0 {
-            let head = self.copy_of(&buf[..before]);
-            self.enqueue(head, pts_us, Some(self.offset_us), 1.0, gain);
-        }
         // How far past the start the song is, its own time.
         let late_song_us = if late { -start_frame * 1_000_000 / out.rate as i64 } else { 0 };
         // Played from inside, the transition keeps both decks at one speed: the loops and the bend are for one
@@ -1082,12 +1074,21 @@ impl TransitionEngine {
         let p = self.plan().cloned().expect("a plan exists past this point");
         let late_us = mix_phase.unwrap_or_else(|| (p.mixer.wall_of_out_heard(late_song_us as f64 / 1000.0) * 1000.0).round() as i64);
         // Heard alone past where its mix stops hearing it, the song is not cut off for the rest of the mix.
-        if late && !landed && late_us as f64 >= p.mixer.out_heard_until_ms() * 1000.0 {
+        if late && !landed_here && late_us as f64 >= p.mixer.out_heard_until_ms() * 1000.0 {
             host.log(&format!("transition: the plan came {} ms into its mix, past what it hears of the song: not mixed", late_us / 1000));
             self.flight.ending = Ending::LetGo;
             return Some(self.pass(down, buf, whole, pts_us, gain));
         }
-        self.begin_hold(&p, out, late_us, if landed { Before::Nothing } else { Before::Song }, host.now_ms());
+        // Past the outgoing fade the incoming song still plays, even with no outgoing frames left.
+        if out.bytes((p.duration_us() - late_us).max(0)) == 0 {
+            return Some(self.pass(down, buf, whole, pts_us, gain));
+        }
+        let before = start_frame.max(0) as usize * fb;
+        if before > 0 {
+            let head = self.copy_of(&buf[..before]);
+            self.enqueue(head, pts_us, Some(self.offset_us), 1.0, gain);
+        }
+        self.begin_hold(&p, out, late_us, if landed_here { Before::Nothing } else { Before::Song }, host.now_ms());
         if late {
             host.log(&format!("transition: late hold, {} ms in", late_us / 1000));
         }
@@ -1229,15 +1230,11 @@ impl TransitionEngine {
         self.take_over(p, late_us);
         self.heard.from = self.flight.held_id.as_ref().map(|h| h.serial);
         self.heard.audible_us = i64::MAX;
-        // An outro loop is captured up to its slice's end, and past it what plays after its rounds.
-        let hold_us = p.hold_us() + p.seam_us();
         let bytes = out.bytes(p.tail_us());
         if self.tail.len() < bytes {
             self.tail.resize(bytes, 0);
         }
-        // A late hold only holds what is left of the overlap; a loop's is held from the transition's start.
-        let late_hold = if p.mixer.out_loop.is_some() { 0 } else { (p.mixer.out_song_ms(late as f64 / 1000.0) * 1000.0).round() as i64 };
-        let limit = out.bytes((hold_us - late_hold).max(0));
+        let limit = p.hold_bytes(late_us, out);
         self.flight.phase = Phase::Hold(Hold { len: 0, limit, held_us: 0, at_ms, late_us, before });
     }
 
@@ -2388,7 +2385,7 @@ mod tests {
         let mut t = plan::plan(None, None, 60_000, 60_000, &s);
         assert_eq!(t.duration_ms, 2000);
         (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms, t.out_loop) = (start_us / 1000, 0, 1.0, true, 0, None);
-        Plan { incoming_id: to.into(), mixer: t }
+        Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false }
     }
 
     /// Beat-locked rates rule the incoming tempo: rising to 1.1 and back over two seconds plays 2.1 s of the song,
@@ -3214,7 +3211,7 @@ mod tests {
             p.mixer.out_rates = [(0.0, 1.0), (2000.0, 0.9)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             p.mixer.in_rates = [(0.0, 1.0), (2000.0, 1.0)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             h.plans.insert("a".into(), p);
-            e.replan();
+            e.replan(&mut h);
             feed(&mut e, &mut d, &mut h, &sine(440.0, RATE, 1.5, RATE as usize * 3 / 2), 1_500_000);
             assert!(h.log.iter().any(|l| l.contains("late hold, 506 ms in")), "half a second of the song, 506 ms of the mix: {:?}", h.log);
             let passed = d.samples().len() / 2;
@@ -3342,7 +3339,7 @@ mod tests {
             if !landed {
                 feed(&mut e, &mut d, &mut h, &tone(1000, 1.0), 1_500_000);
                 h.plans.insert("a".into(), p);
-                e.replan();
+                e.replan(&mut h);
             }
             // 2.5 s in: a second and a half into the mix, past what it hears of a, half a second of a left.
             feed(&mut e, &mut d, &mut h, &tone(1000, 0.5), 2_500_000);
