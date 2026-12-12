@@ -37,6 +37,7 @@ struct NaviState {
     /// Shares: id, playlist, expiry, and how often it was extended (its songs' tokens hold the expiry).
     shares: Vec<(String, String, i64, u32)>,
     made: u32,
+    refuse_delete: Option<String>,
     /// Provider songs fetched: the `ext-` id and the library song.
     fetched: Vec<(String, String)>,
 }
@@ -152,6 +153,9 @@ impl Navi {
                 ok("")
             }
             "deleteShare" => {
+                if st.refuse_delete.as_ref() == Some(&param("id")) {
+                    return (200, failed(50));
+                }
                 let before = st.shares.len();
                 st.shares.retain(|s| s.0 != param("id"));
                 if st.shares.len() == before { (200, failed(70)) } else { ok("") }
@@ -228,7 +232,7 @@ impl Rig {
     }
 
     fn start(&self) -> Result<JamShare, ShareError> {
-        let share = self.tasks.run("the share", self.client.start_jam_share(self.tasks.clone(), self.heard.clone()));
+        let share = self.tasks.run("the share", self.client.start_jam_share("here", self.tasks.clone(), self.heard.clone()));
         self.tasks.settle();
         share
     }
@@ -471,8 +475,52 @@ fn the_end_deletes_the_share_and_the_playlist() {
     assert!(rig.tasks.waits().is_empty(), "nothing extends it");
 
     // Nothing left to clean up.
-    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     assert!(rig.asked().is_empty());
+}
+
+#[test]
+fn one_refused_deletion_does_not_block_the_other_jams() {
+    for refused in ["sh2", "sh4"] {
+        let rig = Rig::new(Navi::default());
+        drop(rig.start().unwrap());
+        drop(rig.start().unwrap());
+        rig.navi.state.lock().refuse_delete = Some(refused.into());
+        assert!(rig.tasks.run("partial cleanup", rig.client.clean_jam_leftovers("here")).is_err());
+        assert_eq!(rig.playlists().len(), 1);
+        assert_eq!(rig.navi.state.lock().shares[0].0, refused);
+        rig.navi.state.lock().refuse_delete = None;
+        rig.tasks.run("next opening", rig.client.clean_jam_leftovers("here")).unwrap();
+        assert!(rig.playlists().is_empty() && rig.navi.state.lock().shares.is_empty());
+    }
+}
+
+#[test]
+fn cleanup_skips_other_devices_and_jams_started_since_opening() {
+    let rig = Rig::new(Navi::default());
+    drop(rig.start().unwrap());
+    let other = rig.tasks.run("another device", rig.client.start_jam_share("other", rig.tasks.clone(), rig.heard.clone())).unwrap();
+    let cleanup = rig.client.clean_jam_leftovers("here");
+    let next = rig.start().unwrap();
+    rig.asked();
+    rig.tasks.run("the clean-up", cleanup).unwrap();
+    assert_eq!(rig.asked(), ["deleteShare id=sh2", "deletePlaylist id=pl1"]);
+    assert_eq!(rig.navi.state.lock().shares.len(), 2);
+    rig.tasks.run("the other end", other.end()).unwrap();
+    rig.tasks.run("the next end", next.end()).unwrap();
+    assert!(rig.playlists().is_empty());
+}
+
+#[test]
+fn ending_an_earlier_jam_keeps_the_next_shares_cleanup_record() {
+    let rig = Rig::new(Navi::default());
+    let first = rig.start().unwrap();
+    let next = rig.start().unwrap();
+    rig.tasks.run("the first end", first.end()).unwrap();
+    drop(next);
+    rig.asked();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
+    assert_eq!(rig.asked(), ["deleteShare id=sh4", "deletePlaylist id=pl3"]);
 }
 
 #[test]
@@ -482,19 +530,19 @@ fn a_jam_the_app_never_ended_is_cleaned_up_when_the_profile_opens() {
     rig.tasks.settle();
     assert!(rig.tasks.waits().is_empty(), "nothing runs on");
     rig.asked();
-    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     assert_eq!(rig.asked(), ["deleteShare id=sh2", "deletePlaylist id=pl1"]);
     assert!(rig.playlists().is_empty());
-    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     assert!(rig.asked().is_empty(), "once");
 
     // Gone already (deleted elsewhere): forgotten all the same.
     let share = rig.start().unwrap();
     drop(share);
     rig.navi.state.lock().playlists.clear();
-    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     rig.asked();
-    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+    rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
     assert!(rig.asked().is_empty());
 }
 
@@ -510,7 +558,7 @@ fn a_server_that_does_not_share_says_why() {
         assert_eq!(format!("{e:?}"), why);
         assert!(rig.playlists().is_empty(), "no playlist left behind");
         rig.asked();
-        rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers()).unwrap();
+        rig.tasks.run("the clean-up", rig.client.clean_jam_leftovers("here")).unwrap();
         assert!(rig.asked().is_empty(), "nothing to clean up");
     }
 }

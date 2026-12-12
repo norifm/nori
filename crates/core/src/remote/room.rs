@@ -192,12 +192,15 @@ impl JamRoom for Heard {
 }
 
 /// Hands what becomes of the jam's share to its remote.
-struct ShareHeard(Weak<Remote>);
+struct ShareHeard {
+    remote: Weak<Remote>,
+    room: nori_sync::RoomName,
+}
 
 impl JamShareHeard for ShareHeard {
     fn heard(&self, event: JamShareEvent) {
-        if let Some(remote) = self.0.upgrade() {
-            remote.share_heard(event);
+        if let Some(remote) = self.remote.upgrade() {
+            remote.share_heard(self.room.as_str(), event);
         }
     }
 }
@@ -305,8 +308,8 @@ impl Remote {
         }
         // A jam plays here: what plays on another device comes back first.
         self.clone().pick(None);
-        group.jam_open(server, room, true, heard);
-        self.start_share();
+        group.jam_open(server, room.clone(), true, heard);
+        self.start_share(room);
         self.retime();
         self.publish();
         self.hear_plans();
@@ -315,16 +318,17 @@ impl Remote {
 
     /// Starts the jam's Navidrome share, for a server's profile: guests without an account there fetch
     /// the songs from it.
-    fn start_share(self: &Arc<Self>) {
+    fn start_share(self: &Arc<Self>, room: nori_sync::RoomName) {
         if self.client.core.kind() != ServerKind::Subsonic {
             return;
         }
         let me = self.clone();
         self.spawn(async move {
-            let started = me.client.start_jam_share(me.tasks.clone(), Arc::new(ShareHeard(Arc::downgrade(&me)))).await;
+            let heard = Arc::new(ShareHeard { remote: Arc::downgrade(&me), room });
+            let started = me.client.start_jam_share(&me.id, me.tasks.clone(), heard.clone()).await;
             let ended = {
                 let mut i = me.inner.lock();
-                match (i.hosted_mut(), started) {
+                match (i.hosted_mut().filter(|h| h.jam.room == heard.room.as_str()), started) {
                     (Some(h), Ok(share)) => {
                         h.share = Some(Arc::new(share));
                         None
@@ -542,6 +546,7 @@ impl Remote {
         }
         let Some(resolving) = &h.resolving else { return };
         let me = self.clone();
+        let room = h.jam.room.clone();
         // The provider blocks while it resolves: on a thread of the jam's own, one song after another.
         resolving.spawn(Box::pin(async move {
             let state = match crate::providers::hosted::answer_source(&me.client, crate::Keyed::key(&song), 0, false) {
@@ -551,7 +556,7 @@ impl Remote {
                     Shared::Skipped
                 }
             };
-            let kept = me.inner.lock().hosted_mut().filter(|h| h.sharing.contains(&seq)).map(|h| h.addressed.insert(seq, state)).is_some();
+            let kept = me.inner.lock().hosted_mut().filter(|h| h.jam.room == room && h.sharing.contains(&seq)).map(|h| h.addressed.insert(seq, state)).is_some();
             if kept {
                 me.inner.lock().unsaid = true;
                 me.publish();
@@ -564,10 +569,10 @@ impl Remote {
     fn address_for_guests(self: &Arc<Self>, _: &mut Hosted, _: u64, _: Song) {}
 
     /// What became of the jam's share.
-    fn share_heard(self: Arc<Self>, event: JamShareEvent) {
+    fn share_heard(self: Arc<Self>, room: &str, event: JamShareEvent) {
         {
             let mut i = self.inner.lock();
-            let Some(h) = i.hosted_mut() else { return };
+            let Some(h) = i.hosted_mut().filter(|h| h.jam.room == room) else { return };
             match event {
                 JamShareEvent::Fetch { how } => h.whole_from_start = how == GuestFetch::WholeFromStart,
                 JamShareEvent::Song { entry, state } if h.sharing.contains(&entry) => {

@@ -48,7 +48,7 @@ const START_DELAY_MAX_US: i64 = 1_000_000;
 /// The leader's place moving this far from where its last word runs on is a jump there (a seek, a
 /// skipped silence), ms: followed at once.
 const LEAP_MS: f64 = 30.0;
-/// Words of the leader this soon after a start move its place without being a jump, µs.
+/// While the output settles, only jumps beyond [`STRAY_MS`] need another start, µs.
 const LEAP_QUIET_US: i64 = 1_500_000;
 /// From deciding to start to the music being heard: the song opened, decoded and in the output, µs;
 /// twice as long after each start whose music was not ready in time, up to [`START_LEAD_MAX_US`].
@@ -87,8 +87,8 @@ pub(super) struct Here {
     pub playing: bool,
     /// The song and place heard.
     pub at: Option<(usize, f64)>,
-    /// A mix is heard.
-    pub mixing: bool,
+    /// Queue entries heard together during a mix.
+    pub mix: Option<[usize; 2]>,
     /// What is left of the song heard, ms (infinite when its length is not known).
     pub left_ms: f64,
     /// Time the output slipped in (less what it left out) since the last start: heard, and written but
@@ -234,15 +234,19 @@ impl Following {
     pub fn lead(&mut self, led: Led, now_us: i64) {
         let old = std::mem::replace(&mut self.led, led);
         let new = &self.led;
-        if !new.playing {
+        // A new clock sample shifts our estimate here. A seek moves the song on the leader's clock.
+        let ran_on = old.ms + (new.there_us - old.there_us) as f64 / 1000.0 * old.rate;
+        let threshold = if now_us - self.started_at <= LEAP_QUIET_US { STRAY_MS } else { LEAP_MS };
+        let jumped = old.playing && new.playing && if old.index == new.index {
+            (new.ms - ran_on).abs() > threshold
+        } else {
+            // A song already playing can be mixing into the next. A pending start is still replaceable.
+            self.starting.is_some()
+        };
+        if !new.playing || jumped {
             self.starting = None;
         }
-        // Just after a start the leader's own words still settle (its output after a seek): the newest
-        // is followed by slipping, not by starting again.
-        let settled = now_us - self.started_at > LEAP_QUIET_US;
-        // On the leader's own clock: its clock read anew here moves the gap, which is slipped away.
-        let ran_on = old.ms + (new.there_us - old.there_us) as f64 / 1000.0 * old.rate;
-        self.leapt |= settled && old.playing && new.playing && old.index == new.index && (new.ms - ran_on).abs() > LEAP_MS;
+        self.leapt |= jumped;
         // Another pace there moves the gap once, as each side hears it (a change of speed writes the
         // output again anyway): not a drift, judged once it settles, as a start is.
         if old.rate != new.rate {
@@ -280,13 +284,14 @@ impl Following {
         if self.leapt {
             return self.start(now_us);
         }
-        if index != self.led.index {
-            // Mixing into the leader's song, or at the end of this one: this one's own change of song is
-            // under way, and the leader's word on it may be on its way. Else the leader moved on another
-            // way (a skip, a mix this one did not make, its plan come too late): followed at once.
+        if let Some(pair) = here.mix {
+            if !pair.contains(&self.led.index) {
+                return self.start(now_us);
+            }
+        } else if index != self.led.index {
+            // Near the end, give this output time to cross the boundary on its own.
             let since = *self.elsewhere.get_or_insert(now_us);
-            let changing = here.mixing || here.left_ms * 1000.0 < ELSEWHERE_US as f64;
-            if !here.mixing && (!changing || now_us - since >= ELSEWHERE_US) {
+            if here.left_ms * 1000.0 >= ELSEWHERE_US as f64 || now_us - since >= ELSEWHERE_US {
                 return self.start(now_us);
             }
             self.look_at = Some(since + ELSEWHERE_US);
@@ -295,7 +300,7 @@ impl Following {
         self.elsewhere = None;
         // Through a mix the place heard is the seek bar's reckoning: looked at again once it is over (a
         // start into a mix is judged then, its gap the mix's, not the output's).
-        if here.mixing {
+        if here.mix.is_some() {
             if let Settling::Settling { mixed, .. } = &mut self.settling {
                 *mixed = true;
             }
@@ -425,7 +430,7 @@ mod tests {
     }
 
     fn here(at: Option<(usize, f64)>) -> Here {
-        Here { playing: at.is_some(), at, mixing: false, left_ms: f64::INFINITY, slipped: Slipped::default(), held_ms: 0.0 }
+        Here { playing: at.is_some(), at, mix: None, left_ms: f64::INFINITY, slipped: Slipped::default(), held_ms: 0.0 }
     }
 
     #[test]
@@ -507,20 +512,34 @@ mod tests {
         assert!(matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Start { .. }), "the leader jumped 40 ms");
         // The leader on the next song: this one's own change is under way while it mixes, or at the end of
         // its song; else the leader went there another way.
-        let mixing = Here { mixing: true, ..here(Some((2, 13_000.0))) };
+        let mixing = Here { mix: Some([2, 3]), ..here(Some((2, 13_000.0))) };
         let ending = Here { left_ms: 300.0, ..here(Some((2, 13_000.0))) };
         for (what, at) in [("mixing", mixing), ("at its end", ending)] {
             let mut f = Following::new(led(10_000.0, 0));
             f.leapt = false;
             f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000);
             assert_eq!(f.step(2_100_000, at), Step::Stay, "{what}: its own change may still be coming");
-            let after = f.step(2_100_000 + ELSEWHERE_US, Here { mixing: false, ..at });
+            let after = f.step(2_100_000 + ELSEWHERE_US, Here { mix: None, ..at });
             assert!(matches!(after, Step::Start { index: 3, .. }), "{what}: then follows: {after:?}");
         }
         let mut f = Following::new(led(10_000.0, 0));
         f.leapt = false;
         f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000);
         assert!(matches!(f.step(2_100_000, here(Some((2, 13_000.0)))), Step::Start { index: 3, .. }), "a skip there: at once");
+    }
+
+    #[test]
+    fn a_new_target_during_startup_replaces_the_old_start() {
+        for (index, ms, delay) in [(2, 45_000.0, 100_000), (2, 45_000.0, 700_000), (3, 0.0, 100_000)] {
+            let mut f = Following::new(led(2_000.0, 0));
+            let Step::Start { at_us, .. } = f.step(0, here(None)) else { panic!() };
+            if delay < at_us {
+                f.starting = Some(Starting { at_us, jump: None });
+            }
+            f.lead(Led { index, ..led(ms, delay) }, delay);
+            let step = f.step(delay, here(Some((2, 2_000.0 + delay as f64 / 1000.0 * 1.25))));
+            assert_eq!(step, Step::Start { index, ms: ms + 375.0, at_us: delay + START_LEAD_US });
+        }
     }
 
     #[test]

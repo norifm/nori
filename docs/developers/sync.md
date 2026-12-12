@@ -389,7 +389,7 @@ seconds is handed nothing (`SWITCH_WAIT_US`).
 
 ### The quiet rule
 
-The sync server bills each message it is sent. Nothing is sent on a timer:
+Remote control sends playback updates only when something changes.
 
 - The device that serves says `Here`, with its state, when more than time changed: a song, play or
   pause, a seek, the queue, the volume. That is one message a song while music plays on.
@@ -402,6 +402,8 @@ A controller can reconnect halfway through a song and get a position from the st
 It uses the player's timestamp (`at_us`) and both clock offsets to show what the listener hears now.
 If the clock arrives later, the player publishes its offset and the controller corrects the position
 without waiting for another song. A pause or buffering holds the position, even during a handoff.
+A pause takes effect on the controller immediately. If the host fades out, the controller gets
+the final position when the output stops.
 
 The player queues updates in sequence order. A controller ignores an older update from the same
 player, even while looking for a device to follow.
@@ -514,9 +516,13 @@ wakes, as a paired device does. Paused with the app out of sight, the host sends
 about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
 its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
 
-The host and listening guests measure the room clock on entry. Reconnecting starts those measurements
-again. A guest that lost a reply during startup can begin listening as soon as its clock settles.
+The host and listening guests measure the room clock on entry and every three minutes while listening.
+Reconnecting starts those measurements again. A guest that lost a reply during startup can begin listening as soon as its clock settles.
 The guest's queue and player use the same timestamp, even when a seek arrives late.
+If the host skips or seeks by more than half a second while the guest prepares audio, the guest
+replaces the pending start. Smaller corrections can wait for the output to settle.
+During a crossfade the guest keeps mixing while the host plays either entry. A skip to a third
+entry ends the mix on the guest too.
 
 ### How a guest gets the music
 

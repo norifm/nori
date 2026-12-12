@@ -12,10 +12,10 @@ The jam drives one `JamShare` from the host's `Client`. Each moment is one call:
 
 | Moment | Call | What the server gets |
 |---|---|---|
-| The profile opens | `Client::clean_jam_leftovers` | The share and playlist of a jam this profile never ended, deleted |
+| Remote control starts on the profile | `Client::clean_jam_leftovers` | Delete this device's unfinished shares and playlists |
 | The jam starts | `Client::start_jam_share` | A ping, a playlist named `nori-jam-<8 hex>`, and one share of it |
-| A song joins the queue | `JamShare::add` | The song added to the end of the playlist |
-| A song leaves the queue | `JamShare::remove` | One copy of the song taken out of the playlist |
+| A song becomes current or next | `JamShare::add` | The song added to the end of the playlist |
+| A song leaves those two slots | `JamShare::remove` | One copy of the song taken out of the playlist |
 | The host's audio wakes | `JamShare::woke` | The share's expiry extended, at most once per 10 minutes |
 | The jam ends | `JamShare::end` | The share and the playlist deleted |
 
@@ -82,13 +82,14 @@ The 35 s wait is for octo-fiesta's next scan. The 150 s cover the download and o
 
 ## Ending and leftovers
 
-`end` stops the timer and every add still running, then deletes the share and the playlist. A stream
-that a guest already runs finishes. Every new request for the share gets 404.
+`end` stops updates and deletes the share and playlist. A stream already open can finish.
+New requests for the share get 404. If Navidrome finishes creating a share after its jam ends,
+nori deletes it even if the host has already started another jam.
 
-The profile keeps the jam's playlist and share ids in its database from the moment it makes them, and
-forgets them once they are deleted. If the app dies, `clean_jam_leftovers` deletes them when the profile
-next opens. It deletes only what this device made. Another device of the same account can be hosting a
-jam with its own `nori-jam-` playlist at that moment.
+The profile database records each playlist and share under the device that created it. The record
+stays until both are gone. When remote control starts, `clean_jam_leftovers` reads this device's
+records before it can host again. It removes those shares and playlists in the background.
+Other clients can host their own jams on the same account.
 
 ## Hidden playlists
 

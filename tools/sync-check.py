@@ -11,7 +11,8 @@ room, which it shows as a refusal. Two more pair both ways round: each shows its
 other's once. Then two paired terminals with a profile of the fixture Navidrome
 (tools/dev-server.sh, on localhost:4533) play and control each other: through the server, and directly
 once the server is gone; a profile that does not sync offers no device. A terminal then hosts a jam there
-that two others join, ask in and leave. With --android SERIAL it pairs
+that two others join, ask in and leave. An unpaired guest listens through Navidrome's public share
+and follows the host to the next song and into a pause. With --android SERIAL it pairs
 the app on that device (its debug build, driven by tools/app.sh) into a group, syncs a profile with it,
 and controls it from a terminal and back. With --web URL it runs web/check/sync.mjs against the web client
 served there (web/serve.py beside the fixture Navidrome), which pairs a browser with terminals both ways
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -119,7 +121,7 @@ class Device:
         try:
             return self.answers.get(timeout=20)
         except queue.Empty:
-            sys.exit(f"{self.name} did not answer {command}")
+            sys.exit(f"{self.name} did not answer {command.split()[0]}")
 
     def state(self):
         return self.ask("state").split(" ", 1)[1]
@@ -135,6 +137,43 @@ class Device:
         if not found:
             print(f"     ({self.name} last said: {last[0]})", file=sys.stderr)
         return found
+
+    def heard(self, song):
+        """Check the local output against both the queue ID and the size of the file it opened."""
+        title = song["title"]
+        playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true shown=\d+ fading=false bytes={song['size']}$"
+        first = self.until(title, 20, "output", playing)
+        if not first:
+            return False
+
+        def advanced():
+            sample = re.match(playing, self.ask("output"))
+            return sample and int(sample[1]) >= int(first[1]) + 250
+
+        return wait_until(f"{self.name} playing {title}", 10, advanced)
+
+    def follows(self, host, song, after_ms):
+        """Compare two playing outputs on the same machine after a discontinuity."""
+        playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true "
+        gaps = []
+
+        def aligned():
+            leading = re.match(playing, host.ask("output"))
+            following = re.match(playing, self.ask("output"))
+            if not leading or not following or int(leading[1]) < after_ms:
+                gaps.clear()
+                return False
+            gap = int(following[1]) - int(leading[1])
+            if abs(gap) > 100:
+                gaps.clear()
+                return False
+            gaps.append(gap)
+            if len(gaps) == 3:
+                print(f"     (guest minus host {gaps} ms)")
+                return True
+            return False
+
+        return wait_until(f"{self.name} to follow {host.name}", 15, aligned)
 
     def quit(self):
         if self.proc.poll() is not None:
@@ -156,6 +195,33 @@ def fixture_up():
             return True
     except OSError:
         return False
+
+
+def fixture_api(op, **params):
+    query = urllib.parse.urlencode(dict(u="admin", p="admin", v="1.16.1", c="e2e", f="json", **params))
+    with urllib.request.urlopen(f"{FIXTURE}/rest/{op}?{query}", timeout=10) as r:
+        answer = json.load(r)["subsonic-response"]
+    if answer["status"] != "ok":
+        sys.exit(f"fixture Navidrome failed {op}")
+    return answer
+
+
+def fixture_song(title):
+    result = fixture_api("search3", query=title, artistCount=0, albumCount=0)["searchResult3"]
+    for song in result.get("song", []):
+        if song["title"] == title:
+            return song
+    sys.exit(f"missing fixture song {title} (tools/dev-server.sh)")
+
+
+def jam_shares():
+    shares = fixture_api("getShares").get("shares", {}).get("share", [])
+    return {s["id"] for s in shares if s.get("description", "").startswith("nori-jam-")}
+
+
+def jam_playlists():
+    items = fixture_api("getPlaylists").get("playlists") or {}
+    return {p["id"]: p["songCount"] for p in items.get("playlist", []) if p["name"].startswith("nori-jam-")}
 
 
 def pair(old, new):
@@ -226,7 +292,7 @@ def main():
         if web:
             check_web(cli, server_binary, work, web, shots)
         if not fixture_up():
-            print("  NOTE  remote control needs the fixture Navidrome: tools/dev-server.sh")
+            print("  NOTE  remote control and jam playback need the fixture Navidrome (tools/dev-server.sh)")
         else:
             remote = Server(server_binary, free_port(), work / "server-remote", members=20)
             server = remote
@@ -235,7 +301,7 @@ def main():
             desk, laptop = Device(cli, work / "desk", "Desk"), Device(cli, work / "laptop", "Laptop")
             devices += [desk, laptop]
             check_remote(desk, laptop, remote, address)
-            check_jam(cli, address, work, devices)
+            check_jam(cli, address, work, devices, remote)
             if android:
                 laptop.quit()
                 check_android(android, desk, remote, address, work / "desk")
@@ -328,42 +394,86 @@ def check_remote(desk, laptop, server, address):
     check("a profile that does not sync offers no device", desk.until("the laptop gone", 30, "remote devices", r"^remote devices $"))
 
 
-def check_jam(cli, address, work, devices):
-    """A terminal hosts a jam on the server, playing the fixture's songs; two terminals join it with its
-    link: one's request is accepted into the host's queue, the other's is refused while remote songs are
-    off; an admin's word reaches the host, one that leaves is gone from it, and the end reaches the other."""
+def check_jam(cli, address, work, devices, remote):
+    """Two guests join the jam. One listens through Navidrome's public share and requests a song.
+    The host accepts that song, refuses a provider request, promotes the guests and ends the jam."""
     host, gus, dee = Device(cli, work / "jam-host", "Mac Host"), Device(cli, work / "gus", "Gus"), Device(cli, work / "dee", "Dee")
     devices += [host, gus, dee]
     host.ask(f"server {address}")
     host.ask("set autoFill OFF")
-    host.ask("add Home http://localhost:4533 admin admin")
+    host.ask(f"add Home {FIXTURE} admin admin")
     host.ask("open")
     host.ask("play Long Track 04")
     host.ask("enqueue Long Track 05")
+    first, second = fixture_song("Long Track 04"), fixture_song("Long Track 05")
+    before = jam_shares()
     link = re.match(r"^jam link (\S+)$", host.ask("jam host"))
     check("a terminal hosts a jam on the sync server", link and link.group(1).startswith(f"{address}/jam#s="))
     if not link:
         return
-    check("a guest joins with its link", gus.ask(f"jam join {link.group(1)}") == "jam joined")
-    check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
-    check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
-    found = json.load(urllib.request.urlopen("http://localhost:4533/rest/search3?u=admin&p=admin&v=1.16.1&c=e2e&f=json&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two", timeout=10))
-    gus.ask(f"jam ask {found['subsonic-response']['searchResult3']['song'][0]['id']} Far Song Two")
-    check("its request reaches the host", host.until("the request", 20, "jam view", r"pending=Far Song Two from Gus "))
-    host.ask("jam accept")
-    check("accepted, the guest sees it in the queue, by it", gus.until("accepted", 20, "jam view", r"Far Song Two by Gus"))
-    dee.ask(f"jam join {link.group(1)}")
-    dee.until("the queue", 20, "jam view", r"queue=Long")
-    dee.ask("jam ask ext-e2e-refused Refused provider request")
-    check("a provider's song is refused while remote songs are off", not host.until("no provider request", 5, "jam view", r"Refused provider request"))
-    host.ask("jam admins on")
-    check("the host makes its guests admins", gus.until("admin", 20, "jam view", r"Gus:Admin"))
-    gus.ask("jam end")
-    check("a guest that leaves is gone from the host", host.until("Gus gone", 20, "jam view", r"members=Mac Host:Host,Dee:Admin "))
-    host.ask("jam end")
+    try:
+        check("Navidrome creates the jam's share", wait_until("a new jam share", 15, lambda: jam_shares() - before))
+        check("the guest is unpaired and has no music account", gus.ask("devices") == "devices " and gus.ask("profiles") == "profiles ")
+        check("a guest joins with its link", gus.ask(f"jam join {link.group(1)} {FIXTURE}") == "jam joined")
+        check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
+        check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
+        gus.ask("jam listen on")
+        check("the guest plays Long Track 04 from the public share", gus.heard(first))
+        host.ask("seek 45000")
+        check("after a seek the guest plays within 100 ms of the host", gus.follows(host, first, 45000))
+        host.ask("next")
+        check("the guest follows the host to Long Track 05", gus.heard(second))
+        host.ask("pause")
+        paused = rf"^output Paused (\d+) {re.escape(second['id'])} heard=false shown=(\d+) fading=false "
+        check("the host pauses the guest's output", gus.until("paused", 20, "output", paused))
+        stopped = host.until("the end of the fade", 10, "output", paused)
+
+        def at_rest():
+            guest = re.match(paused, gus.ask("output"))
+            return guest and abs(int(guest[2]) - int(stopped[1])) <= 5
+
+        check("the guest shows where the host's fade stopped", stopped and wait_until("the final paused position", 10, at_rest))
+        remote.stop()
+        host.ask("seek 30000")
+        host.ask("resume")
+        remote.start()
+        check("after a relay restart the guest rejoins at the new position", gus.follows(host, second, 30000))
+        gus.ask(f"jam ask {fixture_song('Far Song Two')['id']} Far Song Two")
+        check("its request reaches the host", host.until("the request", 20, "jam view", r"pending=Far Song Two from Gus "))
+        host.ask("jam accept")
+        check("accepted, the guest sees it in the queue, by it", gus.until("accepted", 20, "jam view", r"Far Song Two by Gus"))
+        dee.ask(f"jam join {link.group(1)}")
+        dee.until("the queue", 20, "jam view", r"queue=Long")
+        dee.ask("jam ask ext-e2e-refused Refused provider request")
+        check("a provider's song is refused while remote songs are off", not host.until("no provider request", 5, "jam view", r"Refused provider request"))
+        host.ask("jam admins on")
+        check("the host makes its guests admins", gus.until("admin", 20, "jam view", r"Gus:Admin"))
+        gus.ask("jam end")
+        check("a guest that leaves is gone from the host", host.until("Gus gone", 20, "jam view", r"members=Mac Host:Host,Dee:Admin "))
+    finally:
+        host.ask("jam end")
+        check("the host removes the jam share", wait_until("share removal", 15, lambda: not (jam_shares() - before)))
     check("the host's end reaches the guests", dee.until("over", 20, "jam view", r"^jam none$"))
-    for d in (host, gus, dee):
+    for d in (gus, dee):
         d.quit()
+
+    # Stop the host without letting it run its normal shutdown path.
+    existing = jam_playlists().keys()
+    host.ask("jam host")
+    shared = wait_until("another shared song", 15, lambda: {p for p, count in jam_playlists().items() if p not in existing and count})
+    if not shared:
+        host.ask("jam end")
+        check("the next jam shares its music", False)
+        return
+    abandoned = jam_shares() - before
+    host.proc.kill()
+    host.proc.wait(10)
+    reopened = Device(cli, work / "jam-host", "Mac Host")
+    devices.append(reopened)
+    reopened.ask("open")
+    check("reopening after a crash deletes the share and playlist", abandoned and wait_until(
+        "crash cleanup", 15, lambda: not (jam_shares() & abandoned or jam_playlists().keys() & shared)))
+    reopened.quit()
 
 
 def app(serial, *words):

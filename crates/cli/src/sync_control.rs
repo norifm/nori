@@ -16,13 +16,15 @@ use std::sync::Arc;
 use nori_core::settings::{servers_activated, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
 use nori_core::sync::{Came, Here, PairingView, ProfilesSynced, Reach, SyncClient, SyncEvent};
+use nori_core::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
 use nori_host::desktop::Root;
+use nori_host::session::Session;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
-enqueue <query>, now, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
-jam host, jam join <link>, jam view, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
+enqueue <query>, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+jam host, jam join <link> [share-server], jam listen on|off, jam view, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
 /// Prints a line at once, whichever thread says it.
@@ -86,7 +88,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
     settings.open(&nori_host::db_path(data)).map_err(|e| format!("the settings: {e}"))?;
     let told = Arc::new(Told { root: root.clone(), data: data.into() });
     let syncing = nori_host::sync::computer(settings.clone(), told, reach);
-    let mut session: Option<crate::backend::Session> = None;
+    let mut session: Option<Session> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -199,7 +201,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
             ["jams"] => format!("jams {}", syncing.nearby_jams().iter().map(|j| format!("{}={}", j.host, j.link)).collect::<Vec<_>>().join(",")),
             ["open"] => {
                 session = None;
-                match open_session(&root, &syncing, &name) {
+                match open_session(&root, &syncing, &name, None) {
                     Ok(s) => {
                         session = Some(s);
                         format!("open {}", settings.with_prefs(|p| p.active_server().map(|s| s.name.clone())).flatten().unwrap_or_default())
@@ -224,16 +226,44 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 _ => "enqueue nothing".into(),
             },
             ["now"] => session.as_ref().map_or("now closed".into(), |s| now(&s.now())),
+            // A guest's 'now' mirrors the host. Read the local output for the next sample.
+            ["output"] => session.as_ref().map_or("output closed".into(), |s| {
+                s.engine.look();
+                let st = s.engine.status();
+                let id = st.id.as_ref().map_or("-", |k| k.id.as_str());
+                let size = st.file_quality.as_ref().map_or(0, |f| f.size);
+                let shown = s.now().position_now();
+                format!("output {:?} {} {id} heard={} shown={shown} fading={} bytes={size}", st.state, st.position_now(), st.on_cpu(), st.fading_until.is_some())
+            }),
+            ["pause"] => session.as_ref().map_or("closed".into(), |s| {
+                s.halt();
+                "pause".into()
+            }),
+            ["resume"] => session.as_ref().map_or("closed".into(), |s| {
+                s.resume();
+                "resume".into()
+            }),
+            ["seek", ms] => match (session.as_ref(), ms.parse()) {
+                (Some(s), Ok(ms)) => {
+                    s.seek(ms);
+                    "seek".into()
+                }
+                _ => "no seek".into(),
+            },
+            ["next"] => session.as_ref().map_or("closed".into(), |s| {
+                s.next();
+                "next".into()
+            }),
             ["remote", rest @ ..] => match session.as_ref().and_then(|s| s.remote()) {
                 Some(r) => remote(&r, rest),
                 None => "remote off".into(),
             },
             // Joined, the guest's profile opens as a screen opens it.
-            ["jam", "join", link] => match nori_host::jam_join(root.http(), &settings, link.to_string(), &name, session.as_ref().and_then(|s| s.remote())) {
+            ["jam", "join", link, server @ ..] if server.len() <= 1 => match nori_host::jam_join(root.http(), &settings, link.to_string(), &name, session.as_ref().and_then(|s| s.remote())) {
                 Ok(pass) => {
                     nori_host::jam_joined(&settings, pass, "Jam");
                     session = None;
-                    match open_session(&root, &syncing, &name) {
+                    match open_session(&root, &syncing, &name, server.first().copied()) {
                         Ok(s) => {
                             session = Some(s);
                             "jam joined".into()
@@ -260,7 +290,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
 }
 
 /// The songs the server finds for `query`, as a search typed and answered there.
-fn found(s: &crate::backend::Session, query: &[&str]) -> Vec<nori_core::Song> {
+fn found(s: &Session, query: &[&str]) -> Vec<nori_core::Song> {
     match s.search_server_showing_now(s.search_typed(&query.join(" ")).query, |e| e.to_string(), |_| {}) {
         Some(nori_core::search::SearchView { answer: nori_core::search::SearchShown::Found { result }, .. }) => result.songs,
         _ => Vec::new(),
@@ -269,17 +299,64 @@ fn found(s: &crate::backend::Session, query: &[&str]) -> Vec<nori_core::Song> {
 
 /// The profile in use opened as the terminal client opens it, as device `name`, remote control on, the
 /// music silent.
-fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>, name: &str) -> Result<crate::backend::Session, String> {
+fn open_session(root: &Root, syncing: &Arc<nori_core::sync::Syncing>, name: &str, share_server: Option<&str>) -> Result<Session, String> {
     let settings = &root.app.settings;
     settings.change(|p| StoredPrefs { remote_control: true, ..p.clone() });
     let profile = settings.with_prefs(|p| p.active_server().cloned()).flatten().ok_or("no profile")?;
-    // What the session tells a screen goes nowhere: these commands ask instead.
-    let (tx, _) = std::sync::mpsc::channel();
-    let o = crate::backend::Open { root, profile, output: nori_host::desktop::Output::Card(None), images: false, offline: false, mpris: None, sync: Some(syncing.clone()), name: name.into(), tx };
-    let s = crate::backend::Session::open(o, crate::backend::Session::next_id())?;
-    s.set_volume(0.0);
+    let device = nori_core::remote::RemoteMe { name: name.into(), kind: nori_core::remote::wire::DeviceKind::Terminal };
+    let sync = Some(syncing.clone());
+    let out: nori_host::session::Out = Arc::new(|_| {});
+    let s = match share_server {
+        Some(server) => Session::open(nori_host::session::Open {
+            queue: root.app.clone(), data: root.data(), profile, device, sync, out,
+            http: Arc::new(ShareOnly { http: root.http(), prefix: format!("{server}/share/") }),
+            member_net: Arc::new(|_| None), retake: Arc::new(|_, _| {}),
+            output: Box::new(nori_engine::WavOutput::silent()), volume: nori_host::Level::new(0.0, None),
+            memory_mb: 256, covers: None, offline: false, mpris: None, discovery: None,
+            tasks: nori_host::tasks(), keeps_music: true, decoders: Default::default(), kinds: root.plugins().kinds.clone(),
+        })?,
+        None => nori_host::desktop::open(nori_host::desktop::DesktopOpen {
+            root, profile, device, sync, out, output: nori_host::desktop::Output::Silent, volume: 0.0,
+            covers: None, offline: false, mpris: None,
+        })?,
+    };
     s.in_sight(true);
     Ok(s)
+}
+
+/// A guest away from the host's network. Only the fixture's public share can supply audio.
+struct ShareOnly {
+    http: Arc<nori_http::Http>,
+    prefix: String,
+}
+
+#[async_trait::async_trait]
+impl Transport for ShareOnly {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+        self.send(Exchange { url, timeout_ms, ..Default::default() }).await
+    }
+
+    async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+        if !request.url.starts_with(&self.prefix) {
+            return Err(TransportError::Failed { kind: FailureKind::NoRoute, detail: None });
+        }
+        self.http.send(request).await
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> Network {
+        self.http.network()
+    }
+}
+
+impl nori_engine::ByteSource for ShareOnly {
+    fn open(&self, url: &str, from: u64) -> Result<nori_engine::Body, nori_engine::OpenError> {
+        if !url.starts_with(&self.prefix) {
+            return Err(nori_engine::OpenError::Refused("outside the public share".into()));
+        }
+        self.http.open(url, from)
+    }
 }
 
 /// What the player shows: where it plays, playing or paused, and the song.
@@ -335,7 +412,7 @@ fn remote(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
     }
 }
 
-/// A jam command's answer: the host's (host, accept, admins, along, end) or a guest's (ask, view, end).
+/// A jam command's answer: the host's (host, accept, admins, along, end) or a guest's (listen, ask, view, end).
 fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
     use nori_core::remote::wire::{Op, Role};
     let guests = || r.jam_view().map(|v| v.members.into_iter().filter(|m| m.role != Role::Host).collect::<Vec<_>>()).unwrap_or_default();
@@ -363,6 +440,10 @@ fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
                 r.clone().jam_act(Op::Promote { member: m.id.clone(), admin: *w == "on" });
             }
             format!("jam admins {}", members.len())
+        }
+        ["listen", w] => {
+            r.clone().listen(*w == "on");
+            "jam listen".into()
         }
         ["along", w] => {
             r.clone().jam_along(*w == "on");

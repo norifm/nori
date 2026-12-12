@@ -2274,7 +2274,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let ms = if audible { self.p.position_us() as f64 / 1000.0 } else { s.position_ms as f64 };
             let length = s.index.map_or(0, |i| self.p.tracks.about(&self.p.id_at(i)).duration_ms);
             let left_ms = if length > 0 { length as f64 - ms } else { f64::INFINITY };
-            Here { playing, at: s.index.map(|i| (i, ms)), mixing: s.mixing, left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
+            Here { playing, at: s.index.map(|i| (i, ms)), mix: self.p.mix_entries(), left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
         };
         let step = f.step(now_us, here);
         if step != follow::Step::Stay {
@@ -3377,6 +3377,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             s.position_ms = ms;
             s.at = at;
+            // The pause was announced at the start of the fade. Remotes need the final position too.
+            self.told.placed |= self.playback == Playback::Paused && s.fading_until.is_some() && self.parked.is_none();
             // A fade over music not heard yet is not heard either: the place stays.
             s.fading_until = match self.playback {
                 Playback::Pausing { until } if !self.p.unheard() => Some(Moment::now() + Duration::from_millis((until - self.now()).max(0) as u64)),

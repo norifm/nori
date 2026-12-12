@@ -105,29 +105,23 @@ members when the next message came.
 
 ### The protocol stays quiet
 
-Cloudflare bills every incoming message and every connection. So nothing is sent on a timer: no
-application heartbeat and no position updates. A watching device works out the position from the clock.
-Keep-alives are WebSocket pings, which Cloudflare answers without waking the room and without charge.
-A browser cannot send those, so the web client sends a short text message, which may count as a request.
-Cloudflare closes connections when it updates its runtime, so clients reconnect quietly, after a random
-short wait.
+Watching devices advance the playhead from the last change and the room clock. A jam host and
+listening guests sample the clock on entry and every three minutes while listening.
+
+Cloudflare answers WebSocket pings without waking the room or charging for them. Android and
+the web send a short text message instead. An automatic reply lets the room stay asleep.
+Clients reconnect after a short random delay when Cloudflare updates its runtime.
 
 ### Price to run
 
-One paired user costs about 20 connections and a few hundred small messages a day. The path the owner
-agreed to:
+Count connections and incoming messages per device. A person can have several devices and each
+can join more than one room. The [server's cost estimates](https://github.com/norifm/nori-sync#what-cloudflare-bills)
+cover the request, duration and storage limits of both plans. Check the actual daily quota in
+Cloudflare before planning around the 20-to-1 billing ratio for messages.
 
-| Stage | Runs on | Cost |
-|---|---|---|
-| Start | Cloudflare free plan | $0, up to about 3,000 daily users by estimate |
-| First day the free limit is hit | Cloudflare paid plan | $5 to $10 a month |
-| Bill above about $20 a month | A rented server with the self-hosted shell | About $5 a month |
-
-At the free limit the server refuses everything until midnight UTC. Clients treat a refusal as a normal
-state: devices on one network keep working.
-
-**To test:** whether Cloudflare counts 20 incoming messages as one request against the free daily limit
-too. Its documents say so only for billing. If it does not, the free plan covers a few hundred devices.
+The owner chose to start on Workers Free and move to Paid when the daily limit starts cutting
+sessions short. If the monthly bill passes about $20, compare a rented server running the
+self-hosted program. Devices on the same network can still talk directly during an outage.
 
 **Tested (2026-12):** an idle connection stayed open for more than 29 minutes. Protocol pings are free and
 leave the room asleep. The web client's text keep-alive gets its answer from `setWebSocketAutoResponse`,

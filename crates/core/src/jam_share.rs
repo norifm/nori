@@ -46,8 +46,10 @@ const SCAN_MISSED_WAIT: Duration = Duration::from_secs(35);
 const NOT_FOUND: i32 = 70;
 const PROVIDER_FAILED: i32 = 10;
 
-/// Where the profile keeps the share and playlist of the jam it hosts, until they are deleted.
-const LEFT: &str = "jam_share";
+/// Each client sharing a profile database owns its own unfinished jams.
+fn share_prefix(device: &str) -> String {
+    format!("jam_share:{device}:")
+}
 
 /// Whether playlist `name` is a jam's ([`JamShare`]), which no list shows.
 pub(crate) fn is_jam_playlist(name: &str) -> bool {
@@ -122,6 +124,7 @@ struct Shared {
     /// The playlist's name, which the share is described with.
     name: String,
     playlist: String,
+    cleanup_key: String,
     share: Share,
     /// The playlist's edits and the reads of what the share holds, one at a time, so a read sees every
     /// edit before it.
@@ -169,21 +172,20 @@ impl Client {
     /// Starts a jam's share: a playlist named `nori-jam-<short hash>` and one public share of it, which
     /// lasts 30 minutes and is extended on the audio's wakes while it runs ([`JamShare::woke`]). `heard` is told what becomes
     /// of each song added.
-    pub async fn start_jam_share(self: &Arc<Self>, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>) -> Result<JamShare, ShareError> {
+    pub(crate) async fn start_jam_share(self: &Arc<Self>, device: &str, tasks: Arc<dyn Tasks>, heard: Arc<dyn JamShareHeard>) -> Result<JamShare, ShareError> {
         let navidrome = self.navidrome().await?;
         let name = format!("{JAM_PLAYLIST}{}", &nori_remote::new_id()[..8]);
         let playlist = self.create_playlist(&name).await?;
-        self.keep_left(&Left { playlist: playlist.clone(), share: None })?;
+        let cleanup_key = format!("{}{playlist}", share_prefix(device));
+        self.keep_left(&cleanup_key, &Left { playlist: playlist.clone(), share: None })?;
         let share = match self.create_share(navidrome, &playlist, &name, expiry()).await {
             Ok(share) => share,
             Err(e) => {
-                if self.delete_playlist(&playlist).await.is_ok() {
-                    self.forget_left()?;
-                }
+                let _ = self.delete_jam(&cleanup_key, &playlist, None).await;
                 return Err(e);
             }
         };
-        self.keep_left(&Left { playlist: playlist.clone(), share: Some(share.id.clone()) })?;
+        self.keep_left(&cleanup_key, &Left { playlist: playlist.clone(), share: Some(share.id.clone()) })?;
         let shared = Arc::new(Shared {
             client: self.clone(),
             tasks: tasks.clone(),
@@ -191,6 +193,7 @@ impl Client {
             navidrome,
             name,
             playlist,
+            cleanup_key,
             share,
             edits: Default::default(),
             state: Default::default(),
@@ -202,28 +205,42 @@ impl Client {
         Ok(JamShare { shared })
     }
 
-    /// Deletes the share and playlist of a jam this profile hosted and never ended (the app died), when
-    /// there is one. Called when the profile opens, before it hosts a jam.
-    pub async fn clean_jam_leftovers(&self) -> NetResult<()> {
-        let Some(left) = self.left()? else { return Ok(()) };
-        if let Some(share) = &left.share {
+    /// Snapshot before this device can host again. Network cleanup can finish after a new jam starts.
+    pub(crate) fn clean_jam_leftovers(self: &Arc<Self>, device: &str) -> impl Future<Output = NetResult<()>> + Send + 'static {
+        let leftovers = self.left(device);
+        let client = self.clone();
+        async move {
+            let mut result = Ok(());
+            for (key, left) in leftovers? {
+                let deleted = client.delete_jam(&key, &left.playlist, left.share.as_deref()).await;
+                result = result.and(deleted);
+            }
+            result
+        }
+    }
+
+    async fn delete_jam(&self, key: &str, playlist: &str, share: Option<&str>) -> NetResult<()> {
+        if let Some(share) = share {
             gone_ok(self.delete_share(share).await)?;
         }
-        gone_ok(self.delete_playlist(&left.playlist).await)?;
-        self.forget_left()
+        gone_ok(self.delete_playlist(playlist).await)?;
+        Ok(crate::db::kv_delete(&self.core.db.lock(), key)?)
     }
 
-    fn left(&self) -> NetResult<Option<Left>> {
-        Ok(crate::db::kv_get(&self.core.db.lock(), LEFT)?.and_then(|j| serde_json::from_str(&j).ok()))
+    fn left(&self, device: &str) -> NetResult<Vec<(String, Left)>> {
+        let prefix = share_prefix(device);
+        let db = self.core.db.lock();
+        let mut query = db.prepare_cached("SELECT key,value FROM kv WHERE server=sid() AND key GLOB 'jam_share:*'")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(crate::db::decoded(rows, "unfinished jams")?.into_iter().filter_map(|(key, json)| {
+            let left: Left = serde_json::from_str(&json).ok()?;
+            (key.strip_prefix(&prefix) == Some(&left.playlist)).then_some((key, left))
+        }).collect())
     }
 
-    fn keep_left(&self, left: &Left) -> NetResult<()> {
+    fn keep_left(&self, key: &str, left: &Left) -> NetResult<()> {
         let json = serde_json::to_string(left).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-        Ok(crate::db::kv_put(&self.core.db.lock(), LEFT, &json)?)
-    }
-
-    fn forget_left(&self) -> NetResult<()> {
-        Ok(crate::db::kv_delete(&self.core.db.lock(), LEFT)?)
+        Ok(crate::db::kv_put(&self.core.db.lock(), key, &json)?)
     }
 }
 
@@ -268,9 +285,7 @@ impl JamShare {
         self.shared.stop();
         let s = &self.shared;
         let _edit = s.edits.lock().await;
-        gone_ok(s.client.delete_share(&s.share.id).await)?;
-        gone_ok(s.client.delete_playlist(&s.playlist).await)?;
-        s.client.forget_left()
+        s.client.delete_jam(&s.cleanup_key, &s.playlist, Some(&s.share.id)).await
     }
 }
 

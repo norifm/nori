@@ -972,6 +972,17 @@ fn guests_play_the_host_mix() {
     }
 }
 
+#[test]
+fn a_skip_out_of_a_mix_reaches_the_guest_before_the_mix_ends() {
+    let (a, b, c) = (song(30.0, 1, None), song(40.0, 2, None), song(25.0, 3, None));
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b), ("c", &c)], Some(mix(20_000, 6.0, 1.0, 0.0)), Settings::default(), &two_ways()[..1], 17_000);
+    jam.run(3_000);
+    assert!(jam.guests[0].rig.engine.status().mixing);
+    jam.host.engine.play_at(2, 0);
+    in_step(&mut jam, 800, 1_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.engine.status().index, Some(2));
+}
+
 /// A plan delayed by the relay: the guest rejoins the remaining overlap instead of cutting to one song.
 #[test]
 fn a_late_plan_rejoins_the_remaining_mix() {
@@ -999,10 +1010,26 @@ fn a_late_plan_rejoins_the_remaining_mix() {
 }
 
 #[test]
+fn a_skip_before_the_guest_starts_keeps_the_first_song_silent() {
+    let (a, b) = (song(10.0, 1, None), song(10.0, 2, None));
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways()[..1], 0);
+    jam.run(70);
+    jam.host.engine.play_at(1, 0);
+    // Past the first scheduled start, before the replacement is due.
+    jam.run(300);
+    assert!(jam.guests[0].rig.card.0.lock().heard.is_empty());
+    in_step(&mut jam, 500, 1_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.engine.status().index, Some(1));
+}
+
+#[test]
 fn guests_follow_seeks_pauses_and_skips() {
     let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
     let mut jam = Jam::joined(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways(), 0);
-    in_step(&mut jam, 2_000, 3_000, 2.5, 5.0);
+    // A seek just after joining reaches both guests while their outputs still settle.
+    jam.run(700);
+    jam.host.engine.seek(45_000);
+    in_step(&mut jam, 800, 1_000, 2.5, 5.0);
     jam.host.engine.seek(30_000);
     in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
     jam.host.engine.pause();
@@ -1499,13 +1526,24 @@ fn a_song_that_cannot_open_stops_the_play() {
 #[test]
 fn a_pause_reports_the_place_that_stopped() {
     let a = song(20.0, 1, None);
-    let rig = Rig::new(&[("a", &a)], None, Settings::default());
-    rig.engine.play_at(0, 0);
-    rig.run(1_037);
-    rig.engine.pause();
-    rig.run(0);
-    let (at, _, ms, pace, _) = *rig.said.lock().last().expect("the pause is reported");
-    assert_eq!(pace, 0.0);
-    let heard = rig.card.place_at(at, rig.now_ns() as f64 / 1e6).expect("the paused output's last place");
-    assert!((heard - ms as f64).abs() < 3.0, "a remote must receive the paused place, reported {ms} ms while {heard:.1} ms was heard");
+    for (fade_ms, cut_short) in [(0, false), (150, false), (1_500, true)] {
+        let rig = Rig::new(&[("a", &a)], None, Settings { fade_ms, ..Settings::default() });
+        rig.engine.play_at(0, 0);
+        rig.run(2_037);
+        rig.engine.pause();
+        rig.run(0);
+        assert_eq!(rig.said.lock().last().expect("a report").3, 0.0, "a remote sees the pause at once");
+        if cut_short {
+            rig.run(210);
+            rig.engine.pause_now();
+        }
+        rig.run(500);
+        let (_, _, ms, pace, _) = *rig.said.lock().last().expect("the pause is reported");
+        assert_eq!(pace, 0.0);
+        // The fade changes the sawtooth's amplitude. Count the frames the card played instead.
+        let card = rig.card.0.lock();
+        let &(at, frame) = card.pulls.last().expect("played");
+        let heard = frame as f64 * 1000.0 / RATE as f64 + (card.paused_ns - at) as f64 / 1e6;
+        assert!((heard - ms as f64).abs() < 3.0, "with a {fade_ms} ms fade the remote got {ms} ms, the output stopped at {heard:.1} ms");
+    }
 }

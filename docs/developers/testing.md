@@ -525,6 +525,12 @@ local port, with two members to a group room. It then drives headless `nori-cli 
   the other sees it, pauses it, mirrors it and moves the music to itself. The server then stops: they
   control each other and sync a profile through their LAN doors. A profile that stops syncing offers no
   device.
+- An unpaired guest joins a jam without a music account. It can fetch audio only from the fixture's
+  public Navidrome share. The check reads the guest's own output as the host changes songs and
+  pauses. It checks the guest's displayed position after the host fades out and compares both
+  outputs after a seek and after a relay restart. The share must disappear when the jam ends.
+  The check also kills a test host during a second jam. Reopening the profile must remove both
+  the share and the playlist.
 
 `tools/sync-check.sh --android SERIAL` then clears the app's debug build on that device and pairs it into
 the group through `tools/app.sh sync`. The app plays the group's profile, and a terminal controls it and

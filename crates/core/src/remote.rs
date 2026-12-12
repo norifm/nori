@@ -3210,6 +3210,14 @@ impl Remote {
         if remote.client.core.lan_jam.read().is_some() {
             remote.keep_polling();
         }
+        if remote.me.kind != DeviceKind::Guest && remote.client.core.kind() == crate::settings::ServerKind::Subsonic {
+            let cleanup = remote.client.clean_jam_leftovers(&remote.id);
+            remote.spawn(async move {
+                if let Err(e) = cleanup.await {
+                    crate::alog::info(&format!("remote: could not remove a previous jam's share: {e}"));
+                }
+            });
+        }
         remote.enter_guest_room();
         // A jam's guest is no device of the group's.
         if let Some(group) = remote.group.as_ref().filter(|_| remote.me.kind != DeviceKind::Guest) {

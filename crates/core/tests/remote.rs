@@ -55,7 +55,8 @@ struct Relay {
     doors_refuse: Mutex<Option<Duration>>,
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
-    /// A slow share's public playlist reaches the host after playback starts.
+    /// Time until Navidrome replies to createShare, then to reads of the public playlist.
+    create_delay: Mutex<Duration>,
     share_delay: Mutex<Duration>,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
@@ -87,7 +88,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), navidrome: Default::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -146,14 +147,15 @@ impl Transport for Relay {
         // A Navidrome's share holds s1.
         if let Some(path) = request.url.strip_prefix(&format!("{SERVER}/share/")).filter(|_| self.navidrome.load(Ordering::Relaxed)) {
             self.asked.lock().push(format!("share {path}"));
-            let delay = *self.share_delay.lock();
-            if path == "sh1/m3u" && !delay.is_zero() {
-                self.sim.sleep(delay).await;
+            if let Some(share) = path.strip_suffix("/m3u") {
+                let delay = *self.share_delay.lock();
+                if !delay.is_zero() {
+                    self.sim.sleep(delay).await;
+                }
+                let body = format!("/share/s/h.eyJpZCI6InMxIn0.{share}-0\n").into_bytes();
+                return Ok(TransportResponse { status: 200, body, headers: Vec::new() });
             }
-            return Ok(match path {
-                "sh1/m3u" => TransportResponse { status: 200, body: b"/share/s/h.eyJpZCI6InMxIn0.sh1-0\n".to_vec(), headers: Vec::new() },
-                _ => song_bytes("s1", request.headers.get("Range")),
-            });
+            return Ok(song_bytes("s1", request.headers.get("Range")));
         }
         let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")) else {
             return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("unreachable".into()) });
@@ -167,8 +169,18 @@ impl Transport for Relay {
         let navidrome = self.navidrome.load(Ordering::Relaxed);
         let body = match endpoint {
             "ping" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0"}}"#.to_vec(),
-            "createPlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"pl1","name":"jam","songCount":0}}}"#.to_vec(),
-            "createShare" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","shares":{"share":[{"id":"sh1","url":"http://music.example/share/sh1"}]}}}"#.to_vec(),
+            "createPlaylist" if navidrome => {
+                let id = format!("pl{}", self.asked_for("createPlaylist"));
+                serde_json::json!({"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":id,"name":"jam","songCount":0}}}).to_string().into_bytes()
+            }
+            "createShare" if navidrome => {
+                let id = format!("sh{}", self.asked_for("createShare"));
+                let delay = *self.create_delay.lock();
+                if !delay.is_zero() {
+                    self.sim.sleep(delay).await;
+                }
+                serde_json::json!({"subsonic-response":{"status":"ok","version":"1.16.1","shares":{"share":[{"id":id,"url":format!("{SERVER}/share/{id}")}]}}}).to_string().into_bytes()
+            }
             "updatePlaylist" | "updateShare" | "deleteShare" | "deletePlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
@@ -3476,6 +3488,28 @@ fn a_host_with_a_share_ends_its_jam() {
     });
     closed.recv_timeout(Duration::from_secs(10)).expect("the jam ends");
     eventually(&relay, "the share ended", || relay.asked_for("deleteShare") > 0);
+    relay.close();
+}
+
+#[test]
+fn a_share_that_arrives_after_the_next_jam_starts_is_removed() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    *relay.create_delay.lock() = Duration::from_secs(8);
+    opened(&host);
+    eventually(&relay, "the first share requested", || relay.asked_for("createShare") == 1);
+    host.remote.clone().jam_close();
+    *relay.create_delay.lock() = Duration::ZERO;
+    opened(&host);
+    eventually(&relay, "the next jam shared", || relay.asked_for("updatePlaylist") == 1);
+    relay.sim.pass(Duration::from_secs(10));
+    let deleted = || relay.asked().into_iter().filter(|a| a.starts_with("delete")).map(|a| a.trim_end().to_string()).collect::<Vec<_>>();
+    assert_eq!(deleted(), ["deleteShare sh1", "deletePlaylist pl1"]);
+    host.remote.clone().jam_close();
+    eventually(&relay, "both playlists deleted", || relay.asked_for("deletePlaylist") == 2);
+    assert_eq!(deleted(), ["deleteShare sh1", "deletePlaylist pl1", "deleteShare sh2", "deletePlaylist pl2"]);
     relay.close();
 }
 
