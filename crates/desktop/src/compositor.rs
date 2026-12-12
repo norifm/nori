@@ -2079,18 +2079,58 @@ mod tests {
         moves: Vec<(f64, f32)>,
     }
 
-    /// A recorded touchpad (swipes.txt) replayed as nori runs: Slint's clock on the frame clock of a 60 Hz
-    /// display, frames at each refresh, and each event with the time it came. The times and list positions
-    /// of the frames, and each swipe's start, end and motion.
+    /// A recorded touchpad (swipes.txt) replayed as nori runs on Wayland: Slint's clock on the frame clock of
+    /// a 60 Hz display, frames at each refresh, and each wheel event timed by its frame on nori's Wayland
+    /// queue, which reads frames a pass of the event loop before winit passes their events on. The times and
+    /// list positions of the frames, and each swipe's start, end and motion.
     #[cfg(target_os = "linux")]
     fn replay_swipes() -> (Vec<(f64, f32)>, Vec<Swipe>) {
         use slint::ComponentHandle;
+        use wayland_client::protocol::wl_pointer::{Axis, Event};
+        use wayland_client::WEnum;
         use winit::event::TouchPhase;
+        enum Recorded {
+            Hold,
+            Wheel(TouchPhase, f32),
+        }
+        // As winit passes them on: a swipe's start carries its first motion.
+        let mut events: Vec<(f64, Recorded)> = Vec::new();
+        for line in include_str!("compositor/swipes.txt").lines().filter(|l| !l.starts_with('#')) {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let time: f64 = fields[0].parse().unwrap();
+            match fields[1] {
+                "hold" => events.push((time, Recorded::Hold)),
+                "Started" => events.push((time, Recorded::Wheel(TouchPhase::Started, 0.0))),
+                "Moved" => {
+                    let dy = fields[2].parse().unwrap();
+                    match events.last_mut() {
+                        Some((_, Recorded::Wheel(TouchPhase::Started, first))) if *first == 0.0 => *first = dy,
+                        _ => events.push((time, Recorded::Wheel(TouchPhase::Moved, dy))),
+                    }
+                }
+                _ => events.push((time, Recorded::Wheel(TouchPhase::Ended, 0.0))),
+            }
+        }
+        // The wheel frames read from the connection up to `until` ms in.
+        let mut read = 0;
+        let mut read_until = |until: f64, queue: &mut wayland::State| {
+            while let Some((time, event)) = events.get(read).filter(|(time, _)| *time <= until) {
+                if let Recorded::Wheel(phase, _) = event {
+                    let (time, axis) = (time.round() as u32, WEnum::Value(Axis::VerticalScroll));
+                    queue.pointer_event(match phase {
+                        TouchPhase::Ended => Event::AxisStop { time, axis },
+                        _ => Event::Axis { time, axis, value: 1.0 },
+                    });
+                    queue.pointer_event(Event::Frame);
+                }
+                read += 1;
+            }
+        };
+        let mut queue = wayland::State::new();
         let ui = GlideWindow::new().unwrap();
         ui.show().unwrap();
         let clock = FrameClock::new();
         clock.set_refresh(Some(60_000));
-        let start: Duration = i_slint_core::animations::current_tick().into();
         // Moves Slint's clock to `to` ms in. The mock clock counts whole milliseconds.
         let mut clock_ms = 0;
         let mut set_clock = |to: f64| {
@@ -2101,13 +2141,16 @@ mod tests {
             }
         };
         let (mut frames, mut swipes) = (Vec::new(), Vec::new());
+        let period = 1000.0 / 60.0;
         let mut next_frame = 0.0;
-        let mut frames_until = |time: f64, frames: &mut Vec<(f64, f32)>, set_clock: &mut dyn FnMut(f64)| {
+        // Each refresh ends a pass of the event loop, which drains the holds, the next frames read already.
+        let mut frames_until = |time: f64, frames: &mut Vec<(f64, f32)>, set_clock: &mut dyn FnMut(f64), pass_end: &mut dyn FnMut(f64)| {
             while next_frame <= time {
                 set_clock(next_frame);
                 slint::platform::update_timers_and_animations();
                 frames.push((next_frame, ui.get_scroll_y()));
-                next_frame += 1000.0 / 60.0;
+                pass_end(next_frame + period);
+                next_frame += period;
             }
         };
         // FrameClock's reading `time` ms in: the next refresh.
@@ -2115,37 +2158,38 @@ mod tests {
         let at = LogicalPosition::new(50.0, 50.0);
         let mut last = 0.0;
         let mut wheel = WheelGesture::default();
-        for line in include_str!("compositor/swipes.txt").lines().filter(|l| !l.starts_with('#')) {
-            let fields: Vec<&str> = line.split(' ').collect();
-            let time: f64 = fields[0].parse().unwrap();
-            frames_until(time, &mut frames, &mut set_clock);
+        for (time, event) in &events {
+            let time = *time;
+            frames_until(time, &mut frames, &mut set_clock, &mut |read_by| {
+                read_until(read_by, &mut queue);
+                queue.hold_began();
+            });
             set_clock(refresh(time));
             last = time;
-            let came = Some(start + Duration::from_secs_f64(time / 1000.0));
-            let (phase, dy) = match fields[1] {
-                "hold" => {
-                    for phase in wheel.hold() {
-                        ui.window().dispatch_event(wheel_event(at, 0.0, 0.0, phase, came));
-                    }
-                    continue;
+            let Recorded::Wheel(phase, dy) = *event else {
+                for phase in wheel.hold() {
+                    ui.window().dispatch_event(wheel_event(at, 0.0, 0.0, phase, None));
                 }
-                "Started" => (TouchPhase::Started, 0.0),
-                "Moved" => (TouchPhase::Moved, fields[2].parse().unwrap()),
-                _ => (TouchPhase::Ended, 0.0),
+                continue;
             };
+            read_until(time, &mut queue);
+            let came = queue.wheel_time(phase);
+            assert!(came.is_some(), "the wheel event at {time} ms has its frame's time");
             match phase {
-                TouchPhase::Started => swipes.push(Swipe { start: time, end: f64::NAN, moves: Vec::new() }),
+                TouchPhase::Started => swipes.push(Swipe { start: time, end: f64::NAN, moves: vec![(time, dy)] }),
                 TouchPhase::Moved => swipes.last_mut().unwrap().moves.push((time, dy)),
                 _ => swipes.last_mut().unwrap().end = time,
             }
             let (_, position) = wheel.target(phase, (Role::Page, at));
             let before = ui.get_scroll_y();
-            ui.window().dispatch_event(wheel_event(position, 0.0, dy, phase, came));
-            if phase == TouchPhase::Moved && swipes.last().unwrap().moves.len() > 1 {
+            for (dx, dy, phase) in wheel_steps(0.0, dy, phase) {
+                ui.window().dispatch_event(wheel_event(position, dx, dy, phase, came));
+            }
+            if phase == TouchPhase::Moved {
                 assert!((ui.get_scroll_y() - before - dy).abs() < 0.1, "delayed motion at {time} ms");
             }
         }
-        frames_until(last + 100.0, &mut frames, &mut set_clock);
+        frames_until(last + 100.0, &mut frames, &mut set_clock, &mut |_| {});
         (frames, swipes)
     }
 
