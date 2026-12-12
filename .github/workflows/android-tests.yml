@@ -26,6 +26,21 @@ jobs:
       - uses: ./.github/actions/android-toolchain
         with:
           targets: x86_64-linux-android
+      - name: Start the emulator while restoring caches and building the APK
+        shell: bash
+        run: |
+          # The test step runs in a different shell. Pass along the exit status through a pipe.
+          mkfifo "$RUNNER_TEMP/emulator-status"
+          (
+            trap 'echo "$?" > "$RUNNER_TEMP/emulator-status"' EXIT
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+            if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
+              sdkmanager --install emulator
+            fi
+            tools/test-avd.sh
+            sudo chmod a+rw /dev/kvm
+            tools/emulator.sh nori-test
+          ) </dev/null > "$RUNNER_TEMP/emulator-setup.log" 2>&1 &
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
@@ -38,24 +53,13 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
-      - name: Build and test the APK while preparing the emulator and music
+      - name: Build and test the APK while preparing the music
         id: build
         shell: bash
         run: |
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          # Download the image during Gradle, but leave the CPU and RAM to the build until it finishes.
-          (
-            if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
-              sdkmanager --install emulator
-            fi
-            tools/test-avd.sh
-          ) &
-          avd=$!
           tools/dev-server.sh &
           server=$!
           tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-          wait "$avd"
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:
@@ -63,12 +67,19 @@ jobs:
           NORI_E2E_SERVER: local
           PLAYBACK: ${{ inputs.playback }}
         run: |
-          # Only search needs the accessibility helper. Compile it while the device boots.
+          # Only search needs the accessibility helper.
           tools/with-resource.py build tools/ui-dump.sh --build &
           helper=$!
-          sudo chmod a+rw /dev/kvm
-          tools/emulator.sh nori-test
+          status=$(timeout 5m cat "$RUNNER_TEMP/emulator-status") || status=$?
+          cat "$RUNNER_TEMP/emulator-setup.log"
+          if [[ "$status" != 0 ]]; then
+            echo "::error::Emulator setup failed (status $status)"
+            exit 1
+          fi
           trap 'adb emu kill || true' EXIT
+          # A cold APK build can outlast the screen timeout.
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
           for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$scale" 0
           done
@@ -95,4 +106,5 @@ jobs:
             build/e2e/
             build/emulators/
             ${{ runner.temp }}/nori-android-build.log
+            ${{ runner.temp }}/emulator-setup.log
           if-no-files-found: ignore
