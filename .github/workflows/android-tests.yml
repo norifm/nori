@@ -44,6 +44,8 @@ jobs:
         id: build
         shell: bash
         run: |
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           # Download the image during Gradle, but leave the CPU and RAM to the build until it finishes.
           (
             if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
@@ -55,8 +57,8 @@ jobs:
           tools/dev-server.sh &
           server=$!
           tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-          tools/with-resource.py build tools/ui-dump.sh --build
           wait "$avd"
+          time tools/with-resource.py build tools/ui-dump.sh --build
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:
