@@ -16,6 +16,10 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  NEXTEST_STATUS_LEVEL: slow
+  # Ubuntu's pkg-config --libs fontconfig, without watching all of /usr/lib/x86_64-linux-gnu.
+  # Fresh files there invalidate yeslogic-fontconfig-sys and the entire Slint build on every runner.
+  FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
 jobs:
   changes:
     timeout-minutes: 5
@@ -152,10 +156,10 @@ jobs:
           tool: cargo-nextest
       - env:
           TMPDIR: /dev/shm
-        run: cargo nextest run -p nori-desktop --no-tests=pass
+        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         run: |
-          cargo build --locked -p nori-desktop --features test-control
+          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
           tools/desktop-window-check.sh
       - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
@@ -185,7 +189,7 @@ jobs:
         with:
           name: clippy
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
-      - run: cargo clippy -j4 --workspace --all-targets -- -D warnings
+      - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them, and a plugin's
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
