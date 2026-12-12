@@ -89,7 +89,7 @@ def package(binaries, output, version, system, arch):
                 subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(deb), str(artifact)], check=True)
                 artifacts.append(artifact)
     sums = output / f"SHA256SUMS-{system}-{arch}"
-    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in artifacts))
+    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in artifacts), newline="\n")
 
 
 if __name__ == "__main__":

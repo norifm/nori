@@ -102,6 +102,28 @@ class MacCrossBuild(unittest.TestCase):
             self.builder["confirm_cross_tests"](True)
 
 
+class WindowsPackaging(unittest.TestCase):
+    def test_checksum_names_work_with_unix_readers(self):
+        tools = ROOT / "tools/host-release"
+        with patch.object(sys, "path", [str(tools), *sys.path]):
+            packager = runpy.run_path(str(tools / "package.py"))
+        write = Path.write_text
+
+        def windows_text(path, text, **options):
+            options.setdefault("newline", "\r\n")
+            return write(path, text, **options)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for client in ("desktop", "cli"):
+                (root / f"nori-{client}.exe").write_bytes(client.encode())
+            with patch.object(packager["pe"], "runtime_needed", return_value=[]), patch.object(Path, "write_text", windows_text):
+                packager["package"](root, root, VERSION, "windows", "x86_64")
+            expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in root.glob("*.zip")]
+            self.assertEqual(len(expected), 2)
+            self.assertCountEqual((root / "SHA256SUMS-windows-x86_64").read_bytes().splitlines(keepends=True), expected)
+
+
 class FlatpakPackaging(unittest.TestCase):
     def setUp(self):
         self.flatpak = runpy.run_path(str(ROOT / "tools/flatpak.py"))
