@@ -13,7 +13,7 @@
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
-  import OutputButton, { kindGlyph } from "./OutputButton.svelte";
+  import OutputButton from "./OutputButton.svelte";
   import Seal from "./Seal.svelte";
   import Seek from "./Seek.svelte";
   import Volume from "./Volume.svelte";
@@ -35,13 +35,9 @@
       <button class="art" aria-label={s.title} onclick={() => (ui.full = true)}><Cover src={s.cover} radius="14px" /></button>
       <div class="text">
         <span class="title clip">{s.title}</span>
-        {#if n?.device}
-          <span class="sub there clip"><Icon name={kindGlyph[n.deviceKind ?? ""] ?? "computer"} />{W.playingOn(n.device)}</span>
-        {:else}
-          <span class="sub clip">
-            {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{s.album}</a>{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
-          </span>
-        {/if}
+        <span class="sub clip">
+          {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{s.album}</a>{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
+        </span>
         {#if player.held}<button class="held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     {:else}
@@ -118,17 +114,6 @@
   }
   .sub a:hover {
     color: var(--ink);
-  }
-  .there {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--ink);
-  }
-  .there :global(.icon) {
-    width: 14px;
-    height: 14px;
-    flex: none;
   }
   .held {
     font-size: 12px;

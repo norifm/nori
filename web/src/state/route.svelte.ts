@@ -38,7 +38,9 @@ class Route {
     this.top = top || "home";
     const kept = (history.state as { from?: string } | null)?.from;
     this.from = !(this.top in OPENED) ? this.top : (kept ?? (this.from || OPENED[this.top]));
-    history.replaceState({ ...(history.state as object | null), from: this.from }, "");
+    // A direct link has no earlier page in the app. Keep that fact on the entry across reloads.
+    const back = history.state?.back ?? this.visit > 0;
+    history.replaceState({ ...history.state, from: this.from, back }, "");
     this.arg = decoded(a);
     this.sub = decoded(b);
     this.page = decoded(c);
@@ -94,7 +96,7 @@ export const goItem = (top: ItemPage, id: string, kept: Kept) => open(itemHref(t
  *  A search's first letters are one step, so Back comes to the blank search page rather than before it. */
 export function searchFor(q: string) {
   if (route.top !== "search") return go("search", q);
-  if (!route.arg.trim() && q.trim()) history.pushState(null, "", href("search", q));
-  else history.replaceState(null, "", href("search", q));
+  if (!route.arg.trim() && q.trim()) history.pushState({ back: true }, "", href("search", q));
+  else history.replaceState(history.state, "", href("search", q));
   route.arg = q;
 }

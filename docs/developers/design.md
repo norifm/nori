@@ -86,6 +86,12 @@ same distance from the edge.
 
 - Navigation and the player are one outlined pill each, with the page blurred inside. Content scrolls
   under them.
+- On wide screens, Back keeps its place before Home. Dim it on Home. Reserve the corner for the
+  window controls, including when the sidebar is open.
+- In the full player, line up the first tab's icon with the lyrics, device icons and queue covers.
+  Keep Autoplay and Automix together on the left and Shuffle and Repeat on the right.
+- When another device plays, keep the artist and album links in the wide player. The device button
+  names the output.
 - The transport is ink. Secondary words and controls that are off are the quiet ink.
 - The seek bar is a 22 % ink track, an ink fill and an accent playhead. The mix out of the song, once
   planned, is 45 % ink on the track.
@@ -99,7 +105,8 @@ same distance from the edge.
   centered dialog, not inside the panel.
 - A shelf that scrolls sideways shows whole cards only on a wide window, as many as fit between the
   gutters.
-- A wide Settings has a rail of categories beside the page, and every sub-page keeps it.
+- A wide Settings has a rail of categories beside the page, and every sub-page keeps it. As the
+  sidebar takes that room, the settings slide across and the categories wrap under the title.
 - A wide page is not a phone list stretched: track lists keep a reading width, and covers stay in
   proportion to the window.
 

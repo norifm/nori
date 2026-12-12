@@ -603,6 +603,8 @@ export global Chrome {
     // The top pill's and the player pill's places in the window (app.rs fills them from the compositor).
     in property <length> top-x;
     in property <length> top-w;
+    in property <length> wide-top: self.top-w;
+    in property <length> narrow-top: self.top-w;
     // The top pill's search field: how far its right edge is from the pill's, and its width (app.rs fills them
     // from the top pill).
     in property <length> search-end;
@@ -635,7 +637,7 @@ export global Chrome {
 // A library page's frame, as Home's: margins that grow with the window from 32 to 40 px (as Music's 25 to 40)
 // and, past 1440 px of content, the rest of the width, so the page stays in the middle. A grid fills it with
 // cards from 150 px, larger before another fits. Its head: the title, the list's bar under it where it has
-// one, then the page; on a page opened from another, the back disc where the head starts.
+// one, then the page.
 export global Frame {
     out property <length> widest: 1440px;
     out property <length> gap: 22px;
@@ -649,20 +651,24 @@ export global Frame {
     out property <length> under-bar: Chrome.top-room + 120px;
     // The foot of a library page's places and find field, which stay where they are as the page scrolls.
     out property <length> head-end: Chrome.top-room + 48px;
-    // The back disc, level with a title's middle, and what a title beside it moves over by.
-    out property <length> back-y: Chrome.top-room + 11px;
-    out property <length> back-room: 52px;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
     // A page narrower than the window (Settings, the equalizer, an album, the decades, the search's browse)
     // stands in one column centered in it: the top pill's and the player pill's, edge to edge with them,
     // while the pills are wide enough for it; between the gutters otherwise.
-    public pure function column-x(width: length) -> length {
-        return Chrome.top-w >= 600px ? Chrome.top-x : root.gutter(width);
+    pure function span(width: length, pill: length) -> length {
+        return pill >= 600px ? pill : width - 2 * root.gutter(width);
     }
+    // Resolve breakpoints at the two ends of the slide, then follow the page on every frame.
+    out property <length> wide: root.span(Chrome.window-width, Chrome.wide-top);
+    out property <length> narrow: root.span(Chrome.window-width - Theme.panel-w, Chrome.narrow-top);
     public pure function column-w(width: length) -> length {
-        return Chrome.top-w >= 600px ? Chrome.top-w : width - 2 * root.gutter(width);
+        let amount = clamp((Chrome.window-width - width) / Theme.panel-w, 0, 1);
+        return root.wide + (root.narrow - root.wide) * amount;
+    }
+    public pure function column-x(width: length) -> length {
+        return (width - root.column-w(width)) / 2;
     }
     // How many cards at least `least` wide fit across `room`: two at the fewest.
     public pure function columns(room: length, least: length) -> int {
@@ -2981,9 +2987,8 @@ component Grid inherits Remembered {
     in property <length> pad: Frame.gutter(self.width);
     in property <length> bottom: 100px;
     // A page title above the cards, scrolling with them, and the orders it can be in as a [ListBar] under it,
-    // with its Filter where it has one. `beside-back`: the title stands after the back disc.
+    // with its Filter where it has one.
     in property <string> title;
-    in property <bool> beside-back;
     in property <[string]> orders;
     in property <[int]> ways;
     in property <int> order;
@@ -3060,7 +3065,7 @@ component Grid inherits Remembered {
     property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
     if root.title != "": Text {
-        x: root.pad + (root.beside-back ? Frame.back-room : 0);
+        x: root.pad;
         width: root.width - self.x - root.pad;
         y: Frame.title-y;
         overflow: elide;
@@ -3224,7 +3229,7 @@ component ImportRow inherits Rectangle {
     }
 }
 
-// A page of [PlainLine]s in the page's column, its title beside the back disc; the rows' words start at the
+// A page of [PlainLine]s in the page's column, with a title above. The rows' words start at the
 // column's edge, their hover reaching 8 px past it.
 component LineList inherits Remembered {
     in property <string> title;
@@ -3237,7 +3242,7 @@ component LineList inherits Remembered {
         padding-bottom: 100px;
         // The first line starts at `Frame.bar-y`, as a library section's first thing.
         HorizontalLayout {
-            padding-left: 8px + Frame.back-room;
+            padding-left: 8px;
             height: Frame.bar-y - Chrome.top-room - 8px;
             Text {
                 vertical-alignment: top;
@@ -4657,30 +4662,29 @@ component PlayerControls inherits Rectangle {
                         menu(x, y) => { root.song-menu(x); }
                     }
                 }
-                // While another device plays, its name takes the artist's place; else a jam's strip.
-                if root.playing-on != "" || (root.jam != ""): HorizontalLayout {
+                if root.jam != "": HorizontalLayout {
                     spacing: 4px;
                     Icon {
                         y: (parent.height - self.height) / 2;
-                        glyph: root.playing-on != "" ? Output.shown : Icons.community;
-                        colour: root.playing-on != "" ? Theme.text : Theme.accent;
+                        glyph: Icons.community;
+                        colour: Theme.accent;
                         width: 14px;
                         height: 14px;
                     }
                     Text {
-                        text: root.playing-on != "" ? root.playing-on : root.jam;
-                        color: root.playing-on != "" ? Theme.text : Theme.accent;
+                        text: root.jam;
+                        color: Theme.accent;
                         font-size: 12px;
                         font-weight: 600;
                         overflow: elide;
                         vertical-alignment: center;
                         TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.set-inspector(root.playing-on != "" ? Panel.devices : Panel.queue); }
+                            clicked => { root.set-inspector(Panel.queue); }
                         }
                     }
                 }
-                if root.playing-on == "" && root.jam == "": HorizontalLayout {
+                if root.jam == "": HorizontalLayout {
                     alignment: start;
                     ArtistLine {
                         max-width: self.preferred-width;
@@ -4843,7 +4847,7 @@ component PlayerControls inherits Rectangle {
                 icon: 20px;
                 idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
                 accessible-role: button;
-                accessible-label: L10n.t("Devices");
+                accessible-label: root.playing-on != "" ? root.playing-on : L10n.t("Devices");
                 clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
             }
             // Lyrics, the queue and the volume come and go with the pill's room, sliding rather than popping.
@@ -5904,25 +5908,31 @@ component QueueView inherits Rectangle {
             padding-bottom: 8px;
             for q in root.settings-left: QueueModePill {
                 horizontal-stretch: 1;
+                max-width: 128px;
                 item: q;
                 row-end: pills.absolute-position.x + pills.width - pills.padding-right;
                 glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
                 label: q.name == "autoMix" ? q.title : L10n.t("Autoplay");
                 picked(i) => { root.setting-chosen(q.name, i); }
             }
-            if !Jam.guest: QueuePill {
-                width: 42px;
-                glyph: Icons.shuffle;
-                on: root.shuffle;
-                accessible-label: L10n.t("Shuffle");
-                clicked => { root.toggle-shuffle(); }
-            }
-            if !Jam.guest: QueuePill {
-                width: 42px;
-                glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
-                on: root.repeat != 0;
-                accessible-label: L10n.t("Repeat");
-                clicked => { root.cycle-repeat(); }
+            if !Jam.guest: HorizontalLayout {
+                alignment: end;
+                horizontal-stretch: 0;
+                spacing: 6px;
+                QueuePill {
+                    width: 42px;
+                    glyph: Icons.shuffle;
+                    on: root.shuffle;
+                    accessible-label: L10n.t("Shuffle");
+                    clicked => { root.toggle-shuffle(); }
+                }
+                QueuePill {
+                    width: 42px;
+                    glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
+                    on: root.repeat != 0;
+                    accessible-label: L10n.t("Repeat");
+                    clicked => { root.cycle-repeat(); }
+                }
             }
         }
         queue-scroll := Flickable {
@@ -7904,7 +7914,6 @@ component EqualizerPage inherits Flickable {
     in property <string> ceiling-label;
     in property <string> bypass;
     in property <[float]> ranges;
-    callback back;
     callback set(string, string);
     callback level(string, float, bool);
     // Band i set to a place across the curve, gain, Q, kind and channel; the last on release.
@@ -7947,9 +7956,7 @@ component EqualizerPage inherits Flickable {
     property <string> autoeq-query;
     property <string> profile-name;
     content-height: page.preferred-height;
-    // One block centered in the page, on the top pill's column where it fits: the back disc and the title at
-    // its start, the switch at its end; the parts under them each on a plate as settings' groups are, as wide
-    // as the column.
+    // The equalizer shares the settings column.
     page := VerticalLayout {
         width: parent.width;
         padding-left: Frame.column-x(root.width);
@@ -7960,22 +7967,6 @@ component EqualizerPage inherits Flickable {
             padding-top: Frame.title-y;
             padding-bottom: 10px;
             spacing: 12px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 20px;
-                    background: Theme.ground.with-alpha(0.7);
-                    border-width: 1px;
-                    border-color: Theme.outline;
-                    IconButton {
-                        glyph: Icons.arrow-left;
-                        size: 40px;
-                        clicked => { root.back(); }
-                    }
-                }
-            }
             Text {
                 text: L10n.t("Equalizer");
                 color: Theme.text;
@@ -9287,7 +9278,6 @@ component StatsView inherits Remembered {
         padding-top: Chrome.top-room + 8px;
         padding-bottom: 100px;
         HorizontalLayout {
-            padding-left: Frame.back-room;
             padding-bottom: 18px;
             Text {
                 text: L10n.t("Listening");
@@ -9449,7 +9439,7 @@ component TitleStrip inherits TouchArea {
     double-clicked => { root.zoom(); }
 }
 
-// The top pill's content: Home, then the library's sections; the search on the right, then the settings.
+// The top pill's content: Back, Home, then the library's sections; the search on the right, then the settings.
 component TopContent inherits Rectangle {
     in property <View> view;
     // The tab lit: the view shown, or for a page the tab it was opened from (app.rs `PageTrail::lit`).
@@ -9459,6 +9449,7 @@ component TopContent inherits Rectangle {
     // The profile in use's mark, which opens the profiles.
     in property <Mark> profile-mark;
     callback go(View);
+    callback back();
     callback open-profiles();
     callback search-edited(string);
     // The search field took or gave up the keys.
@@ -9489,6 +9480,16 @@ component TopContent inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 2px;
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.arrow-left;
+            size: 36px;
+            enabled: root.view != View.home;
+            accessible-role: button;
+            accessible-label: L10n.t("Back");
+            accessible-enabled: self.enabled;
+            clicked => { root.back(); }
+        }
         TabButton {
             y: (parent.height - self.height) / 2;
             text: L10n.t("Home");
@@ -9680,7 +9681,7 @@ component TopContent inherits Rectangle {
 
 export component AppWindow inherits Window {
     // The window's corner holds macOS's traffic lights.
-    in property <bool> traffic-lights;
+    in property <length> back-inset;
     // nori draws the window's caption buttons, at its top right (`CaptionBar`).
     in property <bool> caption-buttons;
     init => {
@@ -10159,7 +10160,7 @@ export component AppWindow inherits Window {
     property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
     property <length> shelf-side-from: Frame.side(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from, Frame.least);
     out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
-    // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
+    // Where the page shown starts: an album's narrow column, the genres' and the
     // decades', or the gutter.
     property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
@@ -11222,11 +11223,10 @@ export component AppWindow inherits Window {
                 drag => { root.drag-window(); }
                 zoom => { root.zoom-window(); }
             }
-            // Back: to the kinds of profile while adding one, to Settings from a profile's Edit page; the
-            // pages' back disc, where theirs stands.
+            // A profile form has no top bar.
             if (root.login-adding || root.login-editing) && !root.login-busy: Rectangle {
                 x: root.page-gutter;
-                y: Frame.back-y;
+                y: Chrome.top-room + 11px;
                 width: 40px;
                 height: 40px;
                 border-radius: 20px;
@@ -11931,7 +11931,6 @@ export component AppWindow inherits Window {
                         lag: root.page-lag;
                         swing: root.slide-swing;
                         title: root.list-name;
-                        beside-back: root.view == View.shelf;
                         pad: root.page-gutter;
                         card-pad: Frame.gutter(root.width - root.dock-w);
                         was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
@@ -12067,7 +12066,7 @@ export component AppWindow inherits Window {
                         init => { self.slots = self.visible-count; }
                         changed visible-count => { self.slots = self.visible-count; }
                         Text {
-                            x: root.page-gutter + Frame.back-room;
+                            x: root.page-gutter;
                             y: Frame.title-y;
                             text: root.list-name;
                             color: Theme.text;
@@ -12525,7 +12524,7 @@ export component AppWindow inherits Window {
                     push: true;
                     VerticalLayout {
                         HorizontalLayout {
-                            padding-left: root.page-gutter + Frame.back-room;
+                            padding-left: root.page-gutter;
                             padding-right: root.page-gutter;
                             padding-top: Chrome.top-room + 8px;
                             padding-bottom: 16px;
@@ -12655,7 +12654,7 @@ export component AppWindow inherits Window {
                             padding-top: Chrome.top-room + 8px;
                             padding-bottom: 100px;
                             HorizontalLayout {
-                                padding-left: 8px + Frame.back-room;
+                                padding-left: 8px;
                                 padding-right: 8px;
                                 spacing: 12px;
                                 Text {
@@ -12685,7 +12684,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                padding-left: 8px + Frame.back-room;
+                                padding-left: 8px;
                                 padding-bottom: 12px;
                                 Text {
                                     text: root.import-line;
@@ -12696,7 +12695,7 @@ export component AppWindow inherits Window {
                             }
                             // How many songs were looked for, while they are.
                             if root.import-progress >= 0: HorizontalLayout {
-                                padding-left: 8px + Frame.back-room;
+                                padding-left: 8px;
                                 padding-right: 8px;
                                 padding-bottom: 12px;
                                 Rectangle {
@@ -12751,7 +12750,7 @@ export component AppWindow inherits Window {
                             width: parent.width - 2 * downloads-flick.inset;
                             padding-bottom: 100px;
                             VerticalLayout {
-                                padding-left: root.page-gutter + Frame.back-room;
+                                padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-top: Chrome.top-room + 8px;
                                 padding-bottom: 22px;
@@ -13040,9 +13039,7 @@ export component AppWindow inherits Window {
                 if root.view == View.page: Fade {
                     push: true;
                     Rectangle {
-                        // The cover's own wash across the top, running out into the page's dyed paper, as Android's
-                        // page lets its cover melt into it. Inside the page, which is opaque while it slides in. It
-                        // scrolls with the cover and title it sits behind.
+                        // The wash scrolls with the artwork and fades into the page below it.
                         Image {
                             y: min(0px, page-flick.content-y);
                             width: 100%;
@@ -13050,11 +13047,16 @@ export component AppWindow inherits Window {
                             visible: root.covers-tint;
                             source: root.page-wash;
                             image-fit: fill;
+                            opacity: self.source.width > 0 ? 1 : 0;
+                            animate opacity { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
                         }
                         Rectangle {
                             y: min(0px, page-flick.content-y);
                             height: 440px;
-                            background: @linear-gradient(180deg, Theme.ground.with-alpha(0.15) 0%, Theme.ground.with-alpha(0.55) 55%, Theme.ground 100%);
+                            background: @linear-gradient(180deg,
+                                Theme.ground.with-alpha(0.56) 0%, Theme.ground.with-alpha(0.61) 10%,
+                                Theme.ground.with-alpha(0.72) 20%, Theme.ground.with-alpha(0.85) 30%,
+                                Theme.ground.with-alpha(0.96) 40%, Theme.ground 50%);
                         }
                         // An artist: the picture across the page's whole width, drifting up slower than the page
                         // as it scrolls, and dissolving into the page's colour.
@@ -13085,8 +13087,7 @@ export component AppWindow inherits Window {
                                 // column, as its head does, where a wide window would set them a screen apart.
                                 padding-left: root.page-x;
                                 padding-right: self.width - root.page-x - (root.page-kind == PageLayout.album ? Frame.column-w(self.width) : self.width - 2 * root.page-gutter);
-                                // Level with the back disc, but for an artist's name, low over the picture.
-                                padding-top: root.page-kind == PageLayout.artist ? Chrome.top-room + 8px : Frame.back-y;
+                                padding-top: Frame.title-y;
                                 padding-bottom: 100px;
                                 spacing: 26px;
                                 // An artist: the name and the play button over the bottom of the picture, at the
@@ -13126,14 +13127,13 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                // An album, a playlist or a mix: beside the back disc, the artwork with its title block
+                                // An album, a playlist or a mix: the artwork with its title block
                                 // standing on the artwork's foot, as Android's head reads: the title, who, what the list
                                 // holds, then the buttons, the core's glyphs for its songs (`page_actions`) at the end.
                                 // A mix's four covers two by two.
                                 if root.page-kind != PageLayout.artist: VerticalLayout {
                                     spacing: 24px;
                                     HorizontalLayout {
-                                        padding-left: Frame.back-room;
                                         spacing: 28px;
                                         // A right press on the artwork or the title opens the page's own menu, as its card's.
                                         head-art := Art {
@@ -13452,15 +13452,21 @@ export component AppWindow inherits Window {
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
                     property <length> gap: 40px;
-                    property <bool> rail: self.block-w >= 220px + self.gap + 720px && !self.whole;
+                    // The rail gives its space to the rows as the chips unfold under the title.
+                    pure function beside(span: length) -> bool {
+                        return span >= 220px + self.gap + 720px && !self.whole;
+                    }
+                    property <float> rail: self.beside(Frame.narrow) ? 1 : self.beside(Frame.wide) ? 1 - root.panel-in : 0;
                     property <length> column-w: min(720px, self.block-w);
-                    // Beside the rail, the column ends at the block's right edge; alone, it stands in its middle.
-                    property <length> column-x: self.rail ? self.block-x + self.block-w - self.column-w : self.block-x + (self.block-w - self.column-w) / 2;
-                    property <length> rail-w: self.column-x - self.gap - self.block-x;
-                    // A pill's words, and the title's, this far in from the pill's edge.
+                    property <length> rail-room: self.beside(Frame.narrow) ? self.block-w - self.column-w : (Frame.wide - 720px) * self.rail;
+                    property <length> column-x: (self.width - self.column-w + self.rail-room) / 2;
+                    property <length> rail-w: max(220px, self.rail-room - self.gap);
                     property <length> inset: 14px;
-                    property <length> words-x: (self.rail ? self.block-x : self.column-x) + self.inset;
-                    // The column's top, under the title (and the chips).
+                    pure function title-span(span: length) -> length {
+                        return self.beside(span) ? span : min(720px, span);
+                    }
+                    property <length> title-w: self.title-span(Frame.wide) + (self.title-span(Frame.narrow) - self.title-span(Frame.wide)) * root.panel-in;
+                    property <length> words-x: (self.width - self.title-w) / 2 + self.inset;
                     property <length> column-y: Frame.under-title + 16px;
                     settings-flick := Flickable {
                         // A mouse's press and drag is the lyrics services' handles'; the wheel and touch still scroll.
@@ -13489,12 +13495,15 @@ export component AppWindow inherits Window {
                                     letter-spacing: -0.5px;
                                 }
                             }
-                            if !settings-page.whole && !settings-page.rail: HorizontalLayout {
-                                padding-left: settings-page.column-x;
-                                padding-right: settings-page.width - settings-page.column-x - settings-page.column-w;
-                                padding-bottom: 12px;
-                                // The categories in Android's order and words, as chips; the one shown raised.
-                                HorizontalLayout {
+                            categories := Rectangle {
+                                height: settings-page.whole ? 0px : (chips.height + 12px) * (1 - settings-page.rail);
+                                visible: self.height > 0px;
+                                opacity: max(0, 1 - settings-page.rail * 2);
+                                chips := FlexboxLayout {
+                                    x: settings-page.column-x;
+                                    y: (parent.height - self.height - 12px) / 2;
+                                    width: settings-page.column-w;
+                                    height: self.preferred-height;
                                     alignment: start;
                                     spacing: 4px;
                                     for t[i] in root.settings-tabs: Chip {
@@ -13544,7 +13553,7 @@ export component AppWindow inherits Window {
                     if root.view == View.support: SupportPage {
                         // Where the column's rows start (under the chips, without the rail); its first line level
                         // with the rail's first row, as a first header is.
-                        y: settings-page.column-y + (settings-page.rail ? 0 : 34px + 12px);
+                        y: settings-page.column-y + categories.height;
                         height: settings-page.height - self.y;
                         column: settings-page.column-w;
                         left: settings-page.column-x;
@@ -13576,8 +13585,9 @@ export component AppWindow inherits Window {
                     }
                     // The rail: the categories one under another, the one shown raised, its first row level with
                     // the column's first header (whose words stand 22 px into it); it stays as the column scrolls.
-                    if self.rail: VerticalLayout {
-                        x: parent.block-x;
+                    if self.rail > 0.5: VerticalLayout {
+                        opacity: max(0, 2 * parent.rail - 1);
+                        x: parent.block-x - (1 - parent.rail) * 80px;
                         y: parent.column-y + 22px + 7px - 18px;
                         width: parent.rail-w;
                         height: self.preferred-height;
@@ -13690,7 +13700,6 @@ export component AppWindow inherits Window {
                         profile-apply(i) => { root.eq-profile-apply(i); }
                         profile-delete(i) => { root.eq-profile-delete(i); }
                         profile-save(name) => { root.eq-profile-save(name); }
-                        back => { root.back(); }
                         set(name, value) => { root.eq-set(name, value); }
                         level(name, v, last) => { root.setting-slid(name, v, last); }
                         band(i, x, db, q, kind, channel, last) => { root.eq-band(i, x, db, q, kind, channel, last); }
@@ -13725,23 +13734,6 @@ export component AppWindow inherits Window {
                     zoom => { root.zoom-window(); }
                 }
 
-                // Back, on a page that was opened from another: a disc under the top pill's left, where Android
-                // has its arrow.
-                if root.view == View.page || root.view == View.shelf || root.view == View.for-you || root.view == View.history || root.view == View.downloads || root.view == View.stats || root.view == View.genres || root.view == View.decades || root.view == View.home-rows || root.view == View.import: Rectangle {
-                    x: root.page-x;
-                    y: Frame.back-y;
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 20px;
-                    background: Theme.ground.with-alpha(0.7);
-                    border-width: 1px;
-                    border-color: Theme.outline;
-                    IconButton {
-                        glyph: Icons.arrow-left;
-                        size: 40px;
-                        clicked => { root.back(); }
-                    }
-                }
                 // The places the library keeps, as Android's: a pill each with its glyph and its name, opening its
                 // page. In the title's line, which has the room on a wide window; left of the find field.
                 if root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.favorites: HorizontalLayout {
@@ -14411,33 +14403,29 @@ export component AppWindow inherits Window {
                 drag => { root.drag-window(); }
                 zoom => { root.zoom-window(); }
             }
-            // Back to the window: a disc level with the traffic lights, or in the corner without them.
-            Rectangle {
-                x: root.traffic-lights ? 84px : 8px;
-                y: 8px;
-                width: 36px;
-                height: 36px;
-                border-radius: 18px;
-                background: Theme.ground.with-alpha(0.6);
-                border-width: 1px;
-                border-color: Theme.outline;
-                IconButton {
-                    glyph: Icons.arrow-left;
-                    size: 36px;
-                    clicked => { root.full-player = false; }
-                }
+            // The tabs and Back share a baseline clear of the window controls.
+            property <length> toolbar-y: 12px;
+            property <length> panel-x: self.width / 2 + 29px;
+            IconButton {
+                x: root.back-inset;
+                y: full-screen.toolbar-y;
+                glyph: Icons.arrow-left;
+                size: 36px;
+                accessible-role: button;
+                accessible-label: L10n.t("Back");
+                clicked => { root.full-player = false; }
             }
 
             // The artwork and the controls in the left half; the panel in the right. The cover shrinks with the
             // window; the column keeps at least the transport's width (36 + 50 + 76 + 50 + 36), the cover centred
             // over it, so the controls and the seek bar never get narrower than the transport.
-            property <length> side: min(460px, root.height - 350px, root.width / 2 - 120px);
+            property <length> side: min(460px, root.height - 366px, root.width / 2 - 120px);
             property <length> column: max(self.side, 248px);
             property <length> art-rise: root.full-player ? 0px : 30px;
             animate art-rise { duration: Motion.reduced ? 0ms : 420ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
             full-art := VerticalLayout {
                 x: root.width / 4 - parent.column / 2;
-                y: (root.height - self.preferred-height) / 2 + parent.art-rise;
+                y: max(parent.toolbar-y + 52px, (root.height - self.preferred-height) / 2) + parent.art-rise;
                 width: parent.column;
                 height: self.preferred-height;
                 spacing: 0;
@@ -14701,7 +14689,7 @@ export component AppWindow inherits Window {
 
             // The lyrics: big, the line sung at a fixed height and sharp, the rest soft and dim.
             if root.full-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
-                x: root.width / 2 + 20px;
+                x: full-screen.panel-x;
                 width: root.width / 2 - 100px;
                 text: root.lyrics-note != "" ? root.lyrics-note : L10n.t("No lyrics for this song");
                 opacity: root.lyrics-note-shown;
@@ -14724,7 +14712,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 flicked => { root.full-lyrics-browsed = true; }
-                x: root.width / 2 + 20px;
+                x: full-screen.panel-x;
                 width: root.width / 2 - 140px;
                 y: 48px;
                 height: root.height - 48px - 56px;
@@ -14851,10 +14839,10 @@ export component AppWindow inherits Window {
                 }
             }
             if full-screen.visible && root.full-panel == Panel.queue: QueueView {
-                x: root.width / 2 + 10px;
+                x: full-screen.panel-x - 19px;
                 width: root.width / 2 - 70px;
-                y: 84px;
-                height: root.height - 84px - 70px;
+                y: 64px;
+                height: root.height - 64px - 70px;
                 queue: root.queue;
                 from: root.queue-from;
                 next: root.queue-next;
@@ -14882,15 +14870,15 @@ export component AppWindow inherits Window {
 
             // The panel's tabs, heading the right half: the devices, lyrics, the queue. One is always showing.
             PanelTabs {
-                x: root.width / 2 + 10px;
-                y: 8px;
+                x: full-screen.panel-x - 12px;
+                y: full-screen.toolbar-y;
                 current: root.full-panel;
                 devices: root.devices-on;
                 picked(p) => { root.full-panel = p; }
             }
             if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
-                x: root.width / 2 + 10px;
-                width: root.width / 2 - 70px;
+                x: full-screen.panel-x - 16px;
+                width: parent.width - self.x - 60px;
                 y: 64px;
                 height: root.height - 64px - 40px;
                 devices: root.devices;
@@ -17363,6 +17351,7 @@ export component TopBar inherits Window {
     in-out property <string> search-text;
     in property <Mark> profile-mark;
     callback go(View);
+    callback back();
     callback open-profiles();
     callback search-edited(string);
     callback typing(bool);
@@ -17407,6 +17396,7 @@ export component TopBar inherits Window {
         search-text <=> root.search-text;
         profile-mark: root.profile-mark;
         go(v) => { root.go(v); }
+        back => { root.back(); }
         open-profiles => { root.open-profiles(); }
         search-edited(t) => { root.search-edited(t); }
         typing(on) => { root.typing(on); }

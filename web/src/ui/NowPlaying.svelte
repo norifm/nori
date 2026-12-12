@@ -192,13 +192,13 @@
      with the window; the column keeps at least the transport's width (36 + 50 + 76 + 50 + 36), the cover
      centred over it, so the controls and the seek bar never get narrower than the transport. */
   .left {
-    --side: min(460px, 100vh - 330px, 50vw - 120px);
+    --side: min(460px, 100vh - 366px, 50vw - 120px);
     --column: max(var(--side), 248px);
     position: absolute;
     left: calc(25vw - var(--column) / 2);
     top: 50%;
     width: var(--column);
-    transform: translateY(-50%);
+    transform: translateY(max(-50%, 64px - 50vh));
     display: flex;
     flex-direction: column;
     animation: rise 420ms cubic-bezier(0.2, 0.9, 0.3, 1);
@@ -310,14 +310,27 @@
     width: 100%;
   }
   /* The right half: the tabs, then what they show, with nothing round it. */
+  .full.wide {
+    --panel-x: calc(50vw + 29px);
+    --toolbar-y: 12px;
+  }
+  .wide .close {
+    top: var(--toolbar-y);
+    left: 16px;
+    background: transparent;
+    border: none;
+  }
+  .wide .close:hover {
+    background: var(--hover);
+  }
   .tabs {
     position: absolute;
-    left: calc(50vw + 10px);
-    top: 8px;
+    left: calc(var(--panel-x) - 12px);
+    top: var(--toolbar-y);
   }
   .side {
     position: absolute;
-    left: calc(50vw + 10px);
+    left: calc(var(--panel-x) - 8px);
     right: 60px;
     top: 64px;
     bottom: 32px;
@@ -326,13 +339,14 @@
     min-height: 0;
   }
   .side.lyrics {
-    left: calc(50vw + 20px);
+    left: var(--panel-x);
     right: 120px;
     top: 48px;
     bottom: 56px;
   }
   .side.queue {
-    top: 84px;
+    left: calc(var(--panel-x) - 7px);
+    padding-right: 12px;
     bottom: 70px;
   }
 

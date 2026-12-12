@@ -27,7 +27,7 @@
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { remote } from "../state/remote.svelte";
-  import { route } from "../state/route.svelte";
+  import { go, route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { sources } from "../state/sources.svelte";
   import type { Profile } from "../state/types";
@@ -87,6 +87,7 @@
 </script>
 
 <header class="top chrome" id="nav">
+  <button class="glyph back" aria-label={W.back} title={W.back} disabled={route.top === "home"} onclick={() => history.state?.back ? history.back() : go("home")}><Icon name="arrow-left" /></button>
   <nav class="tabs" aria-label={W.library}>
     <a class="tab" class:on={on("home", "row")} href={href("home")} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
     <span class="sep"></span>
@@ -123,7 +124,7 @@
   }
   .tabs {
     flex: 1;
-    min-width: 0;
+    min-width: max-content;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -167,12 +168,19 @@
     background: var(--hair);
     margin: 0 4px;
   }
-  .gear {
+  .gear, .back {
+    flex: none;
     width: 36px;
     height: 36px;
+  }
+  .back:disabled {
+    opacity: 0.3;
+    pointer-events: none;
+  }
+  .gear {
     margin-left: 6px;
   }
-  .gear :global(.icon) {
+  .gear :global(.icon), .back :global(.icon) {
     width: 20px;
     height: 20px;
   }
@@ -201,6 +209,14 @@
     }
     .tab.on span {
       display: inline;
+    }
+  }
+  @container top (max-width: 639px) {
+    .tab {
+      padding-inline: 8px;
+    }
+    .tab.on span {
+      display: none;
     }
   }
 </style>

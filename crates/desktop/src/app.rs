@@ -193,7 +193,7 @@ enum BackTo {
 }
 
 /// Where Back leads from `view`, with a plugin's page open on Settings: the one before it; from a page of
-/// Settings' (the equalizer, support, the licenses), Settings, as its own back arrow; from Downloads or History, `place_from`,
+/// Settings' (the equalizer, support, the licenses), Settings; from Downloads or History, `place_from`,
 /// the tab they were opened on; from the listening stats, History; from the genres or the decades, which the
 /// search's browse opens, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
 fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
@@ -952,6 +952,7 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
     let bar = TopBar::new().map_err(|e| nori_core::alog::info(&format!("no top pill: {e}"))).ok()?;
     words::bind(bar.global::<crate::L10n>());
     bar.on_go(to_main_with(ui, |m, v| m.invoke_go(v)));
+    bar.on_back(to_main(ui, |m| m.invoke_back()));
     bar.on_open_profiles(to_main(ui, |m| m.invoke_show_profiles()));
     bar.on_search_edited(to_main_with(ui, |m, text| m.invoke_search_edited(text)));
     bar.on_search_step(to_main_with(ui, |m, by| m.invoke_search_step(by)));
@@ -1403,7 +1404,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 if let Some(ui) = weak.upgrade() { ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1)); }
             });
         }
-        ui.set_traffic_lights(cfg!(target_os = "macos"));
+        ui.set_back_inset(crate::compositor::BACK_INSET);
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
         menu_actions(ui, &a.compositor);
@@ -1468,7 +1469,6 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let x = size.width / 2.0;
-    // Clear of the volume pill above and the lyrics/queue pill below.
     // The sharp band sits where each line comes to rest.
     Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
@@ -2863,9 +2863,7 @@ impl App {
         self.open_page(ask);
     }
 
-    /// The page's cover, whose colors the page wears, or none. Its header is the cover's own wash, undyed, as
-    /// Android's page shows the cover itself and lets it melt into the dyed page; it shows only where pages
-    /// wear a cover (app.slint's `covers-tint`).
+    /// The cover lends the page its colors. Its blur fades into the page behind the title.
     fn page_colours(&mut self, c: Option<&CoverColours>) {
         self.ui().set_page_wash(c.map(|c| wash(c, None)).unwrap_or_default());
         self.page_cover = c.cloned();
@@ -7146,7 +7144,9 @@ impl App {
         self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some(), !ui.global::<Motion>().get_reduced());
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
-        let (top, player) = self.compositor.pills();
+        let crate::compositor::PillLayout { top, player, wide, narrow } = self.compositor.pills(ui.global::<crate::Theme>().get_panel_w());
+        chrome.set_wide_top(wide);
+        chrome.set_narrow_top(narrow);
         chrome.set_top_x(top.0);
         chrome.set_top_w(top.1);
         chrome.set_player_x(player.0);
@@ -10320,7 +10320,7 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let shot = ui.window().take_snapshot().unwrap();
-            // The first row, under the back disc and the page's head.
+            // The first row under the header.
             let (w, rows) = (shot.width() as usize, 380..420);
             rows.flat_map(|y| shot.as_slice()[y * w..(y + 1) * w].to_vec()).collect::<Vec<_>>()
         };
@@ -11555,10 +11555,119 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn back_keeps_its_place_on_home() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        let bar = top(&ui).unwrap();
+        dressed().paint(&bar);
+        bar.window().set_size(slint::LogicalSize::new(1040.0, 48.0));
+        bar.set_room(1040.0);
+        bar.set_tab(View::Home);
+        bar.show().unwrap();
+        let visits = Rc::new(RefCell::new(0));
+        let seen = visits.clone();
+        ui.on_back(move || *seen.borrow_mut() += 1);
+        let mut positions = Vec::new();
+        for (view, count) in [(View::Home, 0), (View::Page, 1), (View::Home, 1)] {
+            bar.set_view(view);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            keep_shot(&bar.window().take_snapshot().unwrap(), &format!("back-{view:?}"));
+            let back = ElementHandle::find_by_accessible_label(&bar, "Back").next().unwrap();
+            let home = ElementHandle::find_by_element_type_name(&bar, "TabButton").next().unwrap();
+            positions.push((back.absolute_position().x, home.absolute_position().x));
+            press(bar.window(), back.absolute_position().x + back.size().width / 2.0, 24.0, slint::platform::PointerEventButton::Left);
+            assert_eq!(*visits.borrow(), count);
+        }
+        assert!(positions.windows(2).all(|p| p[0] == p[1]));
+    }
+
+    #[test]
+    fn the_album_opens_while_playing_on_another_device() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        let bar = player(&ui, |_, _| Image::default()).unwrap();
+        dressed().paint(&bar);
+        bar.window().set_size(slint::LogicalSize::new(1040.0, 64.0));
+        bar.set_room(1040.0);
+        bar.set_has_song(true);
+        bar.set_now_title("INTRO!".into());
+        bar.set_now_artist("Artist".into());
+        bar.set_now_album("Album".into());
+        bar.set_now_album_id("a7".into());
+        bar.set_now_source("server".into());
+        bar.set_playing_on("Playing on another device".into());
+        bar.set_devices_on(true);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        ui.global::<crate::Go>().on_album(move |id, source| seen.borrow_mut().push((id.to_string(), source.to_string())));
+        bar.show().unwrap();
+        keep_shot(&bar.window().take_snapshot().unwrap(), "remote-album");
+        assert!(ElementHandle::find_by_accessible_label(&bar, "Playing on another device").next().is_some());
+        let album = ElementHandle::find_by_accessible_label(&bar, "Album").next().unwrap();
+        press(bar.window(), album.absolute_position().x + 5.0, album.absolute_position().y + 5.0, slint::platform::PointerEventButton::Left);
+        assert_eq!(*opened.borrow(), [("a7".to_owned(), "server".to_owned())]);
+    }
+
+    #[test]
+    fn album_captions_read_on_bright_and_dark_covers() {
+        let ui = testing_window();
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.show().unwrap();
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        let prefs = nori_core::settings::StoredPrefs::default();
+        for (dark, color) in [(true, 0xffffeedd), (false, 0xff181428)] {
+            let c = nori_look::cover::derive(&[color], 1, 1, false);
+            crate::look::cover(&Default::default(), &prefs, dark, today, &c).paint(&ui);
+            ui.set_page_wash(wash(&c, None));
+            let frame = settled(&ui);
+            let dim = ui.global::<crate::Theme>().get_dim().to_argb_u8();
+            let ink = nori_look::color::luminance(u32::from_be_bytes([255, dim.red, dim.green, dim.blue])) + 0.05;
+            let px = frame.as_slice()[220 * frame.width() as usize + 800];
+            let bg = nori_look::color::luminance(u32::from_be_bytes([255, px.r, px.g, px.b])) + 0.05;
+            assert!(ink.max(bg) / ink.min(bg) >= 4.5, "dark {dark}, caption contrast {}", ink.max(bg) / ink.min(bg));
+        }
+    }
+
+    #[test]
+    fn full_player_panels_share_the_tabs_left_edge() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        ui.set_playing(true);
+        ui.set_devices_on(true);
+        ui.set_back_inset(crate::compositor::BACK_INSET);
+        ui.set_full_player(true);
+        ui.set_full_panel(Panel::Queue);
+        ui.set_queue_settings(crate::settings::queue_settings(Default::default(), false));
+        ui.show().unwrap();
+        settled(&ui);
+        let tabs = ElementHandle::find_by_element_type_name(&ui, "PanelTabs").find(|e| e.absolute_position().x > 500.0).unwrap();
+        let icon = tabs.query_descendants().match_inherits("Icon").find_first().unwrap();
+        let first = ElementHandle::find_by_element_type_name(&ui, "QueueModePill").next().unwrap();
+        assert!((first.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
+        assert!(first.size().width <= 128.0);
+        let back = ElementHandle::find_by_accessible_label(&ui, "Back").next().unwrap();
+        assert!(back.absolute_position().x >= crate::compositor::BACK_INSET);
+        assert_eq!(back.absolute_position().y, tabs.absolute_position().y);
+        let cover = ElementHandle::find_by_element_type_name(&ui, "Art").find(|e| e.size().width > 300.0).unwrap();
+        assert!(cover.absolute_position().y >= back.absolute_position().y + back.size().height + 8.0, "cover at {:?}", cover.absolute_position());
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![crate::SungLine { text: "First line".into(), ..Default::default() }])));
+        ui.set_full_panel(Panel::Lyrics);
+        settled(&ui);
+        let lyric = ElementHandle::find_by_accessible_label(&ui, "First line").next().unwrap();
+        assert_eq!(lyric.absolute_position().x, icon.absolute_position().x);
+        ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
+        ui.set_full_panel(Panel::Devices);
+        settled(&ui);
+        let device = ElementHandle::find_by_element_type_name(&ui, "PanelRow").next().unwrap();
+        assert_eq!(device.absolute_position().x + 6.0, icon.absolute_position().x);
+    }
+
+    #[test]
     fn queue_modes_wait_for_a_choice_even_when_off() {
         let ui = testing_window();
         ui.set_has_song(true);
-        ui.set_inspector(Panel::Queue);
         let prefs = nori_core::settings::StoredPrefs { auto_fill: None, ..Default::default() };
         let modes = crate::settings::queue_settings(prefs, false);
         ui.set_queue_settings(modes.clone());
@@ -11567,11 +11676,18 @@ pub(crate) mod tests {
         ui.on_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
         ui.show().unwrap();
         settled(&ui);
-        for mode in modes.iter() {
-            let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
-            choose_option(&ui, &label, 2);
+        for full in [false, true] {
+            ui.set_inspector(if full { Panel::None } else { Panel::Queue });
+            ui.set_full_player(full);
+            ui.set_full_panel(Panel::Queue);
+            settled(&ui);
+            for mode in modes.iter() {
+                let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
+                choose_option(&ui, &label, 2);
+            }
+            assert_eq!(&*choices.borrow(), &[("autoMix".into(), 2), ("autoFill".into(), 2)]);
+            choices.borrow_mut().clear();
         }
-        assert_eq!(&*choices.borrow(), &[("autoMix".into(), 2), ("autoFill".into(), 2)]);
     }
 
     #[test]
@@ -11863,7 +11979,7 @@ pub(crate) mod tests {
                 if (room - field.1 - bar.get_search_end()).abs() > 0.5 {
                     off.push(format!("{case}: the field ends at {}, the bar says {}", field.1, room - bar.get_search_end()));
                 }
-                let settings = span(&ElementHandle::find_by_element_type_name(&bar, "IconButton").next().unwrap());
+                let settings = span(&ElementHandle::find_by_element_type_name(&bar, "IconButton").last().unwrap());
                 let mark = span(&ElementHandle::find_by_element_type_name(&bar, "PluginTile").next().unwrap());
                 if (mark.1 - (room - 12.0)).abs() > 0.5 {
                     off.push(format!("{case}: the mark ends at {}, not {}", mark.1, room - 12.0));
@@ -12049,7 +12165,7 @@ pub(crate) mod tests {
         ui.set_login_form(LoginKind { asks_address: true, ..Default::default() });
         ui.set_login_choosing(false);
         ui.set_login_adding(true);
-        // The back disc at the gutter, where the pages have theirs.
+        // The profile form keeps its own Back button.
         click(60.0, 107.0);
         assert_eq!(*did.borrow(), ["provider-again"]);
         did.borrow_mut().clear();
@@ -12447,12 +12563,13 @@ pub(crate) mod tests {
             });
             ui.window().take_snapshot().unwrap();
             assert!(requests.borrow().iter().any(|id| id.parse::<usize>().is_ok_and(|i| i > 20)), "the collection reveals later items by scrolling vertically");
-            // The back disc, at the page's margin level with its title.
-            let position = slint::LogicalPosition::new(60.0, 107.0);
-            for event in [
-                slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left },
-                slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left },
-            ] { ui.window().dispatch_event(event); }
+            let bar = top(&ui).unwrap();
+            bar.set_view(view);
+            bar.window().set_size(slint::LogicalSize::new(1040.0, 48.0));
+            bar.set_room(1040.0);
+            bar.show().unwrap();
+            bar.window().take_snapshot().unwrap();
+            press(bar.window(), 26.0, 24.0, slint::platform::PointerEventButton::Left);
             assert_eq!(ui.get_view(), View::Home, "the back button returns to Home");
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
@@ -12515,10 +12632,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A page opened from another starts under its back disc, at the frame's margin, so the disc never lies
-    /// over its cover; a shelf's title stands after the disc.
     #[test]
-    fn a_pages_head_stands_clear_of_the_back_disc() {
+    fn page_headers_start_at_the_column_edge() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = window();
         ui.set_page_kind(PageLayout::Album);
@@ -12540,23 +12655,20 @@ pub(crate) mod tests {
             settle(View::Page, width);
             let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == 240.0).expect("the page's cover");
             let p = cover.absolute_position();
-            // The disc is 40 px wide at the margin from 87 px (Frame.back-y); the cover stands beside it, level.
-            assert_eq!((p.x.round(), p.y.round()), (gutter + 52.0, 87.0), "the cover beside the disc at {width}");
+            assert_eq!((p.x.round(), p.y.round()), (gutter, 84.0), "the cover at {width}");
             settle(View::Shelf, width);
-            assert_eq!(at("Recently played").0, gutter + 52.0, "the shelf's title after the disc at {width}");
+            assert_eq!(at("Recently played").0, gutter, "the shelf's title at {width}");
         }
-        // With the pills placed, an album's narrow column stands in theirs, centered, its disc with it; a page
-        // as wide as the frame keeps the gutter, and so do the pills' ends on the equalizer.
         ui.global::<crate::Chrome>().set_top_x(280.0);
         ui.global::<crate::Chrome>().set_top_w(1040.0);
         settle(View::Page, 1600);
         let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == 240.0).expect("the page's cover");
-        assert_eq!(cover.absolute_position().x.round(), 280.0 + 52.0, "the album in the pills' column");
+        assert_eq!(cover.absolute_position().x.round(), 280.0, "the album in the pills' column");
         settle(View::Shelf, 1600);
-        assert_eq!(at("Recently played").0, 80.0 + 52.0, "a full-width page at the gutter");
+        assert_eq!(at("Recently played").0, 80.0, "a full-width page at the gutter");
         settle(View::Equalizer, 1600);
         let (left, top) = at("Equalizer");
-        assert_eq!((left, top > 0.0), (280.0 + 52.0, true), "the equalizer's title after its disc, in the pills' column");
+        assert_eq!((left, top > 0.0), (280.0, true), "the equalizer's title in the pills' column");
     }
 
     /// An album opens on what its card knew, in Day and Night: its title, artist, counts and cover show before
@@ -13368,6 +13480,67 @@ pub(crate) mod tests {
         assert_eq!(played.get(), 1, "a list with a song plays");
     }
 
+    #[test]
+    fn settings_follow_the_sidebar_in_both_directions() {
+        let ui = testing_window();
+        let tabs = crate::settings::tabs(&crate::settings::Facts::default().rules.settings);
+        ui.set_settings_tabs(ModelRc::new(VecModel::from(tabs.iter().map(|t| SharedString::from(crate::settings::tab_name(*t))).collect::<Vec<_>>())));
+        ui.set_settings(ModelRc::new(VecModel::from(vec![
+            crate::SettingRow { kind: 0, title: "SEASON".into(), ..Default::default() },
+            crate::SettingRow { kind: 1, title: "Follow the seasons".into(), first: true, last: true, enabled: true, ..Default::default() },
+        ])));
+        ui.set_view(View::Settings);
+        let chrome = ui.global::<crate::Chrome>();
+        chrome.set_wide_top(1040.0);
+        chrome.set_narrow_top(744.0);
+        chrome.set_top_x(120.0);
+        chrome.set_top_w(1040.0);
+        ui.show().unwrap();
+        settled(&ui);
+        settled(&ui);
+        let at = || middle(&ui, "Follow the seasons").unwrap();
+        let wide = at();
+        for (panel, left, width) in [(Panel::Queue, 92.0, 744.0), (Panel::None, 120.0, 1040.0)] {
+            let from = at();
+            ui.set_inspector(panel);
+            chrome.set_top_x(left);
+            chrome.set_top_w(width);
+            let mut steps = vec![from];
+            for i in 0..=16 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                let shot = ui.window().take_snapshot().unwrap();
+                keep_shot(&shot, &format!("settings-{panel:?}-{i:02}"));
+                steps.push(at());
+            }
+            settled(&ui);
+            if panel == Panel::Queue {
+                for &tab in &tabs {
+                    let name = crate::settings::tab_name(tab);
+                    let label = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, name).next().expect(name);
+                    let pos = label.absolute_position();
+                    assert!(pos.x + label.size().width <= 824.0 && pos.y < at().1, "{name} at {pos:?}");
+                }
+            }
+            let to = at();
+            assert!((from.0 - to.0).abs() > 300.0 && (from.1 - to.1).abs() > 40.0, "{steps:?}");
+            for pair in steps.windows(2) {
+                let dx = (pair[1].0 - pair[0].0) / (to.0 - from.0);
+                let dy = (pair[1].1 - pair[0].1) / (to.1 - from.1);
+                assert!((-0.01..0.25).contains(&dx) && (dy - dx).abs() < 0.04, "{steps:?}");
+            }
+            assert_eq!(steps.last(), Some(&to));
+        }
+        assert_eq!(at(), wide);
+        ui.global::<crate::Motion>().set_reduced(true);
+        ui.set_inspector(Panel::Queue);
+        chrome.set_top_x(92.0);
+        chrome.set_top_w(744.0);
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        assert!(at().0 < wide.0 - 300.0);
+    }
+
     /// Settings stand as one block in the pills' column, centered in the window: on a window wide enough for
     /// a rail and the column (1280 px), the categories one under another at the pill's left edge with the
     /// column ending at its right edge; on a narrower one, chips in a line under the title, over the column in
@@ -13412,7 +13585,12 @@ pub(crate) mod tests {
             let (first, third) = (at("Profiles"), at("Sound"));
             let (title, words) = (place("Settings").0.x, place("Profiles").0.x);
             assert!((title - words).abs() < 1.0, "the title and the categories start on one line at {width}: {title} {words}");
-            let plate = ElementHandle::find_by_element_type_name(&ui, "SettingLine").next().expect("a setting").absolute_position().x;
+            let line = line_named(ui.get_settings(), ElementHandle::find_by_element_type_name(&ui, "SettingLine").collect(), "x");
+            let center = line.absolute_position().y + line.size().height / 2.0;
+            assert!((at("Follow the seasons").1 - center).abs() < 1.0, "label centered in the row");
+            let toggle = line.query_descendants().match_inherits("Toggle").find_first().unwrap();
+            assert!((toggle.absolute_position().y + toggle.size().height / 2.0 - center).abs() < 1.0, "switch centered in the row");
+            let plate = line.absolute_position().x;
             if rail {
                 assert!(third.1 > first.1 + 60.0, "one under another at {width}: {first:?} {third:?}");
                 assert!((words - (top_x + 14.0)).abs() < 1.0, "the rail at the pill's left edge: {words}");

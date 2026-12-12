@@ -488,6 +488,12 @@
       gap: 6px;
       padding: 2px 4px 8px 7px;
     }
+    .mode.wide {
+      max-width: 128px;
+    }
+    .mode:not(.wide):nth-last-child(2) {
+      margin-left: auto;
+    }
     .mode {
       width: 42px;
       height: 30px;

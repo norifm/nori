@@ -241,6 +241,17 @@ if (!only || only.includes("browse")) {
     counts[h] = await page.$$eval(sel, (e) => e.length);
     expect(counts[h] > 0 && !(await facts()).pageError, `${h} lists something`);
   }
+  const settingsBox = () => page.$eval(".framed .column", (col) => col.getBoundingClientRect().toJSON());
+  const beside = await settingsBox();
+  await pane("queue");
+  const below = await settingsBox();
+  const fit = await page.$$eval(".framed .tabs a", (links) => links.every((link) => {
+    const box = link.getBoundingClientRect();
+    return box.width > 0 && box.left >= 0 && box.right <= document.querySelector("main").getBoundingClientRect().right;
+  }));
+  expect(below.left < beside.left && below.top > beside.top && fit, "opening the sidebar moves Settings below all its categories");
+  await noPane();
+  await page.waitForFunction((x) => document.querySelector(".framed .column").getBoundingClientRect().left === x, {}, beside.left);
   await hash("#/search/light", "search");
   await page.waitForFunction(() => window.nori.searched?.query === "light", { timeout: 30000 });
   report.browse = { counts, search: (await facts()).searched };
@@ -253,6 +264,13 @@ if (!only || only.includes("lit")) {
   const id = album("Second Wind", "Alpha Waves");
   const lit = () => page.$$eval("#nav .tab.on", (t) => t.map((x) => x.getAttribute("href")));
   await hash("#/home", "home");
+  const homeX = () => page.$eval("#nav [data-top=home]", (e) => e.getBoundingClientRect().left);
+  const x = await homeX();
+  expect(await page.$("#nav .back:disabled"), "Home keeps a disabled Back button");
+  await hash(`#/album/${id}`, "album");
+  expect((await homeX()) === x && !(await page.$("#main .page > .back")), "opening an album leaves the tabs in place with one way back");
+  await page.click("#nav .back");
+  await page.waitForFunction(() => window.nori.page === "home");
   await hash(`#/album/${id}`, "album");
   const fromHome = await lit();
   await hash("#/albums", "albums");
@@ -882,6 +900,18 @@ if (!only || only.includes("queue")) {
     }
   }
   await noPane();
+  await page.click(".song button.art");
+  await page.waitForSelector("#full .panel-tabs [data-pane=queue]");
+  await page.click("#full .panel-tabs [data-pane=queue]");
+  await page.waitForSelector("#full .side.queue .mode.wide");
+  const aligned = await page.evaluate(() => {
+    const box = (sel) => document.querySelector("#full " + sel).getBoundingClientRect();
+    const mode = box(".mode.wide");
+    return mode.width <= 128 && mode.left === box(".panel-tabs .tab .icon").left && mode.left === box(".row .art").left;
+  });
+  expect(aligned, "the full player lines up compact queue controls with the tabs and covers");
+  await page.click("#full .close");
+  await page.waitForSelector("#full", { hidden: true });
 }
 
 if (!only || only.includes("menus")) {

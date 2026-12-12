@@ -284,11 +284,13 @@
        drawn round them; the rail's first row stands level with the column's first header. -->
   <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
     <div class="framed">
-      <nav class="tabs" aria-label={W.settings}>
+      {#snippet categories()}
         {#each tabs as [n, label] (n)}
           <a class="tab" class:on={n === name} aria-current={n === name ? "page" : undefined} href={href("settings", n)} data-page={n}>{label}</a>
         {/each}
-      </nav>
+      {/snippet}
+      <div class="fold"><nav class="tabs" aria-label={W.settings}>{@render categories()}</nav></div>
+      <nav class="rail" aria-label={W.settings}>{@render categories()}</nav>
       <div class="column">
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
       </div>
@@ -461,8 +463,7 @@
   :global(.page:has(> .framed) > .page-head h1) {
     padding-left: 14px;
   }
-  /* The pages as chips under the title, as the desktop's; the one open raised on the paper. Without the
-     room for a rail, the block is the column, in the top bar's middle. */
+  /* The column and both rows follow the sidebar. A folded row takes no space or clicks. */
   :global(.page:has(> .framed)) {
     width: min(720px, var(--pill-w));
   }
@@ -470,33 +471,66 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    margin: -4px 0 6px;
+    margin-bottom: 12px;
   }
-  .column {
-    max-width: 720px;
+  .rail {
+    display: none;
   }
-  @container (min-width: 1280px) {
+  @media (min-width: 1280px) {
     :global(.page:has(> .framed)) {
-      width: var(--pill-w);
+      width: 1040px;
+      transition: width var(--slide);
     }
     .framed {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 720px);
-      column-gap: 40px;
-      align-items: start;
+      grid-template-rows: 0fr auto;
+      transition: grid-template-rows var(--slide);
     }
-    /* Its first row level with the column's first header, whose words stand 22 px down (`.group-label`). */
-    .tabs {
+    .fold {
+      overflow: hidden;
+      visibility: hidden;
+      opacity: 0;
+    }
+    .tabs, .column {
+      width: 720px;
+      margin-left: auto;
+    }
+    .column, .rail {
+      grid-area: 2 / 1;
+    }
+    .rail {
+      display: flex;
+      flex-direction: column;
       position: sticky;
       top: var(--top-h);
-      flex-direction: column;
-      flex-wrap: nowrap;
+      align-self: start;
+      width: 280px;
       gap: 2px;
-      margin: 12px 0 0;
+      margin-top: 12px;
     }
-    .tab {
+    .rail .tab {
       height: 36px;
       border-radius: 18px;
+    }
+    .rail, .fold {
+      transition: opacity 120ms, visibility 120ms;
+    }
+  }
+  /* A 352 px sidebar leaves room for the rail again at 1632 px. */
+  @media (1280px <= width < 1632px) {
+    :global(.docked .page:has(> .framed)) {
+      width: 720px;
+    }
+    :global(.docked) .framed {
+      grid-template-rows: 1fr auto;
+    }
+    :global(.docked) .fold {
+      visibility: visible;
+      opacity: 1;
+    }
+    :global(.docked) .rail {
+      visibility: hidden;
+      opacity: 0;
     }
   }
   .tab {
@@ -520,16 +554,6 @@
   }
   .root {
     margin: 10px -4px 0;
-  }
-  /* As chips, the desktop's: 16 px under the title, 12 over what the page shows, its names at 13 px on one
-     line wider than the column, centered over it. */
-  @container (min-width: 720px) and (max-width: 1279px) {
-    .tabs {
-      margin: 0 -120px 12px;
-    }
-    .tab {
-      font-size: 13px;
-    }
   }
   .group {
     margin: 0 -4px;

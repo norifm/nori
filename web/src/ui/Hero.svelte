@@ -93,7 +93,14 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(color-mix(in srgb, var(--page) 15%, transparent), color-mix(in srgb, var(--page) 55%, transparent) 55%, var(--page));
+    background: linear-gradient(
+      color-mix(in srgb, var(--page) 56%, transparent),
+      color-mix(in srgb, var(--page) 61%, transparent) 10%,
+      color-mix(in srgb, var(--page) 72%, transparent) 20%,
+      color-mix(in srgb, var(--page) 85%, transparent) 30%,
+      color-mix(in srgb, var(--page) 96%, transparent) 40%,
+      var(--page) 50%
+    );
   }
   .hero {
     --hero-art: var(--r-card);
