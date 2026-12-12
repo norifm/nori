@@ -63,7 +63,7 @@ def select(paths, dirs, users):
         "android/", "crates/uniffi-bindgen/", "gradle", "build.gradle.kts", "settings.gradle.kts",
         "tools/android-startup.sh", "tools/app.sh", "tools/feature-e2e.sh", "tools/smoke.sh",
         "tools/e2e-lib.sh", "tools/ui-dump.sh", "tools/dev-server.sh", "tools/dev-user.py",
-        "tools/lying-proxy.py", "tools/UiDump.java", *build_tools,
+        "tools/lying-proxy.py", "tools/UiDump.java", "tools/test-avd.sh", "tools/emulator.sh", *build_tools,
     ):
         jobs.add("android")
     if "nori-ios" in builds or touches(

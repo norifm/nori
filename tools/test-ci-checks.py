@@ -46,6 +46,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], ALL)
 
     def test_client_inputs_outside_cargo(self):
+        for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
+            with self.subTest(path=path):
+                self.assertIn("android", self.plan(path)[0])
         self.assertIn("desktop", self.plan("tools/touchpad-swipe.py")[0])
         self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})

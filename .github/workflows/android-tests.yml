@@ -40,35 +40,42 @@ jobs:
         with:
           path: .dev/music
           key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
-      - name: Build the debug APK, run unit tests and prepare the local server
+      - name: Build and test the APK while preparing the emulator and music
         id: build
         shell: bash
         run: |
+          # Download the image during Gradle, but leave the CPU and RAM to the build until it finishes.
+          (
+            if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
+              sdkmanager --install emulator
+            fi
+            tools/test-avd.sh
+          ) &
+          avd=$!
           tools/dev-server.sh &
           server=$!
           tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-          wait "$server"
-          # Compile the accessibility helper before the emulator starts competing for CPU.
           tools/with-resource.py build tools/ui-dump.sh --build
-      - run: sudo chmod a+rw /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+          wait "$avd"
+          wait "$server"
+      - name: Check startup, search and playback on the test emulator
         env:
+          ANDROID_SERIAL: emulator-5554
           NORI_E2E_SERVER: local
-        with:
-          api-level: 36
-          # Plain AOSP (no Play services or Gboard), matching tools/test-avd.sh.
-          target: default
-          arch: x86_64
-          ram-size: 2048M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            # Apps draw through Vulkan, as tools/emulator.sh sets: the emulator's GL path dies under the app's drawing.
-            adb shell setprop debug.hwui.renderer skiavk
-            adb install android/app/build/outputs/apk/debug/app-debug.apk
-            tools/android-startup.sh
-            tools/feature-e2e.sh --only search
-            ${{ inputs.playback && 'tools/smoke.sh --only launch,play,controls,queue,crashes' || 'true' }}
+          PLAYBACK: ${{ inputs.playback }}
+        run: |
+          sudo chmod a+rw /dev/kvm
+          tools/emulator.sh nori-test
+          trap 'adb emu kill || true' EXIT
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$scale" 0
+          done
+          adb install android/app/build/outputs/apk/debug/app-debug.apk
+          tools/android-startup.sh
+          tools/feature-e2e.sh --only search
+          if [[ "$PLAYBACK" == true ]]; then
+            tools/smoke.sh --only launch,play,controls,queue,crashes
+          fi
       # A device check that fails leaves the build's cache worth keeping.
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: ./.github/actions/cargo-cache-save
@@ -83,5 +90,6 @@ jobs:
           name: android-test-failures
           path: |
             build/e2e/
+            build/emulators/
             ${{ runner.temp }}/nori-android-build.log
           if-no-files-found: ignore
