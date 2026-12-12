@@ -491,6 +491,11 @@ MPRIS Raise.
 On Wayland, the check closes a window on an inactive workspace and restarts its own tray watcher.
 It also verifies that a launch with an activation token moves focus back to the original window.
 
+On Wayland, `tools/touchpad-swipe.py` also swipes the Albums page as a touchpad does, through Sway's
+virtual pointer, with finger-source scroll frames and their stop. The check confirms that the page follows
+the fingers, glides on after a swipe lifts, and stays still when the fingers stop before they lift. It
+covers the path the compositor tests can't: the frames as winit and nori's own Wayland queue read them.
+
 ### Drive the running desktop app
 
 To drive a running desktop app from a script, build it with the `test-control` feature (Linux and macOS):

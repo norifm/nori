@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The desktop window, tray, MPRIS and playback in a private Xvfb or headless sway session.
+# The desktop window, tray, MPRIS and playback in a private Xvfb or headless sway session, and on Wayland
+# touchpad flings.
 #   tools/desktop-window-check.sh [x11|wayland]...    (both by default, inside nix develop)
 #   NORI_DESKTOP=path/to/nori-desktop (default: the debug build, needs --features test-control)
 # Needs Xvfb, xdotool, sway, swaymsg, swaybar, busctl, dbus-run-session and python3.
@@ -168,6 +169,31 @@ x11() {
   check "Ctrl+Q quits" quit_cleanly
 }
 
+# Swipes on the Albums page with a touchpad on the seat, as a laptop has (touchpad-swipe.py).
+touchpad_flings() {
+  local lift
+  python3 "$here/touchpad-swipe.py" stay >>"$work/swipe.log" 2>&1 &
+  ctl() { python3 "$here/desktop-app.py" --socket "$work/control" "$@"; }
+  scroll() { ctl state | python3 -c 'import json, sys; print(json.load(sys.stdin)["scroll"])'; }
+  moved() { python3 -c 'import sys; sys.exit(float(sys.argv[2]) - float(sys.argv[1]) <= float(sys.argv[3]))' "$1" "$(scroll)" "$2"; }
+  swipe() { python3 "$here/touchpad-swipe.py" swipe "$@" >>"$work/swipe.log" 2>&1; }
+  # Fingers that rest before they lift stop the list where it is.
+  swiped() { local before; before=$(scroll) && swipe 10 30 --rest 200 && moved "$before" 100; }
+  still() { local before; before=$(scroll) && sleep 0.2 && ! moved "$before" 0; }
+  stays() { ! wait_until 2 moved "$1" 100; }
+  ctl open albums >/dev/null
+  check "a touchpad swipe scrolls the page with the fingers" wait_until 20 swiped
+  wait_until 5 still
+  swipe 10 30
+  lift=$(scroll)
+  # Each frame moves the list less than this: what moves it further is the glide.
+  check "it glides on once the fingers lift" wait_until 2 moved "$lift" 300
+  wait_until 10 still
+  swipe 10 30 --rest 200
+  lift=$(scroll)
+  check "fingers that stop before they lift leave it still" stays "$lift"
+}
+
 wayland() {
   # The launch started by Sway inherits the same binary and data folder.
   export desktop="${nori[0]}"
@@ -216,6 +242,7 @@ walk(json.load(sys.stdin))'
   start_bar
   start_player
   check "a launch maps the window" wait_until 60 focused "$app"
+  touchpad_flings
   local first mine previous other second
   first=$(front "$app")
   swayctl "[con_id=$first] kill" >/dev/null
