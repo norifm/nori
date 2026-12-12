@@ -669,7 +669,9 @@ The repository exposes a Nix flake at `flake.nix` backed by derivations in `pack
 - `packages.<system>.nori-cli`: builds `nori-cli` from source; supports `.override { withSignInWindow = false; }`
   for headless installs without WebKitGTK/GTK, and `.override { withNeuralBeats = true; }` for the beat model.
 - `overlays.default`: adds `nori-desktop`, `nori-cli`, and `nori` to `pkgs`.
-- `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds.
+- `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds. Its
+  sccache is 0.21, since nixpkgs' 0.19 can't cache the workspace crates, and on Linux it links with lld, as
+  rustup's Rust does, instead of nixpkgs' GNU ld.
 
 ```sh
 nix run github:norifm/nori                       # run the desktop app
