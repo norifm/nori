@@ -463,7 +463,8 @@ See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 After a queued build, the build wrapper prunes incremental data inside the worktree. It removes older
 sessions, drops entries from builds over 14 days old, and evicts the oldest entries above 8 GiB. Busy
 profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
-The generated Slint UI uses a full compile to keep its incremental data off disk.
+The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
+rebuilds the debug desktop app in about 35 seconds.
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
