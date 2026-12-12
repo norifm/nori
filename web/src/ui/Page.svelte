@@ -132,6 +132,9 @@
   .place:hover {
     background: var(--hover);
   }
+  .place:active {
+    background: var(--press);
+  }
   .place :global(.icon) {
     width: 16px;
     height: 16px;

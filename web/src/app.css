@@ -120,6 +120,8 @@
 .tinted {
   --line: color-mix(in srgb, var(--ink) 10%, transparent);
   --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  /* Under the pointer while it is held down, as Android's ripple. */
+  --press: color-mix(in srgb, var(--ink) 14%, transparent);
   --veil: color-mix(in srgb, var(--ink) 6%, transparent);
   --plate: linear-gradient(135deg, color-mix(in srgb, var(--ink) 13%, var(--page)), color-mix(in srgb, var(--ink) 6%, var(--page)));
   --switch-off: color-mix(in srgb, var(--ink) 16%, var(--page));
@@ -315,6 +317,11 @@ button.section-title {
 a.group-row:hover,
 button.group-row:hover:enabled {
   background: var(--hover);
+}
+
+a.group-row:active,
+button.group-row:active:enabled {
+  background: var(--press);
 }
 
 .group-row > .icon {
@@ -549,6 +556,10 @@ dialog.card .end {
   background: var(--hover);
 }
 
+.text-action:active:enabled {
+  background: var(--press);
+}
+
 /* A bare glyph that does something: a 48 px target, the glyph in ink, the accent while it is lit;
    pressed, a round ripple in the ink grows from half size. */
 .glyph {
@@ -578,7 +589,9 @@ dialog.card .end {
 .glyph:active:not(:disabled)::before {
   opacity: 0.12;
   transform: scale(1);
-  transition-duration: 90ms;
+  transition:
+    opacity 0ms,
+    transform 90ms ease-out;
 }
 
 .glyph.quiet {
@@ -792,6 +805,10 @@ dialog.card .end {
 
 .popover-item:hover:enabled {
   background: var(--hover);
+}
+
+.popover-item:active:enabled {
+  background: var(--press);
 }
 
 .popover-item:disabled {

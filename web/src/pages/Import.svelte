@@ -171,6 +171,9 @@
   .rows .row:hover:enabled {
     background: var(--hover);
   }
+  .rows .row:active:enabled {
+    background: var(--press);
+  }
   .art {
     width: 44px;
     flex: none;

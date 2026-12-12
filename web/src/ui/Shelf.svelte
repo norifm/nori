@@ -77,10 +77,17 @@
     color: var(--ink);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 160ms ease-out;
+    transition:
+      opacity 160ms ease-out,
+      transform 120ms ease-out;
   }
   .arrow:hover {
     background: var(--surface);
+  }
+  .arrow:active {
+    background: color-mix(in srgb, var(--ink) 12%, var(--surface));
+    transform: scale(0.92);
+    transition-duration: 0ms;
   }
   .arrow :global(.icon) {
     width: 16px;

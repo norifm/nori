@@ -10504,6 +10504,97 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["album al", "song 0 0 14"]);
     }
 
+    /// A click on a page's song row plays it, as on the web and Android; so does one on a queue row.
+    #[test]
+    fn a_click_on_a_song_row_plays_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Page);
+        ui.set_has_song(true);
+        ui.set_page_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
+        ui.set_queue(ModelRc::new(VecModel::from((0..6).map(|i| SongRow { title: format!("Song {i}").into(), index: 100 + i, playing: i == 0, ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_inspector(Panel::Queue);
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let seen = did.clone();
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        let seen = did.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(format!("jump {i}")));
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        settle();
+        use slint::platform::PointerEventButton::Left;
+        press(ui.window(), 400.0, 400.0, Left);
+        settle();
+        press(ui.window(), 1100.0, 271.0, Left);
+        settle();
+        let did = did.borrow();
+        assert_eq!(did.len(), 2, "{did:?}");
+        assert_eq!(did[0], "song 0 0 -1");
+        let i: i32 = did[1].trim_start_matches("jump ").parse().unwrap_or_else(|_| panic!("the queue's row: {did:?}"));
+        assert!((100..106).contains(&i), "{did:?}");
+    }
+
+    /// What a click acts on is drawn pressed while it is held, as Android's ripple: a card's cover, its play
+    /// button and a song row each look other than under the pointer alone, and wholly so the moment the button
+    /// goes down, so a short click shows it too. `NORI_DESKTOP_SHOTS` keeps both.
+    #[test]
+    fn a_held_card_play_button_and_song_row_draw_pressed() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let album = nori_core::Album { id: "al".into(), name: "Glass Harbour".into(), artist: "Mira Vale".into(), cover_art: Some("glass".into()), ..Default::default() };
+        let ui = AppWindow::new().unwrap();
+        crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), false, crate::look::Today { month: 10, day: 19, southern: false }).paint(&ui);
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_favorite_albums(cards(std::iter::once(album_card(&album))));
+        ui.set_page_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Paper Moon".into(), ..Default::default() }])));
+        ui.on_art(|id, _, _| if id.is_empty() { Image::default() } else { Image::from_rgba8(cover_pixels()) });
+        ui.show().unwrap();
+        // The pixels round a point under the pointer, then with its button held there.
+        let hover_then_hold = |name: &str, x: f32, y: f32| {
+            let at = slint::LogicalPosition::new(x, y);
+            let around = |shot: slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
+                let w = shot.width() as usize;
+                (y as usize - 6..y as usize + 6).flat_map(|r| shot.as_slice()[r * w + x as usize - 6..r * w + x as usize + 6].to_vec()).collect::<Vec<_>>()
+            };
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+            let shot = settled(&ui);
+            keep_shot(&shot, &format!("{name}-hovered"));
+            let hovered = around(shot);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+            let at_once = ui.window().take_snapshot().unwrap();
+            let shot = settled(&ui);
+            assert!(at_once.as_slice() == shot.as_slice(), "the {name} is drawn pressed at once");
+            keep_shot(&shot, &format!("{name}-held"));
+            let held = around(shot);
+            // Let go away from it, so nothing opens or plays.
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(4.0, 810.0) });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(4.0, 810.0), button: slint::platform::PointerEventButton::Left });
+            settled(&ui);
+            (hovered, held)
+        };
+        ui.set_view(View::Favorites);
+        settled(&ui);
+        let title = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Glass Harbour").next().expect("the card");
+        let (p, size) = (title.absolute_position(), title.size());
+        // The cover over its title, and the play button in the cover's lower left corner: 34 px, 10 px in.
+        let (cover_hovered, cover_held) = hover_then_hold("cover", p.x + size.width / 2.0, p.y - 80.0);
+        let (play_hovered, play_held) = hover_then_hold("card-play", p.x + 27.0, p.y - 8.0 - 27.0);
+        ui.set_view(View::Page);
+        settled(&ui);
+        let (row_hovered, row_held) = hover_then_hold("song-row", 400.0, 400.0);
+        assert!(cover_hovered != cover_held, "the cover is drawn pressed");
+        assert!(play_hovered != play_held, "the play button is drawn pressed");
+        assert!(row_hovered != row_held, "the song row is drawn pressed");
+    }
+
     /// A song menu's head keeps its glyphs a 32 px column at its end, each centered on the head, whatever the
     /// song, its lines and where the menu opens.
     #[test]
@@ -11232,11 +11323,9 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         settle();
-        // A double click plays the row under it.
+        // A click plays the row under it.
         let play_at = || {
-            use slint::platform::PointerEventButton::Left;
-            press(ui.window(), 1100.0, 271.0, Left);
-            press(ui.window(), 1100.0, 271.0, Left);
+            press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
             settle();
         };
         play_at();

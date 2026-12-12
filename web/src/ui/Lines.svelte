@@ -33,6 +33,9 @@
   a:hover {
     background: var(--hover);
   }
+  a:active {
+    background: var(--press);
+  }
   .name {
     flex: 1;
     min-width: 0;

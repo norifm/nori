@@ -94,6 +94,9 @@
   .pick:hover {
     background: var(--hover);
   }
+  .pick:active {
+    background: var(--press);
+  }
   .pick.on {
     box-shadow: inset 0 0 0 2px var(--accent);
   }

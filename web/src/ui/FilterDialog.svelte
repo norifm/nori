@@ -260,6 +260,9 @@
   .icon-btn:hover {
     background: var(--hover);
   }
+  .icon-btn:active {
+    background: var(--press);
+  }
   .val {
     font-size: 13px;
     color: var(--ink2);

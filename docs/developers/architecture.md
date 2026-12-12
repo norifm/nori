@@ -255,10 +255,10 @@ the same engine. The examples below play a song from an album page.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/play-desktop-dark.svg">
-  <img alt="A double-click on a song row on the desktop app, from the UI thread to the cpal callback" src="diagrams/play-desktop.svg">
+  <img alt="A click on a song row on the desktop app, from the UI thread to the cpal callback" src="diagrams/play-desktop.svg">
 </picture>
 
-1. A double-click on a row in `crates/desktop-ui/ui/app.slint` reaches `App::song`
+1. A click on a row in `crates/desktop-ui/ui/app.slint` reaches `App::song`
    (`crates/desktop/src/app.rs`). It calls `Handle::play` with the page's songs and its `PageOrigin`.
 2. The handle (`crates/host/src/session.rs`) routes the pick first. A jam guest sends it to the host.
    While another device plays, it goes to that device.

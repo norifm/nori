@@ -502,6 +502,9 @@
   .profile:has(.opens:hover:enabled) {
     background: var(--hover);
   }
+  .profile:has(.opens:active:enabled) {
+    background: var(--press);
+  }
   .opens {
     flex: 1;
     min-width: 0;

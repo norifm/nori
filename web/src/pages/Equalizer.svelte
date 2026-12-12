@@ -582,6 +582,9 @@
   .line:hover:enabled {
     background: var(--hover);
   }
+  .line:active:enabled {
+    background: var(--press);
+  }
   .line .sub {
     font-size: 11px;
   }
