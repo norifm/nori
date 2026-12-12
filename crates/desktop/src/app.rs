@@ -479,14 +479,12 @@ pub(crate) fn mosaic(images: &[Image]) -> Option<Image> {
     Some(i_slint_renderer_skia::image_from_skia(surface.image_snapshot()))
 }
 
-/// The cover's blurred wash (square ARGB) as an image, dyed as its page is where `dye` says.
-fn wash(c: &CoverColours, dye: Option<&nori_look::theme::Dye>) -> Image {
+/// The full player's blurred cover dyed to match its paper.
+fn wash(c: &CoverColours, dye: &nori_look::theme::Dye) -> Image {
     let Some(w) = &c.wash else { return Image::default() };
     let side = (w.len() as f64).sqrt() as u32;
     let mut w = w.clone();
-    if let Some(d) = dye {
-        d.dye_wash(&mut w);
-    }
+    dye.dye_wash(&mut w);
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(side, side);
     for (px, argb) in buf.make_mut_slice().iter_mut().zip(&w) {
         let [a, r, g, b] = argb.to_be_bytes();
@@ -2862,9 +2860,8 @@ impl App {
         self.open_page(ask);
     }
 
-    /// The cover lends the page its colors. Its blur fades into the page behind the title.
+    /// The cover lends the page its colors.
     fn page_colours(&mut self, c: Option<&CoverColours>) {
-        self.ui().set_page_wash(c.map(|c| wash(c, None)).unwrap_or_default());
         self.page_cover = c.cloned();
         self.repaint();
     }
@@ -2914,7 +2911,7 @@ impl App {
     /// A cover's wash on the season's paper, as its page is dyed; none where pages wear no cover.
     fn dyed_wash(&self, c: &CoverColours) -> Option<Image> {
         let prefs = self.root.app.settings.effective().unwrap_or_default();
-        crate::look::dye(&prefs, self.compositor.system_dark(), crate::look::Today::now(), c).map(|d| wash(c, Some(&d)))
+        crate::look::dye(&prefs, self.compositor.system_dark(), crate::look::Today::now(), c).map(|d| wash(c, &d))
     }
 
     /// The look of the page the app is on: the season's, or a cover's.
@@ -11620,11 +11617,11 @@ pub(crate) mod tests {
         for (dark, color) in [(true, 0xffffeedd), (false, 0xff181428)] {
             let c = nori_look::cover::derive(&[color], 1, 1, false);
             crate::look::cover(&Default::default(), &prefs, dark, today, &c).paint(&ui);
-            ui.set_page_wash(wash(&c, None));
             let frame = settled(&ui);
             let dim = ui.global::<crate::Theme>().get_dim().to_argb_u8();
             let ink = nori_look::color::luminance(u32::from_be_bytes([255, dim.red, dim.green, dim.blue])) + 0.05;
             let px = frame.as_slice()[220 * frame.width() as usize + 800];
+            assert_eq!(Color::from_rgb_u8(px.r, px.g, px.b), ui.global::<crate::Theme>().get_ground());
             let bg = nori_look::color::luminance(u32::from_be_bytes([255, px.r, px.g, px.b])) + 0.05;
             assert!(ink.max(bg) / ink.min(bg) >= 4.5, "dark {dark}, caption contrast {}", ink.max(bg) / ink.min(bg));
         }

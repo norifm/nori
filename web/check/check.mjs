@@ -1,5 +1,5 @@
 // The web client in headless Chrome against the local Navidrome (tools/dev-server.sh) through
-// web/serve.py: sign-in, browsing, an album's cover wash across the page, the songs' orders, the genres and a long playlist's filter, the listening
+// web/serve.py: sign-in, browsing, an album's dyed paper, the songs' orders, the genres and a long playlist's filter, the listening
 // stats, search, a profile's icon picked, a song streamed and played, next and previous, a seek to just before the queue's end played out, a song taken out
 // of the queue, a right click's menu on each kind of item, Back one step out of Now Playing, synced lyrics,
 // a crossfade and an AutoMix transition heard as continuous samples, the seek bar running and holding, a
@@ -286,15 +286,15 @@ if (!only || only.includes("lit")) {
 }
 
 if (!only || only.includes("wash")) {
-  // An album's page stands in a column narrower than the window; its cover's wash still spans the page.
   await hash(`#/album/${album("Long Album", "Nori E2E")}`, "album");
-  await page.waitForSelector(".head-wash canvas", { timeout: 30000 });
-  const span = await page.evaluate(() => {
-    const r = document.querySelector(".head-wash").getBoundingClientRect();
-    return { left: r.left, right: r.right, page: document.querySelector("#main").clientWidth };
-  });
-  report.wash = span;
-  expect(Math.abs(span.left) < 1 && Math.abs(span.right - span.page) < 1, "an album's cover wash spans the page's whole width");
+  await page.waitForFunction(() => document.querySelector(".shell")?.style.getPropertyValue("--dissolve"), { timeout: 30000 });
+  const paper = await page.evaluate(() => ({
+    album: getComputedStyle(document.querySelector(".shell")).getPropertyValue("--page").trim(),
+    season: getComputedStyle(document.documentElement).getPropertyValue("--page").trim(),
+    backdrop: !!document.querySelector(".head-wash"),
+  }));
+  report.wash = paper;
+  expect(paper.album && paper.album !== paper.season && !paper.backdrop, "the album dyes the paper without a blurred header");
 }
 
 if (!only || only.includes("lists")) {

@@ -3,14 +3,11 @@
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
   // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
-  // chrome wear the season's paper dyed with the cover while it is open,
-  // and the cover's own wash runs across the page's top into it, scrolling with the head, as the desktop's
-  // page (not in Midnight).
+  // chrome wear the season's paper dyed with the cover except in Midnight.
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
   import { fade } from "svelte/transition";
-  import { RECOLOR_MS } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -33,19 +30,9 @@
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
-  const lent = lendCover(() => cover, () => record);
-  const own = $derived(lent.look?.own ?? null);
-  let washed = $state<HTMLCanvasElement>();
-  $effect(() => {
-    if (!washed || !own) return;
-    washed.width = own.width;
-    washed.height = own.height;
-    washed.getContext("2d")?.putImageData(own, 0, 0);
-  });
+  lendCover(() => cover, () => record);
 </script>
 
-<!-- Midnight wears none: it goes as the colors do. -->
-{#if own}<div class="head-wash" aria-hidden="true" out:fade={{ duration: still() ? 0 : RECOLOR_MS }}><canvas bind:this={washed}></canvas></div>{/if}
 <div class="hero" class:circle={round}>
   <div class="art" {...item}><Cover src={cover} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
@@ -66,42 +53,6 @@
 {#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label}</span>{/key}{/snippet}
 
 <style>
-  /* Across the top of the page that scrolls (main), behind its head: drawn small and stretched, as it is
-     already soft, under the page's paper growing from 15 % to whole. It spans main's width (`cqw`) from a
-     column centered in it, which may be narrower (the album's). */
-  .head-wash {
-    position: absolute;
-    top: 0;
-    left: calc(50% - 50cqw);
-    width: 100cqw;
-    height: 440px;
-    z-index: -1;
-    pointer-events: none;
-    animation: washed 400ms ease-out;
-  }
-  @keyframes washed {
-    from {
-      opacity: 0;
-    }
-  }
-  .head-wash canvas {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-  .head-wash::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      color-mix(in srgb, var(--page) 56%, transparent),
-      color-mix(in srgb, var(--page) 61%, transparent) 10%,
-      color-mix(in srgb, var(--page) 72%, transparent) 20%,
-      color-mix(in srgb, var(--page) 85%, transparent) 30%,
-      color-mix(in srgb, var(--page) 96%, transparent) 40%,
-      var(--page) 50%
-    );
-  }
   .hero {
     --hero-art: var(--r-card);
     display: flex;

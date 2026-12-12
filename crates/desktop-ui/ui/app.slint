@@ -9954,9 +9954,6 @@ export component AppWindow inherits Window {
     in property <[PageLink]> page-links;
     in property <[Card]> page-similar;
     callback open-link(string);
-    // The page wears its cover's colours: the blurred cover (nori-look's wash, dyed as the page is) runs out
-    // into the page's own colour, so there is no line where the picture stops.
-    in property <image> page-wash;
     // A mix's covers, two by two in the cover's place.
     in property <[string]> page-covers;
     // The list head's glyphs, the core's `page_actions` in their order: 0 download, 1 download the rest, 2
@@ -13034,30 +13031,10 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // An album, an artist, a playlist or a mix, as iOS 27 draws its artist pages: the picture dissolves
-                // into the page, and the page wears the season's paper dyed with it.
+                // Albums, artists, playlists and mixes use paper dyed with their cover.
                 if root.view == View.page: Fade {
                     push: true;
                     Rectangle {
-                        // The wash scrolls with the artwork and fades into the page below it.
-                        Image {
-                            y: min(0px, page-flick.content-y);
-                            width: 100%;
-                            height: 440px;
-                            visible: root.covers-tint;
-                            source: root.page-wash;
-                            image-fit: fill;
-                            opacity: self.source.width > 0 ? 1 : 0;
-                            animate opacity { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
-                        }
-                        Rectangle {
-                            y: min(0px, page-flick.content-y);
-                            height: 440px;
-                            background: @linear-gradient(180deg,
-                                Theme.ground.with-alpha(0.56) 0%, Theme.ground.with-alpha(0.61) 10%,
-                                Theme.ground.with-alpha(0.72) 20%, Theme.ground.with-alpha(0.85) 30%,
-                                Theme.ground.with-alpha(0.96) 40%, Theme.ground 50%);
-                        }
                         // An artist: the picture across the page's whole width, drifting up slower than the page
                         // as it scrolls, and dissolving into the page's colour.
                         if root.page-kind == PageLayout.artist: Rectangle {
