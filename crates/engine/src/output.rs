@@ -107,6 +107,11 @@ pub trait AudioOutput: Send {
     fn depth_us(&self) -> i64 {
         0
     }
+    /// How far a device can give back unplayed frames with [`Feed::rewind`], in µs. A device
+    /// that keeps the unchanged part in its own buffer needs no history here.
+    fn rewind_us(&self) -> u64 {
+        0
+    }
     /// The engine wrote music into the ring this turn (at its end): a device waiting for music takes it.
     fn wrote(&mut self) {}
     /// Whether the device is told where each song starts ([`AudioOutput::song_at`]).
@@ -190,8 +195,9 @@ pub(crate) struct Ring {
 unsafe impl Sync for Ring {}
 
 impl Ring {
-    fn new(format: OutputFormat, engine: Thread) -> Ring {
-        let frames = (format.rate as i64 * (BUFFER_US + SLACK_US) / 1_000_000) as u64;
+    fn new(format: OutputFormat, engine: Thread, rewind_us: u64) -> Ring {
+        // A whole burst can arrive while the device still holds the previous one.
+        let frames = format.rate as u64 * ((BUFFER_US + SLACK_US) as u64 + rewind_us) / 1_000_000;
         let slots: Box<[UnsafeCell<f32>]> = (0..frames as usize * format.channels).map(|_| UnsafeCell::new(0.0)).collect();
         Ring {
             slots,
@@ -1161,7 +1167,7 @@ impl Track for RingTrack {
         if let Card::Closed { ramp } = self.card {
             // The stream picks the format; mixed songs arrive converted by the transition engine.
             let opened = self.output.open(want).and_then(|d| {
-                let ring = Arc::new(Ring::new(d, self.engine.clone()));
+                let ring = Arc::new(Ring::new(d, self.engine.clone(), self.output.rewind_us()));
                 self.output.start(Feed::new(ring.clone()))?;
                 Ok((d, ring))
             });

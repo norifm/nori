@@ -105,6 +105,10 @@ impl AudioOutput for Output {
         card.holds() * 1_000_000 / card.rate.max(1) as u64 + card.ear_us
     }
 
+    fn rewind_us(&self) -> u64 {
+        AHEAD_MS * 1000
+    }
+
     fn takes_float(&mut self) -> bool {
         true
     }
