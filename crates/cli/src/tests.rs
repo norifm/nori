@@ -3998,6 +3998,31 @@ fn the_forms_advanced_settings_hold_every_option() {
     assert_eq!((&p.headers, p.allow_self_signed, p.legacy_auth, &p.proxy, p.client_cert_password.as_str()), (&headers, true, false, &proxy, "secret"));
 }
 
+/// A saved local profile's form is its folders, one per line; Enter on an empty last line saves, and what
+/// the form doesn't show stays as saved.
+#[test]
+fn a_saved_local_profiles_folders_change_on_its_form() {
+    use nori_core::providers::FormField;
+    use nori_core::settings::{ProfileIcon, SavedScrobbler, SavedServer, ServerKind};
+    let mut a = app();
+    a.settings.own.kinds.set_files(std::sync::Arc::new(nori_core::local::Disk::folders()));
+    let scrobbler = SavedScrobbler { id: "lb".into(), on: true, ..Default::default() };
+    let saved = SavedServer { id: "l1".into(), kind: ServerKind::Local, name: "Rips".into(), folders: vec!["/music".into()], icon: ProfileIcon::Sing, scrobblers: vec![scrobbler], ..Default::default() };
+    a.prefs.servers.push(saved.clone());
+    a.edit_profile("l1");
+    assert_eq!(a.login_lines(), [LoginLine::Field(FormField::Folders)], "renamed from its menu, not here");
+    let s = draw(&mut a, 100, 30);
+    dump("local-folders-edit", &s);
+    assert!(s.contains("Music folders") && s.contains("/music"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, " /mnt/rips ");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty(), "a new line: {:?}", a.cmds);
+    key(&mut a, KeyCode::Enter);
+    let Some(Cmd::Login(p)) = a.cmds.last() else { panic!("sent: {:?}", a.cmds) };
+    assert_eq!(**p, SavedServer { folders: vec!["/music".into(), "/mnt/rips".into()], ..saved });
+}
+
 /// Local files ask nothing: chosen, the profile is sent at once, to read this computer's Music folder.
 #[test]
 fn local_files_are_added_with_nothing_to_type() {
