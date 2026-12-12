@@ -1,97 +1,114 @@
 # Contributing
 
-You contribute to nori with a pull request on [GitHub](https://github.com/norifm/nori). nori is
-licensed AGPL-3.0-or-later ([LICENSE](../../LICENSE)).
+Use a branch and a [pull request](https://github.com/norifm/nori/pulls) for every change to
+`master`, including small docs fixes. Keep each PR focused on one problem.
+Include the code, tests and docs that solve it. If an edit would still be useful without this
+change, consider whether it belongs in a separate PR.
 
-## Before you start
+## Plan the change
 
-- Read [AGENTS.md](../../AGENTS.md). It is the working agreement for people and agents alike: the
-  commands, what belongs in the core and what in a client, and the rules for code and tests.
-- Read [Architecture](architecture.md) for the layers and the rules that hold.
-- Set up your machine with [Building](building.md), and learn the test tiers in [Testing](testing.md).
+Search existing issues and pull requests for the same problem. Read the original report and any
+examples in the discussion. For a bug, reproduce the failure before changing the code.
+If a previous fix covered this behavior, check its assumptions and verify both cases.
+See [Which regression tests to keep](testing.md#which-regression-tests-to-keep).
 
-Two rules shape most changes:
+Put shared behavior in Rust and keep it consistent across clients. A change to one shared rule
+can require edits in several clients. A tray menu fix may affect only the desktop app.
+See [Architecture](architecture.md), the [crate map](../../crates/README.md) and
+[Nori Seasons](design.md) for UI changes.
 
-- **A bug fix starts with a test that fails on the bug.** Find the cause first, then fix it there.
-- **A feature is built in Rust first.** Then it is wired into every client that has the screen for it:
-  Android, the desktop app, the terminal app, the iPod app and the web client. If you leave a client
-  out, say which one and why in the pull request.
+### When to update the docs
 
-## Before you commit
+Correct any [developer instructions](README.md) the change makes inaccurate. If listeners need
+different steps, mention the affected `norifm/norifm.com` page in the PR description.
 
-Before each commit, run the tests and clippy of the crates that your change reaches:
+“The queue supports duplicate songs” leaves a client author guessing how to remove one.
+Give them the rule they need to implement the action.
 
-```sh
-tools/check.sh changed
-```
+> A song can appear twice in the queue. Use the selected entry's queue index to remove the
+> right copy.
 
-A change that reaches no desktop crate builds only the crates it reaches, so it needs no desktop
-libraries. A change that reaches one builds the whole workspace.
+## Write commits for review
 
-Before a batch of commits goes to master, or before you mark a pull request ready, run the checks that
-the batch reaches:
+One commit is fine for a small change. Split larger changes into logical steps when that helps
+review. For example, import an upstream library in one commit and patch it in the next.
 
-| The batch changes | Run |
-|---|---|
-| Anything | `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` |
-| A crate the web or iPod clients use (core, host, engine, remote) | `tools/check.sh web` and `tools/check.sh ipod` |
-| Code that reaches Android | `tools/check.sh android`, `tools/smoke.sh`, and the `--only` sections of `tools/audio-e2e.sh` and `tools/feature-e2e.sh` that it touches |
-
-`tools/check.sh` runs one heavy build at a time across worktrees. Two at once make the machine swap.
-
-CI fails on any clippy warning. `tools/audio-e2e.sh --list` and `tools/feature-e2e.sh --list` name the
-sections. [Testing](testing.md) explains the device checks and the emulator they need.
-
-## Commits
-
-A commit message is one line, in the conventional form, lowercase, with no full stop and under 72
-characters:
+Use a lowercase conventional subject under 72 characters without a final period. Use the same
+format for the PR title.
 
 ```text
-<type>: <what is different now>
+fix: keep touchpad scrolling smooth after a pause in rendering
 ```
 
-The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `build`, `test` or `chore`. A commit has no
-body and no trailers. The changelog is made from the `feat`, `fix` and `perf` subjects, so write those
-for the people who use nori: `fix: bluetooth device retries no longer overlap`.
+Choose `feat`, `fix`, `perf`, `refactor`, `docs`, `build`, `test` or `chore`. The changelog uses
+`feat`, `fix`, `perf` and `refactor` subjects from `master`. Describe the effect for the person
+who uses nori. For internal work, describe the change for the developer.
 
-One piece of work is one commit. If you fix your own work before it is merged, amend the commit it
-fixes instead of adding a new one.
+Explain decisions and trade-offs in the PR description. Agents write single-line commits
+without tool signatures. Leave existing contributor messages intact.
 
-## Pull requests
+## Show that it works
 
-A pull request lands on `master` as one squashed commit, after the owner approves the merge. The
-commit's subject is the pull request's title and number, `feat: <what> (#81)`, so write the title in
-the commit form above.
+Run focused checks locally and use [Testing](testing.md#which-tests-to-run) to identify gaps
+in CI coverage. Check the combined change before merge. Intermediate commits need no separate
+full run.
 
-The description names every issue the pull request settles, one per line: `Closes #12` or `Fixes #34`,
-and `Refs #56` for an issue it only helps. GitHub then links and closes them.
+Review the full diff against the target branch. Use the
+[PR template](../../.github/pull_request_template.md) to explain the result in your own words.
 
-A new pull request starts from the template in `.github/pull_request_template.md`: what changes, the
-issues, the clients it reaches, screenshots and the checks you ran. Write the description for a person:
-plain sentences on what changes for the people who use nori and why. Leave out tool lines such as
-"Generated with" or "Co-Authored-By".
+- Describe the problem, its cause and how the change solves it. For a feature, describe the task
+  it makes possible.
+- Name the shared code that changed and the clients where people see a difference. Explain
+  compatibility edits and any limits on client support.
+- Name the tested revision and environment. Give the steps and observed results. Distinguish
+  a build, a simulation and a run in the app. List failed and skipped checks. If you lack the
+  affected device or server, share the evidence you have and say what still needs verification.
+- Use `Closes #12` or `Fixes #34` only when the final revision resolves the reported case.
+  Give evidence for the conditions that matter, such as the server's playlist ID format or the
+  window system that delivered a gesture. Use `Refs #56` if the fix is partial or unverified.
+  Put each issue reference on a separate line.
 
-A change people can see needs screenshots: before and after, on each client it reaches, with Android's
-screen as the reference. Put them on an orphan branch named `<branch>-screenshots` and link each by its
-commit SHA (`https://raw.githubusercontent.com/norifm/nori/<sha>/<file>.png`), not by the branch name:
-GitHub caches images by URL, so a picture pushed again to the same URL shows the old one. Delete the
-branch once the pull request is merged. Leave out a client you couldn't run, rather than showing
-another client's screen in its place.
+For example, a replay can check how far a list glides. To check event delivery, send a swipe
+through the window system. Check that the page glides after a quick release and stops if you
+pause before lifting your fingers.
 
-## Docs
+### Screenshots and recordings
 
-The docs for a change go in one of two places:
+Include before and after screenshots for each client with a visible change. Use Android as the
+reference when it applies. For motion or timing, add a short recording. Identify test fixtures
+and say which clients you could not run.
 
-| Docs | Where | When they change |
-|---|---|---|
-| Developer docs | `docs/developers/` in this repository | With the code, in the same commit |
-| User docs | `src/content/docs/docs/` in `norifm/norifm.com` (private) | When a change alters what users see |
+Keep media outside the code diff. Attach it to the PR or use a separate `<branch>-screenshots`
+branch with its own history. For branch images, link to the commit SHA so GitHub displays the
+correct revision. Remove the screenshots branch after the merge.
 
-The writing rules and lint (`docs-lint.py`) live in `norifm/norifm.com` under
-`.claude/skills/writing-docs/`.
+## Review and merge
 
-## Security
+Check whether the change solves the reported problem and preserves existing behavior. Trace
+regressions into unchanged code when the PR makes a broken path reachable. If a failure predates
+the PR and the change leaves it unaffected, keep it out of the review findings and fixes.
 
-Report a vulnerability privately, as [SECURITY.md](../../SECURITY.md) says. Do not open a public issue
-for it.
+Revise the original PR or open a replacement if the approach changes substantially. Explain
+what changed during review and why. In the replacement PR description, link the original PR,
+credit the contributor by name and describe which parts you used.
+
+Run the contributor's tests on the revised code. Confirm the original use case still works and
+show how the revision handles the case raised in review. If a test assumed the wrong behavior,
+explain why and preserve coverage for the original problem.
+
+Keep the PR description current. Repeat checks affected by later changes. Label results and
+screenshots from earlier revisions with their commit IDs. If a revision changes what a screenshot
+shows, capture it again.
+
+Wait for the required CI checks to pass and resolve any merge conflicts. The branch can be
+behind `master`. If changes since the last CI run could affect the same behavior, test the
+combined result before merging, even when Git reports no conflict.
+
+Squash into one commit on `master`. Keep the contributor as author when merging their PR.
+Use only the PR title and number for the commit message, such as
+`fix: keep touchpad scrolling smooth (#81)`.
+
+## License and security
+
+nori uses [AGPL-3.0-or-later](../../LICENSE). Report vulnerabilities privately as described in
+[Security](../../SECURITY.md).

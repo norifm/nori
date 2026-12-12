@@ -5,14 +5,14 @@ describe the code on `master`. The user docs, for listeners, are at
 [norifm.com/docs](https://norifm.com/docs/), from `src/content/docs/docs/` in the website's repository,
 `norifm/norifm.com`.
 
-[AGENTS.md](../../AGENTS.md) is the working agreement for people and agents alike: the commands, what
-belongs in the core and what in a client, and the rules for code, tests and commits. Read it with
-these pages.
+The [crate map](../../crates/README.md) lists the Rust crates and their responsibilities.
+[AGENTS.md](../../AGENTS.md) gives instructions for coding agents.
+[Contributing](contributing.md) explains how to prepare and review a pull request.
 
 ## Where to start
 
 - **Fix a bug or add a feature.** Read [Architecture](architecture.md), then [Building](building.md)
-  and [Testing](testing.md). [Contributing](contributing.md) says how a change lands.
+  and [Testing](testing.md).
 - **Write or port a client.** Read [Architecture](architecture.md), then
   [Writing a client](writing-a-client.md) and [Providers](providers.md).
 - **Change what users see.** Read [Nori Seasons](design.md) first, and check your screens against it.
@@ -29,7 +29,7 @@ these pages.
 | [Architecture](architecture.md) | Every contributor | The layers, the crates, one song traced end to end, the rules that hold |
 | [Building](building.md) | Every contributor | Setup, builds for each platform, the perf build, releases |
 | [Testing](testing.md) | Every contributor | The test tiers, the local server, device checks |
-| [Contributing](contributing.md) | Every contributor | The checks before a commit, commits, pull requests, where docs go |
+| [Contributing](contributing.md) | Every contributor | Scope, verification, commits and review |
 | [Nori Seasons](design.md) | Anyone changing a screen | The design language: tokens, edges, motion, words, how UI work is shown |
 | [Writing a client](writing-a-client.md) | Client authors | What the core does, what a client builds, how to call the core |
 | [Translations](translations.md) | Every contributor | The `i18n/` catalog, generator, and adding a language |

@@ -1,0 +1,41 @@
+# Crate map
+
+Each name matches a directory under `crates/`. See [Architecture](../docs/developers/architecture.md)
+for how the crates work together and [where to change things](../docs/developers/architecture.md#where-to-change-things).
+
+| crate | Responsibility |
+|---|---|
+| player | Decoding, effects, transitions, AutoMix, queue order and audio policy without I/O |
+| engine | Playback thread, sources, demux, output ring, offload and stream cache |
+| core | Per-profile Core, Subsonic client and providers |
+| host | Shared sessions, queue persistence, remote control, index sync and media controls |
+| model | Records, CoreError and logging |
+| db | SQLite, FTS5 and background writes |
+| net | Request signing, transport and stream cache keys |
+| library | Browsing, search, mixes, playlists, layouts, menus and car tree |
+| automix | Analysis store, transition planner and beat model |
+| local | File discovery, tags, fingerprints and identity across moves |
+| stretch | Signalsmith time stretch and pitch shift |
+| cert, backup | Client certificates and encrypted backups |
+| settings, settings-derive | StoredPrefs, codecs, storage and settings pages |
+| lyrics | Services, formats, scoring, sync and lyrics clock |
+| queue | Playback controls, autofill, offline bridge and scrobbling |
+| transfers | Downloads and stream cache order |
+| devices | Outputs, per-device profiles and AutoEQ |
+| covers, look | Artwork cache and decoding, colors, themes and lyric pacing |
+| perf | Performance recorder and reports |
+| plugins | Wasmtime host, stores, settings overrides, sound stages and plugin pages |
+| plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
+| sink-protocol | Frames exchanged with deep cast speakers |
+| remote | LAN and relay protocols, device rules and jam membership |
+| tasks, time | Executors and the shared clock |
+| android | UniFFI, JNI and AudioTrack for the Kotlin client in `android/` |
+| uniffi-jni-runtime, uniffi-bindgen | JNI runtime and Kotlin binding generator |
+| http, output-cpal, mpris | Desktop transport, audio output, media controls and tray |
+| cli | Terminal app and ratatui screens |
+| desktop, desktop-ui | Desktop app and Slint interface |
+| sign-in-window | Provider sign-in in a separate desktop web view |
+| web | Worker and AudioWorklet for the Svelte client in `web/src/` |
+| ios | C interface for the Swift iPod app in `ios/Sources/` |
+| testdir | Temporary directories and checkout tests |
+| windows-res | Windows icons and version information |

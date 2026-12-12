@@ -1,12 +1,12 @@
 # Contributing to nori
 
-Thank you for helping. Changes come as pull requests on GitHub.
+Use a pull request for every change, including small docs fixes. Keep it focused on one problem.
+Explain what changes and show how you checked it.
 
-- [Contributing](docs/developers/contributing.md) says what to run before you commit, how to write the
-  commit, and where the docs for your change go.
-- [AGENTS.md](AGENTS.md) is the working agreement for people and agents alike. It has the commands, what
-  belongs in the core and what in a client, and the rules for code and tests.
-- [Architecture](docs/developers/architecture.md) explains how nori is built.
-- The [developer docs](docs/developers/README.md) list every other page.
+- [Contributing](docs/developers/contributing.md) covers scope, commits, verification and review.
+- [Building](docs/developers/building.md) and [Testing](docs/developers/testing.md) cover local setup and checks.
+- [Architecture](docs/developers/architecture.md) and the [crate map](crates/README.md) explain where to make changes.
+- [AGENTS.md](AGENTS.md) gives instructions for coding agents.
 
-Report a security problem privately, as [SECURITY.md](SECURITY.md) says.
+For a bug or idea specific to a plugin, use [nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose).
+Report security problems privately as described in [Security](SECURITY.md).

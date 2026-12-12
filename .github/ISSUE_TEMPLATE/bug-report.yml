@@ -1,42 +1,46 @@
 name: Bug report
-description: Report a crash or other problem with nori
+description: Report a crash, regression or other problem with nori
 labels: ["bug"]
 body:
-  - type: checkboxes
-    id: not-a-plugin
+  - type: markdown
     attributes:
-      label: Not a plugin
-      description: A plugin's problems and ideas (DLNA, YouTube Music, SoundCloud, Sony, Soundcore and the others) go to [nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose), where the plugins live.
-      options:
-        - label: This is about nori itself, not a plugin
-          required: true
+      value: |
+        For a bug in a specific plugin, [report it in nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose).
+        If nori itself fails to install or run plugins, report it here.
+
+        [Search existing reports](https://github.com/norifm/nori/issues?q=is%3Aissue) first. Describe one problem per report.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Include the steps, what you expected and what happened instead. If it worked before, which version worked?
+      placeholder: |
+        1. Open Albums on Wayland.
+        2. Swipe up on the touchpad and lift your fingers.
+        I expected the page to keep scrolling. It stops as soon as I lift my fingers.
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: nori version and install source
-      placeholder: 1.3.1 from GitHub Releases
+      placeholder: 1.3.4 from GitHub Releases
     validations:
       required: true
   - type: input
     id: platform
     attributes:
       label: Client and operating system
-      placeholder: Desktop on Windows 11
+      description: Include the OS version. On Linux, mention Wayland or X11 if you know which one you use.
+      placeholder: Desktop on Fedora 43, Wayland
     validations:
       required: true
   - type: input
     id: source
     attributes:
       label: Server or music source
-      description: The server and its version (Navidrome, octo-fiesta, gonic and so on), local files, or the plugin the profile plays from. nori's own report says it: Report a problem in About on Android, or the copied version line in About elsewhere.
+      description: Name the server and version, plugin or local source. If the problem occurs before setup, say so. Omit private server addresses.
       placeholder: Navidrome 0.55.2 behind octo-fiesta
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: What happened?
-      description: Include the steps, what you expected, and whether it happens every time or after restarting nori.
     validations:
       required: true
   - type: textarea
@@ -44,8 +48,8 @@ body:
     attributes:
       label: Log excerpt or crash details
       description: |
-        For a desktop crash, attach nori-crash.log and include the crash time.
-        On Windows, include the faulting module name, exception code, and fault offset if Event Viewer has them.
-        Older builds have nori.log. Share only relevant lines after removing private details.
+        Remove private details before sharing logs or screenshots.
+        For a desktop crash, include the crash time and relevant lines from `nori-crash.log` (`nori.log` on older builds).
+        On Windows, include the faulting module, exception code and fault offset if Event Viewer lists them.
         See [how to find the log and crash details](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
       render: text

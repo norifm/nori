@@ -1,38 +1,40 @@
 <!--
-The title is the squashed commit's subject: `<type>: <what is different now>`, lowercase, no full stop,
-under 72 characters. feat, fix and perf titles go in the changelog, so write them for the people who use nori.
+Use a conventional title such as "fix: keep playing when the desktop window closes".
+Keep the PR about one problem. Remove sections that do not apply.
 See docs/developers/contributing.md.
 -->
 
-## What changes
+## Problem
 
-<!-- What is different now, and why. For a fix: the cause, and the test that fails without it. -->
+<!--
+What were you trying to do? What happened?
+Use Fixes #12 for a verified resolution or Refs #34 for partial or unverified work. One per line.
+-->
 
-## Issues
+## Change
 
-<!-- One per line: Closes #12, Fixes #34, or Refs #56 for one this only helps. -->
+<!--
+Explain why this works and any substantial changes during review.
+If replacing a PR, link it, credit the contributor and explain what you kept or changed.
+-->
 
-## Clients
+## Scope
 
-<!-- Every client gets the change. Tick the ones it reaches; for one left out, say why. -->
+<!--
+Name the shared code affected and the clients where behavior changes. Explain any gaps.
+Mention other clients that need compatibility edits even if their UI stays the same.
+-->
 
-- [ ] Android
-- [ ] Desktop
-- [ ] Web
-- [ ] Terminal
-- [ ] iPod
-- [ ] Only the core, no client sees it
+## Verification
 
-## Screenshots
+<!--
+Give the tested commit, environment, steps and observed results before and after.
+Name any regression test you kept. A temporary check, trace or capture can also show the fix.
+What did you run in the app, simulate or leave unverified? Include failures and skipped checks.
+After revisions, report results for the original use case, contributor tests and review findings.
+Identify any results or screenshots from older commits.
+-->
 
-<!-- For a change people see: before and after, and Android's screen as the reference. Delete if none. -->
+## Screenshots or recordings
 
-## Checks
-
-<!-- Tick what you ran. contributing.md's table says which a change needs. -->
-
-- [ ] `tools/check.sh changed`
-- [ ] `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace`
-- [ ] `tools/check.sh web` and `tools/check.sh ipod` (core, host, engine or remote changed)
-- [ ] `tools/check.sh android`, `tools/smoke.sh` and the e2e sections it touches (Android changed)
-- [ ] Developer docs updated in this change
+<!-- Include before and after images for each visible change. Add a short clip for motion or timing. -->
