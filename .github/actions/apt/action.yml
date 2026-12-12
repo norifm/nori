@@ -3,6 +3,9 @@ description: Installs Debian packages with their .debs cached per OS and package
 inputs:
   packages:
     required: true
+  parallel:
+    description: On pull requests the caller waits for apt after restoring its build cache.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -21,49 +24,14 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
+        PARALLEL: ${{ inputs.parallel }}
         PREFIX: ${{ steps.key.outputs.prefix }}
       run: |
-        # man-db rebuilds its index after every install, which takes minutes on a runner.
-        sudo rm -f /var/lib/man-db/auto-update
-        sources=(/etc/apt/sources.list.d)
-        [ -f /etc/apt/sources.list ] && sources+=(/etc/apt/sources.list)
-        case "$RUNNER_ARCH" in
-          ARM*) archive=http://ports.ubuntu.com/ubuntu-ports/ offsite=http://mirrors.ocf.berkeley.edu/ubuntu-ports/ ;;
-          *) archive=http://archive.ubuntu.com/ubuntu/ offsite=http://mirrors.edge.kernel.org/ubuntu/ ;;
-        esac
-        # Use a private Ubuntu source so an unrelated runner feed cannot break apt update.
-        dir=$(mktemp -d)
-        trap 'rm -rf "$dir"' EXIT
-        chmod 755 "$dir"
-        # Keep the runner's regional mirrors when present, with a fallback outside ubuntu.com.
-        list=$(grep -rhoE 'mirror\+file:[^[:space:]]+' "${sources[@]}" | head -1 | sed 's/^mirror+file://' || true)
-        if [ -f "$list" ]; then
-          cat "$list" > "$dir/mirrors.txt"
+        if [[ "$PARALLEL" == true && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          "$GITHUB_ACTION_PATH/../background.sh" start apt bash "$GITHUB_ACTION_PATH/install.sh"
         else
-          mirror=$(grep -rhoE 'https?://[a-z0-9.-]*archive\.ubuntu\.com/ubuntu/?|https?://ports\.ubuntu\.com/ubuntu-ports/?' "${sources[@]}" | head -1 || true)
-          if [ -n "$mirror" ] && [ "${mirror%/}" != "${archive%/}" ]; then
-            printf '%s\tpriority:1\n' "${mirror%/}/" > "$dir/mirrors.txt"
-          fi
-          printf '%s\tpriority:2\n' "$archive" >> "$dir/mirrors.txt"
+          bash "$GITHUB_ACTION_PATH/install.sh"
         fi
-        printf '%s\tpriority:9\n' "$offsite" >> "$dir/mirrors.txt"
-        . /etc/os-release
-        cat > "$dir/ubuntu.sources" <<EOF
-        Types: deb
-        URIs: mirror+file:$dir/mirrors.txt
-        Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security
-        Components: main universe
-        Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-        EOF
-        debs="$HOME/apt-debs"
-        mkdir -p "$debs/partial"
-        apt=(sudo apt-get -o Dir::Etc::sourcelist="$dir/ubuntu.sources" -o Dir::Etc::sourceparts=-
-             -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Dir::Cache::Archives="$debs")
-        "${apt[@]}" --no-list-cleanup update
-        "${apt[@]}" install -y --no-install-recommends $PACKAGES
-        "${apt[@]}" autoclean
-        sudo find "$debs" -maxdepth 1 -name '*.deb' -exec chmod a+r {} +
-        echo "key=$PREFIX-$(ls "$debs" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
       uses: actions/cache/save@v4
       with:

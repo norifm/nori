@@ -1,8 +1,11 @@
 name: Web toolchain
 description: What web/build.sh needs - the wasm target, wasm-bindgen-cli at Cargo.lock's version, binaryen, brotli, a wasm32 clang and node.
 inputs:
+  compress:
+    description: Install brotli to precompress the shipping bundle
+    default: 'true'
   optimize:
-    description: Install binaryen (wasm-opt) and brotli for shipping builds
+    description: Install binaryen (wasm-opt)
     default: 'true'
 runs:
   using: composite
@@ -12,9 +15,16 @@ runs:
         node-version: 22
         cache: npm
         cache-dependency-path: web/package-lock.json
-    - uses: ./.github/actions/apt
+    - id: compiler
+      shell: bash
+      run: |
+        if command -v llvm-ar && clang --print-targets | grep wasm32; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.compiler.outputs.ready != 'true' || (inputs.optimize == 'true' && inputs.compress == 'true')
+      uses: ./.github/actions/apt
       with:
-        packages: ${{ inputs.optimize == 'true' && 'clang llvm brotli' || 'clang llvm' }}
+        packages: ${{ inputs.optimize == 'true' && inputs.compress == 'true' && 'clang llvm brotli' || 'clang llvm' }}
     - shell: bash
       env:
         BINARYEN: version_133

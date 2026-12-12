@@ -74,6 +74,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/apt
         with:
+          parallel: true
           packages: ffmpeg libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
       - name: Install Rust
         run: |
@@ -85,6 +86,8 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: workspace-test
+      - if: github.event_name == 'pull_request'
+        run: .github/actions/background.sh wait apt
       # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
       - id: producers
         run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -133,6 +136,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/apt
         with:
+          parallel: true
           packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev xvfb xdotool sway dbus-daemon libgl1-mesa-dri
       - name: Install Rust
         run: |
@@ -142,6 +146,8 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: desktop-test
+      - if: github.event_name == 'pull_request'
+        run: .github/actions/background.sh wait apt
       - id: rustc
         run: echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
@@ -180,6 +186,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/apt
         with:
+          parallel: true
           packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
       - name: Install Rust
         run: |
@@ -188,6 +195,8 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: clippy
+      - if: github.event_name == 'pull_request'
+        run: .github/actions/background.sh wait apt
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
@@ -226,16 +235,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/web-toolchain
+        with:
+          compress: false
       - uses: ./.github/actions/cargo-cache
         with:
           name: web
-      # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
-      - env:
-          CARGO_PROFILE_WEB_LTO: 'off'
-          CARGO_PROFILE_WEB_OPT_LEVEL: '0'
-          CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
-        run: web/build.sh --check
-      - run: node --experimental-strip-types --test web/check/*.test.mjs
       # The Android job saves the generated library. Only the seed script needs FFmpeg.
       - id: dev-music
         uses: actions/cache/restore@v4
@@ -246,10 +250,23 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
+      # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
+      - name: Build the web client and prepare the browser checks
+        env:
+          CARGO_PROFILE_WEB_LTO: 'off'
+          CARGO_PROFILE_WEB_OPT_LEVEL: '0'
+          CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
+        run: |
+          tools/dev-server.sh &
+          server=$!
+          npm --prefix web/check install --ignore-scripts --no-audit --no-fund --no-package-lock &
+          browser=$!
+          web/build.sh --check
+          wait "$browser"
+          wait "$server"
+      - run: node --experimental-strip-types --test web/check/*.test.mjs
       - name: Sign in and browse the local library in Chrome
         run: |
-          npm --prefix web/check install --ignore-scripts --no-audit --no-fund --no-package-lock
-          tools/dev-server.sh
           python3 web/serve.py &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
