@@ -82,7 +82,7 @@ jobs:
       # A device check that fails leaves the build's cache worth keeping.
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: ./.github/actions/cargo-cache-save
-      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
+      - if: (github.ref == 'refs/pull/283/merge' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .dev/music
