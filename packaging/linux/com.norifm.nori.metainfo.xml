@@ -70,6 +70,21 @@
   </screenshots>
 
   <releases>
+    <release version="1.3.4" date="2026-12-12">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.4</url>
+      <description>
+        <ul>
+          <li>Choose where to save downloads on Android, in the desktop app and in the terminal app. Songs you already downloaded stay where they are. (#220) (#271)</li>
+          <li>Stop one download or clear the pending queue. Completed downloads stay on your device. (#261)</li>
+          <li>Share an album or playlist with a link. Choose when it expires and whether listeners can download the songs. (#262)</li>
+          <li>Find songs, albums, artists and playlists as you type. Search shows early matches while slower sources respond.</li>
+          <li>In the library, All lists playlists, albums and artists by when you last listened. (#252)</li>
+          <li>Change AutoMix and autoplay from the queue. Open the queue, lyrics or devices beside the page on wide screens. (#249) (#250)</li>
+          <li>The desktop app can keep playing when you close the window. You can also use the system title bar. (#258) (#266)</li>
+          <li>During setup, choose whether to look up lyrics and similar music online. Similar music from ListenBrainz is on by default. It sends the artist and song title to ListenBrainz.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.3" date="2026-12-10">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.3</url>
       <description>
@@ -198,21 +213,6 @@
           <li>First-run setup walks you through picking your music sources (or restoring a backup), AutoMix behavior, mobile data quality, and appearance and season (#171)</li>
           <li>Support nori voluntarily with a one-time or monthly payment in Settings › Support nori or at support.norifm.com, collecting a seal in your stamp book for each payment. Monthly support can be stopped or resumed in the app or on the site (#166, #168, #169, #172)</li>
           <li>Get plugins groups plugins into category pages (Services, Devices, Playback, More) (#170)</li>
-        </ul>
-      </description>
-    </release>
-    <release version="0.9.5" date="2026-11-19">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.5</url>
-      <description>
-        <ul>
-          <li>The notification and lock screen show shuffle again</li>
-          <li>A downloaded playlist keeps its provider songs and follows edits</li>
-          <li>Plugins can add, hide and change the notification's buttons</li>
-          <li>Each profile can scrobble to ListenBrainz, Libre.fm and Last.fm (#164)</li>
-          <li>An album page's cover fades into it and scrolls with its title, as the player's does</li>
-          <li>Plugins reach headphones from the terminal client on macOS</li>
-          <li>A plugin of rows alone shows them on the devices sheet</li>
-          <li>Headphones the phone renamed show their battery and controls</li>
         </ul>
       </description>
     </release>

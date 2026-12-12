@@ -1,0 +1,4 @@
+- Choose where to save downloads on Android, in the desktop app and in the terminal app. Songs you already downloaded stay where they are.
+- Stop one download or clear the pending queue. Completed downloads stay on your device.
+- Share an album or playlist with a link. Choose when it expires and whether listeners can download the songs.
+- Find songs, albums, artists and playlists as you type. Search shows early matches while slower sources respond.

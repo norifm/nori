@@ -6,6 +6,44 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-12
+
+### Added
+
+- Choose where to save downloads on Android, in the desktop app and in the terminal app. Songs you already downloaded stay where they are. (#220) (#271)
+- Stop one download or clear the pending queue. Completed downloads stay on your device. (#261)
+- Share an album or playlist with a link. Choose when it expires and whether listeners can download the songs. (#262)
+- Find songs, albums, artists and playlists as you type. Search shows early matches while slower sources respond.
+- In the library, **All** lists playlists, albums and artists by when you last listened. (#252)
+- Change AutoMix and autoplay from the queue. Open the queue, lyrics or devices beside the page on wide screens. (#249) (#250)
+- The desktop app can keep playing when you close the window. You can also use the system title bar. (#258) (#266)
+- During setup, choose whether to look up lyrics and similar music online. Similar music from ListenBrainz is on by default. It sends the artist and song title to ListenBrainz.
+- Plugins can ask to connect to your server or a site you allow. (#263)
+- If you host the web app, you can name the server and open its sign-in page directly. (#254)
+
+### Changed
+
+- Autoplay and instant mixes pick songs closer to the music you chose and spread the picks across artists. (#255)
+- Artist radio plays the artist every third song. Song radio includes the artist even if you played one of their songs earlier that day. (#267)
+
+### Fixed
+
+- On Android TV, use the remote to answer setup questions, adjust sliders and resume playback. Back keeps your place. Moving up to the tabs leaves the page in place, and the keyboard waits for Select. (#253)
+- Opening an artist or a list with repeated items could crash the Android app. (#264)
+- On Android, the seek bar keeps time while the phone sleeps. Closing the media card or leaving the app idle lets the playback service sleep.
+- The desktop player keeps the seek marker intact when nearby controls change. The app responds to clicks after a touchpad gesture. Player buttons stay visible in narrow windows, and you can drag the window from the top of the sidebar. (#260) (#265)
+- The offline index updates when the server library changes. Albums with missing or unknown release types appear under albums. (#256) (#257)
+- Local files tagged with MusicBrainz Picard use the correct recording ID. (#268)
+- Some Opus songs could skip or fail to play. If the server replaces a song during playback, nori opens the updated copy.
+- The web app shows the album color across the full window and loads plugins that use shared types without playback controls. (#270)
+- The iPod app uses the song artist when you share a track.
+
+### Performance
+
+- Search checks sources in parallel. Slow pages fade in when ready.
+- Fragmented M4A streams start sooner. The web player uses less memory when you seek in a long queue.
+- Hidden players stop updating progress timers.
+
 ## [1.3.3] - 2026-12-10
 
 ### Added

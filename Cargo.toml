@@ -4,7 +4,7 @@ members = ["crates/android", "crates/automix", "crates/backup", "crates/cert", "
 exclude = ["vendor/i-slint-core", "vendor/i-slint-renderer-skia", "vendor/symphonia-bundle-flac", "vendor/symphonia-bundle-mp3", "vendor/symphonia-codec-alac", "vendor/symphonia-codec-vorbis", "vendor/symphonia-core"]
 
 [workspace.package]
-version = "1.3.3"
+version = "1.3.4"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 

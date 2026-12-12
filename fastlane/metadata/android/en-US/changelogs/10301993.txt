@@ -1,7 +1,0 @@
-- The terminal keeps its own data folder apart from the desktop's
-- Profile groups hold their members, take drops and own pictures
-- Plugins can talk to Discord and other apps on the same computer, once you allow it
-- A plugin names its songs' public address, which share copies
-- Desktop, web and terminal choose Home's rows on their own page
-- Android's Home shows songs as rows and recent albums as tiles
-- Profile groups are folders on the profiles page
