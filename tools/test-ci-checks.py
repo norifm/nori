@@ -1,0 +1,85 @@
+"""Which checks a complete PR needs, including changes before the latest push."""
+from contextlib import chdir
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from ci_checks import ALL, CLIENT_JOBS, changed_paths, select
+
+
+class Checks(unittest.TestCase):
+    def plan(self, *paths):
+        dirs = {f"crates/{name}/": f"nori-{name}" for name in
+                ("engine", "host", "desktop", "android", "ios", "web", "cli", "testdir")}
+        users = {crate: set() for crate in dirs.values()}
+        users["nori-engine"] = {"nori-host", "nori-android"}
+        users["nori-host"] = {"nori-ios", "nori-desktop", "nori-web"}
+        return select(paths, dirs, users)
+
+    def test_docs_and_forms_do_not_build_clients(self):
+        forms = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/pull_request_template.md"]
+        self.assertEqual(self.plan(*forms, "AGENTS.md", "crates/README.md", "docs/developers/testing.md")[0], set())
+        docs = [f"docs/{i}.md" for i in range(301)]
+        jobs, tests = self.plan(*forms, *docs, "crates/cli/src/main.rs")
+        self.assertEqual(jobs, {"rust", "clippy"})
+        self.assertEqual(tests, {"nori-cli", "nori-testdir"})
+
+    def test_full_build_for_shared_inputs_or_missing_comparison(self):
+        for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
+                     "tools/ci_checks.py", "tools/ci-mtime.py"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
+        self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
+        self.assertEqual(select(changed_paths(""), {}, {}), (ALL, None))
+
+    def test_production_edits_reach_mobile_but_integration_tests_do_not(self):
+        self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
+        jobs, tests = self.plan("crates/engine/tests/playback.rs", "docs/developers/testing.md")
+        self.assertIn("nori-engine", tests)
+        self.assertNotIn("android", jobs)
+        self.assertNotIn("ipod", jobs)
+
+    def test_packaging_builds_only_when_needed(self):
+        for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
+            self.assertEqual(self.plan(path)[0], {"nix"})
+        self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], ALL)
+
+    def test_client_inputs_outside_cargo(self):
+        self.assertIn("desktop", self.plan("tools/touchpad-swipe.py")[0])
+        self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
+        self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
+        self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
+        self.assertTrue({"ipod", "web", "android", "desktop"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+
+    def test_earlier_rename_still_counts_after_a_docs_only_push(self):
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                                "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+            git("init", "--quiet", "-b", "master")
+            Path("web").mkdir()
+            Path("web/page.svelte").write_text("page")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "feature")
+            git("mv", "web/page.svelte", "page.txt")
+            git("commit", "-qm", "move")
+            Path("README.md").write_text("docs")
+            git("add", ".")
+            git("commit", "-qm", "docs")
+            git("checkout", "-q", "master")
+            Path("unrelated").write_text("only on master")
+            git("add", ".")
+            git("commit", "-qm", "unrelated")
+            base = git("rev-parse", "HEAD")
+            git("merge", "-q", "--no-edit", "feature")
+            paths = changed_paths(base)
+            self.assertCountEqual(paths, ["web/page.svelte", "page.txt", "README.md"])
+            self.assertEqual(self.plan(*paths)[0], {"web"})
+
+
+if __name__ == "__main__":
+    unittest.main()

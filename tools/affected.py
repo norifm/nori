@@ -3,17 +3,18 @@
 `--tests` prints them as a nextest filter instead, for a run that builds the whole workspace (the
 dependencies then have the features the cached build gave them) and tests only these.
 
-Reads changed paths on stdin. Prints nothing when the whole workspace needs running: no paths, a list
-cut short, or a change every crate sees.
+Reads the complete list of changed paths on stdin. Prints nothing for an empty list or a change
+that affects the whole workspace.
 """
 import json
 import subprocess
 import sys
 
-# GitHub's compare lists this many files at most.
-LISTED = 300
-# Seen by every crate.
-EVERYWHERE = ("Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/", "tools/affected.py")
+# Workflow and action changes affect builds. Issue forms and the PR template do not.
+EVERYWHERE = (
+    "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", ".github/workflows/",
+    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py",
+)
 # Read by one crate's build or tests from outside it.
 READ_BY = {
     "android/core/": "nori-android",
@@ -42,7 +43,7 @@ def workspace():
 
 def affected(paths, dirs, users):
     """The crates to run, or None for all of them."""
-    if not paths or len(paths) >= LISTED or any(p.startswith(EVERYWHERE) for p in paths):
+    if not paths or any(p.startswith(EVERYWHERE) for p in paths):
         return None
     touched = set()
     for path in paths:
