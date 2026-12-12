@@ -45,7 +45,9 @@ val ndkDirPath: String = System.getenv("ANDROID_NDK_HOME")
 
 android {
     namespace = "dev.nori.music.core"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -136,8 +138,8 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
     include("*/Cargo.toml")
     exclude("**/.DS_Store", "**/tests/**", "**/benches/**", "**/examples/**", "plugins/fixture/**")
 }
-// Read by crates the core builds from: wit/ by the plugin host's bindings, vendor/ the patched codecs (not Skia).
-val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-renderer-skia/**") })
+// The plugin bindings read wit/ and the patched codecs live in vendor/. Slint is desktop only.
+val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-core/**", "i-slint-renderer-skia/**") })
 // Source bindings read the exported crates, their configuration and the generator.
 val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {

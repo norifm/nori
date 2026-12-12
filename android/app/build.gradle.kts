@@ -12,7 +12,9 @@ android {
     namespace = "dev.nori.music.app"
     // The car's own API, for where its driver sits (ui/DriverSide.kt): present only on a car, and asked for there only.
     useLibrary("android.car", false)
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.nori.music"

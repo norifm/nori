@@ -16,7 +16,7 @@ Each client needs more. Install only what you build:
 
 | Client | You also need |
 | --- | --- |
-| Android | The Android SDK and NDK, a JDK 17 or newer, `cargo-ndk`, the Rust Android targets |
+| Android | Android SDK Platform 37.2, the NDK, a JDK 17 or newer, `cargo-ndk`, the Rust Android targets |
 | Desktop and terminal, macOS | Xcode's command line tools |
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
