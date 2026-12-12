@@ -5,34 +5,71 @@ command from the repository's root. To install the tools, see [Building](buildin
 
 Rust holds every decision, and the Rust tests cover it, on a virtual clock where time matters. Device
 checks cover only what Rust cannot reach, such as the audio output, media3, the media session, JNI
-and the screens.
+and the screens. Document each additional device check here and explain why it needs the device.
 
 ## Which tests to run
 
-Run the tiers that match your change:
+Run a focused test as you work. Before merging, check the combined change against the reported
+case and any earlier regression it could bring back. Repeat the checks affected by later edits.
+Intermediate commits need no separate full run.
 
-| Tier | Covers | Command | When to run |
-| --- | --- | --- | --- |
-| Changed crates | The tests and clippy of the crates a change reaches | `tools/check.sh changed` | Every commit |
-| Rust tests | Every Rust test | `tools/check.sh rust --workspace` | Once per batch of changes |
-| Clippy | Every warning, as CI's errors | `tools/check.sh clippy --workspace` | Once per batch of changes |
-| Web and iPod clippy | What a workspace build misses | `tools/check.sh web`, `tools/check.sh ipod` | Once per batch that changes core, host, engine or remote |
-| Kotlin unit tests | The Kotlin logic, with no device | `./gradlew :core:testDebugUnitTest :app:testDebugUnitTest` | Kotlin changes |
-| Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | Once per batch that reaches Android |
-| Touched sections | The device sections a change touches | `tools/audio-e2e.sh --only …`, `tools/feature-e2e.sh --only …` | Once per batch that reaches Android |
-| Full device suites | Every device check | `tools/audio-e2e.sh`, `tools/feature-e2e.sh` | Once per batch of changes |
-| Web browser checks | The worker, the AudioWorklet, the pages | `node web/check/check.mjs` | Web client changes |
+Use CI results for the checks that ran on the revision under review. Check the job list and the
+paths it covered. Run missing checks locally or report the gap. A skipped job or a build alone
+cannot confirm the behavior of a running app.
+
+For documentation alone, check the instructions and links you changed. If you edit `AGENTS.md`
+or the [crate map](../../crates/README.md), run `cargo test -p nori-testdir --test checkout agents_map`.
+
+Use the [shared build queue](building.md#share-the-machine-with-other-worktrees) for heavy commands.
+Choose the checks that exercise the change.
+
+| Change | Focused check | Additional coverage |
+| --- | --- | --- |
+| Rust | `cargo test -p <crate>` | `tools/check.sh changed` tests affected crates and runs Clippy |
+| Shared code used by web or iPod | `tools/check.sh web` or `tools/check.sh ipod` | Check both builds if both use the change |
+| Web client | `tools/check.sh web` | [Browser checks](#test-the-web-client) for the affected flow |
+| Desktop input or window behavior | [Desktop tests](#test-the-desktop-app) | `tools/desktop-window-check.sh` for X11 and Wayland |
+| Android | [Kotlin unit tests](#run-the-kotlin-unit-tests) or `tools/check.sh android` | `tools/smoke.sh` and relevant [device checks](#run-the-device-checks) |
+
+Use `tools/audio-e2e.sh --list` and `tools/feature-e2e.sh --list` to find device checks.
+Select the relevant sections with `--only`. For a feature release, run both full suites, check
+an upgrade from the previous release and run each client.
+
+Use `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` for broad changes
+when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 
 `tools/check.sh changed` reuses passing tests when their crate, its workspace dependencies, and the
 shared build inputs match the last check. Clippy still runs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 
+### Which regression tests to keep
+
+Every fix needs evidence in the PR. Show what failed before and what happens after the fix.
+For a visual change or a device-specific problem, a recording, trace or temporary test can
+show the result. Include the steps so someone else can repeat the check.
+
+Keep a test when it catches a realistic failure that existing checks miss and the failure
+would disrupt normal use or put data at risk. Give shared logic, playback, persistence,
+synchronization and recurring bugs focused coverage. For example, a test that saves a profile
+and reopens it can catch the loss of settings absent from the edit form.
+
+Extend an existing test or table at the lowest layer that reproduces the failure. If only a
+real client can reproduce it, check that client. For a small visual adjustment, before and
+after screenshots usually suffice. Remove temporary tests before committing.
+
+When requesting a test in review, name the regression and explain why existing checks miss it.
+Preserve earlier coverage. If a test makes an incorrect assumption, explain the change and
+show how the original case remains covered.
+
 ### What CI runs
 
-On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
-and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/`
-run all Rust tests. A removed or renamed file runs the Rust tests too, because a test checks the paths
-that `AGENTS.md` names. A renamed file counts at its old path and its new one.
+The [Checks workflow](../../.github/workflows/checks.yml) runs on pushes and manual dispatch.
+Opening a PR from a fork does not trigger it here. On a branch push, CI compares the previous
+and current tips. Earlier changes on the branch may fall outside that comparison.
+
+For Rust, `tools/affected.py` selects changed crates and their dependents. Changes to `Cargo.*`,
+`vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/` select all Rust tests.
+A removed or renamed file triggers the check for paths in `AGENTS.md`.
 
 Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
 check replaces one visible result set with another. It exercises Compose's list rendering while
@@ -49,7 +86,6 @@ These checks run after Android loads the APK, where Rust tests cannot reach.
 ## Run the Rust tests
 
 ```sh
-cargo test --workspace                       # everything
 cargo test -p nori-engine                    # one crate
 cargo test -p nori-player --test pipeline    # the player end to end on a virtual clock
 tools/check.sh rust --workspace              # nextest, through the shared queue
@@ -72,8 +108,8 @@ The tests need two things that are easy to miss:
 - `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
   every JNI door against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.
-- nori-testdir checks that every test file is in a test binary, and that AGENTS.md's Layout table
-  matches the crates.
+- nori-testdir checks that every test file is in a test binary, that the crate map matches the
+  workspace and that paths in `AGENTS.md` exist.
 
 These files in `crates/engine/tests` cover the engine's harder cases:
 
@@ -101,7 +137,8 @@ you change either side.
 
 ## Write a Rust test
 
-AGENTS.md has the rules for tests. These are the mechanics that trip people up.
+Check an observable result. A test must fail when the behavior it protects breaks.
+Use table tests for related cases and keep assertions outside optional branches.
 
 ### Register a new test file
 
@@ -168,7 +205,7 @@ change, run the test with `NORI_BLESS=1` to write a new golden copy.
 ## Run the Kotlin unit tests
 
 ```sh
-./gradlew :core:testDebugUnitTest :app:testDebugUnitTest
+tools/with-resource.py build ./gradlew :core:testDebugUnitTest :app:testDebugUnitTest
 ```
 
 They need no device, and cover what the Kotlin keeps: queue edits, the player's cover, the stream
@@ -534,7 +571,7 @@ python3 tools/desktop-app.py do pause
 - `login` fills the sign-in form shown and sends it.
 - Each instance needs its own socket and data folder. The app never replaces an existing socket.
 - Playback requests finish after the reply, so wait for the state to change before you assert.
-- Run unattended checks in Xvfb, with `--silent-output`, so the owner's desktop and sound card stay
+- Run unattended checks in Xvfb, with `--silent-output`, to keep the desktop and sound card
   free. The app then plays into nothing, at real time, as the terminal app does with the same flag.
 
 To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-performance.md).

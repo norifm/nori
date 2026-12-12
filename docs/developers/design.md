@@ -187,7 +187,7 @@ same distance from the edge.
   Never a bare "failed".
 - A secret (a password) is masked.
 - Formats are written as the album page writes them, not in capitals.
-- The core returns data and enums. The words live in each client (see AGENTS.md).
+- The core returns data and enums. The words live in each client (see [Translations](translations.md)).
 
 ## Showing UI work
 

@@ -15,7 +15,7 @@ moving onto `nori-host` too.
 
 ## The parts
 
-The crates fall into five groups. [AGENTS.md](../../AGENTS.md) lists every crate with one line each.
+The crates fall into five groups. The [crate map](../../crates/README.md) lists what each crate does.
 
 ### The clients
 
@@ -363,7 +363,7 @@ These rules hold everywhere. Some of them are absences, which code cannot show y
 | A sound stage from a plugin | `crates/player/src/stage.rs` |
 | A JNI door | `crates/android/src/lib.rs` and the Kotlin `external fun` ([Calling the core cheaply](writing-a-client.md#calling-the-core-cheaply)) |
 | Words | Each client's words file, listed under [Rules that hold](#rules-that-hold) |
-| A new crate | Its row in `AGENTS.md`, checked by `crates/testdir/tests/agents_map.rs` |
+| A new crate | Its row in the [crate map](../../crates/README.md), checked by `crates/testdir/tests/agents_map.rs` |
 
 A new setting is one `StoredPrefs` field with its `#[setting(...)]` line. `settings_pages`
 (`crates/settings/src/settings_pages.rs`) places it on a page for every client. Then each client words
