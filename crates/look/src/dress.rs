@@ -12,7 +12,7 @@ use crate::theme::Dye;
 pub const EDGE: usize = 0;
 pub const BACKGROUND: usize = 1;
 pub const ON: usize = 2;
-/// Text's softer variant: `ON` at 66 %.
+/// Secondary text on this page.
 pub const ON_VARIANT: usize = 3;
 /// The accent, which is the theme's primary.
 pub const ACCENT: usize = 4;
@@ -63,8 +63,8 @@ pub const CHROME_CONTENT: usize = 32;
 pub const CHROME_PAGE: usize = 33;
 /// The slab's outline.
 pub const CHROME_EDGE: usize = 34;
-/// Chrome secondary text (65 %) and icon (75 %).
-pub const CHROME_CONTENT_65: usize = 35;
+/// Idle glyph on this page.
+pub const IDLE_ICON: usize = 35;
 pub const CHROME_CONTENT_75: usize = 36;
 /// Inside the chrome's outline: page at 88 %, the page under it showing faintly through.
 pub const CHROME_FILL: usize = 37;
@@ -144,7 +144,7 @@ pub fn page(edge: u32, background: u32, on: u32, accent: u32, melt: u32) -> [u32
     let s = Scheme {
         background,
         on,
-        on_variant: with_alpha(on, 0.66),
+        on_variant: crate::theme::quiet_text(on, background),
         primary: accent,
         on_primary: ink_on(accent),
         surface_variant: veil(on, 0.10, background),
@@ -208,7 +208,7 @@ fn dress(s: &Scheme, edge: Option<u32>, out: &mut [u32; LEN]) {
     out[CHROME_CONTENT] = on;
     out[CHROME_PAGE] = bg;
     out[CHROME_EDGE] = with_alpha(on, if dark { 0.14 } else { 0.07 });
-    out[CHROME_CONTENT_65] = with_alpha(on, 0.65);
+    out[IDLE_ICON] = crate::theme::idle_icon(on, bg);
     out[CHROME_CONTENT_75] = with_alpha(on, 0.75);
     out[CHROME_FILL] = with_alpha(bg, 0.88);
     out[CHROME_OUTLINE] = with_alpha(on, 0.20);
@@ -315,11 +315,12 @@ mod tests {
         for &(edge, bg, on, accent, want) in PAGES {
             let t = page(edge, bg, on, accent, edge);
             let got = [
-                t[ON_VARIANT], t[ON_PRIMARY], t[SURFACE_VARIANT], t[SURFACE_CONTAINER], t[SURFACE_CONTAINER_HIGH], t[SECONDARY_CONTAINER],
+                t[ON_PRIMARY], t[SURFACE_VARIANT], t[SURFACE_CONTAINER], t[SURFACE_CONTAINER_HIGH], t[SECONDARY_CONTAINER],
                 t[PILL_PLATE], t[TINT_INK],
                 t[CHROME_SLAB], t[CHROME_EDGE], t[HERO_MID], t[FIELD],
             ];
-            assert_eq!(got, want, "page {bg:08x} on {on:08x}, accent {accent:08x}");
+            // The first fixture entry uses a fixed text opacity.
+            assert_eq!(got, want[1..], "page {bg:08x} on {on:08x}, accent {accent:08x}");
         }
 
         // Paper follows page lightness.
@@ -385,6 +386,40 @@ mod tests {
     /// Dark, deep red, near-black, cream, white, saturated, a pale and a mid grey.
     const EDGES: [u32; 11] =
         [0xFF10_1418, 0xFF3A_1210, 0xFF1C_1C1E, 0xFFF0_E8D8, WHITE, 0xFFE0_2040, 0xFF20_C040, 0xFF20_40E0, 0xFFF0_D020, 0xFFC8_C8C8, 0xFF77_7777];
+
+    #[test]
+    fn idle_icons_and_labels_read_at_separate_contrasts() {
+        for season in SEASONS {
+            for (dark, midnight) in [(false, false), (true, false), (true, true)] {
+                let p = palette(Some(season), 1, 1, false, dark, midnight);
+                let t = plain(&crate::theme::roles(p).into());
+                let icon = t[IDLE_ICON];
+                let label = calculate_contrast(t[ON_VARIANT], p.page);
+                let idle = calculate_contrast(icon, p.page);
+                assert!((4.6..4.75).contains(&label), "{season:?} label {label}");
+                assert!((3.3..3.42).contains(&idle), "{season:?} icon {idle}");
+                let cover = page(p.page, p.page, p.ink, p.accent, p.page);
+                assert_eq!((cover[IDLE_ICON], cover[ON_VARIANT]), (icon, t[ON_VARIANT]));
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_ink_keeps_all_available_contrast_on_muted_covers() {
+        let gray = 0xFF77_7777;
+        let ink = 0xFFAA_AAAA;
+        let t = page(gray, gray, ink, WHITE, gray);
+        assert_eq!((t[IDLE_ICON], t[ON_VARIANT]), (ink, ink));
+    }
+
+    #[test]
+    fn winter_selection_stands_out_from_idle_icons() {
+        for (dark, midnight, minimum) in [(false, false, 2.5), (true, false, 3.8), (true, true, 3.8)] {
+            let p = palette(Some(Season::Winter), 1, 1, false, dark, midnight);
+            let t = plain(&crate::theme::roles(p).into());
+            assert!(calculate_contrast(t[ACCENT], t[IDLE_ICON]) >= minimum);
+        }
+    }
 
     #[test]
     fn every_dyed_page_reads() {

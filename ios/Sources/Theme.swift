@@ -72,6 +72,7 @@ enum Theme {
     static var row: UIColor { UIColor(argb: look.worn.surface) }
     static var label: UIColor { UIColor(argb: look.worn.ink) }
     static var secondary: UIColor { UIColor(argb: look.worn.quiet) }
+    static var idle: UIColor { UIColor(argb: look.worn.idle) }
     /// What is "you, now": the current tab, the song playing, a lit toggle, a liked seal, a focused field.
     static var accent: UIColor { UIColor(argb: look.worn.accent) }
     /// A switch's track when on.
@@ -104,6 +105,7 @@ struct PageLook: Equatable {
     var surface: UIColor
     var ink: UIColor
     var quiet: UIColor
+    var idle: UIColor
     var accent: UIColor
     var hairline: UIColor
     /// The dissolve from a picture into the page: its colors and where they stand, top to bottom.
@@ -115,6 +117,7 @@ struct PageLook: Equatable {
         surface = UIColor(argb: p.surface)
         ink = UIColor(argb: p.ink)
         quiet = UIColor(argb: p.quiet)
+        idle = UIColor(argb: p.idle)
         accent = UIColor(argb: p.accent)
         hairline = UIColor(argb: p.page).mixed(UIColor(argb: p.ink), 0.14)
         melt = [page.withAlphaComponent(0), page.withAlphaComponent(0.4), page.withAlphaComponent(0.86), page]
@@ -124,12 +127,13 @@ struct PageLook: Equatable {
     /// A cover's page as the core measured it.
     init?(_ d: [String: Any]) {
         let c = { (k: String) in (d[k] as? NSNumber).map { UIColor(argb: $0.uint32Value) } }
-        guard let page = c("page"), let surface = c("surface"), let ink = c("ink"), let quiet = c("quiet"),
+        guard let page = c("page"), let surface = c("surface"), let ink = c("ink"), let quiet = c("quiet"), let idle = c("idle"),
               let accent = c("accent"), let hairline = c("hairline"), let edge = c("edge"), let mid = c("mid") else { return nil }
         self.page = page
         self.surface = surface
         self.ink = ink
         self.quiet = quiet
+        self.idle = idle
         self.accent = accent
         self.hairline = hairline
         melt = [edge.withAlphaComponent(0), edge, mid, page]

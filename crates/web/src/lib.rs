@@ -1054,7 +1054,7 @@ impl Nori {
 
     /// The colors the page wears on a date in the browser's zone, from the season and appearance
     /// settings: `{ season (the calendar's now), next, nextMonth, nextDay (the season after and its first day),
-    /// dark, page, surface, ink, ink2, hair, outline, accent, on, onAccent, still, tiles }`, the colors each a
+    /// dark, page, surface, ink, ink2, idle, hair, outline, accent, on, onAccent, still, tiles }`, the colors each a
     /// `#rrggbb`; `still` when the Motion setting asks for less than full motion; `tiles` the four seasons'
     /// `{ season, page, accent }` in the appearance worn (Night's, not black, in Midnight).
     /// `system_dark`: the browser's color scheme, followed while the appearance is System.
@@ -1075,7 +1075,7 @@ impl Nori {
             .collect();
         json!({
             "season": name(now.season), "next": name(now.next), "nextMonth": now.next_month, "nextDay": now.next_day, "dark": dark, "page": hex(palette.page), "surface": hex(palette.surface), "ink": hex(palette.ink),
-            "ink2": hex(r.on_surface_variant), "hair": hex(r.outline_variant), "outline": hex(r.outline),
+            "ink2": hex(r.on_surface_variant), "idle": hex(nori_look::theme::idle_icon(palette.ink, palette.page)), "hair": hex(r.outline_variant), "outline": hex(r.outline),
             "accent": hex(palette.accent), "on": hex(palette.on), "onAccent": hex(r.on_primary),
             "still": prefs.motion != nori_core::settings::Motion::Full, "tiles": tiles,
             "usage": nori_look::theme::usage_accents(nori_core::settings::season_of(prefs.season), month, day, southern(&zone), dark).into_iter().map(hex).collect::<Vec<_>>(),
@@ -1085,7 +1085,7 @@ impl Nori {
 
     /// What a cover's page wears (an album's, an artist's, the player's), from `rgba` (a `w` x `h` copy
     /// the page decoded), dyed on the season's paper as Android's pages are: `[colors, wash, own]`, the colors JSON
-    /// `{ page, surface, ink, ink2, outline, hair, accent, onAccent, heroEdge, heroMid, heroStops, melt,
+    /// `{ page, surface, ink, ink2, idle, outline, hair, accent, onAccent, heroEdge, heroMid, heroStops, melt,
     /// washSide }` (each color a `#rrggbbaa`; `heroStops` where the artwork's dissolve reaches `heroEdge`,
     /// `heroMid` and the page; `melt` the share of the player's sleeve that fades) and the wash (the cover
     /// blurred and dyed, RGBA, `washSide` square, the player's ground) and `own` (the same undyed, a page's
@@ -1109,7 +1109,7 @@ impl Nori {
         let side = c.wash.as_ref().map_or(0, |w| (w.len() as f64).sqrt() as u32);
         let colors = json!({
             "page": hex(t[dress::BACKGROUND]), "surface": hex(t[dress::SURFACE_CONTAINER]), "ink": hex(t[dress::ON]),
-            "ink2": hex(t[dress::ON_VARIANT]), "outline": hex(t[dress::ON_35]), "hair": hex(t[dress::OUTLINE_VARIANT]),
+            "ink2": hex(t[dress::ON_VARIANT]), "idle": hex(t[dress::IDLE_ICON]), "outline": hex(t[dress::ON_35]), "hair": hex(t[dress::OUTLINE_VARIANT]),
             "accent": hex(t[dress::ACCENT]), "onAccent": hex(t[dress::ON_PRIMARY]),
             "heroEdge": hex(t[dress::HERO_EDGE]), "heroMid": hex(t[dress::HERO_MID]), "heroStops": nori_look::sleeve::HERO_STOPS,
             "melt": nori_look::cover::FADE_SHARE, "washSide": side,

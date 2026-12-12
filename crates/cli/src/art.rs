@@ -107,7 +107,7 @@ impl Colors {
 }
 
 /// Interface colors: the roles of a palette (page, surface, ink, accent, on) and the steps of ink over the
-/// page that the contract fixes (quiet 65 %, chrome outline 22 %, hairline 14 %).
+/// page that the contract fixes (chrome outline 22 %, hairline 14 %).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub page: Color,
@@ -367,11 +367,10 @@ mod tests {
         let pal = Season::Autumn.palette(true);
         let t = Theme::of(pal, true, Colors::True);
         assert_eq!((t.page, t.surface, t.ink, t.accent, t.on), (argb(pal.page), argb(pal.surface), argb(pal.ink), argb(pal.accent), argb(pal.on)));
-        // Quiet 65 %, the chrome outline 22 % and the hairline 14 % of the ink over the page.
         let r = nori_look::theme::roles(pal);
         assert_eq!((t.quiet, t.hair), (argb(r.on_surface_variant), argb(r.outline_variant)));
         let veil = |a: f32| argb(nori_look::compose::over(nori_look::compose::with_alpha(pal.ink, a), pal.page));
-        assert_eq!((t.quiet, t.line, t.hair), (veil(nori_look::theme::QUIET), veil(0.22), veil(0.14)));
+        assert_eq!((t.line, t.hair), (veil(0.22), veil(0.14)));
         let Color::Rgb(a, b, c) = t.line else { panic!() };
         assert!(a > 0x11 && b > 0x0E && c > 0x0A, "the outline lies above the page");
         // The selected row is raised, never the accent.

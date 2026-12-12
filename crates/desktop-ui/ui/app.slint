@@ -790,6 +790,7 @@ export global Theme {
     in property <color> ground;
     in property <color> text;
     in property <color> dim;
+    in property <color> idle-icon;
     in property <color> faint;
     in property <color> hairline;
     in property <color> hover;
@@ -1162,7 +1163,7 @@ component IconButton inherits Rectangle {
     background: touch.has-hover ? Theme.hover : root.base;
     Icon {
         glyph: root.glyph;
-        colour: root.lit ? Theme.accent : (root.quiet ? Theme.dim : root.ink);
+        colour: root.lit ? Theme.accent : (root.quiet ? Theme.idle-icon : root.ink);
         width: root.icon;
         height: root.icon;
     }
@@ -1230,7 +1231,7 @@ component TabButton inherits Rectangle {
             y: (parent.height - self.height) / 2;
             glyph: root.current && root.icon == Icons.seal-outline ? Icons.seal : root.icon;
             transform-rotation: root.current && root.icon == Icons.seal-outline ? -4deg : 0deg;
-            colour: root.current ? Theme.accent : Theme.dim;
+            colour: root.current ? Theme.accent : (root.naming > 0 ? Theme.dim : Theme.idle-icon);
             width: 20px;
             height: 20px;
         }
@@ -3765,7 +3766,7 @@ component SongMenuBody inherits Popover {
                         width: 32px;
                         height: 32px;
                         size: 20px;
-                        muted: Theme.dim;
+                        muted: Theme.idle-icon;
                         liked: m.filled;
                         clicked => { root.chosen(m, i); }
                     }
@@ -4481,7 +4482,7 @@ export global Output {
 component OutputLine inherits Rectangle {
     in property <bool> named;
     in property <length> icon: 22px;
-    in property <color> idle: Theme.dim;
+    in property <color> idle: root.named ? Theme.dim : Theme.idle-icon;
     callback clicked;
     property <color> ink: Output.elsewhere ? Theme.text : root.idle;
     height: 44px;
@@ -4833,7 +4834,7 @@ component PlayerControls inherits Rectangle {
                 width: 34px;
                 height: 34px;
                 liked: root.now-starred;
-                muted: Theme.dim;
+                muted: Theme.idle-icon;
                 accessible-role: button;
                 accessible-label: L10n.t("Favorite");
                 clicked => { root.star(); }
@@ -4842,7 +4843,7 @@ component PlayerControls inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 height: 34px;
                 icon: 20px;
-                idle: root.inspector == Panel.devices ? Theme.accent : Theme.dim;
+                idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
                 accessible-role: button;
                 accessible-label: L10n.t("Devices");
                 clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }

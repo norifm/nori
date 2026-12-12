@@ -52,7 +52,7 @@ object CoverLook {
     const val CHROME_CONTENT = 32
     const val CHROME_PAGE = 33
     const val CHROME_EDGE = 34
-    const val CHROME_CONTENT_65 = 35
+    const val IDLE_ICON = 35
     const val CHROME_CONTENT_75 = 36
     const val CHROME_FILL = 37
     const val STATUS_LIGHT = 38

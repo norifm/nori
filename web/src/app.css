@@ -32,6 +32,11 @@
   inherits: true;
   initial-value: transparent;
 }
+@property --idle {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
 @property --hair {
   syntax: "<color>";
   inherits: true;
@@ -75,6 +80,7 @@
   --surface: Canvas;
   --ink: CanvasText;
   --ink2: GrayText;
+  --idle: GrayText;
   --hair: GrayText;
   --outline: GrayText;
   --accent: LinkText;
@@ -135,6 +141,7 @@
     --surface var(--recolor),
     --ink var(--recolor),
     --ink2 var(--recolor),
+    --idle var(--recolor),
     --hair var(--recolor),
     --outline var(--recolor),
     --accent var(--recolor),
@@ -575,7 +582,7 @@ dialog.card .end {
 }
 
 .glyph.quiet {
-  color: var(--ink2);
+  color: var(--idle);
 }
 
 .glyph.on {

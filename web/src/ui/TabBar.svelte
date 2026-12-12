@@ -30,7 +30,7 @@
     flex: 1;
     display: grid;
     place-items: center;
-    color: color-mix(in srgb, var(--ink) 65%, transparent);
+    color: var(--idle);
     transition: color 220ms;
   }
   a :global(.icon) {

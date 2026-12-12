@@ -73,10 +73,9 @@ object NowFaces {
         // The mini player is chrome, in the theme's own colours; the others are the song's page, in its cover's.
         val look = if (face == Face.MINI) theme.look else Widgets.coverLook(context, p.cover, theme)?.look ?: theme.look
         val ink: Int
-        val quiet: Int
+        val quiet = look[CoverLook.ON_VARIANT]
         if (face == Face.MINI) {
             ink = look[CoverLook.CHROME_CONTENT]
-            quiet = look[CoverLook.CHROME_CONTENT_65]
             v.tint(R.id.widget_back, look[CoverLook.CHROME_SLAB])
             val fit = miniFit(wDp, hDp)
             val side = Widgets.px(context, fit.coverDp.toFloat())
@@ -87,7 +86,6 @@ object NowFaces {
             v.setViewVisibility(R.id.widget_next, if (fit.next) View.VISIBLE else View.GONE)
         } else {
             ink = look[CoverLook.ON]
-            quiet = look[CoverLook.ON_VARIANT]
             // Drawn at most 900 px a side and scaled up by the launcher: a cover is softer than that anyway once melted.
             val scale = minOf(1f, 900f / (maxOf(wDp, hDp) * density))
             val w = (wDp * density * scale).toInt().coerceAtLeast(1)

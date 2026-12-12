@@ -443,7 +443,7 @@ float nori_ios_lyric_unsung(void);
 
 /// The season theme (crates/ios/src/theme.rs). Colors are ARGB; `quiet` is the secondary text color.
 typedef struct NoriPalette {
-    uint32_t page, surface, ink, accent, on, quiet;
+    uint32_t page, surface, ink, accent, on, quiet, idle;
 } NoriPalette;
 /// What the app wears: the theme's palette, the season's day and night ones a cover dyes, whether it is
 /// dark, and whether pages take their covers' colors (not in Midnight).

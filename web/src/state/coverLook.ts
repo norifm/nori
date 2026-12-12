@@ -16,6 +16,7 @@ type Colors = {
   surface: string;
   ink: string;
   ink2: string;
+  idle: string;
   outline: string;
   hair: string;
   accent: string;
@@ -43,7 +44,7 @@ export async function coverLook(src: string): Promise<CoverLook | null> {
     const c = JSON.parse(json) as Colors;
     const [a, b, m] = c.heroStops.map((s) => `${(s * 100).toFixed(1)}%`);
     const dissolve = `linear-gradient(to bottom, transparent ${a}, ${c.heroEdge} ${b}, ${c.heroMid} ${m}, ${c.page})`;
-    const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent};--dissolve:${dissolve}`;
+    const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--idle:${c.idle};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent};--dissolve:${dissolve}`;
     const image = (px: Uint8ClampedArray | null) => (px && c.washSide ? new ImageData(new Uint8ClampedArray(px), c.washSide, c.washSide) : null);
     return { cover: src, vars, wash: image(wash), own: image(own), melt: c.melt };
   } catch {

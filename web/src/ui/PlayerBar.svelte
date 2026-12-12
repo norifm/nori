@@ -186,7 +186,7 @@
     height: 20px;
   }
   .right :global(.seal:not(.on)) {
-    color: var(--ink2);
+    color: var(--idle);
   }
   .output-slot.on :global(.output) {
     color: var(--accent);

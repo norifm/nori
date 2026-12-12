@@ -4,7 +4,7 @@
 import { ask } from "../rpc";
 
 /** What the core hands over (`Nori::theme`): `#rrggbb` colors. */
-type Colors = { season: string; next: string; nextMonth: number; nextDay: number; dark: boolean; page: string; surface: string; ink: string; ink2: string; hair: string; outline: string; accent: string; on: string; onAccent: string; still?: boolean; tiles?: Tile[]; usage?: string[] };
+type Colors = { season: string; next: string; nextMonth: number; nextDay: number; dark: boolean; page: string; surface: string; ink: string; ink2: string; idle: string; hair: string; outline: string; accent: string; on: string; onAccent: string; still?: boolean; tiles?: Tile[]; usage?: string[] };
 /** A season's tile: its paper and accent in the appearance worn. */
 export type Tile = { season: string; page: string; accent: string };
 
@@ -14,6 +14,7 @@ const VARS: [keyof Colors, string][] = [
   ["surface", "--surface"],
   ["ink", "--ink"],
   ["ink2", "--ink2"],
+  ["idle", "--idle"],
   ["hair", "--hair"],
   ["outline", "--outline"],
   ["accent", "--accent"],
@@ -57,7 +58,7 @@ function apply(c: Colors) {
 function remembered() {
   try {
     const c = JSON.parse(localStorage.getItem(KEY) ?? "null") as Colors | null;
-    if (c) apply(c);
+    if (c) apply({ ...c, idle: c.idle ?? c.ink2 });
   } catch {
     /* no storage: the core's answer comes in a moment */
   }

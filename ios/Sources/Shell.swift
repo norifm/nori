@@ -259,7 +259,7 @@ final class TabRow: UIView {
 
     private func paint() {
         for (i, b) in buttons.enumerated() {
-            b.tintColor = i == chosen ? Theme.accent : Theme.secondary
+            b.tintColor = i == chosen ? Theme.accent : Theme.idle
             b.accessibilityTraits = i == chosen ? [.button, .selected] : .button
         }
     }
@@ -384,7 +384,7 @@ final class MiniPlayer: UIView {
         jam.isHidden = !on
         guard on else { return }
         jam.setImage(Glyph.jam, for: .normal)
-        jam.tintColor = (Core.shared.jam?.listeners.count ?? 0) > 0 ? Theme.accent : Theme.secondary
+        jam.tintColor = (Core.shared.jam?.listeners.count ?? 0) > 0 ? Theme.accent : Theme.idle
         jam.accessibilityLabel = Core.shared.jam?.strip ?? Say.jamGuest
     }
 
@@ -401,7 +401,7 @@ final class MiniPlayer: UIView {
         seal.isHidden = false
         let on = Core.shared.isFavorite(song)
         seal.setImage(on ? Glyph.sealedSmall : Glyph.sealSmall, for: .normal)
-        seal.tintColor = on ? Theme.accent : Theme.secondary
+        seal.tintColor = on ? Theme.accent : Theme.idle
         seal.accessibilityTraits = on ? [.button, .selected] : .button
     }
 
@@ -669,7 +669,7 @@ final class SearchPage: PageController, UITextFieldDelegate {
         glass.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         glass.contentMode = .center
         glass.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        glass.tintColor = Theme.secondary
+        glass.tintColor = Theme.idle
         search.leftView = glass
         search.leftViewMode = .always
         let clear = GlyphButton(Glyph.xmark, Say.clear, quiet: true, side: 44)

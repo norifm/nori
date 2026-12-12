@@ -39,7 +39,7 @@ impl Season {
     /// Light and dark. Spring (春): nyūhaku / sumi paper, nakabeni / nadeshiko pink, heki / sora teal.
     /// Summer (夏): pale mist / deep indigo-night, kakitsubata / fuji-nezu violet-blue, kō / kariyasu firefly gold.
     /// Autumn (秋): kinari / shironeri, kabairo / kaki persimmon, tokiwa / wakamidori green.
-    /// Winter (冬): pale moon mist / shikkoku lacquer, koi-nezu / umekemuri ash-plum, romu / nuruishi stone.
+    /// Winter (冬): pale moon mist / shikkoku lacquer, fukafuji-nezumi / fujishiro wisteria, romu / nuruishi stone.
     pub fn palette(self, dark: bool) -> Palette {
         match (self, dark) {
             (Season::Spring, false) => p(0xFFF3_F3F3, 0xFFFF_FFFC, 0xFF1C_1C1C, 0xFFC9_3756, 0xFF2A_6C6F),
@@ -48,8 +48,8 @@ impl Season {
             (Season::Summer, true) => p(0xFF09_0A11, 0xFF16_1828, 0xFFED_EFFB, 0xFFAD_ACD4, 0xFFE2_C044),
             (Season::Autumn, false) => p(0xFFF6_F2E6, 0xFFFD_FBF6, 0xFF24_2119, 0xFFBD_4A1D, 0xFF2E_5C3F),
             (Season::Autumn, true) => p(0xFF0D_0D0D, 0xFF17_1412, 0xFFF1_EEE5, 0xFFE0_6030, 0xFF7D_BE7A),
-            (Season::Winter, false) => p(0xFFF1_EFF3, 0xFFF8_F6FA, 0xFF24_1F27, 0xFF4F_455C, 0xFF78_6B67),
-            (Season::Winter, true) => p(0xFF0C_0C0C, 0xFF17_171D, 0xFFEB_EBEB, 0xFFBE_B6C4, 0xFFA0_9890),
+            (Season::Winter, false) => p(0xFFF1_EFF3, 0xFFF8_F6FA, 0xFF24_1F27, 0xFF46_4050, 0xFF78_6B67),
+            (Season::Winter, true) => p(0xFF0C_0C0C, 0xFF17_171D, 0xFFEB_EBEB, 0xFFD8_D0E8, 0xFFA0_9890),
         }
     }
 
@@ -230,7 +230,7 @@ pub fn accent_on(page: u32, ink: u32, light: u32, dark: u32) -> u32 {
 
 /// How much of a cover's toned color the paper of its page takes.
 const DYE: f32 = 0.6;
-/// Below this contrast on a dyed page (or its quiet share below 4.5) the season's ink gives way to
+/// Below this contrast on a dyed page the season's ink gives way to
 /// [`NEAR_WHITE`] or [`NEAR_BLACK`].
 const INK_CONTRAST: f64 = 9.0;
 const NEAR_WHITE: u32 = 0xFFF5_F3F0;
@@ -252,13 +252,12 @@ impl Dye {
     /// The dye of a cover whose sleeve ends in `end`, in the season's `light` and `dark` palettes as the
     /// app wears them ([`palette`]; with AMOLED the dark one is black-based), the theme `dark_theme`.
     /// The page's surface is halfway to the season's, its ink the season's where it reads at
-    /// [`INK_CONTRAST`] and as [`QUIET`] text, and its accent moved until it reads ([`accent_on`]).
+    /// [`INK_CONTRAST`], and its accent moved until it reads ([`accent_on`]).
     pub fn new(end: u32, light: Palette, dark: Palette, dark_theme: bool) -> Dye {
         let season = if dark_theme { dark } else { light };
         let ok = Oklab::new();
         let page = dyed(end, season.page, dark_theme, &ok);
-        let reads = |ink: u32| calculate_contrast(ink, page) >= INK_CONTRAST && calculate_contrast(veil(ink, QUIET, page), page) >= 4.5;
-        let ink = if reads(season.ink) {
+        let ink = if calculate_contrast(season.ink, page) >= INK_CONTRAST {
             season.ink
         } else if luminance(page) < 0.3 {
             NEAR_WHITE
@@ -267,7 +266,7 @@ impl Dye {
         };
         let accent = accent_on(page, ink, light.accent, dark.accent);
         let palette = Palette { page, surface: blend(page, season.surface, 0.5), ink, accent, on: season.on };
-        Dye { palette, paper: season.page, dark: dark_theme, quiet: veil(ink, QUIET, page), ok }
+        Dye { palette, paper: season.page, dark: dark_theme, quiet: quiet_text(ink, page), ok }
     }
 
     /// The page's palette.
@@ -334,8 +333,29 @@ fn dyed_of(c: [f32; 3], paper: u32, dark: bool, ok: &Oklab) -> [f32; 3] {
     std::array::from_fn(|i| paper[i] + (toned[i] - paper[i]) * DYE)
 }
 
-/// How much of the ink secondary text is over the page: the least that reads at 4.5:1 in every palette.
-pub const QUIET: f32 = 0.65;
+/// The faintest 8-bit share of ink that reads on this page, up to full ink.
+fn quiet_ink(ink: u32, page: u32, target: f64) -> u32 {
+    let color = |share: u8| blend(page, ink, f32::from(share) / 255.0);
+    let (mut low, mut high) = (0, 255);
+    while low < high {
+        let mid = u8::midpoint(low, high);
+        if calculate_contrast(color(mid), page) < target {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    color(high)
+}
+
+pub(crate) fn quiet_text(ink: u32, page: u32) -> u32 {
+    quiet_ink(ink, page, 4.6)
+}
+
+/// An idle control without a text label.
+pub fn idle_icon(ink: u32, page: u32) -> u32 {
+    quiet_ink(ink, page, 3.3)
+}
 
 /// A palette as a Material scheme's roles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,7 +388,7 @@ pub fn roles(p: Palette) -> Roles {
     Roles {
         background: p.page,
         on_background: p.ink,
-        on_surface_variant: veil(p.ink, QUIET, p.page),
+        on_surface_variant: quiet_text(p.ink, p.page),
         primary: p.accent,
         on_primary: ink_on(p.accent),
         primary_container: veil(p.accent, 0.18, p.page),

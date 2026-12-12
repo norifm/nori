@@ -116,6 +116,7 @@ impl Look {
         theme.set_panel(c(t[dress::SURFACE_CONTAINER]));
         theme.set_text(c(t[dress::ON]));
         theme.set_dim(c(t[dress::ON_VARIANT]));
+        theme.set_idle_icon(c(t[dress::IDLE_ICON]));
         theme.set_faint(c(t[dress::ON_35]));
         theme.set_hairline(c(t[dress::OUTLINE_VARIANT]));
         theme.set_hover(c(with_alpha(t[dress::ON], 0.06)));

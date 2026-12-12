@@ -465,7 +465,7 @@ final class GlyphButton: UIButton {
     @objc private func fire() { tapped?() }
 
     private func paint() {
-        tintColor = lit ? look.accent : quiet ? look.quiet : look.ink
+        tintColor = lit ? look.accent : quiet ? look.idle : look.ink
         accessibilityTraits = lit ? [.button, .selected] : .button
     }
 

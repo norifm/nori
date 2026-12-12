@@ -23,11 +23,12 @@ pub struct NoriPalette {
     accent: u32,
     on: u32,
     quiet: u32,
+    idle: u32,
 }
 
 impl From<Palette> for NoriPalette {
     fn from(p: Palette) -> NoriPalette {
-        NoriPalette { page: p.page, surface: p.surface, ink: p.ink, accent: p.accent, on: p.on, quiet: roles(p).on_surface_variant }
+        NoriPalette { page: p.page, surface: p.surface, ink: p.ink, accent: p.accent, on: p.on, quiet: roles(p).on_surface_variant, idle: nori_look::theme::idle_icon(p.ink, p.page) }
     }
 }
 
@@ -170,7 +171,7 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
                 token,
                 &json!({
                     "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
-                    "quiet": t[dress::ON_VARIANT], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
+                    "quiet": t[dress::ON_VARIANT], "idle": t[dress::IDLE_ICON], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
                     "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
                 }),
             );
@@ -277,7 +278,7 @@ mod tests {
     fn a_mix_card_wears_its_mixs_dye() {
         let (light, dark) = (of(Season::Summer, false), of(Season::Summer, true));
         let id = CString::new("favourites").unwrap();
-        let mut out = NoriPalette { page: 0, surface: 0, ink: 0, accent: 0, on: 0, quiet: 0 };
+        let mut out = NoriPalette { page: 0, surface: 0, ink: 0, accent: 0, on: 0, quiet: 0, idle: 0 };
         unsafe { nori_ios_mix_card(id.as_ptr(), &light, &dark, 1, &mut out) };
         let want = nori_core::mixes::board::mix_card_colours("favourites".into(), (&light).into(), (&dark).into(), true);
         assert_eq!(out, want.into());

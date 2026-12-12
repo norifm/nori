@@ -38,8 +38,11 @@
     min-width: 48px;
     height: 48px;
     border-radius: 999px;
-    color: var(--ink2);
+    color: var(--idle);
     flex: none;
+  }
+  .output.named {
+    color: var(--ink2);
   }
   .output.lit {
     color: var(--ink);

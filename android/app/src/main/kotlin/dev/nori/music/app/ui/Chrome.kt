@@ -375,7 +375,7 @@ private const val BLURRED_TINT = 0.55f
 @androidx.compose.runtime.Immutable
 private class ChromeColours(look: Look) {
     val ink = look.color(CoverLook.CHROME_CONTENT)
-    val quiet = look.color(CoverLook.CHROME_CONTENT_65)
+    val quiet = look.color(CoverLook.IDLE_ICON)
     val outline = look.color(CoverLook.CHROME_OUTLINE)
     val divider = outline.copy(alpha = outline.alpha * 0.45f)
     val fill = look.color(CoverLook.CHROME_FILL)
@@ -560,7 +560,7 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                         Text(
                             remember(error, s?.artist) { say.barLine(error, s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (real && state.error != null) scheme.error else look.color(CoverLook.CHROME_CONTENT_65),
+                            color = if (real && state.error != null) scheme.error else look.color(CoverLook.ON_VARIANT),
                         )
                     }
                 }
@@ -587,16 +587,16 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { look.color(CoverLook.ACCENT) }) } }
+            jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) }) } }
             if (!state.jamGuest) {
                 NoiseAppearing(if (jam == null) noiseHeadphones(state.playingOn) else null) { d ->
-                    Box(standing) { NoiseButton(d, 22.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { content }) }
+                    Box(standing) { NoiseButton(d, 22.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { content }) }
                 }
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
                 if (LocalRules.current.stars) song?.let { s ->
                     val starred = seal.of(s)
-                    Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
+                    Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.IDLE_ICON)) { tap(s, !starred) } }
                 }
             }
             if (state.offersPlayPause) IconButton(vm::toggle, standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }

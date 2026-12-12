@@ -60,11 +60,11 @@
   .line {
     font-size: 13px;
     line-height: 17px;
-    color: color-mix(in srgb, var(--ink) 65%, transparent);
+    color: var(--ink2);
   }
   .mini :global(.output),
   .mini :global(.seal) {
-    color: color-mix(in srgb, var(--ink) 65%, transparent);
+    color: var(--idle);
   }
   .mini :global(.output.lit) {
     color: var(--ink);

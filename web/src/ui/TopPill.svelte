@@ -193,6 +193,9 @@
   }
   /* Named only while there is room (the pill under 880 px), as the desktop's; the current one always. */
   @container top (max-width: 879px) {
+    .tab:not(.on):not(:hover) {
+      color: var(--idle);
+    }
     .tab span {
       display: none;
     }
