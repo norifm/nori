@@ -687,7 +687,7 @@ pub struct App {
     pub analyses: std::collections::HashMap<String, TrackAnalysis>,
     pub log: Vec<String>,
     /// The kind of the last transition planned into each song.
-    pub kinds_into: std::collections::HashMap<String, TransitionKind>,
+    pub kinds_into: std::collections::HashMap<u64, TransitionKind>,
     /// Every sound change, as [`pipeline::App::spliced`] said it.
     pub splices: Vec<pipeline::Splice>,
     pub now_ms: i64,
@@ -715,6 +715,7 @@ pub fn prefs_off() -> TransitionPrefs {
         bass_swap: true,
         filter_effects: true,
         keep_pitch: true,
+        keep_albums: true,
         replay_gain: false,
         style: crate::types::MixStyle::Smooth,
     }
@@ -768,9 +769,8 @@ impl Default for App {
 }
 
 impl Host for App {
-    fn plan_for(&mut self, outgoing_id: &str) -> Option<Plan> {
-        let previous = self.kinds_into.get(outgoing_id).copied();
-        let chosen = match pick(&self.prefs, self.transitions_off, &self.window, outgoing_id, self.shuffling, previous) {
+    fn plan_for(&mut self, outgoing: &ItemKey, seq: u64) -> Option<Plan> {
+        let chosen = match pick(&self.prefs, self.transitions_off, &self.window, &self.seqs, seq, self.shuffling) {
             Err(skip) => {
                 let repeated = self.none.is_some_and(|(s, k)| k == Some(skip) && s == seq);
                 if !repeated {
@@ -782,12 +782,11 @@ impl Host for App {
             Ok(p) => p,
         };
         let (o, n) = (&self.window[chosen.out], &self.window[chosen.next]);
-        let (a, b) = (self.analyses.get(&o.id), self.analyses.get(&n.id));
+        let (a, b) = if self.prefs.auto_mix { (self.analyses.get(&o.id.id), self.analyses.get(&n.id.id)) } else { (None, None) };
         let gapless = chosen.gapless(a, b, o.duration_ms, n.duration_ms);
-        let settings = AutoMixSettings { gapless, ..chosen.settings };
-        let (a, b) = if self.prefs.auto_mix { (a, b) } else { (None, None) };
+        let settings = AutoMixSettings { gapless, previous: self.kinds_into.get(&seq).copied(), ..chosen.settings };
         let t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
-        self.kinds_into.insert(n.id.clone(), t.kind);
+        self.kinds_into.insert(self.seqs[chosen.next], t.kind);
         let p = engine_plan(&t, &n.id);
         let line = match &p {
             None => format!("planFor: gapless ({})", t.reason),

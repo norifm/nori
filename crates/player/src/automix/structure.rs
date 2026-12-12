@@ -51,7 +51,7 @@ fn chroma_frames(f: &Features, a: f64, b: f64) -> &[[f32; 12]] {
 }
 
 /// Mean chroma, unit length, of the chroma frames centred in `[a, b)`.
-fn chroma_between(f: &Features, a: f64, b: f64) -> [f64; 12] {
+pub(super) fn chroma_between(f: &Features, a: f64, b: f64) -> [f64; 12] {
     let mut c = [0f64; 12];
     for frame in chroma_frames(f, a, b) {
         for (a, v) in c.iter_mut().zip(frame) {

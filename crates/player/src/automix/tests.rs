@@ -411,6 +411,20 @@ fn singing_ends_on_its_last_word() {
     }
 }
 
+#[test]
+fn short_words_on_successive_bars_extend_the_vocal_span() {
+    // At ten frames a second, each quiet line has two 600 ms words a bar apart.
+    let mut voice = vec![1.0; 600];
+    voice[140..460].fill(10.0);
+    for start in [20, 60, 80, 500, 520] {
+        voice[start..start + 6].fill(10.0);
+    }
+    let f = voice_features(voice, 60.0);
+    let (from, to) = vocal_span(&f, 2.0, (0.0, 60.0)).expect("sung");
+    assert!((from - 6.0).abs() < 0.3, "the first line starts at {from}, the shout was at 2 s");
+    assert!((to - 52.6).abs() < 0.3, "the last word ends at {to}");
+}
+
 /// A loud band keeps the voice curve up between lines, and the closing lines are sung quieter than the big chorus
 /// before them (as in "Itch"): the singing still ends with them, not with that chorus. It starts with the first
 /// verse, not with a shout in the intro.
@@ -432,23 +446,35 @@ fn singing_spans_its_lines_over_a_loud_band() {
     assert_eq!(span, Some((8.0, secs - 4.0)), "the first verse after four bars of intro, the closing lines two bars before the music ends");
 }
 
+#[test]
+fn edge_bands_above_nyquist_are_silent() {
+    let pcm: Vec<f32> = (0..8_000).map(|i| if i % 2 == 0 { 0.1 } else { -0.1 }).collect();
+    let head = analyse("low rate", &pcm, 8_000).track.head.expect("a measured opening");
+    assert!(head.bands.last().is_some_and(|db| *db < -100.0), "the 4.8–9.6 kHz band is outside this file");
+}
+
 /// A file's edges are its first and last 200 ms: a pad cut in two runs on across the cut, a drum hit on it
 /// included; followed by silence, or faded out, it does not.
 #[test]
 fn edges_say_where_files_run_on() {
     let rate = 44_100usize;
     let tau = std::f32::consts::TAU;
-    let pad = |i: usize| (i as f32 * 440.0 * tau / rate as f32).sin() * 0.1 + (i as f32 * 110.0 * tau / rate as f32).sin() * 0.05;
+    let pad = |i: usize, hz: f32| {
+        let phase = i as f32 * hz * tau / rate as f32;
+        (phase * 4.0).sin() * 0.1 + phase.sin() * 0.05
+    };
     let n = rate * 12;
-    let first: Vec<f32> = (0..n).map(pad).collect();
+    let first: Vec<f32> = (0..n).map(|i| pad(i, 110.0)).collect();
     let hit = |k: usize| if k < 2_000 { (1.0 - k as f32 / 2_000.0) * 0.6 * ((k * 7_919 % 97) as f32 / 97.0 - 0.5) } else { 0.0 };
-    let second: Vec<f32> = (n..2 * n).map(|i| pad(i) + hit(i - n)).collect();
+    let second: Vec<f32> = (n..2 * n).map(|i| pad(i, 110.0) + hit(i - n)).collect();
     let next = analyse("b", &second, rate as u32).track;
     let runs_on = |x: &[f32]| {
         let a = analyse("a", x, rate as u32).track;
         plan::runs_on(Some(&a), Some(&next), a.duration_ms, next.duration_ms)
     };
     assert!(runs_on(&first), "cut in two, it runs on");
+    let other: Vec<f32> = (0..n).map(|i| pad(i, 123.47)).collect();
+    assert!(!runs_on(&other), "similar levels can hide a change of note");
     let silent: Vec<f32> = first.iter().copied().chain(std::iter::repeat_n(0.0, rate)).collect();
     let fade = 4 * rate;
     let faded: Vec<f32> = first.iter().enumerate().map(|(i, v)| v * ((n - i) as f32 / fade as f32).min(1.0)).collect();

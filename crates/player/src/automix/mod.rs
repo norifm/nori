@@ -40,8 +40,8 @@ use crate::types::{BarProfile, Beat, TrackAnalysis};
 use analysis::Analyzer;
 use analysis::Features;
 
-/// Bump when stored rows should be measured again. 27: how each end bar repeats 4 and 8 bars on, for loop seams.
-pub const ANALYSIS_VERSION: i32 = 27;
+/// Version 28 measures short vocal phrases and the notes at album seams. A change remeasures stored analyses.
+pub const ANALYSIS_VERSION: i32 = 28;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
@@ -84,9 +84,18 @@ fn vocal_span(f: &Features, bar_s: f64, music: (f64, f64)) -> Option<(f64, f64)>
     let n = ((music.1 - music.0) / bar_s).floor() as usize;
     let back: Vec<f32> = (1..=n).map(|i| level(music.1 - i as f64 * bar_s)).collect();
     let sung = sung_level(&back)?;
-    let last = back.iter().position(|&b| b >= sung)?;
+    // Two short words a bar apart can each fall below the bar average. Require activity
+    // on adjacent bars so a single shout in an instrumental opening stays separate.
+    let sparse = |from: f64| voice_share(f, from, from + bar_s, sung.max(SUNG_FLOOR)) >= 0.25;
+    let last = back.iter().enumerate().position(|(i, &b)| {
+        let from = music.1 - (i + 1) as f64 * bar_s;
+        b >= sung || (i + 1 < n && sparse(from) && sparse(from - bar_s))
+    })?;
     let end = music.1 - last as f64 * bar_s;
-    let sung_at = |i: usize| level(music.0 + i as f64 * bar_s) >= sung;
+    let sung_at = |i: usize| {
+        let from = music.0 + i as f64 * bar_s;
+        level(from) >= sung || sparse(from)
+    };
     let first = (0..n.saturating_sub(1)).find(|&i| sung_at(i) && sung_at(i + 1)).map_or(end - bar_s, |i| music.0 + i as f64 * bar_s);
     let first = first.min(end - bar_s).max(music.0);
     // To the words: a stretch of a word at the sung level.
@@ -123,6 +132,15 @@ const WORD_S: f64 = 0.3;
 fn voice_level(f: &Features, from_s: f64, to_s: f64) -> f32 {
     let e = vocal::CURVE_EVERY as f64;
     window_mean(&f.voice, f.fps / e, f.t0 + (e - 1.0) / 2.0 / f.fps, from_s, to_s)
+}
+
+/// Fraction of the voice frames in this interval that reach the song's singing threshold.
+fn voice_share(f: &Features, from_s: f64, to_s: f64, level: f32) -> f32 {
+    let every = vocal::CURVE_EVERY as f64;
+    let (fps, t0) = (f.fps / every, f.t0 + (every - 1.0) / 2.0 / f.fps);
+    let at = |s: f64| (((s - t0) * fps).round().max(0.0) as usize).min(f.voice.len());
+    let part = &f.voice[at(from_s)..at(to_s)];
+    part.iter().filter(|v| **v >= level).count() as f32 / part.len().max(1) as f32
 }
 
 /// The voice level a bar is sung at, from every bar's level: [`SUNG_SHARE`] of the median bar. None when no bar
@@ -198,13 +216,7 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, beat_s: f64, music: (f64, f64
             } else {
                 0.0
             };
-            let voice_frames = sung.map_or(0.0, |level| {
-                let e_every = vocal::CURVE_EVERY as f64;
-                let (fps, t0) = (f.fps / e_every, f.t0 + (e_every - 1.0) / 2.0 / f.fps);
-                let (a, b) = (((s - t0) * fps).round().max(0.0) as usize, ((e - t0) * fps).round().max(0.0) as usize);
-                let part = &f.voice[a.min(f.voice.len())..b.min(f.voice.len())];
-                if part.is_empty() { 0.0 } else { part.iter().filter(|v| **v >= level).count() as f32 / part.len() as f32 }
-            });
+            let voice_frames = sung.map_or(0.0, |level| voice_share(f, s, e, level));
             let bar = BarProfile {
                 start_ms: (s * 1000.0).round() as i64,
                 level_db: db(window_mean(&f.power, f.fps, f.t0, s, e), song),

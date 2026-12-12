@@ -206,6 +206,26 @@ in `crates/engine/src/core.rs`.
 It performs no I/O. Tests in `pipeline.rs` and `sim.rs` can therefore drive the pipeline with
 simulated output. `nori-stretch` handles time stretching and pitch shifting.
 
+### AutoMix
+
+`nori-automix` keeps the measurements for each recording. It remembers the previous
+transition by the two queue entries that played together. The same song can appear
+twice in a queue.
+
+With **Keep albums gapless** on, tracks in album order play straight through.
+With it off, AutoMix can still recognize a continuous recording across two files.
+It compares the level, frequency bands and notes in the last 200 ms of one file
+and the first 200 ms of the next.
+
+`nori-player` tries sections of the two recordings against each other. It can start
+both decks early to keep a pickup on the incoming song. It checks where the voices
+meet after a loop or tempo change. A key change needs enough time to return to the
+recorded pitch before the first line. In a layered mix the incoming kick determines
+when the bass can change hands.
+
+The mixer follows the resulting plan as it plays. The [word timing check](../research/automix-vocals.md)
+compares those plans with recordings that have a time for each word.
+
 ### Download locations
 
 `DownloadFolders` keeps the destination for new downloads and the earlier locations on this device.

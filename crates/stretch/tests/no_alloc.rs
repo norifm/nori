@@ -21,20 +21,20 @@ fn processing_never_allocates() {
     let mut s = Stretch::preset_cheaper(ch, rate as f32);
     let mut out = vec![0f32; 2048 * ch];
     let mut flushed = vec![0f32; s.output_latency() * ch];
-    let before = ALLOCS.with(Cell::get);
-    // Untransposed, then a key change up and down, then re-locking.
-    for (transpose, relock) in [(1.0, 0.0), (2f32.powf(2.0 / 12.0), 0.0), (2f32.powf(-1.0 / 12.0), 0.0), (1.0, 0.1)] {
-        s.set_transpose_factor(transpose, None);
-        s.set_relock(relock);
-        for (i, block) in x.chunks(256 * ch).enumerate() {
-            // AutoMix's range of ratios, 0.5 to 2.
-            let ratio = 0.5 + 1.5 * (i % 64) as f64 / 63.0;
-            let m = ((block.len() / ch) as f64 / ratio) as usize;
-            s.process(block, &mut out[..m * ch]);
+    let n = allocations(|| {
+        // Untransposed, then a key change up and down, then re-locking.
+        for (transpose, relock) in [(1.0, 0.0), (2f32.powf(2.0 / 12.0), 0.0), (2f32.powf(-1.0 / 12.0), 0.0), (1.0, 0.1)] {
+            s.set_transpose_factor(transpose, None);
+            s.set_relock(relock);
+            for (i, block) in x.chunks(256 * ch).enumerate() {
+                // AutoMix's range of ratios, 0.5 to 2.
+                let ratio = 0.5 + 1.5 * (i % 64) as f64 / 63.0;
+                let m = ((block.len() / ch) as f64 / ratio) as usize;
+                s.process(block, &mut out[..m * ch]);
+            }
+            s.flush(&mut flushed);
+            s.reset();
         }
-        s.flush(&mut flushed);
-        s.reset();
-    }
     });
     assert_eq!(n, 0);
 }

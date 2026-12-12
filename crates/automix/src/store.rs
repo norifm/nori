@@ -124,21 +124,24 @@ fn decode_beats(b: &[u8]) -> Vec<Beat> {
 }
 
 
-/// Floats per stored edge: its level and its bands.
-const EDGE_FLOATS: usize = 9;
+/// Each edge holds its level, eight frequency bands and twelve pitch classes.
+const EDGE_FLOATS: usize = 1 + 8 + 12;
 
 /// Both edges as little-endian f32s, head then tail; empty when either was not measured.
 fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
     let (Some(h), Some(t)) = (&a.head, &a.tail) else { return Vec::new() };
-    [h, t].iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().copied()).take(EDGE_FLOATS)).flat_map(f32::to_le_bytes).collect()
+    if [h, t].iter().any(|e| e.bands.len() != 8 || e.chroma.len() != 12) {
+        return Vec::new();
+    }
+    [h, t].into_iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().chain(&e.chroma).copied())).flat_map(f32::to_le_bytes).collect()
 }
 
 fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
-    let v: Vec<f32> = b.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
-    if v.len() != 2 * EDGE_FLOATS {
+    if b.len() != 2 * EDGE_FLOATS * 4 {
         return (None, None);
     }
-    let edge = |e: &[f32]| Some(Edge { db: e[0], bands: e[1..].to_vec() });
+    let v: Vec<f32> = b.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
+    let edge = |e: &[f32]| Some(Edge { db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec() });
     (edge(&v[..EDGE_FLOATS]), edge(&v[EDGE_FLOATS..]))
 }
 
@@ -285,7 +288,7 @@ mod tests {
             repeat8: (i == 1).then_some(0.5),
         };
         let beat = |i: i64| Beat { at_ms: 500 * i - 250, downbeat: i % 4 == 0, sure: i % 3 != 0 };
-        let edge = |db: f32| Edge { db, bands: (0..8).map(|i| db - i as f32).collect() };
+        let edge = |db: f32| Edge { db, bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
         let a = TrackAnalysis {
             song_id: "a".into(),
             analysis_version: crate::ANALYSIS_VERSION,

@@ -2175,19 +2175,19 @@ fn how_mixed(n: &nori_core::automix::planner::TransitionNote) -> String {
 fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str {
     use nori_core::automix::planner::TransitionKind as K;
     match kind {
-        K::BeatMatched => "AutoMix: beat-matched mix",
-        K::LayeredMix => "AutoMix: layered mix",
-        K::EchoOut => "AutoMix: echo out",
-        K::Cut => "AutoMix: cut",
-        K::MixRampFade => "AutoMix: fade",
-        K::FilterRide => "AutoMix: filter ride",
-        K::FilterOut => "AutoMix: filter out",
-        K::Brake => "AutoMix: brake",
-        K::ReverbWash => "AutoMix: reverb wash",
-        K::BeatlessBlend => "AutoMix: blend",
-        K::LoopRamp => "AutoMix: loop ramp",
-        K::EqualPowerFade => "Crossfade",
-        K::Gapless => "Gapless",
+        K::BeatMatched => tr("Automix: beat-matched mix"),
+        K::LayeredMix => tr("Automix: layered mix"),
+        K::FilterRide => tr("Automix: filter ride"),
+        K::FilterOut => tr("Automix: filter out"),
+        K::Brake => tr("Automix: brake"),
+        K::ReverbWash => tr("Automix: reverb wash"),
+        K::BeatlessBlend => tr("Automix: blend"),
+        K::LoopRamp => tr("Automix: loop ramp"),
+        K::EchoOut => tr("Automix: echo out"),
+        K::Cut => tr("Automix: cut"),
+        K::MixRampFade => tr("Automix: fade"),
+        K::EqualPowerFade => tr("Crossfade"),
+        K::Gapless => tr("Gapless"),
     }
 }
 

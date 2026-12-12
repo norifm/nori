@@ -216,7 +216,7 @@ pub(crate) struct Saved {
 }
 
 /// Above this the ceiling bends samples down, so a stage's boost never clips.
-const CEILING_KNEE: f32 = 0.9;
+pub(crate) const CEILING_KNEE: f32 = 0.9;
 
 /// The chain's stages, in the settings' order, and the block they run on.
 #[derive(Default)]

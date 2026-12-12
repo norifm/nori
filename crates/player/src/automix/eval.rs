@@ -1171,6 +1171,28 @@ fn deck_level(plan: &crate::types::TransitionPlan, outgoing: bool) -> Vec<f64> {
     y.chunks(RATE as usize / 20).map(|c| (c.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / c.len() as f64 * 2.0).sqrt()).collect()
 }
 
+/// Seconds of competing voices and seconds of simultaneous singing. `both` reads wall time
+/// in seconds. A voice competes within 10 dB of the other when both pass the mixer above -20 dB.
+pub fn vocal_overlap(p: &crate::types::TransitionPlan, both: impl Fn(f64) -> bool) -> (f64, f64) {
+    let mut levels = None;
+    let (mut clash, mut sung) = (0, 0);
+    for ms in (25..p.duration_ms).step_by(50) {
+        if !both(ms as f64 / 1000.0) {
+            continue;
+        }
+        sung += 1;
+        let (a, b) = levels.get_or_insert_with(|| (deck_level(p, true), deck_level(p, false)));
+        // Each probe has one level for every 50 ms block of the plan.
+        let i = (ms / 50) as usize;
+        let db = |gain: f64| 20.0 * gain.max(1e-9).log10();
+        let (da, db) = (db(a[i]), db(b[i]));
+        if da.min(db) > -20.0 && (da - db).abs() < 10.0 {
+            clash += 1;
+        }
+    }
+    (clash as f64 * 0.05, sung as f64 * 0.05)
+}
+
 /// Short-term loudness (EBU R128: 3 s windows, K-weighted, LUFS), one window every 100 ms, of mono `x` at `rate`.
 fn short_term(x: &[f32], rate: f64) -> Vec<f64> {
     let mut m = loudness::Meter::new(rate, 0);
@@ -1348,21 +1370,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
     let sung_lost_s = sung_s(swap.map_or(0.0, |(s0, _)| s0), heard_until) + a.voice.iter().map(|(v0, v1)| (v1.min(end) - v0.max(heard_end)).max(0.0)).sum::<f64>();
     // Voices competing, with the plan as it is and with its separation taken out (the same window, gains and
     // other filters), which is what the separation buys.
-    let competing = |p: &crate::types::TransitionPlan| -> (f64, f64) {
-        let (la, lb) = (deck_level(p, true), deck_level(p, false));
-        let (mut clash_s, mut both_sung_s) = (0.0, 0.0);
-        for (k, (ga, gb)) in la.iter().zip(&lb).enumerate() {
-            let t = k as f64 * 0.05 + 0.025;
-            if a.sung_at(out_at(t)) && b.sung_at(in_at(t)) {
-                both_sung_s += 0.05;
-                let (da, db) = (20.0 * ga.max(1e-9).log10(), 20.0 * gb.max(1e-9).log10());
-                if da.min(db) > -20.0 && (da - db).abs() < 10.0 {
-                    clash_s += 0.05;
-                }
-            }
-        }
-        (clash_s, both_sung_s)
-    };
+    let competing = |p: &crate::types::TransitionPlan| vocal_overlap(p, |t| a.sung_at(out_at(t)) && b.sung_at(in_at(t)));
     let (clash_s, both_sung_s) = competing(p);
     let mut bare = p.clone();
     bare.vocal_duck = None;
@@ -1507,84 +1515,20 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     assert!(t.drop_hit >= 7 && t.drop_skipped == 0, "{t:?}");
     assert!(t.swap_on_bar == t.swaps && t.swap_on_phrase == t.swaps && t.start_on_phrase >= 10, "swaps and starts on the bar and phrase: {t:?}");
     assert!(t.cap_broken == 0 && t.coda_s == 0.0 && t.dead_runup_s == 0.0, "{t:?}");
-    assert!(t.dead_air_s <= 38.0 && t.clash_s <= 1.0 && t.both_sung_s <= 5.0 && t.bump_max_lu <= 1.0, "{t:?}");
+    assert!(t.dead_air_s <= 38.0 && t.clash_s <= 1.0 && t.both_sung_s <= 1.0 && t.bump_max_lu <= 1.0, "{t:?}");
     assert!(t.sung_lost_s <= 18.0 && t.cuts == 0, "{t:?}");
-    // DJ: longer mixes that land more drops, without more harm, and no cuts. The
-    // singing found runs past the sung notes of these sparsely sung songs (a mix must not miss a note), so DJ
-    // also skips sung intros, loops only unsung bars, twice waits for a last line off the phrase, and once takes a
-    // window its beats can check though too few to follow, a bar off the phrase.
+    // DJ can use longer instrumental run-ups. Both styles keep the two cold vocal openings intact.
     let dj = mix_totals(&run_mixes(crate::types::MixStyle::Dj));
     assert!(dj.duration_s >= 1.5 * t.duration_s && dj.drop_hit >= 10 && dj.drop_skipped == 0 && dj.double_drops >= 1, "{dj:?}");
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
     assert!(dj.cuts == 0 && dj.handovers >= 1 && dj.skip_in_s <= 40.0 && dj.dip_s <= 0.6 * t.dip_s && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
-    assert!(dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 3 >= dj.swaps, "{dj:?}");
+    assert!(dj.swap_on_bar == dj.swaps && dj.swap_on_phrase == dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
-    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 1.0 && dj.both_sung_s <= 5.0 && dj.bump_max_lu <= 1.0, "{dj:?}");
-    // A DJ runs the next song's opening under the outgoing song's last lines, one voice at a time (both_sung_s above
-    // holds the two apart), so much of the outgoing singing is under run-ups.
-    assert!(dj.sung_lost_s <= 15.0 && dj.sung_under_s <= 45.0, "{dj:?}");
-}
+    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 1.0 && dj.both_sung_s <= 1.0 && dj.bump_max_lu <= 1.0, "{dj:?}");
+    assert!(dj.sung_lost_s <= 15.0 && dj.sung_under_s <= 30.0, "{dj:?}");
 
-/// A song ending on a long beatless coda keeps a usable grid at its end: measured over the bars before the coda,
-/// where a mix leaves it.
-#[test]
-fn end_grids_hold_before_a_coda() {
-    let (a, truth) = analysed("long-coda-124");
-    let end = plan::at_end(&a.track).0;
-    assert!(plan::grid_ok(&end), "{:.1} bpm conf {:.2} stab {:.2}", end.bpm, end.bpm_confidence, end.stability);
-    assert!((end.bpm - truth.bpm).abs() < 0.5, "{} against {}", end.bpm, truth.bpm);
-}
-
-/// Each end's bars read what plays in them: a beat or none, singing or none, the bass or none.
-#[test]
-fn end_bars_read_what_plays() {
-    use crate::types::BarProfile;
-    // Eight bars of drums, 32 of the band, 16 sung, 8 of the band, 12 of pads: the profiles' 32 bars at each end.
-    let (a, _) = analysed("long-coda-124");
-    let (intro, outro) = (&a.track.intro_bars, &a.track.outro_bars);
-    assert_eq!((intro.len(), outro.len()), (32, 32));
-    let mean = |bars: &[BarProfile], f: fn(&BarProfile) -> f32| bars.iter().map(f).sum::<f32>() / bars.len() as f32;
-    let all = |bars: &[BarProfile], ok: fn(&BarProfile) -> bool| bars.iter().all(ok);
-    assert!(all(&intro[..8], |b| b.pulse >= 0.75 && b.voice <= 0.05), "drums: {:?}", &intro[..8]);
-    assert!(all(&intro[8..], |b| b.pulse >= 0.75 && b.voice < 0.4), "the band: {:?}", &intro[8..]);
-    assert!(mean(&outro[..12], |b| b.voice) >= 0.6, "sung: {:?}", &outro[..12]);
-    assert!(all(&outro[12..20], |b| b.pulse >= 0.75 && b.voice < 0.4 && b.low_db > -6.0), "the band: {:?}", &outro[12..20]);
-    assert!(all(&outro[20..], |b| b.pulse <= 0.3 && b.low_db < -20.0 && b.level_db < -6.0), "pads: {:?}", &outro[20..]);
-    assert!(outro.windows(2).all(|w| w[1].start_ms > w[0].start_ms), "in time order");
-    // A section starts where the change peaks: the band after the drums, the pads after the band (bar 20 of the
-    // ending), each the largest change near it; nothing near it within a steady section.
-    let peak = |bars: &[BarProfile], at: usize| (at.saturating_sub(3)..(at + 4).min(bars.len())).all(|i| i == at || bars[i].change < bars[at].change);
-    assert!(peak(intro, 8) && intro[8].change >= 0.1, "the band after the drums: {:?}", intro.iter().map(|b| b.change).collect::<Vec<_>>());
-    assert!(peak(outro, 20) && outro[20].change >= 0.8, "the pads after the band: {:?}", outro.iter().map(|b| b.change).collect::<Vec<_>>());
-    assert!(intro[14..30].iter().chain(&outro[24..29]).all(|b| b.change < 0.05), "steady sections change nothing");
-}
-
-/// Each end's beats sit on the music's own: nearly every sure beat within 10 ms of a true one (or 2.5 times the band's
-/// jitter, where its hits stray from the beat by that much), most of them sure, and a bar starting on the true
-/// downbeats; including a song whose band drifts and plays loose, and one whose breakdown is pads alone, whose
-/// swells peak after the beat.
-#[test]
-fn end_beats_sit_on_the_beat() {
-    for name in ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"] {
-        let (a, truth) = analysed(name);
-        let jitter = mix_songs().into_iter().chain(corpus_all()).find(|s| s.name == name).expect("a harness song").jitter_ms / 1000.0;
-        let tol = 0.010f64.max(2.5 * jitter);
-        for (end, beats) in [("intro", &a.track.intro_beats), ("outro", &a.track.outro_beats)] {
-            let near = |t: f64, of: &[f64]| of.iter().map(|x| (x - t).abs()).fold(f64::MAX, f64::min);
-            let sure: Vec<f64> = beats.iter().filter(|b| b.sure).map(|b| near(b.at_ms as f64 / 1000.0, &truth.beats)).collect();
-            assert!(sure.len() * 10 >= beats.len() * 7 && beats.len() >= 40, "{name} {end}: {} of {} sure", sure.len(), beats.len());
-            let off = sure.iter().filter(|d| **d > tol).count();
-            assert!(off * 20 <= sure.len(), "{name} {end}: {off} of {} sure beats over {:.0} ms from the beat", sure.len(), tol * 1000.0);
-            let downs: Vec<f64> = beats.iter().filter(|b| b.downbeat).map(|b| near(b.at_ms as f64 / 1000.0, &truth.downbeats)).collect();
-            assert!(downs.iter().filter(|d| **d <= 0.05).count() * 10 >= downs.len() * 9, "{name} {end}: downbeats {downs:?}");
-        }
-    }
-}
-
-/// Drops and exits within a beat are found; one where the song has none is a false alarm.
-#[test]
-fn landmarks_are_found() {
+    // Drops and exits within a beat are found; one where the song has none is a false alarm.
     // (found, truths, false alarms) for the drop and the exit.
     let mut tally = [(0, 0, 0); 2];
     for song in mix_songs().into_iter().chain(corpus()) {
@@ -1645,6 +1589,62 @@ pub struct EndAccuracy {
     pub lock20: f64,
     /// The share of true bar starts a stored downbeat marks, within a sixteenth.
     pub downbeats: f64,
+}
+
+/// A song ending on a long beatless coda keeps a usable grid at its end: measured over the bars before the coda,
+/// where a mix leaves it.
+#[test]
+fn end_grids_hold_before_a_coda() {
+    let (a, truth) = analysed("long-coda-124");
+    let end = plan::at_end(&a.track).0;
+    assert!(plan::grid_ok(&end), "{:.1} bpm conf {:.2} stab {:.2}", end.bpm, end.bpm_confidence, end.stability);
+    assert!((end.bpm - truth.bpm).abs() < 0.5, "{} against {}", end.bpm, truth.bpm);
+}
+
+/// Each end's bars read what plays in them: a beat or none, singing or none, the bass or none.
+#[test]
+fn end_bars_read_what_plays() {
+    use crate::types::BarProfile;
+    // Eight bars of drums, 32 of the band, 16 sung, 8 of the band, 12 of pads: the profiles' 32 bars at each end.
+    let (a, _) = analysed("long-coda-124");
+    let (intro, outro) = (&a.track.intro_bars, &a.track.outro_bars);
+    assert_eq!((intro.len(), outro.len()), (32, 32));
+    let mean = |bars: &[BarProfile], f: fn(&BarProfile) -> f32| bars.iter().map(f).sum::<f32>() / bars.len() as f32;
+    let all = |bars: &[BarProfile], ok: fn(&BarProfile) -> bool| bars.iter().all(ok);
+    assert!(all(&intro[..8], |b| b.pulse >= 0.75 && b.voice <= 0.05), "drums: {:?}", &intro[..8]);
+    assert!(all(&intro[8..], |b| b.pulse >= 0.75 && b.voice < 0.4), "the band: {:?}", &intro[8..]);
+    assert!(mean(&outro[..12], |b| b.voice) >= 0.6, "sung: {:?}", &outro[..12]);
+    assert!(all(&outro[12..20], |b| b.pulse >= 0.75 && b.voice < 0.4 && b.low_db > -6.0), "the band: {:?}", &outro[12..20]);
+    assert!(all(&outro[20..], |b| b.pulse <= 0.3 && b.low_db < -20.0 && b.level_db < -6.0), "pads: {:?}", &outro[20..]);
+    assert!(outro.windows(2).all(|w| w[1].start_ms > w[0].start_ms), "in time order");
+    // A section starts where the change peaks: the band after the drums, the pads after the band (bar 20 of the
+    // ending), each the largest change near it; nothing near it within a steady section.
+    let peak = |bars: &[BarProfile], at: usize| (at.saturating_sub(3)..(at + 4).min(bars.len())).all(|i| i == at || bars[i].change < bars[at].change);
+    assert!(peak(intro, 8) && intro[8].change >= 0.1, "the band after the drums: {:?}", intro.iter().map(|b| b.change).collect::<Vec<_>>());
+    assert!(peak(outro, 20) && outro[20].change >= 0.8, "the pads after the band: {:?}", outro.iter().map(|b| b.change).collect::<Vec<_>>());
+    assert!(intro[14..30].iter().chain(&outro[24..29]).all(|b| b.change < 0.05), "steady sections change nothing");
+}
+
+/// Each end's beats sit on the music's own: nearly every sure beat within 10 ms of a true one (or 2.5 times the band's
+/// jitter, where its hits stray from the beat by that much), most of them sure, and a bar starting on the true
+/// downbeats; including a song whose band drifts and plays loose, and one whose breakdown is pads alone, whose
+/// swells peak after the beat.
+#[test]
+fn end_beats_sit_on_the_beat() {
+    for name in ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"] {
+        let (a, truth) = analysed(name);
+        let jitter = mix_songs().into_iter().chain(corpus_all()).find(|s| s.name == name).expect("a harness song").jitter_ms / 1000.0;
+        let tol = 0.010f64.max(2.5 * jitter);
+        for (end, beats) in [("intro", &a.track.intro_beats), ("outro", &a.track.outro_beats)] {
+            let near = |t: f64, of: &[f64]| of.iter().map(|x| (x - t).abs()).fold(f64::MAX, f64::min);
+            let sure: Vec<f64> = beats.iter().filter(|b| b.sure).map(|b| near(b.at_ms as f64 / 1000.0, &truth.beats)).collect();
+            assert!(sure.len() * 10 >= beats.len() * 7 && beats.len() >= 40, "{name} {end}: {} of {} sure", sure.len(), beats.len());
+            let off = sure.iter().filter(|d| **d > tol).count();
+            assert!(off * 20 <= sure.len(), "{name} {end}: {off} of {} sure beats over {:.0} ms from the beat", sure.len(), tol * 1000.0);
+            let downs: Vec<f64> = beats.iter().filter(|b| b.downbeat).map(|b| near(b.at_ms as f64 / 1000.0, &truth.downbeats)).collect();
+            assert!(downs.iter().filter(|d| **d <= 0.05).count() * 10 >= downs.len() * 9, "{name} {end}: downbeats {downs:?}");
+        }
+    }
 }
 
 /// The median interval of `t`, seconds.

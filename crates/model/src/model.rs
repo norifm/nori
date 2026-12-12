@@ -14,7 +14,7 @@ pub struct Listen {
 }
 
 // Player types, redeclared below for uniffi.
-pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind};
+pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind};
 
 /// `starred` is a timestamp on the wire and a bool once stored.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -1175,6 +1175,7 @@ pub struct Beat {
 pub struct Edge {
     pub db: f32,
     pub bands: Vec<f32>,
+    pub chroma: Vec<f32>,
 }
 
 #[cfg(feature = "ffi")]
@@ -1317,6 +1318,7 @@ pub struct TransitionPrefs {
     pub bass_swap: bool,
     pub filter_effects: bool,
     pub keep_pitch: bool,
+    pub keep_albums: bool,
     pub replay_gain: bool,
     pub style: MixStyle,
 }
