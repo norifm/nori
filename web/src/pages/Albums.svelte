@@ -1,6 +1,6 @@
 <script lang="ts">
   // Every album, in the order picked, under a bar: the order and which way it runs, which drops the core's
-  // others (`album_sorts`; the one left last when the address names none, kept by the core), and the Filter
+  // others (`album_order`; the one left last when the address names none, kept by the core), and the Filter
   // (only the favorites, in that order, and the tags), a chip for each part on; Shuffle (random albums, each
   // whole) and a field finding albums by name or artist as it is typed head the page. Then the albums: a
   // grid, or a shelf per artist in the Artist order.
@@ -17,16 +17,20 @@
   import Page from "../ui/Page.svelte";
 
   let { sort: named }: { sort: string } = $props();
-  let sorts = $state<{ name: string; way: string }[]>([]);
-  let kept = $state("");
+  type Order = { names: string[]; name: string; reversed: boolean; way: string };
+  let order = $state<Order>();
   let favorites = $state(false);
   let filter = $state("");
   let metaFilter = $state<LibraryFilter>({});
   let facets = $state<LibraryFacets | null>(null);
   let filterOpen = $state(false);
-  void Promise.all([ask<string>("album_sorts"), ask<string>("album_sort")]).then(([all, k]) => {
-    sorts = JSON.parse(all);
-    kept = k;
+  $effect(() => {
+    void library.opened;
+    let gone = false;
+    void ask<string>("album_order", named).then((value) => {
+      if (!gone) order = JSON.parse(value);
+    });
+    return () => { gone = true; };
   });
   // The filter and its choices are the profile's: another opened, the filter goes and they are read again.
   $effect.pre(() => {
@@ -39,13 +43,13 @@
       gone = true;
     };
   });
-  const sort = $derived(named || kept);
-  const way = $derived(sorts.find((s) => s.name === sort)?.way ?? "");
+  const sort = $derived(order?.name ?? "");
+  const way = $derived(order?.way);
   const chips = $derived(filterChips(metaFilter));
   const filtered = $derived(favorites || !filterEmpty(metaFilter));
 
-  function choose(s: string) {
-    void ask("keep_album_sort", s);
+  async function choose(s: string) {
+    order = JSON.parse(await ask<string>("album_order", sort, s));
     go("albums", s);
   }
 </script>
@@ -58,13 +62,13 @@
     </div>
   {/snippet}
   {#if sort}
-    <AlbumGrid {sort} {favorites} {filter} {metaFilter} top="albums">
+    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} top="albums">
       {#snippet head()}
         <div class="bar">
           <button
             class="chip on"
             aria-label="{W.sortBy} {W.albumSorts[sort] ?? sort}"
-            onclick={(e) => ui.drop(e, sorts.map((s) => ({ label: W.albumSorts[s.name] ?? s.name, chosen: s.name === sort, run: () => choose(s.name) })))}
+            onclick={(e) => ui.drop(e, (order?.names ?? []).map((s) => ({ label: W.albumSorts[s] ?? s, chosen: s === sort, run: () => void choose(s) })))}
           >
             {W.albumSorts[sort] ?? sort}
             {#if way === "up"}<Icon name="arrow-up" />{:else if way === "down"}<Icon name="arrow-down" />{/if}

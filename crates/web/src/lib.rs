@@ -887,7 +887,7 @@ impl Nori {
     /// The next page of album grid `list` in `sort`'s order (with `favorites`, the starred albums, whole, or
     /// narrowed by `filter_json`): `{ albums, more }`, or null when none is to be read (one on its way, or the
     /// last in). `first` reads the grid from its first page again. A page that failed is read again with the next call.
-    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>) -> Result<String, JsValue> {
+    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let filter: nori_core::browse::LibraryFilter = match filter_json.as_deref().map(str::trim) {
             Some(s) if !s.is_empty() => serde_json::from_str(s).map_err(|e| error(e.to_string()))?,
@@ -907,7 +907,7 @@ impl Nori {
                 None => return Ok("null".into()),
             }
         };
-        let read = pages::album_page(&client, sort, favorites, offset, filter).await;
+        let read = pages::album_page(&client, sort, reversed, favorites, offset, filter).await;
         let mut grids = self.grids.borrow_mut();
         let pages = grids.iter_mut().find(|(l, _)| *l == list).map(|(_, p)| p);
         match read {
@@ -1127,19 +1127,32 @@ impl Nori {
         nori_look::cover::page_tint(Some(nori_look::cover::PageTint { item: kept_item, cover: kept_cover }), item, cover).cover
     }
 
-    /// The album grid's orders, in the order offered (`browse::album_sorts`): each by name (`newest`,
-    /// `artistRows`, ...) and the way it runs (`browse::album_sort_direction`: `up`, `down`, or `` shuffled).
-    pub fn album_sorts(&self) -> String {
-        use nori_core::browse::SortDirection;
-        let orders = nori_core::browse::album_sorts().into_iter().map(|s| {
-            let way = match nori_core::browse::album_sort_direction(s) {
-                SortDirection::Ascending => "up",
-                SortDirection::Descending => "down",
-                SortDirection::Shuffled => "",
-            };
-            json!({ "name": s.name(), "way": way })
-        });
-        Value::from(orders.collect::<Vec<_>>()).to_string()
+    /// The album grid's menu and selected direction, including a sort named by the route.
+    pub fn album_order(&self, named: String, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{album_sorts, AlbumOrder, SortDirection};
+        let sorts = album_sorts();
+        let indexed = self.rules().indexed;
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let mut order = AlbumOrder::saved(prefs.list_prefs.clone(), indexed);
+        if let Some(&sort) = sorts.iter().find(|s| s.name() == named) {
+            if sort != order.sort {
+                order = order.picked(sort, indexed);
+            }
+        }
+        if let Some(name) = pick {
+            let &sort = sorts.iter().find(|s| s.name() == name).ok_or_else(|| error(format!("no album order {name}")))?;
+            order = order.picked(sort, indexed);
+            for kept in order.kept() {
+                prefs.list_prefs.insert(kept.key, kept.value);
+            }
+            self.app.settings.put(prefs);
+        }
+        let way = match order.way(order.sort) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        Ok(json!({ "names": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(), "name": order.sort.name(), "reversed": order.reversed, "way": way }).to_string())
     }
 
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
@@ -1265,22 +1278,6 @@ impl Nori {
     /// Whether a list of `songs` songs offers a filter (`pages::filter_offered`).
     pub fn filter_offered(&self, songs: u32, filtering: bool) -> bool {
         nori_core::pages::filter_offered(songs, filtering)
-    }
-
-    /// The album grid's order as it was left, by name (`browse::album_sort_saved`).
-    pub fn album_sort(&self) -> String {
-        let prefs = self.app.settings.current().unwrap_or_default();
-        nori_core::browse::album_sort_saved(prefs.list_prefs).name().into()
-    }
-
-    /// Keeps `name` as the album grid's order (`browse::album_sort_kept`).
-    pub fn keep_album_sort(&self, name: String) -> Result<(), JsValue> {
-        let sort = nori_core::browse::AlbumSort::of_name(&name).ok_or_else(|| error(format!("no album order {name}")))?;
-        let kept = nori_core::browse::album_sort_kept(sort);
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        prefs.list_prefs.insert(kept.key, kept.value);
-        self.app.settings.put(prefs);
-        Ok(())
     }
 
     /// Where each artist's shelf starts among `albums` (JSON, in the Artist order: `browse::artist_rows`).

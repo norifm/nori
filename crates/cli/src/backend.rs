@@ -234,7 +234,7 @@ impl Msg {
 pub enum Req {
     Home,
     /// The albums in a `browse::album_sorts` order, `favorites` only the starred, narrowed by `filter`.
-    Albums { sort: nori_core::browse::AlbumSort, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
+    Albums { order: nori_core::browse::AlbumOrder, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
     Playlists,
     /// The Library's All list with pinned items first.
@@ -422,7 +422,7 @@ impl Session {
             let _ = tx.send(Msg::From(id, Box::new(Msg::Data(asked.clone(), r))));
         };
         let ask = match req.clone() {
-            Req::Albums { sort, favorites, filter, offset } => Some(PageAsk::Albums { sort, offset, favorites, filter }),
+            Req::Albums { order, favorites, filter, offset } => Some(PageAsk::Albums { order, offset, favorites, filter }),
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
             Req::Library { sort, reversed } => Some(PageAsk::Library { sort, reversed }),

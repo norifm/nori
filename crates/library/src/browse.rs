@@ -474,6 +474,10 @@ pub fn sort_way(natural: SortDirection, reversed: bool) -> SortDirection {
 /// Whether `list` was left turned around (the list settings, `listPrefs`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn sort_reversed_saved(prefs: std::collections::HashMap<String, String>, list: SortedList) -> bool {
+    reversed_saved(&prefs, list)
+}
+
+fn reversed_saved(prefs: &std::collections::HashMap<String, String>, list: SortedList) -> bool {
     prefs.get(reversed_key(list)).is_some_and(|v| v == "1")
 }
 
@@ -551,6 +555,35 @@ pub fn album_sort_saved(prefs: std::collections::HashMap<String, String>) -> Alb
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn album_sort_kept(sort: AlbumSort) -> ListPref {
     ListPref { key: ALBUMS_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// The albums menu selection. Only an indexed library can list albums in reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlbumOrder {
+    pub sort: AlbumSort,
+    pub reversed: bool,
+}
+
+impl AlbumOrder {
+    pub fn saved(prefs: std::collections::HashMap<String, String>, indexed: bool) -> Self {
+        let reversed = indexed && reversed_saved(&prefs, SortedList::Albums);
+        let sort = album_sort_saved(prefs);
+        Self { sort, reversed: reversed && sort != AlbumSort::Random }
+    }
+
+    pub fn picked(self, sort: AlbumSort, indexed: bool) -> Self {
+        let now = SortPick { order: self.sort as u32, reversed: self.reversed };
+        let pick = sort_picked(now, sort as u32, indexed && album_sort_direction(sort) != SortDirection::Shuffled);
+        Self { sort, reversed: pick.reversed }
+    }
+
+    pub fn way(self, sort: AlbumSort) -> SortDirection {
+        sort_way(album_sort_direction(sort), self.sort == sort && self.reversed)
+    }
+
+    pub fn kept(self) -> [ListPref; 2] {
+        [album_sort_kept(self.sort), sort_reversed_kept(SortedList::Albums, self.reversed)]
+    }
 }
 
 /// Where each artist's row starts among `albums` (in [`AlbumSort::ArtistRows`] order): an album
@@ -1429,6 +1462,28 @@ mod tests {
         assert_eq!(library_sections_shown(profile_rules(false).sections), [All, Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
         assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders]), [Albums, Songs], "only what is offered, and only the page's rows");
         assert_eq!(library_sections_shown(vec![Playlists, Albums]), [All, Albums, Playlists], "All with the playlists or the favorites alone");
+    }
+
+    #[test]
+    fn album_direction_follows_the_selected_order() {
+        let mut prefs = std::collections::HashMap::new();
+        for (sort, way) in [
+            (AlbumSort::ArtistRows, SortDirection::Ascending),
+            (AlbumSort::ArtistRows, SortDirection::Descending),
+            (AlbumSort::ByYear, SortDirection::Descending),
+            (AlbumSort::ByYear, SortDirection::Ascending),
+            (AlbumSort::Random, SortDirection::Shuffled),
+            (AlbumSort::Random, SortDirection::Shuffled),
+        ] {
+            let order = AlbumOrder::saved(prefs.clone(), true).picked(sort, true);
+            for p in order.kept() {
+                prefs.insert(p.key, p.value);
+            }
+            assert_eq!(AlbumOrder::saved(prefs.clone(), true), order);
+            assert_eq!(order.way(sort), way);
+            let guest = AlbumOrder::saved(prefs.clone(), false);
+            assert!(!guest.picked(sort, false).reversed);
+        }
     }
 
     #[test]

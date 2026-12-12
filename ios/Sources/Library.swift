@@ -277,10 +277,12 @@ final class SortBar: UIView {
         let sheet = UIAlertController(title: Say.sortBy, message: nil, preferredStyle: .actionSheet)
         for (i, name) in all.enumerated() {
             let action = UIAlertAction(title: Say.sort(name), style: .default) { [weak self] _ in
-                guard let self = self, i != self.now || self.kind == NORI_PAGE_LIBRARY else { return }
+                guard let self = self else { return }
+                let reversible = self.kind == NORI_PAGE_LIBRARY || self.kind == NORI_PAGE_ALBUMS
+                guard i != self.now || reversible else { return }
                 self.now = i
                 name.withCString { nori_ios_sort(self.kind, $0) }
-                if self.kind == NORI_PAGE_LIBRARY, let d = takenJSON(nori_ios_sorts(self.kind)) as? [String: Any], let ways = d["ways"] as? [Int] {
+                if reversible, let d = takenJSON(nori_ios_sorts(self.kind)) as? [String: Any], let ways = d["ways"] as? [Int] {
                     self.ways = ways
                 }
                 self.name()

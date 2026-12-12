@@ -17,11 +17,11 @@
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
 
-  let { sort, favorites = false, filter = "", metaFilter = {}, top, head }: { sort: string; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; top: string; head?: Snippet } = $props();
+  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; top: string; head?: Snippet } = $props();
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
   const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
-  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined)) as { albums?: Album[]; more: boolean } | null;
+  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined, reversed)) as { albums?: Album[]; more: boolean } | null;
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
   const first = reading(top, () => top, () => page(true));

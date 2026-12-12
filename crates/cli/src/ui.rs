@@ -501,6 +501,7 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         View::Support => h::SUPPORT,
         View::Downloads => h::DOWNLOADS,
         View::Search => h::RESULTS,
+        View::Albums if app.rules.indexed && app.library.album_order.sort != AlbumSort::Random => h::ALBUMS,
         View::Albums | View::Songs => h::SORTED,
         View::All => h::ALL,
         View::History => h::HISTORY,
@@ -798,18 +799,20 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Genres => (state(&l.genres), false, "genre", "genres"),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
     };
-    let mut direction = "";
+    use nori_core::browse::{library_sort_direction, sort_way, SortDirection};
+    let arrow = |way| match way {
+        SortDirection::Ascending => " ↑",
+        SortDirection::Descending => " ↓",
+        SortDirection::Shuffled => "",
+    };
+    let direction = match view {
+        View::All => arrow(sort_way(library_sort_direction(l.library_sort), l.library_reversed)),
+        View::Albums => arrow(l.album_order.way(l.album_order.sort)),
+        _ => "",
+    };
     let (order, favorites, chips) = match view {
-        View::All => {
-            use nori_core::browse::{library_sort_direction, sort_way, SortDirection};
-            direction = match sort_way(library_sort_direction(l.library_sort), l.library_reversed) {
-                SortDirection::Ascending => " ↑",
-                SortDirection::Descending => " ↓",
-                SortDirection::Shuffled => "",
-            };
-            (Some(crate::text::playlist_sort(l.library_sort)), false, Vec::new())
-        }
-        View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
+        View::All => (Some(crate::text::playlist_sort(l.library_sort)), false, Vec::new()),
+        View::Albums => (Some(crate::text::album_sort(l.album_order.sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),
         View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites, crate::text::filter_chips(&l.songs_filter)),
@@ -858,7 +861,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
                 let v = l.songs.ready().map_or(&[][..], Vec::as_slice);
                 song_line(&v[k], &marks, k + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[k], p)), true)
             }
-            View::Albums if l.album_sort == AlbumSort::ArtistRows => {
+            View::Albums if l.album_order.sort == AlbumSort::ArtistRows => {
                 // Under its artist: the album and its year.
                 let a = &albums[k];
                 let seal = if starred(&Item::Album(a.clone()), seals, stars) { format!(" {SEAL}") } else { String::new() };

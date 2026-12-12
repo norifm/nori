@@ -18,6 +18,8 @@ pub enum Ask {
     /// albums only, all in one answer. A non-empty `filter` queries the offline index (`Core::albums_filtered`).
     Albums {
         sort: String,
+        #[serde(default)]
+        reversed: bool,
         size: i32,
         offset: i32,
         #[serde(default)]
@@ -107,8 +109,6 @@ fn album_sort(name: &str) -> Result<AlbumSort, String> {
 impl Ask {
     fn read(self) -> Result<Read, String> {
         Ok(match self {
-            Ask::Albums { favorites: true, .. } => Read::StarredItems,
-            Ask::Albums { sort, size, offset, favorites: false, .. } => Read::AlbumList { kind: album_sort(&sort)?, size, offset, genre: None },
             Ask::Album { id, .. } => Read::AlbumById { id },
             Ask::Artists { .. } => Read::ArtistIndex,
             Ask::Artist { id, .. } => Read::ArtistById { id },
@@ -116,7 +116,7 @@ impl Ask {
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres => Read::GenreList,
-            Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
+            Ask::Albums { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -299,8 +299,8 @@ const GRID_PAGE: i32 = 500;
 
 /// A page of the album grid from `offset` in `sort`'s order (with `favorites`, the starred albums whole):
 /// its JSON, and where the page after it starts (`browse::next_album_page`).
-pub async fn album_page(client: &std::sync::Arc<Client>, sort: String, favorites: bool, offset: u32, filter: LibraryFilter) -> Result<(Value, Option<u32>), JsValue> {
-    let mut v = read_value(client, Ask::Albums { sort, size: GRID_PAGE, offset: offset as i32, favorites, filter }).await?;
+pub async fn album_page(client: &std::sync::Arc<Client>, sort: String, reversed: bool, favorites: bool, offset: u32, filter: LibraryFilter) -> Result<(Value, Option<u32>), JsValue> {
+    let mut v = read_value(client, Ask::Albums { sort, reversed, size: GRID_PAGE, offset: offset as i32, favorites, filter }).await?;
     let next = v.as_object_mut().and_then(|m| m.remove("next")).and_then(|n| n.as_u64()).map(|n| n as u32);
     Ok((v, next))
 }
@@ -345,13 +345,17 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
 async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, JsValue> {
     let core = client.core();
     match ask {
-        Ask::Albums { sort, size, offset, favorites, filter } if !filter.is_empty() => {
+        Ask::Albums { sort, reversed, size, offset, favorites, filter } => {
             let sort = album_sort(&sort).map_err(error)?;
-            let v = core.albums_filtered(sort, false, favorites, filter, offset as u32, size as u32).map_err(|e| net_error(e.into()))?;
-            let got = v.len() as u32;
+            let order = nori_core::browse::AlbumOrder { sort, reversed };
+            let whole = favorites && filter.is_empty();
+            let mut last = None;
+            client.read_album_grid(order, favorites, filter, offset as u32, size as u32, |p| last = Some(p)).await.map_err(net_error)?;
+            let Some(Page::Albums { v }) = last else { return Ok(Value::Null) };
+            let next = nori_core::browse::next_album_page(sort, whole, offset as u32, size as u32, v.len() as u32);
             let mut out = page(client, Page::Albums { v });
             if let Value::Object(m) = &mut out {
-                m.insert("next".into(), json!(nori_core::browse::next_album_page(sort, false, offset as u32, size as u32, got)));
+                m.insert("next".into(), json!(next));
             }
             return Ok(out);
         }
@@ -422,26 +426,9 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
         Ask::Library { sort, reversed } => return library_page(client, sort, reversed).await,
         _ => {}
     }
-    let paged = match &ask {
-        Ask::Albums { sort, size, offset, favorites, .. } => Some((album_sort(sort).map_err(error)?, *favorites, *offset as u32, *size as u32)),
-        _ => None,
-    };
     let mut last = None;
     client.read_each(ask.read().map_err(error)?, |p| last = Some(p)).await.map_err(net_error)?;
-    let p = match (last, paged) {
-        (None, _) => return Ok(Value::Null),
-        (Some(Page::StarredPage { v }), Some((sort, true, ..))) => Page::Albums { v: core.favorite_albums_in_order(v.albums, sort, false).map_err(|e| error(e.to_string()))? },
-        (Some(p), _) => p,
-    };
-    let got = match &p {
-        Page::Albums { v } => v.len() as u32,
-        _ => 0,
-    };
-    let mut v = page(client, p);
-    if let (Some((sort, favorites, offset, asked)), Value::Object(m)) = (paged, &mut v) {
-        m.insert("next".into(), json!(nori_core::browse::next_album_page(sort, favorites, offset, asked, got)));
-    }
-    Ok(v)
+    Ok(last.map_or(Value::Null, |p| page(client, p)))
 }
 
 /// The season's paper the mix cards are dyed on: light, dark, and whether the dark is worn.

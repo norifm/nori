@@ -600,7 +600,7 @@ fn the_library_has_its_places_and_orders() {
     let at = lines.iter().position(|l| l.starts_with("Favorites")).unwrap_or_else(|| panic!("{s}"));
     assert_eq!(lines[at], "Favorites   Downloads 511 MB   History", "{s}");
     assert!(lines[at + 1].is_empty() && lines[at + 2].starts_with("All   Albums   Artists") && lines[at + 3].is_empty(), "{s}");
-    assert!(lines[at + 4].starts_with("3 albums") && lines[at + 4].ends_with("Sort by  Title") && lines[at + 5] == "Shuffle", "{s}");
+    assert!(lines[at + 4].starts_with("3 albums") && lines[at + 4].ends_with("Sort by  Title ↑") && lines[at + 5] == "Shuffle", "{s}");
     // The places open, H opens History, shuffling plays the library.
     let r = hit_rect(&a, Hit::Place(crate::app::Place::Favorites));
     click(&mut a, r.x + 1, r.y);
@@ -612,23 +612,28 @@ fn the_library_has_its_places_and_orders() {
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleLibrary { albums: true }));
     // S: the next of the core's orders, kept, read again; Artist is a shelf per artist.
+    let order = |sort| nori_core::browse::AlbumOrder { sort, reversed: false };
     let orders: Vec<nori_core::browse::AlbumSort> = nori_core::browse::album_sorts();
-    assert_eq!(a.library.album_sort, orders[0], "Title first");
+    assert_eq!(a.library.album_order.sort, orders[0], "Title first");
     a.cmds.clear();
     key(&mut a, KeyCode::Char('S'));
     let artist = nori_core::browse::AlbumSort::ArtistRows;
-    assert_eq!(a.library.album_sort, artist);
+    assert_eq!(a.library.album_order.sort, artist);
     let no_filter = nori_core::browse::LibraryFilter::default();
-    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::album_sort_kept(artist)), Cmd::Load(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 })]);
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::album_sort_kept(artist)), Cmd::Load(Req::Albums { order: order(artist), favorites: false, filter: no_filter.clone(), offset: 0 })]);
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(albums[..1].to_vec()))));
     let pending = draw(&mut a, 120, 30);
     assert!(pending.contains("Third") && !pending.contains('░'), "the last list stays and a late answer in the old order is skipped");
-    a.handle(Msg::Data(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums.clone()))));
+    a.handle(Msg::Data(Req::Albums { order: order(artist), favorites: false, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums.clone()))));
     let s = draw(&mut a, 120, 30);
     let lines: Vec<&str> = s.lines().map(str::trim_end).collect();
     let ann = lines.iter().position(|l| l.trim_start().starts_with("Ann")).unwrap_or_else(|| panic!("{s}"));
     assert!(lines[ann].ends_with("2 albums") && lines[ann + 1].contains("  First") && lines[ann + 2].contains("  Second") && lines[ann + 3].trim_start().starts_with("Bo"), "{s}");
     assert!(s.contains("Sort by  Artist"), "{s}");
+    key(&mut a, KeyCode::Char('V'));
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Artist ↓"));
+    key(&mut a, KeyCode::Char('V'));
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Artist ↑"));
     // An artist's line opens the artist, in the source of their albums.
     a.library.albums_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Shelf(2)).unwrap();
     a.cmds.clear();
@@ -637,11 +642,11 @@ fn the_library_has_its_places_and_orders() {
     // *: only the favorites, in the order chosen; another order keeps them so.
     a.go(View::Albums);
     key(&mut a, KeyCode::Char('*'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: artist, favorites: true, filter: no_filter.clone(), offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: order(artist), favorites: true, filter: no_filter.clone(), offset: 0 })));
     key(&mut a, KeyCode::Char('S'));
     let year = orders[2];
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: year, favorites: true, filter: no_filter.clone(), offset: 0 })));
-    a.handle(Msg::Data(Req::Albums { sort: year, favorites: true, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums[..1].to_vec()))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: order(year), favorites: true, filter: no_filter.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Albums { order: order(year), favorites: true, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums[..1].to_vec()))));
     assert!(!a.library.album_pages.more(), "the favorites come whole");
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Year"));
 
@@ -794,15 +799,15 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     key(&mut a, KeyCode::Enter);
     let want = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
     assert_eq!(a.library.albums_filter, want);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: false, filter: want.clone(), offset: 0 })));
-    a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, filter: want, offset: 0 }, Ok(Data::Albums(vec![album("a1", "Kind")]))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: false, filter: want.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Albums { order: a.library.album_order, favorites: false, filter: want, offset: 0 }, Ok(Data::Albums(vec![album("a1", "Kind")]))));
     let shown = draw(&mut a, 120, 30);
     assert!(shown.contains("Jazz   Sort by  Title"), "{shown}");
     // The favorites switched on in the same menu, the genre kept.
     key(&mut a, KeyCode::Char('T'));
     key(&mut a, KeyCode::Enter);
     assert!(a.library.albums_favorites);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: true, filter: LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: true, filter: LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, offset: 0 })));
     // Clear filters, the favorites too, from the bottom of the filter menu.
     key(&mut a, KeyCode::Char('T'));
     for _ in 0..7 {
@@ -810,7 +815,7 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     }
     key(&mut a, KeyCode::Enter);
     assert!(a.library.albums_filter.is_empty() && !a.library.albums_favorites);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: false, filter: LibraryFilter::default(), offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: false, filter: LibraryFilter::default(), offset: 0 })));
 }
 
 #[test]
@@ -2719,7 +2724,7 @@ fn the_main_screens() {
 
 /// The albums' first page in the first order.
 fn albums_req() -> Req {
-    Req::Albums { sort: nori_core::browse::AlbumSort::ByName, favorites: false, filter: Default::default(), offset: 0 }
+    Req::Albums { order: nori_core::browse::AlbumOrder::saved(Default::default(), false), favorites: false, filter: Default::default(), offset: 0 }
 }
 
 /// The songs' first page by title.
@@ -4145,7 +4150,7 @@ fn local_files_are_added_with_nothing_to_type() {
 fn pages_are_read_again_once_the_index_fills() {
     let mut a = app();
     a.go(View::Albums);
-    a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, filter: Default::default(), offset: 0 }, Ok(Data::Albums(Vec::new()))));
+    a.handle(Msg::Data(Req::Albums { order: a.library.album_order, favorites: false, filter: Default::default(), offset: 0 }, Ok(Data::Albums(Vec::new()))));
     a.go(View::Home);
     a.cmds.clear();
     a.handle(Msg::Indexed("Offline index: 2 songs, 1 albums, 1 artists".into()));

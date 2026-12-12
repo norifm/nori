@@ -9,7 +9,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use nori_core::browse::{AlbumSort, LibraryFacets, LibraryFilter, LibrarySort, SortDirection, SortedList};
+use nori_core::browse::{AlbumOrder, AlbumSort, LibraryFacets, LibraryFilter, LibrarySort, SortDirection, SortedList};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
@@ -668,7 +668,7 @@ pub struct App {
     form: Option<crate::form::Form>,
     /// The album list's pages, its order, and whether only the favorites.
     album_pages: Paged<u32>,
-    album_sort: AlbumSort,
+    album_order: AlbumOrder,
     albums_favorites: bool,
     albums_filter: LibraryFilter,
     albums_facets: Option<LibraryFacets>,
@@ -1074,7 +1074,7 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
 fn sketch(req: &Req) -> Vec<SketchPart> {
     use nori_core::sketch::Reading;
     sketch_of(match req {
-        Req::Home(_) | Req::Page(PageAsk::Albums { offset: 0, sort: AlbumSort::ArtistRows, .. }) => Some(Reading::Home),
+        Req::Home(_) | Req::Page(PageAsk::Albums { offset: 0, order: AlbumOrder { sort: AlbumSort::ArtistRows, .. }, .. }) => Some(Reading::Home),
         Req::Page(PageAsk::History(None) | PageAsk::Downloads) => Some(Reading::Songs),
         Req::Page(PageAsk::Decades | PageAsk::Stats { .. }) => Some(Reading::Genres),
         Req::Page(ask) => ask.reading(),
@@ -1280,7 +1280,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             stats_period: nori_core::browse::StatsPeriod::OPENED,
             stats_source: nori_core::browse::StatsSource::Device,
             stats_server: None,
-            album_sort: AlbumSort::ByName,
+            album_order: AlbumOrder { sort: AlbumSort::ByName, reversed: false },
             albums_favorites: false,
             albums_filter: LibraryFilter::default(),
             albums_facets: None,
@@ -2590,12 +2590,12 @@ impl App {
                 self.home_req()
             }
             View::Albums => {
-                self.album_sort = nori_core::browse::album_sort_saved(self.root.app.settings.current().unwrap_or_default().list_prefs);
+                self.album_order = AlbumOrder::saved(self.root.app.settings.current().unwrap_or_default().list_prefs, self.session.as_ref().is_some_and(|s| s.rules().indexed));
                 self.show_album_sorts();
                 self.load_facets_if_needed(true);
                 self.album_pages.reset();
-                let (sort, favorites, filter) = (self.album_sort, self.albums_favorites, self.albums_filter.clone());
-                self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { sort, offset, favorites, filter: filter.clone() }))
+                let (order, favorites, filter) = (self.album_order, self.albums_favorites, self.albums_filter.clone());
+                self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { order, offset, favorites, filter: filter.clone() }))
             }
             View::Shelf => self.row_open(),
             View::Artists => {
@@ -3004,6 +3004,11 @@ impl App {
 
     fn data(&mut self, req: Req, r: Result<Data, String>) {
         let ui = self.ui();
+        if let Req::Page(PageAsk::Albums { order, favorites, filter, .. }) = &req {
+            if (*order, *favorites, filter) != (self.album_order, self.albums_favorites, &self.albums_filter) {
+                return;
+            }
+        }
         let shown = self.want.contains(&req);
         if shown && matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(false);
@@ -3050,12 +3055,9 @@ impl App {
             Data::Page(got) if matches!(req, Req::Page(PageAsk::HomeRow { .. })) => self.row_page(&req, got),
             Data::Page(PageGot::Albums(v)) => {
                 // Pages of the list, each asked for once the one before came full.
-                let Req::Page(PageAsk::Albums { sort, offset, favorites, filter }) = req else { return };
-                if (sort, favorites, &filter) != (self.album_sort, self.albums_favorites, &self.albums_filter) {
-                    return;
-                }
-                if let Some(next) = albums_paged(&mut self.lists.albums, &mut self.album_pages, sort, favorites && filter.is_empty(), offset, &v) {
-                    self.on_session(|s| s.load(Req::Page(PageAsk::Albums { sort, offset: next, favorites, filter })));
+                let Req::Page(PageAsk::Albums { order, offset, favorites, filter }) = req else { return };
+                if let Some(next) = albums_paged(&mut self.lists.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v) {
+                    self.on_session(|s| s.load(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })));
                 }
                 self.narrowed();
             }
@@ -3576,8 +3578,8 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         let pick = |v: &[Card]| kept_cards(&find, v);
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
-        ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
-        if self.album_sort == AlbumSort::ArtistRows {
+        ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
+        if self.album_order.sort == AlbumSort::ArtistRows {
             let starts = nori_core::browse::artist_rows(albums.clone());
             let ends = starts.iter().skip(1).copied().chain([albums.len() as u32]);
             let shown = ui.get_album_rows();
@@ -3639,32 +3641,21 @@ impl App {
         let ui = self.ui();
         ui.set_albums_filter_offered(self.stars() || self.described(true));
         ui.set_albums_filter_chips(filter_chips(&self.albums_filter, self.albums_favorites));
-        let sorts = nori_core::browse::album_sorts();
-        ui.set_album_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::album_sort(s))).collect::<Vec<_>>())));
-        let way = |s| match nori_core::browse::album_sort_direction(s) {
-            nori_core::browse::SortDirection::Ascending => 1,
-            nori_core::browse::SortDirection::Descending => -1,
-            nori_core::browse::SortDirection::Shuffled => 0,
-        };
-        ui.set_album_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s)).collect::<Vec<i32>>())));
-        ui.set_album_sort(sorts.iter().position(|&s| s == self.album_sort).unwrap_or(0) as i32);
+        show_album_order(&ui, self.album_order);
         if self.lists.albums.is_empty() {
-            ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
+            ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
         }
     }
 
     /// Reads the albums again in the order chosen in the sort menu, and keeps it.
     fn sort_albums(&mut self, at: usize) {
         let Some(&sort) = nori_core::browse::album_sorts().get(at) else { return };
-        if sort == self.album_sort {
+        let order = self.album_order.picked(sort, self.session.as_ref().is_some_and(|s| s.rules().indexed));
+        if order == self.album_order {
             return;
         }
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        let kept = nori_core::browse::album_sort_kept(sort);
-        prefs.list_prefs.insert(kept.key, kept.value);
-        settings.put(prefs);
-        self.album_sort = sort;
+        self.album_order = order;
+        self.keep_sort(nori_core::browse::album_sort_kept(sort), SortedList::Albums, order.reversed);
         self.reload_albums();
     }
 
@@ -3682,10 +3673,11 @@ impl App {
 
     /// Reads the album list again from the top, in its order and filter.
     fn reload_albums(&mut self) {
+        self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Albums { .. })));
         self.show_album_sorts();
         self.album_pages.reset();
         if let Some(offset) = self.album_pages.ask() {
-            self.load(Req::Page(PageAsk::Albums { sort: self.album_sort, offset, favorites: self.albums_favorites, filter: self.albums_filter.clone() }));
+            self.load(Req::Page(PageAsk::Albums { order: self.album_order, offset, favorites: self.albums_favorites, filter: self.albums_filter.clone() }));
         }
     }
 
@@ -8787,6 +8779,13 @@ fn top_card(found: &nori_core::SearchResult, t: nori_core::search::SearchItem) -
     }
 }
 
+fn show_album_order(ui: &AppWindow, order: AlbumOrder) {
+    let (labels, ways, at) = sort_menu(&nori_core::browse::album_sorts(), order.sort, order.reversed, words::album_sort, nori_core::browse::album_sort_direction);
+    ui.set_album_sorts(labels);
+    ui.set_album_sort_ways(ways);
+    ui.set_album_sort(at);
+}
+
 fn sort_menu<S: Copy + Eq>(
     sorts: &[S], current: S, reversed: bool, label: fn(S) -> &'static str, direction: fn(S) -> SortDirection,
 ) -> (ModelRc<SharedString>, ModelRc<i32>, i32) {
@@ -12379,7 +12378,7 @@ pub(crate) mod tests {
         };
         let idle = step(1000);
         ui.set_loading(true);
-        ui.set_sketch(ModelRc::new(VecModel::from(sketch(&Req::Page(PageAsk::Albums { sort: nori_core::browse::AlbumSort::Newest, offset: 0, favorites: false, filter: Default::default() })))));
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch(&Req::Page(PageAsk::Albums { order: AlbumOrder { sort: AlbumSort::Newest, reversed: false }, offset: 0, favorites: false, filter: Default::default() })))));
         let blank = step(1);
         assert!(step(100).as_slice() == blank.as_slice(), "nothing shows inside the quick-load time");
         step(200);
@@ -13913,6 +13912,32 @@ pub(crate) mod tests {
 
     fn song_rows(titles: &[&str]) -> ModelRc<SongRow> {
         ModelRc::new(VecModel::from(titles.iter().enumerate().map(|(i, t)| SongRow { title: (*t).into(), index: i as i32, ..Default::default() }).collect::<Vec<_>>()))
+    }
+
+    #[test]
+    fn album_order_menu_works_in_the_grid_and_artist_shelves() {
+        use nori_core::browse::album_sorts;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_view(View::Albums);
+        let picked = Rc::new(std::cell::Cell::new(None));
+        let seen = picked.clone();
+        ui.on_album_sort_chosen(move |i| seen.set(Some(i)));
+        ui.show().unwrap();
+        let sorts = album_sorts();
+        let mut current = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
+        for (next, expected) in [(1, (AlbumSort::ArtistRows, false)), (1, (AlbumSort::ArtistRows, true)), (2, (AlbumSort::ByYear, false))] {
+            show_album_order(&ui, current);
+            assert_eq!(ui.get_album_sort_ways().row_data(ui.get_album_sort() as usize), Some(if current.reversed { -1 } else { 1 }));
+            ui.set_albums_in_rows(current.sort == AlbumSort::ArtistRows);
+            let shot = settled(&ui);
+            if current.sort == AlbumSort::ArtistRows {
+                keep_shot(&shot, if current.reversed { "artist-desc" } else { "artist-asc" });
+            }
+            choose_option(&ui, words::album_sort(current.sort), next);
+            let index = picked.take().expect("the album menu sent the selection");
+            current = current.picked(sorts[index as usize], true);
+            assert_eq!((current.sort, current.reversed), expected);
+        }
     }
 
     #[test]

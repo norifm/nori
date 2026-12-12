@@ -216,7 +216,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "f", Action::Star, "Favorite or not", [(Char('f'), N)]),
     b!(List, "i", Action::Jam, "Start a jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),
     b!(List, "S", Action::Sort, "Sort", [(Char('S'), S), (Char('S'), N)]),
-    b!(List, "V  ↑↓", Action::ReverseSort, "All", [(Char('V'), S), (Char('V'), N)]),
+    b!(List, "V  ↑↓", Action::ReverseSort, "Sort", [(Char('V'), S), (Char('V'), N)]),
     b!(List, "*", Action::Favorites, "The albums or songs: only the favorites, or all; the stats: this device or all devices", [(Char('*'), S), (Char('*'), N)]),
     b!(List, "T", Action::Filter, "Filter albums or songs: favorites, genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),

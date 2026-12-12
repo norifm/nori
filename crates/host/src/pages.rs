@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter, LibraryRow, LibrarySection, LibrarySort};
+use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumOrder, HomeShelf, LibraryFacets, LibraryFilter, LibraryRow, LibrarySection, LibrarySort};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -26,7 +26,7 @@ pub enum PageAsk {
     /// The albums in `sort`'s order, a page from `offset` (more follow while pages come full); with
     /// `favorites`, the starred ones only, all on one page (`browse::next_album_page`). A non-empty `filter`
     /// queries the offline index (`Core::albums_filtered`).
-    Albums { sort: AlbumSort, offset: u32, favorites: bool, filter: LibraryFilter },
+    Albums { order: AlbumOrder, offset: u32, favorites: bool, filter: LibraryFilter },
     Artists,
     Playlists,
     /// What the account has starred.
@@ -292,23 +292,10 @@ impl Handle {
         let pages_in = |source: Option<String>, read: Read, make: &dyn Fn(Page) -> Option<PageGot>| reading(&mut |got| read_pages_in(&self.client, source.clone(), read.clone(), got), make);
         let pages = |read: Read, make: &dyn Fn(Page) -> Option<PageGot>| pages_in(None, read, make);
         match ask {
-            PageAsk::Albums { sort, offset, favorites, filter } if !filter.is_empty() => each(
-                self.core.albums_filtered(sort, false, favorites, filter, offset, ALBUM_PAGE).map(PageGot::Albums).map_err(PageFailed::Stored),
+            PageAsk::Albums { order, offset, favorites, filter } => reading(
+                &mut |got| block_on(self.client.read_album_grid(order, favorites, filter.clone(), offset, ALBUM_PAGE, got)),
+                &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None },
             ),
-            PageAsk::Albums { sort, favorites: true, .. } => {
-                pages(Read::StarredItems, &|p| {
-                    if let Page::StarredPage { v } = p {
-                        let ordered = self.core.favorite_albums_in_order(v.albums, sort, false).unwrap_or_default();
-                        Some(PageGot::Albums(ordered))
-                    } else {
-                        None
-                    }
-                });
-            }
-            PageAsk::Albums { sort, offset, favorites: false, .. } => {
-                let read = Read::AlbumList { kind: sort, size: ALBUM_PAGE as i32, offset: offset as i32, genre: None };
-                pages(read, &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None });
-            }
             PageAsk::Artists => pages(Read::ArtistIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Artists(v)) } else { None }),
             PageAsk::Favorites => pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Favorites(Box::new(v))) } else { None }),
             PageAsk::Playlists => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v)) } else { None }),
@@ -634,7 +621,7 @@ mod tests {
 
     #[test]
     fn only_a_first_read_is_sketched() {
-        let albums = |offset| PageAsk::Albums { sort: AlbumSort::Newest, offset, favorites: false, filter: LibraryFilter::default() };
+        let albums = |offset| PageAsk::Albums { order: AlbumOrder { sort: nori_core::browse::AlbumSort::Newest, reversed: false }, offset, favorites: false, filter: LibraryFilter::default() };
         let songs = |offset| PageAsk::Songs { sort: String::new(), reversed: false, favorites: false, offset, filter: LibraryFilter::default() };
         let row = |offset| PageAsk::HomeRow { row: HomeRow::Recent, offset };
         for (ask, want) in [

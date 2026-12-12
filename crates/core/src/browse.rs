@@ -261,6 +261,34 @@ impl Core {
     }
 }
 
+impl Client {
+    /// The album grid, with indexed orders applied before paging and favorites sorted as a whole.
+    pub async fn read_album_grid(&self, order: AlbumOrder, favorites: bool, filter: LibraryFilter, offset: u32, size: u32, mut each: impl FnMut(Page)) -> NetResult<()> {
+        let AlbumOrder { sort, reversed } = order;
+        if !filter.is_empty() {
+            each(Page::Albums { v: self.core.albums_filtered(sort, reversed, favorites, filter, offset, size)? });
+        } else if favorites {
+            let mut failed = None;
+            self.read_each(Read::StarredItems, |p| {
+                if let Page::StarredPage { v } = p {
+                    match self.core.favorite_albums_in_order(v.albums, sort, reversed) {
+                        Ok(v) => each(Page::Albums { v }),
+                        Err(e) => failed = Some(e),
+                    }
+                }
+            }).await?;
+            if let Some(e) = failed {
+                return Err(e.into());
+            }
+        } else if reversed {
+            each(Page::Albums { v: self.core.albums_indexed(sort, reversed, offset, size)? });
+        } else {
+            self.read_each(Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None }, each).await?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Albums offered by the provider's Home feed, or a fresh random library page.
@@ -1031,6 +1059,31 @@ pub(crate) mod tests {
         db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
         let ids: Vec<String> = core.decade_songs(1990).unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["c", "e", "b"]);
+    }
+
+    #[test]
+    fn artist_order_turns_before_album_paging() {
+        use crate::client::tests::{client, two_addresses};
+        let (client, server) = client(two_addresses());
+        let albums = [("a", "Zed"), ("b", "Ada"), ("c", "Gill")].map(|(id, artist)| crate::Album {
+            id: id.into(), name: id.into(), artist: artist.into(), artist_id: Some(artist.into()), ..Default::default()
+        });
+        db::index(&mut client.core.db.lock(), &[], &albums, &[]).unwrap();
+        server.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"b","name":"b","artist":"Ada"},{"id":"c","name":"c","artist":"Gill"}]}}}"#);
+        let read = |reversed, offset| {
+            let order = AlbumOrder { sort: AlbumSort::ArtistRows, reversed };
+            let mut ids = String::new();
+            crate::transport::block_on(client.read_album_grid(order, false, LibraryFilter::default(), offset, 2, |p| {
+                ids = p.albums().into_iter().map(|a| a.id).collect();
+            })).unwrap();
+            ids
+        };
+        assert_eq!(read(false, 0), "bc");
+        assert_eq!(read(true, 0), "ac");
+        assert_eq!(read(true, 2), "b");
+        let asked = server.asked();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("alphabeticalByArtist"));
     }
 
     #[test]

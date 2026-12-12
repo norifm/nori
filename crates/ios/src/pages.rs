@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nori_core::browse::{
-    album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
+    AlbumOrder, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
     next_album_page, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts,
     library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, sort_way,
     AlbumSort, HomeShelf, LibraryItem, LibraryRow, LibrarySort, SortDirection, SortedList, SortPick,
@@ -630,22 +630,14 @@ fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
 
 /// A page of an album grid from `offset`, or with `favorites` the starred albums whole in `sort`'s order:
 /// more follow while pages come full (`browse::next_album_page`).
-fn album_grid(token: u64, client: &nori_core::client::Client, sort: AlbumSort, favorites: bool, offset: i32) {
+fn album_grid(token: u64, client: &nori_core::client::Client, order: AlbumOrder, favorites: bool, offset: i32) {
     let at = paging::From::Offset(offset as u32);
     if offset == 0 {
         paging::first(token, at);
     }
-    let read = if favorites {
-        Read::StarredItems
-    } else {
-        Read::AlbumList { kind: sort, size: ALBUM_PAGE, offset, genre: None }
-    };
-    let read = pages_sent(client, token, read, &|p| {
-        let v = match p {
-            Page::Albums { v } => v,
-            Page::StarredPage { v } => client.core().favorite_albums_in_order(v.albums, sort, false).unwrap_or_default(),
-            _ => return None,
-        };
+    let sort = order.sort;
+    let read = pages_from(token, &mut |got| nori_core::transport::block_on(client.read_album_grid(order, favorites, Default::default(), offset as u32, ALBUM_PAGE as u32, got)), &|p| {
+        let Page::Albums { v } = p else { return None };
         let sections = if sort == AlbumSort::ArtistRows {
             artist_shelves(&v)
         } else {
@@ -1034,7 +1026,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_ALBUMS => album_grid(
             token,
             &client,
-            album_sort_saved(list_prefs()),
+            AlbumOrder::saved(list_prefs(), core.rules().indexed),
             arg == ALBUMS_FAVORITES,
             arg.parse().unwrap_or(0),
         ),
@@ -2299,11 +2291,15 @@ pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
         let prefs = list_prefs();
         let v = match kind {
             PAGE_LIBRARY => library_orders(prefs),
-            PAGE_ALBUMS => json!({
-                "now": album_sort_saved(prefs).name(),
-                "all": album_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
-                "ways": album_sorts().into_iter().map(|s| way(album_sort_direction(s))).collect::<Vec<_>>(),
-            }),
+            PAGE_ALBUMS => {
+                let order = AlbumOrder::saved(prefs, with_session(|s| s.rules().indexed).unwrap_or(false));
+                let sorts = album_sorts();
+                json!({
+                    "now": order.sort.name(),
+                    "all": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(),
+                    "ways": sorts.iter().map(|&s| way(order.way(s))).collect::<Vec<_>>(),
+                })
+            }
             PAGE_SONGS => json!({
                 "now": song_sort_saved(prefs),
                 "all": song_sorts().into_iter().map(|s| s.name).collect::<Vec<_>>(),
@@ -2336,14 +2332,14 @@ pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
         with_session(|s| {
             let settings = &s.core.session.settings;
             let Some(mut prefs) = settings.current() else { return };
-            if keep_order(&mut prefs.list_prefs, kind, name).is_some() {
+            if keep_order(&mut prefs.list_prefs, kind, name, s.rules().indexed).is_some() {
                 settings.put(prefs);
             }
         });
     })
 }
 
-fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String) -> Option<()> {
+fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String, indexed: bool) -> Option<()> {
     let kept = match kind {
         PAGE_LIBRARY => {
             let sort = LibrarySort::of_name(&name)?;
@@ -2353,7 +2349,12 @@ fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String) -> O
             prefs.insert(direction.key, direction.value);
             Some(library_sort_kept(sort))
         }
-        PAGE_ALBUMS => album_sorts().into_iter().find(|s| s.name() == name).map(album_sort_kept),
+        PAGE_ALBUMS => {
+            let sort = album_sorts().into_iter().find(|s| s.name() == name)?;
+            let [kept, direction] = AlbumOrder::saved(prefs.clone(), indexed).picked(sort, indexed).kept();
+            prefs.insert(direction.key, direction.value);
+            Some(kept)
+        }
         PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => Some(song_sort_kept(name)),
         PAGE_ARTISTS => artist_sorts().into_iter().find(|s| s.name() == name).map(artist_sort_kept),
         PAGE_PLAYLISTS => playlist_sorts().into_iter().find(|s| s.name() == name).map(playlist_sort_kept),
@@ -2820,11 +2821,11 @@ mod tests {
             ("name", LibrarySort::ByName, true, [-1, -1]),
             ("recent", LibrarySort::Recent, false, [-1, 1]),
         ] {
-            keep_order(&mut prefs, PAGE_LIBRARY, name.into()).unwrap();
+            keep_order(&mut prefs, PAGE_LIBRARY, name.into(), true).unwrap();
             assert_eq!(library_order(prefs.clone()), (sort, reversed));
             assert_eq!(library_orders(prefs.clone()), json!({ "now": name, "all": ["recent", "name"], "ways": ways }));
         }
-        keep_order(&mut prefs, PAGE_PLAYLISTS, "name".into()).unwrap();
+        keep_order(&mut prefs, PAGE_PLAYLISTS, "name".into(), true).unwrap();
         assert_eq!(library_order(prefs), (LibrarySort::Recent, false));
     }
 
