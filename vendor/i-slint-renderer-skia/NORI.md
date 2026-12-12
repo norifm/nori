@@ -21,5 +21,5 @@ Direct3D 12 wraps a texture in the state wgpu left it in (a render target to dra
 resource to sample), not PRESENT: Skia's barriers from a state the texture wasn't in left wgpu's record
 of it wrong.
 
-This crate is a workspace member so Bazel resolves its local source without absolute path repositories.
+The root manifest patches crates.io and excludes this copy from the workspace.
 Two style lints allow the existing upstream rendering callback signatures.

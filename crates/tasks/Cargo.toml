@@ -13,7 +13,7 @@ nori-time = { path = "../time" }
 
 # In a browser, tasks run on the page's event loop and timers are setTimeout.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "=0.2.128"
+wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 

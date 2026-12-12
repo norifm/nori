@@ -90,7 +90,7 @@
                 brotli
                 lld
                 nodejs
-                wasm-bindgen-cli_0_2_128
+                wasm-bindgen-cli_0_2_130
               ]
               ++ lib.optionals stdenv.hostPlatform.isx86_64 [
                 nasm

@@ -9,10 +9,9 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
-# The Kotlin bindings go through JNI (uniffi-bindgen-kotlin-jni), which is only on uniffi's main branch so
-# far. Every uniffi crate has to come from one revision, the JNI runtime included (crates/uniffi-jni-runtime
-# puts the app's two Android changes over it). Without default features uniffi's macros emit no scaffolding of
-# their own: crates/android generates the JNI one. A first build fetches this repository once; cargo keeps it.
+# Keep the JNI generator and runtime together. The cancellation and object lifetime
+# patches use the shared Scaffolding class. UniFFI 0.33 splits it across packages.
+# crates/android generates the JNI scaffolding, so disable the default macros' scaffolding.
 uniffi = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e", default-features = false }
 uniffi-bindgen-kotlin-jni = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }

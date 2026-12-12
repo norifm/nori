@@ -288,7 +288,7 @@ and clippy skip it.
 `nix develop` has them all. Otherwise:
 
 - The target: `rustup target add wasm32-unknown-unknown`.
-- wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.128`.
+- wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.130`.
 - `wasm-opt` (from binaryen) and `brotli`.
 - Node 20 or newer with npm.
 - A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
