@@ -425,6 +425,25 @@ fn short_words_on_successive_bars_extend_the_vocal_span() {
     assert!((to - 52.6).abs() < 0.3, "the last word ends at {to}");
 }
 
+#[test]
+fn a_pickup_and_a_last_answer_can_stand_alone() {
+    // At 10 Hz a 400 ms pickup carries too little of a bar. A last answer
+    // follows a two-bar rest. Both stand out in the center of the stereo mix.
+    let mut voice = vec![1.0; 600];
+    voice[30..480].fill(10.0);
+    voice[4..8].fill(15.0);
+    voice[520..529].fill(11.0);
+    voice[552..560].fill(15.0);
+    let mut f = voice_features(voice, 60.0);
+    f.voice_loudness = vec![-55.0; 600];
+    f.voice_loudness[4..8].fill(-20.0);
+    f.voice_loudness[30..480].fill(-23.0);
+    f.voice_loudness[520..529].fill(-26.0);
+    let (from, to) = vocal_span(&f, 2.0, (0.0, 60.0)).expect("sung");
+    assert!((from - 0.4).abs() <= 0.15, "pickup at {from}");
+    assert!((to - 52.9).abs() <= 0.15, "last answer at {to}");
+}
+
 /// A loud band keeps the voice curve up between lines, and the closing lines are sung quieter than the big chorus
 /// before them (as in "Itch"): the singing still ends with them, not with that chorus. It starts with the first
 /// verse, not with a shout in the intro.

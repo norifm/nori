@@ -1,11 +1,11 @@
 //! The `track_analysis` and `vocal_curve` tables, and the streaming analyser that feeds them.
 
-use nori_model::{BarProfile, Beat, Edge, TrackAnalysis};
+use nori_model::{BarProfile, Beat, Edge, TrackAnalysis, VocalSpan};
 use nori_player::automix::vocal::VocalCurve;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::analysis::Analyzer;
-use super::ANALYSIS_VERSION;
+use super::{VocalPhrases, ANALYSIS_VERSION};
 
 /// The `track_analysis` columns in [`TrackAnalysis`] field order; `or` gives what a column that does not read as
 /// its type stands for.
@@ -179,30 +179,49 @@ pub fn get_voice(c: &Connection, song_id: &str) -> rusqlite::Result<Option<Vocal
     Ok(blob.and_then(|b| VocalCurve::decode(&b)))
 }
 
-/// Keeps where song `song_id`'s synced lyrics are sung, ms of the song (`nori_lyrics::sync::sung_span`); true when
-/// that changed.
-pub fn put_sung(c: &Connection, song_id: &str, (start, end): (i64, i64)) -> rusqlite::Result<bool> {
+/// Store the time pairs and whether their releases are estimates. An empty set restores the measured vocal.
+pub fn put_sung(c: &Connection, song_id: &str, phrases: &VocalPhrases) -> rusqlite::Result<bool> {
+    use std::fmt::Write;
     let key = sung_key(song_id);
-    let value = format!("{start} {end}");
-    if nori_db::kv_get(c, &key)?.as_deref() == Some(value.as_str()) {
+    let old = nori_db::kv_get(c, &key)?;
+    if phrases.spans().is_empty() {
+        if old.is_none() {
+            return Ok(false);
+        }
+        return nori_db::kv_delete(c, &key).map(|_| true);
+    }
+    let mut value = match phrases {
+        VocalPhrases::Timed(_) => String::new(),
+        VocalPhrases::LineStarts(_) => String::from("starts"),
+    };
+    for span in phrases.spans() {
+        if !value.is_empty() {
+            value.push(' ');
+        }
+        let _ = write!(value, "{} {}", span.start_ms, span.end_ms);
+    }
+    if old.as_deref() == Some(value.as_str()) {
         return Ok(false);
     }
     nori_db::kv_put(c, &key, &value).map(|_| true)
 }
 
-/// Song `song_id`'s analysis, with where it is sung taken from its lyrics when they were heard to fit: their lines
-/// say it better than the voice measured under the band.
+/// The original two integers still give the first and last word. Discard an incomplete
+/// set together so a damaged record cannot turn a rest into a safe cue.
+fn phrases(value: &str) -> Option<VocalPhrases> {
+    let estimated = value.strip_prefix("starts ");
+    let mut fields = estimated.unwrap_or(value).split_ascii_whitespace();
+    let mut spans = Vec::new();
+    while let Some(start) = fields.next() {
+        spans.push(VocalSpan { start_ms: start.parse().ok()?, end_ms: fields.next()?.parse().ok()? });
+    }
+    Some(if estimated.is_some() { VocalPhrases::LineStarts(spans) } else { VocalPhrases::Timed(spans) })
+}
+
 pub fn get_with_lyrics(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalysis>> {
     let Some(mut a) = get(c, song_id)? else { return Ok(None) };
-    let sung = nori_db::kv_get(c, &sung_key(song_id))?.and_then(|v| {
-        let (start, end) = v.split_once(' ')?;
-        Some((start.parse::<i64>().ok()?, end.parse::<i64>().ok()?))
-    });
-    if let Some((start, end)) = sung {
-        let (start, end) = (start.max(0), end.min(a.duration_ms));
-        if start < end {
-            (a.vocal_start_ms, a.vocal_end_ms) = (start, end);
-        }
+    if let Some(spans) = nori_db::kv_get(c, &sung_key(song_id))?.and_then(|v| phrases(&v)) {
+        a.apply_vocals(spans);
     }
     Ok(Some(a))
 }
@@ -342,12 +361,29 @@ mod tests {
         put(&c, &TrackAnalysis { song_id: "a".into(), duration_ms: 200_000, vocal_start_ms: 5_000, vocal_end_ms: 150_000, ..Default::default() }).unwrap();
         let sung = |id: &str| get_with_lyrics(&c, id).unwrap().map(|a| (a.vocal_start_ms, a.vocal_end_ms));
         assert_eq!(sung("a"), Some((5_000, 150_000)), "the voice measured");
-        assert!(put_sung(&c, "a", (12_000, 190_000)).unwrap());
-        assert!(!put_sung(&c, "a", (12_000, 190_000)).unwrap(), "unchanged");
+        let span = |start_ms, end_ms| VocalSpan { start_ms, end_ms };
+        let vocals = VocalPhrases::Timed(vec![span(12_000, 13_500), span(187_000, 190_000)]);
+        assert!(put_sung(&c, "a", &vocals).unwrap());
+        assert_eq!(get_with_lyrics(&c, "a").unwrap().unwrap().vocals, vocals.spans());
+        assert!(get(&c, "a").unwrap().unwrap().vocals.is_empty());
+        assert!(!put_sung(&c, "a", &vocals).unwrap(), "unchanged");
         assert_eq!(sung("a"), Some((12_000, 190_000)));
-        put_sung(&c, "a", (-300, 230_000)).unwrap();
+        let inferred = VocalPhrases::LineStarts(vec![span(6_000, 9_000), span(140_000, 148_500)]);
+        put_sung(&c, "a", &inferred).unwrap();
+        assert_eq!(sung("a"), Some((5_000, 150_000)));
+        put_sung(&c, "a", &VocalPhrases::Timed(inferred.spans().to_vec())).unwrap();
+        assert_eq!(sung("a"), Some((6_000, 148_500)));
+        assert!(put_sung(&c, "a", &VocalPhrases::Timed(vec![])).unwrap());
+        assert!(!put_sung(&c, "a", &VocalPhrases::Timed(vec![])).unwrap());
+        assert_eq!(sung("a"), Some((5_000, 150_000)));
+        for bad in ["12000 15000 17000", "1 5 3 6", "5 2", "0 1 bad 4"] {
+            nori_db::kv_put(&c, &sung_key("a"), bad).unwrap();
+            assert_eq!(sung("a"), Some((5_000, 150_000)), "{bad}");
+        }
+        nori_db::kv_put(&c, &sung_key("a"), "-300 230000").unwrap();
+        assert!(get_with_lyrics(&c, "a").unwrap().unwrap().vocals.is_empty());
         assert_eq!(sung("a"), Some((0, 200_000)), "within the song");
-        put_sung(&c, "a", (210_000, 230_000)).unwrap();
+        put_sung(&c, "a", &VocalPhrases::Timed(vec![span(210_000, 230_000)])).unwrap();
         assert_eq!(sung("a"), Some((5_000, 150_000)), "words past its end say nothing");
         assert_eq!(sung("b"), None);
     }

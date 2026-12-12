@@ -46,6 +46,31 @@ Turning down the voice band also turns down instruments in that band. Leave
 space between the lines first. Measuring the battery cost of separating the
 tracks on a phone would be a separate experiment.
 
+## Where the singer comes in
+
+[Durand, Stoller and Ewert](https://arxiv.org/abs/2306.07744) trained a model to
+align text with recorded singing in several languages. In nori the service
+already supplies times. An offset can correct a late start across a song. If
+two verses need different shifts, one offset would leave a verse out of time.
+
+A repeating guitar riff can give a strong but misleading match. The player
+checks pitch movement against the loudness of the center voice band. It can
+leave the words alone when the two disagree. For a large shift, agreement
+between the two halves of the song can support a correction even when a few
+lines have no clear attack.
+
+Some services mark both ends of a line. The release gives a second cue.
+Ordinary LRC files give only starts. A line can stay on screen through a long
+instrumental break. In that case the planner estimates the phrase length from
+the text. It can keep a pickup or a sustained ending that the audio reveals.
+A manual timing adjustment takes precedence.
+
+For a separate check on the rendered audio, we used the
+[Open-Unmix](https://github.com/sigsep/open-unmix-pytorch) vocal model
+([UMX-HQ weights](https://zenodo.org/records/3370489)) to estimate vocal energy.
+It uses a bidirectional recurrent network to estimate the vocal spectrum.
+This ran offline. The player uses its own voice curve.
+
 ## Check a set of recordings
 
 Use the [JamendoLyrics MultiLang annotations](https://huggingface.co/datasets/jamendolyrics/jamendolyrics)
@@ -67,9 +92,9 @@ cargo run -j2 -p nori-player --example automix_words -- --lyrics < songs.txt > t
 
 The example plans every ordered pair in both styles at each style's tempo and
 length limits. It uses the classical beat tracker. The first pass keeps every word
-time out of the planner. The second gives it the first and last times, as
-nori does for lyrics that fit the recording. Both passes score against the same
-word times.
+time out of the planner. The second gives it every word interval directly.
+Both passes score against the same word times. The second pass bypasses the
+timing check and shows what the planner can do with precise annotations.
 
 | Column | Meaning |
 | --- | --- |
@@ -85,32 +110,97 @@ with tones at 500, 1,000 and 2,000 Hz every 50 ms, as in the synthetic tests.
 It counts a clash when both singers have a word in progress and both decks pass
 the voice band above −20 dB. Their levels must be within 10 dB of each other.
 
+## Check the lyrics clock
+
+Beside each `song.s16`, put a `song.lines` file. Group the words through each
+`line_end` marker. On each row put the first start, last end, sum of the lengths
+of the word texts and each word's `start-end` pair. Round seconds to milliseconds.
+For example, `1040 2810 12 1040-1200 1280-1450 2300-2810` describes a line of
+three words with 12 characters in all. The check uses lengths in place of text.
+
+```sh
+cargo run -j2 -p nori-lyrics --example lyric_sync -- /tmp/music/*.s16 > sync.tsv
+```
+
+The example checks line starts alone, lines with ends and individual words.
+It tests the supplied timing and shifts of 450, 1,200, 2,350 and 4,100 ms
+in both directions. The error includes cases where the app kept the supplied
+timing. A correct decision to leave a song alone counts as zero error.
+
 ## Results on 22 songs
 
 For this run, take the rows of `metadata.jsonl` in file order and skip those
-with `NC` in `license_type`. The 22 songs give 462 ordered pairs. Each pass
-covers 924 transitions across the DJ and Smooth styles. The baseline uses
-the planner from [#152](https://github.com/norifm/nori/pull/152) after bringing
-it up to date with master, before the changes to cues, pitch and vocal overlap.
+with `NC` in `license_type`. We used all 22 songs during development. A riff
+in the last eight led to the check against voice band loudness, so those eight
+also count as development data.
 
-| Measure | Audio before | Audio after | With lyrics before | With lyrics after |
+### Lyrics
+
+The comparison starts at `eb1ce09e5`, after the first changes to the planner.
+Each row covers 176 shifted examples. The last two columns count corrections
+that put the words within 150 ms of the reference.
+
+| Timing supplied | Median error before | Median error after | Within 150 ms before | Within 150 ms after |
 | --- | ---: | ---: | ---: | ---: |
-| Time with competing vocals | 109.25 s | 56.30 s | 132.55 s | 16.75 s |
-| Transitions with competing vocals | 84 | 52 | 121 | 23 |
-| Starts over 250 ms past the first word | 2 | 0 | 9 | 0 |
-| Ends over 250 ms before the last word ends | 99 | 85 | 28 | 24 |
-| Pitch still changing at the first word | 18 | 0 | 19 | 0 |
-| Beat matches, including layered mixes | 140 | 129 | 146 | 142 |
+| Line starts | 289.5 ms | 230 ms | 45 | 48 |
+| Lines with ends | 192 ms | 44.5 ms | 52 | 134 |
+| Words | 93.5 ms | 87.5 ms | 125 | 139 |
+| All 528 | 185 ms | 122 ms | 222 | 321 |
 
-With audio alone, competing time fell in 59 transitions, rose in 14 and
-held steady in 851. With lyric times it fell in 102, rose in one and held
-steady in 821. The totals improved even when we took out all pairs involving
-any one song.
+Of 132 shifts of 4.1 seconds, 91 came within 250 ms, up from 47. The earlier
+version moved one of the 66 examples that were already on time. The new
+version left all 66 alone. Line starts alone were the hardest to place.
+The test shifts all the words together. It cannot measure a different edit
+of a song or a provider that times each line differently.
 
-The planner chose fewer beat matches. It left the incoming key alone on
-these songs. Some quiet closing lines still ended early. The time from a
-cut to the end of the last word can include rests between words.
+We also checked 128 saved service responses for a different set of 22 songs
+in `crates/lyrics/testdata/sync`. Two responses were outside the six-second
+search range. Of the remaining 126, 98 came within 150 ms, up from 96.
+Median error moved from 16 to 15.5 ms. On three responses for *Teardrop*,
+the corrected time still differed by more than 300 ms from the reference.
+The test flags that reference as uncertain. The larger gains on deliberately
+shifted lyrics do not predict the size of the change for a music library.
 
-We used these songs to tune the planner. The lyrics pass gives it precise
-endpoints that a listener's timed lyrics may lack. A listening test on
-other songs would tell us more about which mixes people prefer.
+### Transitions
+
+The 22 songs give 462 ordered pairs. Each pass covers 924 transitions across
+the DJ and Smooth styles. The first column starts at
+[#152](https://github.com/norifm/nori/pull/152) rebased on master. The middle
+column uses `eb1ce09e5`. All three columns use audio alone.
+
+| Measure | Rebased | First pass | Current |
+| --- | ---: | ---: | ---: |
+| Time with competing vocals | 109.25 s | 56.30 s | 24.65 s |
+| Transitions with competing vocals | 84 | 52 | 31 |
+| Starts over 250 ms past the first word | 2 | 0 | 0 |
+| Ends over 250 ms before the last word ends | 99 | 85 | 41 |
+| Pitch still changing at the first word | 18 | 0 | 0 |
+| Beat matches, including layered mixes | 140 | 129 | 129 |
+
+From the first pass to the current one, competing time fell in 36 transitions,
+rose in 15 and held steady in 873. The total still fell when we excluded all
+pairs involving any one song. One recording accounted for 31 of the 41 early
+endings. A cut 261 ms early counts even if the last sound is quiet.
+
+Giving the first pass the exact first and last word left 16.75 seconds of
+competition in 23 transitions. Giving the current planner all the reference
+intervals left none by this measure. One transition still ended 308 ms early.
+Beat matches went from 142 to 134.
+
+### What changes when the app checks the lyrics
+
+For each recording we also passed the timestamps through `timing_against`,
+`sung_phrases` and `apply_vocals` before planning the same 924 transitions.
+We scored against the original words throughout. Each cell gives the total
+time with competing vocals. A song whose timing the app could not confirm
+kept its audio estimate.
+
+| Supplied timing | Original | All lyrics 1.2 s late |
+| --- | ---: | ---: |
+| Line starts | 10.00 s | 12.70 s |
+| Lines with ends | 1.80 s | 22.95 s |
+| Words | 2.45 s | 20.35 s |
+
+An uncertain offset can leave two singers together even with word times.
+These are estimates of overlap at the mixer. Listening tests on other songs
+are needed to establish which transitions people prefer.

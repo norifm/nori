@@ -115,7 +115,9 @@ impl LyricsShown for Screen {
         }
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
         if self.put(pick.clone()) {
-            self.core.analysis_sung(&self.song_id, &pick.lyrics);
+            if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
+                self.core.analysis_sung(&self.song_id, &pick.lyrics);
+            }
             if self.own {
                 self.core.lyrics_shown_here(&self.song_id, pick);
             }
@@ -222,7 +224,7 @@ impl Client {
 
     /// Streams song `id`'s lyrics to `shown`: the server's (cached, then changed), then the services'
     /// when those are not timed, and an empty server answer last if nobody had any. No pick is shown
-    /// twice. A service's timed lyrics shown before the song playing is measured are shown again once
+    /// twice. Timed lyrics shown before the song playing is measured are shown again once
     /// it is, checked against its voice. Dropping the future cancels its requests.
     ///
     /// With remote control on it runs until dropped. Shown here while another device plays the song,
@@ -297,7 +299,7 @@ impl Client {
     async fn lyrics_for_with(&self, id: &ItemKey, asked: &LyricsLookup, screen: &Screen) -> NetResult<()> {
         self.lyrics_in_source(id, asked, screen).await?;
         let last = screen.last.lock().clone();
-        let Some(mut pick) = last.filter(|p| p.origin != nori_settings::lyrics_sources::LyricsOrigin::Server && p.lyrics.synced) else { return Ok(()) };
+        let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return Ok(()) };
         if !matches!(pick.lyrics.timing, nori_model::LyricsTiming::NotChecked | nori_model::LyricsTiming::Yours { automatic: None, .. }) {
             return Ok(());
         }
@@ -315,7 +317,14 @@ impl Client {
         let show_server = |v: &crate::Lyrics| {
             let timed = screen.last.lock().as_ref().is_some_and(|pick| pick.lyrics.synced);
             if !v.lines.is_empty() && (!timed || v.synced) {
-                screen.show(LyricsPick { lyrics: v.clone(), origin: nori_settings::lyrics_sources::LyricsOrigin::Server });
+                let mut lyrics = v.clone();
+                // Prefetch finishes without waiting for analysis. Use a curve already on disk.
+                if lyrics.synced {
+                    if let Ok(Some(voice)) = screen.core.analysis_voice(&screen.song_id) {
+                        lyrics.timing = nori_lyrics::sync::timing_against(&lyrics, &voice);
+                    }
+                }
+                screen.show(LyricsPick { lyrics, origin: nori_settings::lyrics_sources::LyricsOrigin::Server });
             }
         };
         let stored = self.read_stored(read()).ok();
@@ -422,6 +431,7 @@ impl Core {
         if let Err(e) = kept {
             crate::alog::info(&format!("lyrics: timing not kept: {e}"));
         }
+        self.analysis_sung(&song_id, &pick.lyrics);
         let shown_here = self.lyrics_here(&song_id).is_some_and(|p| p.origin == pick.origin && p.lyrics.lines == pick.lyrics.lines);
         if shown_here {
             self.lyrics_shown_here(&song_id, pick.clone());
@@ -786,13 +796,18 @@ pub(crate) mod tests {
         };
         let pick = shown();
         assert_eq!(pick.lyrics.timing, LyricsTiming::NotChecked);
+        let measured = crate::TrackAnalysis { song_id: s.id.clone(), duration_ms: 200_000, vocal_start_ms: 12_345, ..Default::default() };
+        nori_automix::store::put(&c.core.db.lock(), &measured).unwrap();
+        let start = || nori_automix::store::get_with_lyrics(&c.core.db.lock(), &s.id).unwrap().unwrap().vocal_start_ms;
         let once = c.core.lyrics_nudge(ItemKey::own(s.id.clone()), pick.clone(), 1);
+        assert_eq!(start(), 2_000 - nori_look::lyrics::NUDGE_STEP_MS, "AutoMix follows the edit immediately");
         let twice = c.core.lyrics_nudge(ItemKey::own(s.id.clone()), once, 1);
         assert_eq!(twice.lyrics.timing, LyricsTiming::Yours { ms: 2 * nori_look::lyrics::NUDGE_STEP_MS, automatic: None });
         assert_eq!(shown().lyrics.timing, twice.lyrics.timing, "shown again, still yours");
         assert_eq!(c.core.lyrics_yours(&crate::Keyed::key(&s), &LyricsPick { origin: LyricsOrigin::Netease, ..pick.clone() }), None, "another source's words");
         assert_eq!(c.core.lyrics_yours(&ItemKey::own("other"), &pick), None, "another song");
         assert_eq!(c.core.lyrics_nudge(ItemKey::own(s.id.clone()), shown(), 0).lyrics.timing, LyricsTiming::NotChecked);
+        assert_eq!(start(), 12_345, "reset restores the measured vocal");
         assert_eq!(shown().lyrics.timing, LyricsTiming::NotChecked, "reset is forgotten for good");
     }
 
@@ -890,6 +905,39 @@ pub(crate) mod tests {
         let (start, end) = sung("sync1").unwrap();
         assert!((start as f64 - first * 1000.0).abs() < 400.0, "sung from {start} ms, the voice from {first} s");
         assert!(end > secs as i64 * 1000 / 2, "to {end} ms");
+    }
+
+    #[test]
+    fn server_timing_arrives_after_the_words_and_respects_edits() {
+        use std::{future::Future, task::{Context, Waker}};
+        let (c, fake) = setup();
+        let (a, _, answer, secs) = late_lyrics();
+        let song = Song { id: "server".into(), duration: secs, ..song() };
+        let id = crate::Keyed::key(&song);
+        c.core.session.register(vec![song]);
+        c.core.session.set(vec![id.clone()], Some(0), false, None);
+        c.core.session.window();
+        let lrc = nori_lyrics::lrclib::pick(&serde_json::from_str(&answer).unwrap()).unwrap();
+        let lines: Vec<_> = lrc.lines.iter().map(|l| serde_json::json!({"start": l.start_ms, "value": l.text})).collect();
+        fake.answer(&serde_json::json!({"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":lines}]}}}).to_string());
+        let screen = Arc::new(Screen::default());
+        let asked = lrclib();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut lookup = Box::pin(c.lyrics_found(id.clone(), &asked, screen.clone()));
+        assert!(lookup.as_mut().poll(&mut cx).is_pending());
+        let pick = screen.0.lock()[0].clone();
+        assert_eq!(pick.origin, LyricsOrigin::Server);
+        let yours = c.core.lyrics_nudge(id.clone(), pick, 1);
+        c.core.analysis_finish(&id, a).unwrap().expect("stored");
+        assert!(lookup.as_mut().poll(&mut cx).is_ready());
+        let checked = screen.0.lock().last().unwrap().clone();
+        let LyricsTiming::Yours { automatic: Some(auto), ms } = checked.lyrics.timing else { panic!("{:?}", checked.lyrics.timing) };
+        assert_eq!(ms, yours.lyrics.timing.offset_ms());
+        assert!((auto - 1_200).abs() < 150);
+        let start = || nori_automix::store::get_with_lyrics(&c.core.db.lock(), &id.id).unwrap().unwrap().vocal_start_ms;
+        assert_eq!(start(), lrc.lines[0].start_ms - ms);
+        c.core.lyrics_nudge(id.clone(), checked, 0);
+        assert_eq!(start(), lrc.lines[0].start_ms - auto);
     }
 
     /// Lyrics shown while the playing song is not measured yet are checked against its voice as soon as

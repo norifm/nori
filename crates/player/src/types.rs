@@ -100,6 +100,13 @@ pub struct Edge {
     pub chroma: Vec<f32>,
 }
 
+/// A lead vocal in song time, with an exclusive end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VocalSpan {
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
 /// AutoMix analysis of one track (a `track_analysis` row). Times are ms from the file's start. Beat `n`
 /// is at `beat_offset_ms + n * 60000 / bpm`; beats with `n % beats_per_bar == downbeat_phase` start a bar.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -182,6 +189,8 @@ pub struct TrackAnalysis {
     /// hidden track: 0 when nothing is sung.
     pub vocal_start_ms: i64,
     pub vocal_end_ms: i64,
+    /// Disjoint lead phrases from checked lyrics, in time order. Empty on the measured row.
+    pub vocals: Vec<VocalSpan>,
     /// How far the opening's bars keep within 3 dB of each other, from the first bar line: a loop of the opening
     /// ends by it. 0 unknown.
     pub steady_intro_ms: i64,
@@ -1028,28 +1037,4 @@ mod tests {
             assert_eq!(MixSpan { start_ms, length_ms }.on_bar(duration_ms), bar, "{start_ms}+{length_ms} of {duration_ms}");
         }
     }
-    if t_ms >= last.at_ms {
-        return Some(last.speed);
-    }
-    let i = rates.partition_point(|k| k.at_ms <= t_ms);
-    let (a, b) = (rates[i - 1], rates[i]);
-    Some(a.speed + (b.speed - a.speed) * (t_ms - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9))
-}
-
-/// Song time `rates` (not empty) play in the first `t_ms`: their speed integrated, piece by piece.
-fn played(rates: &[Rate], t_ms: f64) -> f64 {
-    let t = t_ms.max(0.0);
-    let first = rates[0];
-    let mut played = t.min(first.at_ms.max(0.0)) * first.speed;
-    for w in rates.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if t <= a.at_ms {
-            break;
-        }
-        let end = t.min(b.at_ms);
-        let at_end = a.speed + (b.speed - a.speed) * (end - a.at_ms) / (b.at_ms - a.at_ms).max(1e-9);
-        played += (end - a.at_ms) * (a.speed + at_end) / 2.0;
-    }
-    let last = rates[rates.len() - 1];
-    played + (t - last.at_ms.max(0.0)).max(0.0) * last.speed
 }

@@ -14,7 +14,7 @@ pub struct Listen {
 }
 
 // Player types, redeclared below for uniffi.
-pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind};
+pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind, VocalSpan};
 
 /// `starred` is a timestamp on the wire and a bool once stored.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -783,7 +783,7 @@ pub struct Lyrics {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LyricsTiming {
-    /// Not heard against the song's voice: the song is not analysed yet, or the words are the server's.
+    /// The words have not been checked against the song's voice yet.
     #[default]
     NotChecked,
     /// Heard against the voice and moved by `ms` (0: they were on time).
@@ -1100,6 +1100,13 @@ pub struct SoundProfile {
     pub outputs: Vec<String>,
 }
 
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct VocalSpan {
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
 /// One `track_analysis` row (documented on `nori_player::types::TrackAnalysis`).
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1148,6 +1155,7 @@ pub struct TrackAnalysis {
     pub last_drop_ms: i64,
     pub vocal_start_ms: i64,
     pub vocal_end_ms: i64,
+    pub vocals: Vec<VocalSpan>,
     pub steady_intro_ms: i64,
     pub intro_grid_from_ms: i64,
     pub intro_grid_to_ms: i64,
