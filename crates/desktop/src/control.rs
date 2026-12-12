@@ -101,6 +101,8 @@ struct State {
     setup: i32,
     /// The welcome's sign-ins show.
     welcome_signing: bool,
+    /// How far the page shown is scrolled down, in logical pixels.
+    scroll: f32,
 }
 
 fn dispatch(ui: &AppWindow, command: Command) -> State {
@@ -184,6 +186,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         artist: ui.get_now_artist().to_string(), note: ui.get_note().to_string(), note_error: ui.get_note_error(),
         setup: if ui.get_setup_open() { ui.get_setup_at() } else { -1 },
         welcome_signing: ui.get_welcome_signing(),
+        scroll: ui.global::<crate::Scroll>().get_at(),
     }
 }
 

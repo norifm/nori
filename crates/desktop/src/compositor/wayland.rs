@@ -31,7 +31,8 @@ struct Show {
     token: Option<String>,
 }
 
-struct State {
+/// What the event loop reads from the queue: wheel times and holds.
+pub(super) struct State {
     gestures: Option<ZwpPointerGesturesV1>,
     /// The seat's pointer while it has one, and its hold gesture.
     pointer: Option<(WlPointer, Option<ZwpPointerGestureHoldV1>)>,
@@ -115,15 +116,34 @@ impl Wayland {
     /// Time since this swipe began, independent of how fast winit drains the batch.
     pub(super) fn wheel_time(&mut self, phase: TouchPhase) -> Option<Duration> {
         self.queue.dispatch_pending(&mut self.state).ok()?;
-        self.state.axes.time(phase)
+        self.state.wheel_time(phase)
     }
 
     /// Whether a hold began since last asked.
     pub(super) fn began(&mut self) -> bool {
         let _ = self.queue.dispatch_pending(&mut self.state);
-        // Discard frames for surfaces whose wheel events winit did not forward.
-        self.state.axes.frames.clear();
-        std::mem::take(&mut self.state.began)
+        self.state.hold_began()
+    }
+}
+
+impl State {
+    #[cfg(test)]
+    pub(super) fn new() -> Self {
+        Self { gestures: None, pointer: None, axes: Axes::default(), began: false }
+    }
+
+    pub(super) fn pointer_event(&mut self, event: wl_pointer::Event) {
+        self.axes.record(event);
+    }
+
+    /// The time of the frame winit passes on as its next wheel event.
+    pub(super) fn wheel_time(&mut self, phase: TouchPhase) -> Option<Duration> {
+        self.axes.time(phase)
+    }
+
+    /// Leaves the axis frames queued: they can be read before winit passes their wheel events on.
+    pub(super) fn hold_began(&mut self) -> bool {
+        std::mem::take(&mut self.began)
     }
 }
 
@@ -169,7 +189,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 
 #[derive(Default)]
 struct Axes {
-    // winit combines both axes and their stops into a single MouseWheel per frame.
+    // winit combines both axes and their stops into a single MouseWheel per frame, for every frame on
+    // its windows' surfaces, which are the only ones nori has.
     pending: Option<(u32, bool)>,
     frames: VecDeque<(u32, bool)>,
     start: Option<u32>,
@@ -203,7 +224,7 @@ impl Axes {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        state.axes.record(event);
+        state.pointer_event(event);
     }
 }
 

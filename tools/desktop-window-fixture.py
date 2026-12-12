@@ -1,4 +1,4 @@
-"""One loopback Subsonic album for desktop-window-check.sh."""
+"""A loopback Subsonic server for desktop-window-check.sh: one album to play, and enough to fill a page."""
 
 import io
 import json
@@ -8,7 +8,7 @@ import sys
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 work = Path(sys.argv[1])
@@ -22,11 +22,14 @@ track = audio.getvalue()
 song = dict(id="tone", title="Tone", artist="nori", albumId="window", album="Window",
             duration=seconds, suffix="wav", contentType="audio/wav", size=len(track))
 album = dict(id="window", name="Window", artist="nori", songCount=1, song=[song])
+# The Albums page, long enough to scroll.
+albums = [dict(id=f"album{i}", name=f"Album {i}", artist="nori", songCount=1) for i in range(300)]
 
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
-        method = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        method, query = url.path, parse_qs(url.query)
         if method == "/rest/stream":
             return self.stream()
         if method == "/rest/ping":
@@ -37,6 +40,9 @@ class Fixture(BaseHTTPRequestHandler):
             response["album"] = album
         elif method == "/rest/getSong":
             response["song"] = song
+        elif method == "/rest/getAlbumList2":
+            offset, size = int(query.get("offset", ["0"])[0]), int(query.get("size", ["10"])[0])
+            response["albumList2"] = {"album": albums[offset:offset + size]}
         body = json.dumps({"subsonic-response": response}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
