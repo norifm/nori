@@ -509,6 +509,10 @@ impl AudioOutput for Recorder {
         (c.held.len() / 2) as u64 * 1_000_000 / RATE as u64
     }
 
+    fn rewind_us(&self) -> u64 {
+        self.card.lock().deep as u64 * 1_000_000 / RATE as u64
+    }
+
     fn holding(&self) -> bool {
         let c = self.card.lock();
         if c.periods.is_some() {
@@ -4088,9 +4092,10 @@ fn analyses_mid_hold_still_mix() {
 fn shuffle_near_mix_keeps_audio() {
     let songs = [("a", 200.0), ("b", 900.0), ("c", 1400.0)];
     let base_files: Vec<(String, Vec<u8>, i64)> = songs.iter().map(|(id, hz)| (id.to_string(), wav(&common::sine(RATE, *hz, 40.0, 6_000.0)), 40_000)).collect();
+    // Seed 1 keeps b next, 129 moves c ahead of it.
     let cases: Vec<_> = [-100, 10, 50, 90, 110, 1_500]
         .into_iter()
-        .flat_map(|when| [0, 2_000, 10_000].into_iter().flat_map(move |hold| [1, 7].into_iter().flat_map(move |seed| [0, 150].map(move |delay| (when, hold, seed, delay)))))
+        .flat_map(|when| [0, 2_000, 10_000].into_iter().flat_map(move |hold| [1, 129].into_iter().flat_map(move |seed| [0, 150].map(move |delay| (when, hold, seed, delay)))))
         .collect();
     common::par_each(&cases, |&(when_ms, hold_ms, seed, delay_ms)| {
         let what = format!("shuffle {when_ms} ms from the mix, holding {hold_ms} ms, seed {seed}, notification delayed {delay_ms} ms");

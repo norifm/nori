@@ -1175,6 +1175,10 @@ impl AudioOutput for TrackOutput {
         self.shared.clock.mixed_us()
     }
 
+    fn rewind_us(&self) -> u64 {
+        TRACK_US as u64
+    }
+
     fn depth_us(&self) -> i64 {
         self.depth_us
     }
