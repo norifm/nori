@@ -311,7 +311,7 @@ const OPUS: &[(&str, usize, &[&str])] = &[
     ("hybrid stereo", 2, &["-application", "voip", "-b:a", "20k"]),
     ("hybrid 10 ms", 1, &["-application", "voip", "-b:a", "16k", "-frame_duration", "10"]),
     ("hybrid 40 ms", 2, &["-application", "voip", "-b:a", "20k", "-frame_duration", "40"]),
-    // Constant: opus-rs fails on most hybrid packets of three frames of different lengths.
+    ("hybrid 60 ms vbr", 1, &["-application", "voip", "-b:a", "16k", "-frame_duration", "60"]),
     ("hybrid 60 ms cbr", 1, &["-application", "voip", "-b:a", "16k", "-frame_duration", "60", "-vbr", "off"]),
     ("voip 32k", 2, &["-application", "voip", "-b:a", "32k"]),
     ("voip 32k mono", 1, &["-application", "voip", "-b:a", "32k", "-cutoff", "12000"]),

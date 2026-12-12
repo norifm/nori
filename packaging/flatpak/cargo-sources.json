@@ -6684,6 +6684,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/opus-rs/opus-rs-0.1.42.crate",
+    "sha256": "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9",
+    "dest": "cargo/vendor/opus-rs-0.1.42"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9\", \"files\": {}}",
+    "dest": "cargo/vendor/opus-rs-0.1.42",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/orbclient/orbclient-0.3.55.crate",
     "sha256": "5df339f526ea9a60e371768d50efc2f2508c7203290731565d1f7a6f71d21747",
     "dest": "cargo/vendor/orbclient-0.3.55"

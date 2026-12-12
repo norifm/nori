@@ -39,14 +39,18 @@ fn golden_decoders() {
     let mp3 = Audio::mp3(&testdata("tone440.mp3")).decode_all();
     let opus = Audio::opus(&testdata("tone440.opus")).decode_all();
     assert_eq!((mp3.len(), opus.len()), (91_102, 97_296));
-    // Opus is decoded in floating point, and macOS's maths library rounds a few of its samples
-    // differently from glibc's, and Windows' from both: each has its own fingerprint, held as exactly as the others.
-    let opus_print = if cfg!(target_os = "macos") {
-        9_238_662_167_881_183_963
-    } else if cfg!(windows) {
-        8_882_293_675_546_149_827
-    } else {
-        5_998_433_017_906_850_831
-    };
-    assert_eq!((fingerprint(&mp3), fingerprint(&opus)), (11_834_309_614_667_511_277, opus_print));
+    assert_eq!(fingerprint(&mp3), 11_834_309_614_667_511_277);
+
+    // Audio::decode_all with opus-rs 0.1.42 on Linux, stored as little-endian i16.
+    // Platform math libraries round a few samples differently (16 on macOS).
+    let reference = testdata("tone440.opus.pcm");
+    assert_eq!(reference.len(), opus.len() * 2);
+    let mut rounded = 0;
+    for (i, (sample, bytes)) in opus.iter().zip(reference.as_chunks::<2>().0).enumerate() {
+        let expected = i16::from_le_bytes(*bytes);
+        let difference = sample.abs_diff(expected);
+        assert!(difference <= 1, "Opus sample {i} was {sample}, expected {expected}");
+        rounded += usize::from(difference != 0);
+    }
+    assert!(rounded <= opus.len() / 1000, "{rounded} Opus samples changed");
 }
