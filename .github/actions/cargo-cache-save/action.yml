@@ -3,7 +3,7 @@ description: On master and candidate branches, saves what cargo-cache restored, 
 runs:
   using: composite
   steps:
-    - if: env.NORI_REGISTRY_KEY && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+    - if: env.NORI_REGISTRY_KEY && (github.ref == 'refs/pull/283/merge' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
       uses: actions/cache/save@v4
       with:
         path: |
@@ -16,7 +16,12 @@ runs:
       env:
         SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
       run: |
-        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
+        # Temporary measurement for #283. Only warm the two caches whose link inputs changed.
+        case "$GITHUB_REF:$NORI_CARGO_CACHE_KEY" in
+          refs/heads/master:*|refs/heads/candidate/*:*) ;;
+          refs/pull/283/merge:cargo-desktop-test-*|refs/pull/283/merge:cargo-clippy-*) ;;
+          *) exit 0 ;;
+        esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
         if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
           echo "Nothing was compiled; the cache stays as it was."
