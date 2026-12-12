@@ -243,9 +243,14 @@ goes back. Android is the reference the other clients follow.
 
 ## Commits
 
-One line, conventional: `<type>: <what is different now>`, type in `feat fix perf refactor docs build
-test chore`, lowercase, no full stop, under 72 chars. No body and no `Co-Authored-By`, even if your tool
-asks for one. A commit that settles an issue ends its subject with `(fixes #34)`.
+A one-line subject, conventional: `<type>: <what is different now>`, type in `feat fix perf refactor docs
+build test chore`, lowercase, no full stop, under 72 chars. A commit that settles an issue ends its
+subject with `(fixes #34)`. Then a blank line and a body in plain sentences, wrapped at 72 columns: why
+the change is made (the problem or the need, and the constraint that shaped it) and how it goes about
+it, including what a reader of the diff would otherwise have to ask: a choice between approaches, an
+approach that was tried and dropped, a risk left open. It stands alone for someone who wasn't there;
+no file lists or restating the diff. Only a change whose subject says everything (a typo, a version
+bump) may skip the body. No `Co-Authored-By` or other tool trailers, even if your tool asks for one.
 
 One commit per logical step, not per feature: a change that makes sense on its own and leaves the tree
 building with its tests passing, together with its tests and docs. A feature is usually several steps

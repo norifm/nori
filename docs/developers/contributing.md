@@ -45,16 +45,27 @@ sections. [Testing](testing.md) explains the device checks and the emulator they
 
 ## Commits
 
-A commit message is one line, in the conventional form, lowercase, with no full stop and under 72
-characters:
+A commit message is a one-line subject in the conventional form, lowercase, with no full stop and
+under 72 characters, then a blank line and a body:
 
 ```text
 <type>: <what is different now>
+
+Why the change is made: the problem or the need, and the constraint
+that shaped it. How it goes about it, where the diff doesn't show that:
+the approach chosen over another, what was tried and dropped, a risk
+left open.
 ```
 
-The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `build`, `test` or `chore`. A commit has no
-body and no trailers. The changelog is made from the `feat`, `fix` and `perf` subjects, so write those
-for the people who use nori: `fix: bluetooth device retries no longer overlap`.
+The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `build`, `test` or `chore`. The changelog
+is made from the `feat`, `fix` and `perf` subjects, so write those for the people who use nori:
+`fix: bluetooth device retries no longer overlap`.
+
+Write the body in plain sentences wrapped at 72 columns, for someone reading the history who wasn't
+there: it answers what they would otherwise have to ask you. Don't list the files or restate the diff.
+Only a change whose subject says everything, such as a typo or a version bump, may leave the body out.
+Leave out tool trailers such as "Co-Authored-By". Write `BREAKING CHANGE` in a body only for a change
+that breaks something, because the changelog lists those commits under Breaking.
 
 A commit is one logical step, not a whole feature: a change that makes sense on its own and leaves the
 tree building with its tests passing, together with its tests and docs. A feature is usually several
