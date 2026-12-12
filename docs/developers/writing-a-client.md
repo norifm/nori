@@ -497,14 +497,17 @@ These rules hold behind the answers:
   shows another device's playback shows the lyrics that device sends.
 - **Keeping a playlist deletes only what keeping brought.** A song that no kept playlist holds, and that
   keeping downloaded, is deleted.
-- **The first run starts with no profile.** The welcome takes any number of sources: the kinds there
-  are and the provider plugins that repos offer. The plugins picked install and turn on without their
-  sheet. Then each source signs in: one picked opens its own page, several are listed, and the app opens
-  under them once a profile is in. The questions follow (the mobile data one only where the device has
-  it), each answer changed by name as any setting is. The AutoMix question plays the same four covers on
-  every client. The online extras are Settings' own switches for each lookup (lyrics, the AutoEQ list where
-  the client has AutoEQ, similar music), the same for every profile; the master switch stays in Settings. The
-  look is Settings' own appearance and season rows. Profiles added later, and restored ones, skip it.
+- **The first run starts with no profile.** The welcome lists the client's sources and the provider
+  plugins its repos offer. Users can choose several. nori installs and enables the plugins they choose
+  without opening each plugin's sheet. One source opens its own sign-in page. Several open a list.
+  The app opens under that list once the first profile connects.
+  The questions follow. Each answer changes settings by name. Only devices with mobile data ask
+  about its quality. The Automix question plays the same four covers on every client.
+  **Online extras** uses the switches from **Settings** for lyrics, similar music and, where available,
+  the AutoEQ list. They apply to every profile. The main switch stays in **Settings**.
+  **Make it yours** uses the appearance and season rows. Restoring profiles or adding more skips setup.
+  The [web image](building.md#web-setup-on-the-first-visit) can preset settings before sign-in.
+  Pass their names to `setup::setup_unset` to keep only questions with a setting left to choose.
 - **The profiles keep the user's order** (`StoredPrefs::servers`). Every list and switcher shows them in
   that order, and switching keeps it.
 

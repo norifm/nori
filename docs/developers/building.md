@@ -330,51 +330,71 @@ cargo check -j4 --target wasm32-unknown-unknown -p nori-web --no-default-feature
 
 ### Deploy it
 
-`web/dist` is static. How the page finds its server depends on where you serve it:
+`web/dist` is static. Serve it over HTTPS or on localhost. A page served over HTTPS cannot contact a
+server over plain HTTP. For a server on another origin, allow CORS preflights from the web app.
 
-- From the same origin as a Subsonic API (its `/rest/ping` answers), the page signs in to that server
-  only.
-- From anywhere else, it asks for the server's address. That server must answer CORS preflights.
-  Navidrome does, and octo-fiesta does from commit `fbe3dc1`.
-
-The page needs a secure context (https, or localhost), and a page served over https cannot reach a
-server over plain http. Serve `.wasm` as `application/wasm`, and send the `.br` and `.gz` copies that
-the build writes beside every file. In nginx, that is `gzip_static on;`, and `brotli_static on;` with its
-brotli module. Without them, a first load costs about three times the bytes.
+Serve `.wasm` as `application/wasm` and use the `.br` and `.gz` copies that the build writes beside
+each file. In nginx, enable `gzip_static on;` and, with the Brotli module, `brotli_static on;`.
+Without compression, a first load costs about three times the bytes.
 
 A service worker keeps the shell and modules of one build. A new build takes over at the next load,
 which reloads the page once.
 
-Every push to master that touches `web/` builds the multi-arch (`linux/amd64`, `linux/arm64`) image
-`ghcr.io/norifm/nori-web` (`web/Dockerfile`). It runs a non-root Caddy server on port `8080` (`PORT`)
-with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxying:
+### Web image
 
-- Default (no environment variables): serves the standalone web player at `/`.
-- `NORI_NAVIDROME_URL` (for example `http://navidrome:4533`): proxies `/rest/*` and `/nori/*` so the
-  web client and native Subsonic clients can connect through the same origin.
-- `NORI_NAVIDROME_PROXY_ALL=true` (requires `NORI_NAVIDROME_URL`): also proxies Navidrome's web UI
-  and internal APIs (`/app/*`, `/auth/*`, `/api/*`, `/share/*`, `/ping`), redirects `/navi` to
-  `/app/`, and shows an Open in Navidrome button in the web client. Never exposes `/metrics`.
-- `NORI_DANGEROUS_AUTO_LOGIN=true` with `NORI_DANGEROUS_USER` and `NORI_DANGEROUS_PASSWORD` (and
-  `NORI_DANGEROUS_SERVER_URL` or `NORI_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
-  credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
-  LAN, or SSO.
-- `NORI_SERVER_URL` (for example `https://music.example.com`): the Subsonic server the sign-in signs in
-  to, its address not asked for. Each person still signs in with their own name and password. The
-  server must allow requests from the page's origin (CORS), as Navidrome and gonic do. Without it, the
-  page's own address is the server when it answers there (`NORI_NAVIDROME_URL`, or a proxy passing
-  `/rest/` on); otherwise the sign-in asks for the address.
-- `NORI_SKIP_WELCOME=true`: a browser's first visit opens the server's sign-in without asking where the
-  music is, for a page that only plays from one Subsonic server (`NORI_SERVER_URL`, or the page's own).
-- `NORI_SKIP_SETUP=true`: a browser's first sign-in skips the first-run questions (AutoMix, appearance),
-  leaving those settings at their defaults. Each can still be changed in Settings.
-- `NORI_SETTINGS` (for example `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`): settings a browser
-  takes on its first visit, by the names and values Settings uses. Each person can still change them
-  afterwards. A first-run question whose settings are all set here is not asked: `autoMix` for the
-  AutoMix question, `theme` and `season` for the appearance one. An unknown name or value is logged in
-  the browser's console and skipped.
+`.github/workflows/web.yml` publishes `ghcr.io/norifm/nori-web` for `linux/amd64` and `linux/arm64`
+with the tags `latest` and the commit SHA. To copy only the static files into another image, build
+`web/Dockerfile` with `--target files`.
 
-To copy only the static files into another image, build with `--target files`.
+The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
+files and answers health checks at `/healthz`. See [Web app](https://norifm.com/docs/clients/web/)
+for Docker and Compose examples.
+
+At startup, `web/docker/entrypoint.sh` reads the environment and configures Caddy to serve
+`/nori-config.json`. The client reads the JSON in `web/src/state/hostConfig.svelte.ts`. Static hosts
+can omit it.
+
+- `NORI_NAVIDROME_URL=http://navidrome:4533` forwards `/rest/*` and `/nori/*` from Caddy to Navidrome.
+- `NORI_NAVIDROME_PROXY_ALL=true` requires `NORI_NAVIDROME_URL`. It also forwards `/app`, `/app/*`,
+  `/auth/*`, `/api/*`, `/share/*` and `/ping`. It redirects `/navi` to `/app/` and enables the Navidrome
+  button. Neither mode forwards `/metrics`.
+- `NORI_SERVER_URL=https://music.example.com` tells the browser which Subsonic server to contact
+  directly. It takes precedence over the proxy for sign-in.
+
+Use an HTTP or HTTPS origin without a path for each URL. Without `NORI_SERVER_URL`, the client checks
+`/rest/ping?f=json` on its own origin. A JSON response with a `subsonic-response` key selects that
+origin, even if the request lacks credentials. If neither source supplies an address, the form asks for one.
+
+### Web setup on the first visit
+
+`web/src/ui/App.svelte` resumes the active profile first. The following options apply only when the
+browser has no saved profiles. Signing out keeps the profiles.
+
+1. `NORI_SETTINGS` sets initial values before sign-in. Use comma-separated pairs such as
+   `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`. Users can change them later in **Settings**.
+2. `NORI_DANGEROUS_AUTO_LOGIN=true` tries automatic sign-in. Success skips the welcome and setup
+   questions. A failed attempt opens the sign-in form.
+3. For manual sign-in, `NORI_SKIP_WELCOME=true` selects **OpenSubsonic** and opens its form.
+   Users still supply their own credentials.
+4. After the first profile connects, `NORI_SKIP_SETUP=true` skips all questions and keeps any presets.
+   Other settings keep their defaults.
+
+Without `NORI_SKIP_SETUP`, `setup_unset` in `crates/settings/src/setup.rs` skips each question whose
+setting names all appear in `NORI_SETTINGS`. **Between songs** uses `autoMix`, **Online extras** uses
+`lyricsOnline` and `similarListenBrainz`, and **Make it yours** uses `theme` and `season`.
+
+The entrypoint rejects malformed lists. The browser logs a warning if the core rejects a name or
+value. A rejected value can still hide a question because the filter checks names alone.
+
+### Automatic sign-in
+
+Anyone who can reach `/nori-config.json` can read `NORI_DANGEROUS_USER` and `NORI_DANGEROUS_PASSWORD`
+when automatic sign-in is on. Caddy sends `Cache-Control: no-store`. Restrict access to a private
+network, a VPN or an authenticating proxy.
+
+The container requires both credentials and at least one server URL. `NORI_DANGEROUS_SERVER_URL`
+overrides the address for automatic sign-in only. Otherwise the client uses `NORI_SERVER_URL` or
+detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
 ## Build the iPod app
 
@@ -679,7 +699,7 @@ The workflows are in `.github/workflows/`:
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
-| Web image (`web.yml`) | Pushes to master that touch `web/` | The `ghcr.io/norifm/nori-web` image |
+| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
 | Nix (`nix.yml`) | Pushes that touch `flake.nix`, `flake.lock` or `packaging/nix/` | `nix flake check`: builds both flake packages |
 | Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
