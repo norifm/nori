@@ -1,5 +1,5 @@
 name: Cargo cache
-description: Restores target/, Cargo's downloads and the sources' mtimes (tools/ci-mtime.py) from the newest cache master saved for this job and Rust version. cargo-cache-save saves them again.
+description: Restore compiled artifacts and source timestamps per job. Linux jobs share one copy of Cargo downloads.
 inputs:
   name:
     description: The job's cache; jobs with the same name share it.
@@ -19,14 +19,48 @@ runs:
         echo "NORI_CARGO_CACHE_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
         {
           echo 'NORI_CARGO_CACHE_PATHS<<EOF'
-          printf '%s\n' target '!target/plugin-fixture/out' '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db' '~/.cache/nori-ci-mtimes'
+          printf '%s\n' target '!target/plugin-fixture/out'
+          if [[ $RUNNER_OS == Linux ]]; then
+            echo '!target/test-fixtures/ffmpeg'
+          else
+            printf '%s\n' '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db'
+          fi
+          echo '~/.cache/nori-ci-mtimes'
           echo EOF
         } >> "$GITHUB_ENV"
-    - uses: actions/cache/restore@v4
+    - id: compiled
+      uses: actions/cache/restore@v4
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
+    # An existing combined archive can seed the split caches on the first run.
+    - if: runner.os == 'Linux' && !steps.compiled.outputs.cache-matched-key
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          target
+          !target/plugin-fixture/out
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cache/nori-ci-mtimes
+        key: ${{ env.NORI_CARGO_CACHE_KEY }}
+        restore-keys: ${{ steps.key.outputs.prefix }}-
+    # Workspace Clippy resolves all targets. Other jobs fetch any additional crates they need.
+    - if: runner.os == 'Linux'
+      id: registry
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: registry-${{ runner.arch }}-
+    - if: inputs.name == 'clippy' && steps.registry.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "NORI_REGISTRY_KEY=${{ steps.registry.outputs.cache-primary-key }}" >> "$GITHUB_ENV"
     - shell: bash
       env:
         SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
