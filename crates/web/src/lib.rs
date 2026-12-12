@@ -1563,8 +1563,8 @@ impl Nori {
     }
 
     /// A package's `plugin.wasm` and English strings as the page installs it (`WebPlugin`, as JSON).
-    pub fn plugin_read(&self, component: Vec<u8>, strings: String, proxied: bool) -> Result<String, JsValue> {
-        let plugin = nori_plugin_index::read_web_plugin(&component, &strings, proxied).map_err(error)?;
+    pub fn plugin_read(&self, component: Vec<u8>, strings: String, proxied: bool, imports: Vec<String>) -> Result<String, JsValue> {
+        let plugin = nori_plugin_index::read_web_plugin(&component, &strings, proxied, &imports).map_err(error)?;
         serde_json::to_string(&plugin).map_err(error)
     }
 

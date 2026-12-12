@@ -36,7 +36,7 @@ export type WebPlugin = {
 };
 
 /** A package read, not yet installed; `key`, its author's as its repo lists it (none for a file). */
-export type Read = { plugin: WebPlugin; wasm: Uint8Array; icon?: string; readme?: string; key?: string };
+export type Read = { plugin: WebPlugin; code: Code; icon?: string; readme?: string; key?: string };
 
 export type Fit = { state: "Supported" | "Unknown" } | { state: "Blocked"; blocks: string[] };
 /** `key` and `signature`: its author's ed25519 key and signature, both or neither. */

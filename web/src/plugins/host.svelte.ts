@@ -271,9 +271,7 @@ class Plugins {
 
   /** Keeps a package read, standing as the core says (`standing::installed_over`): an update keeps its
    * standing and values. Installing `fromFile` leaves its repo behind. */
-  async install({ plugin, wasm, icon, readme, key }: Read, fromFile = false, anyHost = false) {
-    const { transpile } = await import("./install");
-    const code = await transpile(wasm);
+  async install({ plugin, code, icon, readme, key }: Read, fromFile = false, anyHost = false) {
     const id = plugin.id;
     const had = this.find(id);
     const standing = had && JSON.stringify({ on: had.on, held: !!had.held, place: had.at ?? 0 });

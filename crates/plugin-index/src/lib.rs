@@ -69,7 +69,7 @@ pub struct Listed {
     /// The extension points it fills (`wit/`'s names).
     #[serde(default)]
     pub points: Vec<String>,
-    /// The host interfaces it calls ([`imports`]); none: the index doesn't say.
+    /// Host interfaces the index lists, including those used only for types.
     #[serde(default)]
     pub imports: Option<Vec<String>>,
     /// The hosts it reaches, `lan` among them when it does (the manifest's `net`).
@@ -150,10 +150,9 @@ fn interface(import: &str) -> Option<&str> {
     Some(name.split('@').next().unwrap_or(name))
 }
 
-/// What stops a plugin running in a browser, from what it fills, the hosts it names and the host
-/// interfaces it imports (as [`imports`] names them), each reason once; none: it can. With `proxied`,
-/// the server this page came from carries a plugin's requests to the sites it names.
-pub fn web_blocks(points: &[String], net: &[String], imports: &[String], proxied: bool) -> Vec<WebBlock> {
+/// Each reason a plugin cannot run in a browser, given its extension points, hosts and
+/// imported interfaces. With `proxied`, the page's server carries requests to those hosts.
+pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<Item = &'a str>, proxied: bool) -> Vec<WebBlock> {
     use WebBlock::*;
     let mut blocks = Vec::new();
     let mut add = |b: WebBlock| {
@@ -173,7 +172,7 @@ pub fn web_blocks(points: &[String], net: &[String], imports: &[String], proxied
         add(LocalNetwork);
     }
     for import in imports {
-        match import.as_str() {
+        match import {
             "sockets" => add(Sockets),
             "discovery" => add(Discovery),
             "lan-serve" => add(Serving),
@@ -200,18 +199,23 @@ pub enum WebFit {
     Supported,
     /// What stops it, every reason.
     Blocked(Vec<WebBlock>),
-    /// Nothing listed stops it, but its index doesn't say what it imports.
+    /// The package must tell us which host calls it needs.
     Unknown,
 }
 
 /// [`web_blocks`] of what `listed` says of itself.
 pub fn web_fit(listed: &Listed, proxied: bool) -> WebFit {
-    let imports = listed.imports.as_deref();
-    let blocks = web_blocks(&listed.points, &listed.net, imports.unwrap_or_default(), proxied);
-    match (blocks.is_empty(), imports) {
-        (false, _) => WebFit::Blocked(blocks),
-        (true, Some(_)) => WebFit::Supported,
-        (true, None) => WebFit::Unknown,
+    // API 7 reuses session.repeat in the notification interface. A listing can name
+    // session for this type alone. Only the generated bindings say which calls it needs.
+    let imports = listed.imports.as_deref().unwrap_or_default();
+    let known = imports.iter().map(String::as_str).filter(|&i| i != "session");
+    let blocks = web_blocks(&listed.points, &listed.net, known, proxied);
+    if !blocks.is_empty() {
+        WebFit::Blocked(blocks)
+    } else if listed.imports.is_none() || imports.iter().any(|i| i == "session") {
+        WebFit::Unknown
+    } else {
+        WebFit::Supported
     }
 }
 
@@ -255,8 +259,8 @@ pub struct WebPlugin {
     pub blocks: Vec<WebBlock>,
 }
 
-/// What `section` of a plugin importing `imports` is in a browser, in the words of its strings file.
-pub fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied: bool) -> WebPlugin {
+/// The browser generator lists the imports its bindings call, omitting type-only imports.
+fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied: bool) -> WebPlugin {
     let words = section::strings(strings);
     let said = |k: &str| words.get(k).cloned();
     let points = section.points();
@@ -270,7 +274,7 @@ pub fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied:
         net: section.net.clone(),
         overrides: section.overrides.clone(),
         permissions: section.later.iter().flat_map(|l| &l.permissions).filter_map(|b| section::PERMISSIONS.get(*b as usize).copied()).collect(),
-        blocks: web_blocks(&named, &section.net, imports, proxied),
+        blocks: web_blocks(&named, &section.net, imports.iter().filter_map(|i| interface(i)), proxied),
         points,
         rows: section
             .rows
@@ -298,33 +302,14 @@ pub fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied:
     }
 }
 
-/// The package bytes' `plugin.wasm` as [`web_plugin`] reads it; an error when it isn't a plugin of this API.
-pub fn read_web_plugin(wasm: &[u8], strings: &str, proxied: bool) -> Result<WebPlugin, String> {
+/// Read the manifest from `plugin.wasm` and check the host interfaces the generated bindings need.
+pub fn read_web_plugin(wasm: &[u8], strings: &str, proxied: bool, imports: &[String]) -> Result<WebPlugin, String> {
     let bytes = section::custom_section(wasm, "nori:plugin").ok_or("no manifest")?;
     let section = Section::read(&bytes).ok_or("unreadable manifest")?;
     if !section::runs(section.api) {
         return Err(format!("built for plugin API {}", section.api));
     }
-    Ok(web_plugin(&section, &imports(wasm)?, strings, proxied))
-}
-
-/// The host interfaces a plugin's component imports, by name, for [`web_blocks`] and an index.
-pub fn imports(wasm: &[u8]) -> Result<Vec<String>, String> {
-    use wasmparser::{Parser, Payload};
-    let mut out = Vec::new();
-    for payload in Parser::new(0).parse_all(wasm) {
-        if let Payload::ComponentImportSection(section) = payload.map_err(|e| e.to_string())? {
-            for import in section {
-                let import = import.map_err(|e| e.to_string())?;
-                if let Some(name) = interface(import.name.name) {
-                    if !out.iter().any(|n| n == name) {
-                        out.push(name.to_string());
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
+    Ok(web_plugin(&section, imports, strings, proxied))
 }
 
 #[cfg(test)]
@@ -352,7 +337,7 @@ mod tests {
             (vec!["lifecycle"], vec![], vec!["settings", "rows"], false, vec![]),
             (vec!["hooks"], vec![], vec!["session", "subsonic", "assets"], false, vec![NotYet]),
         ] {
-            assert_eq!(web_blocks(&all(&points), &all(&net), &all(&imports), proxied), want, "{points:?} {net:?} {imports:?} {proxied}");
+            assert_eq!(web_blocks(&all(&points), &all(&net), imports.iter().copied(), proxied), want, "{points:?} {net:?} {imports:?} {proxied}");
         }
     }
 
@@ -361,6 +346,8 @@ mod tests {
         let listed = |points: &[&str], imports: Option<&[&str]>| Listed { id: "a".into(), name: "A".into(), about: None, source: None, readme: None, icon: None, points: all(points), imports: imports.map(all), net: Vec::new(), category: None, versions: Vec::new() };
         assert_eq!(web_fit(&listed(&["lifecycle"], None), false), WebFit::Unknown);
         assert_eq!(web_fit(&listed(&["lifecycle"], Some(&["log"])), false), WebFit::Supported);
+        assert_eq!(web_fit(&listed(&["sound-stage"], Some(&["session", "types"])), true), WebFit::Unknown);
+        assert_eq!(web_fit(&listed(&["hooks"], Some(&["session", "sockets"])), true), WebFit::Blocked(vec![Sockets]));
         assert_eq!(web_fit(&listed(&["device-control"], None), false), WebFit::Blocked(vec![DeviceControl]), "what is known stops it already");
         assert_eq!(web_fit(&listed(&["lifecycle"], Some(&["sockets", "bluetooth"])), false), WebFit::Blocked(vec![Sockets, Bluetooth]));
     }
@@ -445,7 +432,10 @@ mod tests {
             pipes: vec![],
             song_link: None,
         };
-        let p = web_plugin(&section, &[], "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
+        assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
+        assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@7.0.0"]), "", true).blocks, [Sockets]);
+        let p = web_plugin(&section, &all(&["wasi:cli/stdout", "nori:plugin/log"]), "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
+        assert!(p.blocks.is_empty());
         assert_eq!((p.name.as_str(), p.about), ("Orbit", None));
         let row = |i: usize| &p.rows[i];
         assert_eq!((row(0).kind, row(0).numeric, row(0).label.as_str()), ("Switch", true, "on"));

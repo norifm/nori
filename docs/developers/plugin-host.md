@@ -545,14 +545,16 @@ again.
 
 ## The web host
 
-A browser has no wasmtime, so the web client (`web/src/plugins/`) runs a plugin as JavaScript.
-Installing transpiles the component with `@bytecodealliance/jco-transpile` (`install.ts`), a 4 MB
-module fetched only then, and keeps the code in IndexedDB with the plugin's store. While no plugin is
-installed, none of this loads: `nori-plugins` in `localStorage` says one is.
+The web client (`web/src/plugins/`) runs a plugin as JavaScript. When you open a package,
+`install.ts` loads `@bytecodealliance/jco-transpile` (4 MB) and converts the component once.
+After you confirm the install, the browser saves the code in IndexedDB with the plugin's store.
+At startup, `nori-plugins` in `localStorage` tells the client whether it has plugins to load.
 
-- What runs there is one rule, `nori_plugin_index::web_blocks`, for a repo's listing and for a package
-  being installed. Lifecycle, hooks, sound stages, slots and overrides run. Other points and imports are
-  greyed out with the reason.
+- `nori_plugin_index::web_blocks` checks both the repo listing and the package. Lifecycle, hooks,
+  sound stages, slots and overrides run. The browser grays out unsupported plugins and explains why.
+  API 7 plugins can import the repeat type alone from the session. When the index lists the session,
+  the browser checks the generated bindings before asking you to confirm the install.
+  A plugin that calls a session function still needs a native client.
 - A plugin runs in its own worker (`runner.ts`), since its host calls block and only a worker has
   synchronous XHR. WASI is a stub of clocks and stderr (`wasi.ts`). `settings.stored` and `effective`
   answer none, since a worker's call can't wait for the core.

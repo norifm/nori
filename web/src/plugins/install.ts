@@ -3,7 +3,7 @@
 
 import { $init, generate } from "@bytecodealliance/jco-transpile/component";
 import { ask } from "../rpc";
-import { Refused, type Code, type Read, type Refusal, type Version, type WebPlugin } from "./types";
+import { Refused, type Read, type Refusal, type Version, type WebPlugin } from "./types";
 
 /** A package is a zip; these are the files of it nori uses. */
 const WANTED = ["plugin.wasm", "strings/en.toml", "icon.png", "README.md"];
@@ -36,7 +36,7 @@ async function unzip(zip: Uint8Array): Promise<Map<string, Uint8Array>> {
   return files;
 }
 
-export async function transpile(wasm: Uint8Array): Promise<Code> {
+async function transpile(wasm: Uint8Array) {
   await $init;
   const made = generate(wasm, { name: "plugin", instantiation: { tag: "async" }, noTypescript: true, noNodejsCompat: true, base64Cutoff: 0, tlaCompat: false });
   const cores: Record<string, Uint8Array> = {};
@@ -45,7 +45,7 @@ export async function transpile(wasm: Uint8Array): Promise<Code> {
     if (name.endsWith(".js")) js = new TextDecoder().decode(bytes);
     else if (name.endsWith(".wasm")) cores[name] = bytes;
   }
-  return { js, cores };
+  return { code: { js, cores }, imports: made.imports };
 }
 
 /** What a package says of itself, for its sheet; refused when it isn't the version its repo lists, signed
@@ -59,9 +59,10 @@ export async function read(pack: Uint8Array, proxied: boolean, listed?: Version)
   const wasm = files.get("plugin.wasm");
   if (!wasm) throw new Error("no plugin.wasm in the package");
   const strings = new TextDecoder().decode(files.get("strings/en.toml") ?? new Uint8Array());
-  const plugin = JSON.parse(await ask<string>("plugin_read", wasm, strings, proxied)) as WebPlugin;
+  const { code, imports } = await transpile(wasm);
+  const plugin = JSON.parse(await ask<string>("plugin_read", wasm, strings, proxied, imports)) as WebPlugin;
   const png = files.get("icon.png");
   const icon = png && `data:image/png;base64,${btoa(String.fromCharCode(...png))}`;
   const readme = files.get("README.md");
-  return { plugin, wasm, icon, readme: readme && new TextDecoder().decode(readme), key: listed?.key ?? undefined };
+  return { plugin, code, icon, readme: readme && new TextDecoder().decode(readme), key: listed?.key ?? undefined };
 }
