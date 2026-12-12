@@ -56,8 +56,17 @@ The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `build`, `test` or
 body and no trailers. The changelog is made from the `feat`, `fix` and `perf` subjects, so write those
 for the people who use nori: `fix: bluetooth device retries no longer overlap`.
 
-One piece of work is one commit. If you fix your own work before it is merged, amend the commit it
-fixes instead of adding a new one.
+A commit is one logical step, not a whole feature: a change that makes sense on its own and leaves the
+tree building with its tests passing, together with its tests and docs. A feature is usually several
+steps, for instance the refactor that makes room for it, the new piece in Rust, each client wiring it
+up, and a test script. Don't mix unrelated changes in one commit. The history should read as the story
+of how the code got where it is, one step at a time.
+
+Only a step that people who use nori notice is `feat`, `fix` or `perf`, since each becomes a line in the
+changelog. The steps under it are `refactor`, `test`, `docs`, `build` or `chore`.
+
+If you fix your own work before it reaches `master`, fold the fix into the commit it fixes (amend it, or
+`git commit --fixup` and an autosquash rebase) instead of adding a new commit.
 
 ## Pull requests
 

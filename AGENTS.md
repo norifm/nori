@@ -245,11 +245,18 @@ goes back. Android is the reference the other clients follow.
 
 One line, conventional: `<type>: <what is different now>`, type in `feat fix perf refactor docs build
 test chore`, lowercase, no full stop, under 72 chars. No body and no `Co-Authored-By`, even if your tool
-asks for one. A commit that settles an issue ends its subject with `(fixes #34)`. One commit per piece
-of work. Fixing your own unpushed work:
-amend it into the commit it fixes; never stack "fix the fix" commits. Small finished work (a fix, docs) goes
-straight to master as one commit; a big feature, or work that takes many commits, goes through a PR,
-squash-merged only after the owner approves the merge. Work that is one commit never gets a PR.
+asks for one. A commit that settles an issue ends its subject with `(fixes #34)`.
+
+One commit per logical step, not per feature: a change that makes sense on its own and leaves the tree
+building with its tests passing, together with its tests and docs. A feature is usually several steps
+(the refactor that makes room for it, the new piece in Rust, each client wiring it up, a test script),
+and a commit never mixes unrelated changes; `git log` should read as the story of how the code got
+there, one step at a time. Only a step that people who use nori notice is `feat`, `fix` or `perf`, since
+each of those subjects becomes a changelog line; the steps under it are `refactor`, `test`, `docs`,
+`build` or `chore`. Fixing your own work before it reaches master: fold it into the commit it fixes
+(amend, or `git commit --fixup` and an autosquash rebase); never stack "fix the fix" commits. A change
+that is one step (a fix, docs) goes straight to master; work of several steps goes through a PR, merged
+only after the owner approves the merge. Work that is one commit never gets a PR.
 
 A PR's description is for a person: plain sentences on what changes for users and why, filled into
 `.github/pull_request_template.md`, with every issue it settles on its own line (`Closes #12`,
