@@ -174,7 +174,7 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
     let all: Vec<f64> = (0..=EXIT_BARS_BACK).map(|n| last - n as f64 * bar).filter(|&x| fits(x)).collect();
     // If the last line reaches the closing phrase, keep its final bars. A quiet answer
     // or a singer following a fade can fall below the level used to mark the last word.
-    let closing = sings_after(a, limit - 4.0 * bar);
+    let closing = sings_after(a, limit.min(ending.exit) - 4.0 * bar);
     let lined = all.iter().take(if closing { 1 } else { 4 }).copied().find(|&x| on_line(x));
     lined.into_iter().chain(all.iter().copied().filter(|&x| Some(x) != lined)).map(|x| Exit { at: x, on_line: on_line(x), word: false }).collect()
 }
@@ -198,10 +198,11 @@ pub(super) fn music_start(b: Option<&TrackAnalysis>, in_dur: i64) -> i64 {
 fn heard_from(b: &TrackAnalysis) -> i64 {
     let start = b.silence_start_ms;
     let bars: Vec<&BarProfile> = b.intro_bars.iter().filter(|x| x.start_ms as f64 + bar_ms(b) > start as f64).collect();
-    match bars.iter().position(|x| x.level_db >= AUDIBLE_DB) {
+    let heard = match bars.iter().position(|x| x.level_db >= AUDIBLE_DB) {
         Some(i) if i > 0 && bars[i].start_ms - start <= MAX_SKIP_MS => bars[i].start_ms,
         _ => start,
-    }
+    };
+    if b.vocals.is_empty() { heard } else { heard.min(b.vocal_start_ms) }
 }
 
 /// Bars back from the end a handover may leave on.
@@ -260,6 +261,11 @@ fn handover(kind: TransitionKind, start: f64, delay: f64, in_start: f64, dur: f6
 pub(super) fn pre_roll(m: &mut TransitionPlan, b: &TrackAnalysis) {
     // A loop ramp's entry is locked to the loop's downbeat, and the loop plays on under a quiet head.
     if m.kind == TransitionKind::LoopRamp {
+        return;
+    }
+    // A quiet lead can precede the full band by several bars. Advancing its deck
+    // would undo the delay that put the first word after the other singer.
+    if sings_before(b, b.mixramp_start_ms as f64) && (!b.vocals.is_empty() || m.kind == TransitionKind::MixRampFade) {
         return;
     }
     let head = b.mixramp_start_ms - m.in_start_ms;
@@ -797,8 +803,17 @@ pub(super) fn lead_voice(bars: &[BarProfile], at: f64) -> bool {
     bar_at(bars, at).is_some_and(|x| x.voice >= 0.5 && x.level_db >= EFFECT_SOURCE_DB)
 }
 
-/// Seconds of two lead parts in the overlap. A bar must carry voice for at least half
-/// its length on both decks. The first and last word can narrow those bars further.
+/// A short word can leave most of its bar empty. Use the measured bar only on
+/// the deck where no independent phrase timings are available.
+fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
+    if song.vocals.is_empty() {
+        return lead_voice(bars, at);
+    }
+    let i = song.vocals.partition_point(|s| s.end_ms as f64 <= at);
+    song.vocals.get(i).is_some_and(|s| s.start_ms as f64 <= at)
+}
+
+/// Seconds of simultaneous lead parts on the two decks' playback clocks.
 pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     if !sings_after(a, m.out_start_ms as f64) || !sings_before(b, m.in_start_ms as f64 + m.in_song_ms(m.duration_ms as f64)) {
         return 0.0;
@@ -806,12 +821,13 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     let end = m.out_heard_until_ms().min(m.out_fade_end_ms as f64);
     let mut t = m.in_heard_ms() as f64;
     let mut both = 0.0;
+    let resolution = if a.vocals.is_empty() && b.vocals.is_empty() { 125.0 } else { 50.0 };
     while t < end {
-        let step = (end - t).min(125.0);
+        let step = (end - t).min(resolution);
         let mid = t + step * 0.5;
         let x = m.out_start_ms as f64 + m.out_heard_ms(mid);
         let y = m.in_start_ms as f64 + m.in_song_ms(mid);
-        if sings_after(a, x) && sings_before(b, y) && lead_voice(&a.outro_bars, x) && lead_voice(&b.intro_bars, y) {
+        if sings_after(a, x) && sings_before(b, y) && lead_at(a, &a.outro_bars, x) && lead_at(b, &b.intro_bars, y) {
             both += step;
         }
         t += step;
@@ -830,8 +846,8 @@ pub(super) fn last_line(p: &Pair) -> Option<Move> {
     let dur = (beat.round() as i64).clamp(MIN_FADE_MS, 750).min(p.room.max_len);
     if ending.stop.is_some() || ending.gap.is_some() || end - dur < a.silence_start_ms
         || !sings_before(b, (start + dur) as f64) || !sings_after(a, ending.music_end - bar_ms(a))
-        || !lead_voice(&a.outro_bars, a.vocal_end_ms as f64 - beat)
-        || !lead_voice(&b.intro_bars, start as f64 + 0.5 * bar_ms(b))
+        || (a.vocals.is_empty() && !lead_voice(&a.outro_bars, a.vocal_end_ms as f64 - beat))
+        || (b.vocals.is_empty() && !lead_voice(&b.intro_bars, start as f64 + 0.5 * bar_ms(b)))
     {
         return None;
     }
@@ -1045,13 +1061,16 @@ const LOOP_TAIL_BARS: usize = 4;
 
 /// Whether `n` bars of `bars` from `from` loop without a voice: none of them sung, nor the [`LOOP_TAIL_BARS`] before
 /// them, where they are profiled.
-pub(super) fn unsung(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> bool {
+pub(super) fn unsung(song: &TrackAnalysis, bars: &[BarProfile], from: f64, n: usize, bar: f64) -> bool {
+    if song.vocals.iter().any(|s| (s.start_ms as f64) < from + n as f64 * bar && s.end_ms as f64 > from) {
+        return false;
+    }
     (-(LOOP_TAIL_BARS as i64)..n as i64).all(|k| bar_at(bars, from + (k as f64 + 0.5) * bar).is_none_or(|x| x.voice < LOOP_VOICE))
 }
 
 /// Whether `bars` of the outgoing song from `from` loop without a voice ([`unsung`]), each one profiled and `fits`.
 pub(super) fn loopable(a: &TrackAnalysis, from: f64, bars: usize, bar: f64, fits: impl Fn(&BarProfile) -> bool) -> bool {
-    unsung(&a.outro_bars, from, bars, bar) && (0..bars).all(|i| bar_at(&a.outro_bars, from + (i as f64 + 0.5) * bar).is_some_and(&fits))
+    unsung(a, &a.outro_bars, from, bars, bar) && (0..bars).all(|i| bar_at(&a.outro_bars, from + (i as f64 + 0.5) * bar).is_some_and(&fits))
 }
 
 /// How seamlessly `n` bars of `bars` from `from` go round, 0..1, the best of three measured ways: the bar the song

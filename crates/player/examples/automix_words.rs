@@ -2,9 +2,9 @@
 use std::{error::Error, fs, io};
 
 use nori_player::{
-    automix::{analyse_bytes, eval::vocal_overlap, plan::plan},
+    automix::{analyse_bytes, eval::vocal_overlap, plan::plan, VocalPhrases},
     pcm::Encoding,
-    types::{AutoMixSettings, MixStyle, TrackAnalysis},
+    types::{AutoMixSettings, MixStyle, TrackAnalysis, VocalSpan},
 };
 
 struct Song {
@@ -35,7 +35,9 @@ impl Song {
         }
         let mut track = analyse_bytes(file, &pcm, 22_050, 2, Encoding::Pcm16).track;
         if lyrics {
-            (track.vocal_start_ms, track.vocal_end_ms) = (first, last);
+            let mut vocals: Vec<_> = words.iter().filter(|(a, b)| a < b).map(|&(start_ms, end_ms)| VocalSpan { start_ms, end_ms }).collect();
+            VocalSpan::merge(&mut vocals);
+            track.apply_vocals(VocalPhrases::Timed(vocals));
         }
         Ok(Self { track, words, first, last })
     }

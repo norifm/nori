@@ -11,13 +11,11 @@
 
 pub mod analysis;
 pub mod beats;
-#[cfg(any(test, feature = "neural-beats"))]
-pub mod checkpoint;
 mod curve;
 pub mod loudness;
 pub mod mixer;
 mod phrase;
-#[cfg(feature = "neural-beats")]
+#[cfg(any(test, feature = "neural-beats"))]
 pub mod neural;
 pub mod plan;
 pub mod resample;
@@ -35,13 +33,79 @@ mod tests;
 #[cfg(test)]
 mod plan_fuzz;
 
-use crate::types::{BarProfile, Beat, TrackAnalysis};
+use crate::types::{BarProfile, Beat, TrackAnalysis, VocalSpan};
 #[cfg(any(test, feature = "synth"))]
 use analysis::Analyzer;
 use analysis::Features;
 
-/// Version 28 measures short vocal phrases and the notes at album seams. A change remeasures stored analyses.
-pub const ANALYSIS_VERSION: i32 = 28;
+impl VocalSpan {
+    /// Combine overlapping words and gaps too short to exchange singers.
+    pub fn merge(spans: &mut Vec<Self>) {
+        spans.retain(|s| s.start_ms < s.end_ms);
+        spans.sort_unstable_by_key(|s| s.start_ms);
+        spans.dedup_by(|next, prev| {
+            if next.start_ms <= prev.end_ms.saturating_add(100) {
+                prev.end_ms = prev.end_ms.max(next.end_ms);
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+/// A start-only source leaves the release of each phrase to the recording.
+pub enum VocalPhrases {
+    Timed(Vec<VocalSpan>),
+    LineStarts(Vec<VocalSpan>),
+}
+
+impl VocalPhrases {
+    pub fn spans(&self) -> &[VocalSpan] {
+        match self {
+            Self::Timed(v) | Self::LineStarts(v) => v,
+        }
+    }
+}
+
+impl TrackAnalysis {
+    /// Overlay checked lead phrases on a measured song. One continuous span, including
+    /// older first/last pairs and LRC lines that run together, gives only the endpoints.
+    pub fn apply_vocals(&mut self, phrases: VocalPhrases) {
+        let estimated = matches!(phrases, VocalPhrases::LineStarts(_));
+        let (VocalPhrases::Timed(mut spans) | VocalPhrases::LineStarts(mut spans)) = phrases;
+        if spans.iter().any(|s| s.start_ms >= s.end_ms) || spans.windows(2).any(|p| p[0].end_ms > p[1].start_ms) {
+            return;
+        }
+        // Keep a nearby pickup or a held ending when the source times only starts.
+        // A voice much further away may belong to another section of the recording.
+        if estimated && self.vocal_end_ms > self.vocal_start_ms {
+            if let Some(first) = spans.first_mut() {
+                if (1..=2_000).contains(&first.start_ms.saturating_sub(self.vocal_start_ms)) {
+                    first.start_ms = self.vocal_start_ms;
+                }
+            }
+            if let Some(last) = spans.last_mut() {
+                if (1..=5_000).contains(&self.vocal_end_ms.saturating_sub(last.end_ms)) {
+                    last.end_ms = self.vocal_end_ms;
+                }
+            }
+        }
+        let detail = spans.len() > 1;
+        spans.retain(|s| s.start_ms < self.duration_ms && s.end_ms > 0);
+        let Some(first) = spans.first_mut() else { return };
+        first.start_ms = first.start_ms.max(0);
+        self.vocal_start_ms = first.start_ms;
+        if let Some(last) = spans.last_mut() {
+            last.end_ms = last.end_ms.min(self.duration_ms);
+            self.vocal_end_ms = last.end_ms;
+        }
+        self.vocals = if detail { spans } else { Vec::new() };
+    }
+}
+
+/// Version 29 also measures isolated vocal pickups and replies at the ends of a song.
+pub const ANALYSIS_VERSION: i32 = 29;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
@@ -86,7 +150,14 @@ fn vocal_span(f: &Features, bar_s: f64, music: (f64, f64)) -> Option<(f64, f64)>
     let sung = sung_level(&back)?;
     // Two short words a bar apart can each fall below the bar average. Require activity
     // on adjacent bars so a single shout in an instrumental opening stays separate.
-    let sparse = |from: f64| voice_share(f, from, from + bar_s, sung.max(SUNG_FLOOR)) >= 0.25;
+    let e = vocal::CURVE_EVERY as f64;
+    let (fps, t0) = (f.fps / e, f.t0 + (e - 1.0) / 2.0 / f.fps);
+    let frame = |t: f64| ((t - t0) * fps).round().max(0.0) as usize;
+    let sparse = |from: f64| {
+        let at = |s| frame(s).min(f.voice_loudness.len());
+        let center = &f.voice_loudness[at(from)..at(from + bar_s)];
+        (center.is_empty() || center.iter().any(|&db| db >= -45.0)) && voice_share(f, from, from + bar_s, sung.max(SUNG_FLOOR)) >= 0.25
+    };
     let last = back.iter().enumerate().position(|(i, &b)| {
         let from = music.1 - (i + 1) as f64 * bar_s;
         b >= sung || (i + 1 < n && sparse(from) && sparse(from - bar_s))
@@ -99,10 +170,8 @@ fn vocal_span(f: &Features, bar_s: f64, music: (f64, f64)) -> Option<(f64, f64)>
     let first = (0..n.saturating_sub(1)).find(|&i| sung_at(i) && sung_at(i + 1)).map_or(end - bar_s, |i| music.0 + i as f64 * bar_s);
     let first = first.min(end - bar_s).max(music.0);
     // To the words: a stretch of a word at the sung level.
-    let e = vocal::CURVE_EVERY as f64;
-    let (fps, t0) = (f.fps / e, f.t0 + (e - 1.0) / 2.0 / f.fps);
     let word = |t: f64| {
-        let (a, b) = (((t - t0) * fps).round().max(0.0) as usize, ((t + WORD_S - t0) * fps).round().max(0.0) as usize);
+        let (a, b) = (frame(t), frame(t + WORD_S));
         let v = f.voice.get(a.min(f.voice.len())..b.min(f.voice.len())).filter(|v| !v.is_empty());
         v.is_some_and(|v| v.iter().sum::<f32>() / v.len() as f32 >= sung)
     };
@@ -112,7 +181,7 @@ fn vocal_span(f: &Features, bar_s: f64, music: (f64, f64)) -> Option<(f64, f64)>
     let step = |k: usize| k as f64 / fps;
     let last_on = |from: f64| (0..=steps).map(|k| from + step(k)).take_while(|&t| word(t)).last();
     // The singing ends after the last frame at the sung level in the last word.
-    let end_in = |t: f64| (0..=(WORD_S * fps).round() as usize).map(|k| t + step(k)).rfind(|&u| f.voice.get(((u - t0) * fps).round().max(0.0) as usize).is_some_and(|v| *v >= sung)).map_or(t + WORD_S, |u| u + step(1));
+    let end_in = |t: f64| (0..=(WORD_S * fps).round() as usize).map(|k| t + step(k)).rfind(|&u| f.voice.get(frame(u)).is_some_and(|v| *v >= sung)).map_or(t + WORD_S, |u| u + step(1));
     let last_word = match last_on(end - WORD_S) {
         Some(t) => end_in(t),
         None => (0..=steps).map(|k| end - WORD_S - step(k)).find(|&t| word(t)).map_or(end, end_in),
@@ -121,8 +190,45 @@ fn vocal_span(f: &Features, bar_s: f64, music: (f64, f64)) -> Option<(f64, f64)>
         true => (0..=steps).map(|k| first - step(k)).take_while(|&t| word(t)).last().unwrap_or(first),
         false => (0..=steps).map(|k| first + step(k)).find(|&t| word(t)).unwrap_or(first),
     };
-    let end = last_word.min(music.1);
-    Some((first_word.max(music.0).min(end), end))
+    // A pickup or a final answer can have a rest on both sides. Require both a
+    // pitched movement and a fresh rise in the center band to cross the rest.
+    let width = (WORD_S * fps).round().max(1.0) as usize;
+    let evidence = |t: f64| {
+        let i = frame(t);
+        let end = i.saturating_add(width);
+        let movement = f.voice.get(i..end)?.iter().sum::<f32>() / width as f32;
+        let level = f.voice_loudness.get(i..end)?.iter().sum::<f32>() / width as f32;
+        Some((movement, level))
+    };
+    let phrase = |t: f64, distance: f64| {
+        let Some((movement, level)) = evidence(t) else { return false };
+        let i = frame(t);
+        let before = &f.voice_loudness[i.saturating_sub(width)..i];
+        let quiet = before.iter().sum::<f32>() / before.len().max(1) as f32;
+        if level < -45.0 || level - quiet < 8.0 {
+            return false;
+        }
+        // A distant pickup needs several syllables. On a quiet reply the vowel's
+        // motion can follow the rise in level by a whole consonant.
+        let opening = t < first_word;
+        let sustained = word(t + WORD_S) && word(t + 2.0 * WORD_S);
+        let strong = movement >= (1.25 * sung).max(SUNG_FLOOR);
+        let reply = !opening && (movement >= 1.25 * sung || (movement >= 0.7 * sung && sustained));
+        (strong || reply) && (distance < 1.5 * bar_s || sustained)
+    };
+    let pickup = (1..=steps * 4).rev().map(|k| first_word - step(k)).filter(|&t| t >= music.0).find(|&t| phrase(t, first_word - t));
+    let reply = (1..=steps * 4).rev().map(|k| last_word + step(k)).filter(|&t| t < music.1).find(|&t| phrase(t, t - last_word));
+    let last = reply.and_then(|t| last_on(t).or_else(|| last_on(t + WORD_S))).map_or(last_word, end_in);
+    // A held vowel near the end can lose pitch motion before it goes quiet.
+    // Follow at most one bar, stopping at the first breath.
+    let held = |t: f64| evidence(t).is_some_and(|(movement, level)| movement >= 0.4 * sung && level >= -40.0);
+    let release = (0..steps).map(|k| last + step(k)).take_while(|&t| held(t)).last().filter(|&t| {
+        // A steady accompaniment can carry as much energy. Require a release
+        // inside the recording before extending the note.
+        evidence(t).zip(evidence(t + WORD_S)).is_some_and(|((_, on), (_, off))| on - off >= 8.0)
+    });
+    let end = release.map_or(last, |t| t + WORD_S).min(music.1);
+    Some((pickup.unwrap_or(first_word).max(music.0).min(end), end))
 }
 
 /// A word on the voice curve, s: the singing's first and last are found to this.
@@ -600,6 +706,7 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         last_drop_ms: last_drop.map_or(0, |d| (d * 1000.0).round() as i64),
         vocal_start_ms: vocal.map_or(0, |v| (v.0 * 1000.0).round() as i64),
         vocal_end_ms: vocal.map_or(0, |v| (v.1 * 1000.0).round() as i64),
+        vocals: Vec::new(),
         steady_intro_ms: steady_intro,
         head: f.head.clone(),
         tail: f.tail.clone(),

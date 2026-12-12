@@ -173,19 +173,11 @@ impl Core {
         Ok(found)
     }
 
-    /// Keeps where `lyrics` of song `song_id`, as shown, are sung, for AutoMix to mix around; only when their timing
-    /// was heard to fit the voice. Server lyrics are shown unchecked, so they are checked here.
+    /// Give the planner the lead phrases at the timing the listener sees.
     pub(crate) fn analysis_sung(&self, song_id: &ItemKey, lyrics: &crate::Lyrics) {
-        let timing = match lyrics.timing {
-            nori_model::LyricsTiming::NotChecked if lyrics.synced => match self.analysis_voice(song_id).ok().flatten() {
-                Some(voice) => nori_lyrics::sync::timing_against(lyrics, &voice),
-                None => return,
-            },
-            timing => timing,
-        };
-        let Some(span) = nori_lyrics::sync::sung_span(lyrics, timing) else { return };
+        let spans = nori_lyrics::sync::sung_phrases(lyrics, lyrics.timing);
         let Some(db) = self.rows(&song_id.source) else { return };
-        let kept = nori_automix::store::put_sung(&db.lock(), &song_id.id, span);
+        let kept = nori_automix::store::put_sung(&db.lock(), &song_id.id, &spans);
         match kept {
             Ok(true) => self.session.planner.analyses_changed(),
             Ok(false) => {}

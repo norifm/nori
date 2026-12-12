@@ -217,14 +217,24 @@ With it off, AutoMix can still recognize a continuous recording across two files
 It compares the level, frequency bands and notes in the last 200 ms of one file
 and the first 200 ms of the next.
 
+When the recording and its lyrics are both available, `nori-lyrics` checks the
+timing against the voice. A manual adjustment takes precedence. Changing or
+resetting the adjustment updates the planner too.
+
+`nori-automix` keeps the lead phrases as pairs of times alongside the audio
+measurements. The planner can use the rests between words. For lyrics with
+only line starts, it estimates how long the words take to sing. The recording
+can still reveal an earlier pickup or a held ending. Older entries with
+two times give the first and last word.
+
 `nori-player` tries sections of the two recordings against each other. It can start
 both decks early to keep a pickup on the incoming song. It checks where the voices
 meet after a loop or tempo change. A key change needs enough time to return to the
 recorded pitch before the first line. In a layered mix the incoming kick determines
 when the bass can change hands.
 
-The mixer follows the resulting plan as it plays. The [word timing check](../research/automix-vocals.md)
-compares those plans with recordings that have a time for each word.
+The mixer follows the resulting plan as it plays. The [word timing checks](../research/automix-vocals.md)
+measure how well the app aligns lyrics and how often two voices compete.
 
 ### Download locations
 
