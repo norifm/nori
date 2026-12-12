@@ -954,6 +954,14 @@ pub struct CopyCounts {
     pub strays_percent: u32,
 }
 
+/// How far a scan of a server's local copy is: the music files it has looked at, of those it found;
+/// `total` is 0 while it is still finding them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CopyScan {
+    pub done: u32,
+    pub total: u32,
+}
+
 /// `part` of `whole` in whole percent; a part above none and below all never shows as 0 or 100.
 fn percent(part: u32, whole: u32) -> u32 {
     if whole == 0 || part == 0 {

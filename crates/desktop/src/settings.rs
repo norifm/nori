@@ -107,6 +107,8 @@ pub struct Facts {
     pub indexed: (u32, u32, u32),
     /// What a server's local copy holds.
     pub copy: nori_core::CopyCounts,
+    /// How far the scan of the local copy is, while one runs.
+    pub copy_scan: Option<nori_core::CopyScan>,
     pub stream_bytes: u64,
     pub cover_bytes: u64,
     pub lyrics_bytes: u64,
@@ -638,7 +640,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             match a {
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
-                    let counts = words::copy_counts(f.copy).map_or(counts.clone(), |copy| format!("{counts}\n{copy}"));
+                    let counts = words::copy_line(f.copy_scan, f.copy).map_or(counts.clone(), |copy| format!("{counts}\n{copy}"));
                     action(tr("Offline search"), counts, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => {
@@ -696,6 +698,10 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                     parts.extend(who.filter(|w| !w.is_empty()));
                     if !sv.alt_url.trim().is_empty() {
                         parts.push(tr("second address").into());
+                    }
+                    // A server's local copy; its counts are the profile in use's alone.
+                    if sv.kind == nori_core::settings::ServerKind::Subsonic {
+                        parts.extend(crate::words::copy_short(&sv.folders, active.then_some((f.copy_scan, f.copy))));
                     }
                     (crate::words::profile_label(sv, kinds), parts.join(" · "))
                 }
@@ -2433,14 +2439,33 @@ mod tests {
 
     #[test]
     fn a_local_copy_is_a_line_of_its_own_under_offline_search() {
-        let detail = |copy| {
-            let facts = Facts { rules: nori_core::browse::profile_rules(false), copy, ..Default::default() };
+        let detail = |copy, copy_scan| {
+            let facts = Facts { rules: nori_core::browse::profile_rules(false), copy, copy_scan, ..Default::default() };
             let library = groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::Library, OCTOBER);
             library.into_iter().flat_map(|(_, rows)| rows).find(|r| r.title == "Offline search").expect("the offline search row").detail.to_string()
         };
         let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
-        assert_eq!(detail(copy).lines().nth(1), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
-        assert_eq!(detail(nori_core::CopyCounts::default()).lines().count(), 1, "no copy, no line");
+        assert_eq!(detail(copy, None).lines().nth(1), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
+        assert_eq!(detail(nori_core::CopyCounts::default(), None).lines().count(), 1, "no copy, no line");
+        let scanning = Some(nori_core::CopyScan { done: 12_400, total: 92_368 });
+        assert_eq!(detail(copy, scanning).lines().nth(1), Some("Scanning the local copy · 12400 of 92368 files"), "a scan running, in its counts' place");
+        assert_eq!(detail(copy, Some(nori_core::CopyScan::default())).lines().nth(1), Some("Scanning the local copy…"), "still finding its files");
+    }
+
+    /// A server's profile names its local copy; the profile in use, the share of its songs there too, or
+    /// that it is being scanned.
+    #[test]
+    fn a_servers_profile_names_its_local_copy() {
+        let server = |id: &str, folders: &[&str]| nori_core::settings::SavedServer { id: id.into(), user: "ann".into(), folders: folders.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let prefs = StoredPrefs { servers: vec![server("a", &["/mnt/music"]), server("b", &["/mnt/more", "/srv/flac"]), server("c", &[])], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
+        let details = |copy_scan| {
+            let facts = Facts { rules: nori_core::browse::profile_rules(false), copy, copy_scan, ..Default::default() };
+            let page = groups(&Default::default(), &prefs, &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::Servers, OCTOBER);
+            page.into_iter().flat_map(|(_, rows)| rows).filter(|r| r.kind == SERVER).map(|r| r.detail.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(details(None), ["ann · Local copy: music (98%)", "ann · Local copy: more, flac", "ann"]);
+        assert_eq!(details(Some(nori_core::CopyScan::default()))[0], "ann · Local copy: music, scanning…");
     }
 
     /// About is Android's: the version that copies the report, the core's updates, what nori is built with,

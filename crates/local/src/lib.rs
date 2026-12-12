@@ -128,6 +128,16 @@ pub trait Files: Send + Sync {
     }
 }
 
+/// A folder's own name; the whole path for a root.
+pub fn folder_name(folder: &str) -> String {
+    Path::new(folder).file_name().map_or_else(|| folder.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `folders` by their own names, in a line.
+pub fn folder_names(folders: &[String]) -> String {
+    folders.iter().map(|f| folder_name(f)).collect::<Vec<_>>().join(", ")
+}
+
 /// This computer's Music folder: the XDG one on Linux and the BSDs (`XDG_MUSIC_DIR`, else
 /// `user-dirs.dirs`), else Music in the home folder (macOS, Windows).
 pub fn music_folder() -> Option<String> {

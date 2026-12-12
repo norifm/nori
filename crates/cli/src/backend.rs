@@ -278,6 +278,8 @@ pub enum Req {
     DownloadProgress { finished: usize },
     /// What the downloads are doing, for the line along the bottom.
     Work,
+    /// How far the local copy's scan is.
+    CopyScan,
     Facts,
     /// The playlists these songs may go into (the core's `playlist_choices`).
     PlaylistChoices(Vec<Song>),
@@ -317,6 +319,8 @@ pub enum Data {
     DownloadProgress(Box<nori_core::transfers::DownloadSections>, Vec<Option<nori_core::transfers::DownloadFailure>>),
     /// None once the downloads are done.
     Work(Option<Box<nori_core::transfers::Progress>>),
+    /// None once no scan of the local copy runs.
+    CopyScan(Option<nori_core::CopyScan>),
     Facts(Box<Facts>),
     PlaylistChoices(Vec<nori_core::menus::PlaylistChoice>),
 }
@@ -447,7 +451,7 @@ impl Session {
             Req::Genres => Some(PageAsk::Genres),
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
-            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::PlaylistChoices(_) => None,
+            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::CopyScan | Req::Facts | Req::PlaylistChoices(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -523,6 +527,7 @@ impl Session {
                 nori_host::spawn("nori-read", move || send(core.downloads(true).map(|v| Data::DownloadsSize(v.iter().map(|s| s.size as i64).sum())).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
+            Req::CopyScan => send(Ok(Data::CopyScan(self.host.copy_scan()))),
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
                 let covers_bytes = self.covers.as_ref().and_then(|l| l.disk().map(|d| d.bytes())).unwrap_or(0);
@@ -587,6 +592,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
+        Said::CopyScan => Msg::Reload(Req::CopyScan),
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::Volume(v) => Msg::Volume(v),
@@ -716,6 +722,7 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
     Facts {
         indexed: (index.songs, index.albums, index.artists),
         copy: index.copy(),
+        copy_scan: None,
         storage: Storage {
             stream: store.map_or(0, |s| s.cache_bytes()) as i64,
             covers: cover_bytes as i64,

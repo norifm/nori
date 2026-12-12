@@ -788,6 +788,8 @@ pub struct App {
     note_asks: std::cell::Cell<Option<Asked>>,
     /// Follows what the downloads are doing, each second while they do something.
     work: Timer,
+    /// Follows the scan of the local copy, each second while it runs.
+    copy_scan: Timer,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -1338,6 +1340,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note: Timer::default(),
             note_asks: Default::default(),
             work: Timer::default(),
+            copy_scan: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
             jam_hosting: false,
@@ -5348,6 +5351,7 @@ impl App {
             ui.set_login_form(kind);
             self.form = Some(form);
             self.add_on(AddEvent::Edit { kind: info.kind.clone() });
+            self.form_copy_shown();
         }
         ui.set_login_adding(false);
         ui.set_login_editing(true);
@@ -6229,6 +6233,31 @@ impl App {
         progress_timer(&self.work, !self.hidden, self.ui().get_working(), move || me.with(App::work_shown));
     }
 
+    /// How far the local copy's scan is, on Settings and the form, each second while it runs; once it
+    /// ends, its counts read again.
+    fn follow_copy_scan(&mut self) {
+        let scan = self.session.as_ref().and_then(|s| s.copy_scan());
+        let me = self.me.clone();
+        progress_timer(&self.copy_scan, !self.hidden, scan.is_some(), move || me.with(App::follow_copy_scan));
+        if self.facts.copy_scan != scan {
+            self.facts.copy_scan = scan;
+            self.settings_shown();
+            self.form_copy_shown();
+        }
+        if scan.is_none() {
+            self.on_session(|s| s.facts());
+        }
+    }
+
+    /// Under the form's Local copy, while it edits the profile in use: what its copy holds, or how far its
+    /// scan is.
+    fn form_copy_shown(&mut self) {
+        let in_use = self.root.app.settings.current().map(|p| p.active_server_id).unwrap_or_default();
+        if let Some(form) = &mut self.form {
+            form.copy_said(&in_use, words::copy_line(self.facts.copy_scan, self.facts.copy));
+        }
+    }
+
     /// The progress card as the downloads stand now; gone, and no longer followed, once they are done.
     fn work_shown(&mut self) {
         let progress = self.session.as_ref().and_then(|s| s.progress());
@@ -6611,8 +6640,10 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 // The folders shut are the view's own.
-                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), ..*f };
+                // The folders shut and the copy's scan are followed here.
+                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), copy_scan: self.facts.copy_scan, ..*f };
                 self.settings_shown();
+                self.form_copy_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
             Msg::ImportRead(serial, read) => self.import_read(serial, read),
@@ -6725,6 +6756,7 @@ impl App {
                 self.repaint();
             }
             Msg::Rules => self.account_changed(),
+            Msg::CopyScan => self.follow_copy_scan(),
             Msg::Pictured => {
                 self.profiles_shown();
                 self.settings_shown();

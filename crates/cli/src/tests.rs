@@ -5963,3 +5963,22 @@ fn a_share_link_is_made_as_the_sheet_sets_it() {
     a.handle(Msg::Shared(Some("https://music.example/share/x".into())));
     assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://music.example/share/x"));
 }
+
+/// The profile in use's form says, under its local copy's hint and above its keys, what the copy holds.
+#[test]
+fn the_profile_in_uses_form_says_what_its_local_copy_holds() {
+    let server = nori_core::settings::SavedServer { id: "home".into(), kind: nori_core::settings::ServerKind::Subsonic, url: "https://music.example".into(), user: "ann".into(), folders: vec!["/home/ann/Music".into()], ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![server], active_server_id: "home".into(), ..StoredPrefs::default() });
+    a.settings.set_facts(Facts { copy: nori_core::CopyCounts { songs: 62346, songs_percent: 98, strays: 30022, strays_percent: 33 }, ..Facts::default() });
+    a.edit_profile("home");
+    if !a.login_lines().contains(&LoginLine::Field(nori_core::providers::FormField::LocalCopy)) {
+        a.login.focus = LoginLine::Advanced;
+        key(&mut a, KeyCode::Enter);
+    }
+    a.login.focus = LoginLine::Field(nori_core::providers::FormField::LocalCopy);
+    let s = draw(&mut a, 130, 48);
+    dump("login-local-copy", &s);
+    let words: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("62346 songs (98%) from the local copy · 30022 files (33%) │ │ not on the server"), "{s}");
+    assert!(words.contains("enter new line · esc back"), "its keys still show: {s}");
+}

@@ -76,6 +76,9 @@ pub enum Said {
     /// The profile's rules came after it opened (its provider answered late): the client follows them
     /// ([`Handle::account_changed`]).
     Rules,
+    /// A scan of the local copy started or ended: the client follows [`Session::copy_scan`] until it is
+    /// None, then reads the copy's counts again.
+    CopyScan,
 }
 
 /// What an update check found that is worth saying: a newer release always, the rest only when the
@@ -835,8 +838,11 @@ impl Handle {
         if !self.client.keeps_copies() {
             return;
         }
-        let client = self.client.clone();
-        crate::spawn("nori-copies", move || client.sync_copies());
+        let (client, out) = (self.client.clone(), self.out.clone());
+        crate::spawn("nori-copies", move || {
+            client.sync_copies(&|| out(Said::CopyScan));
+            out(Said::CopyScan);
+        });
     }
 
     /// [`Session::sync`], its start and end said or not.
@@ -1255,6 +1261,11 @@ impl Handle {
             d.start(nori_core::transfers::DOWNLOADS_AT_ONCE);
             (self.out)(Said::Working);
         }
+    }
+
+    /// How far the scan of the local copy is ([`Said::CopyScan`]); None while none runs.
+    pub fn copy_scan(&self) -> Option<nori_core::CopyScan> {
+        self.client.copy_scan()
     }
 
     /// What the downloads are doing now, for the client's progress: a batch's bytes, then the work on the

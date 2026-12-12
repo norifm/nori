@@ -2675,6 +2675,29 @@ pub fn copy_counts(c: nori_core::CopyCounts) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// What a server's local copy holds, or how far its scan is while one runs; None for neither.
+pub fn copy_line(scan: Option<nori_core::CopyScan>, copy: nori_core::CopyCounts) -> Option<String> {
+    match scan {
+        Some(s) if s.total == 0 => Some(tr("Scanning the local copy…").into()),
+        Some(s) => Some(tr("Scanning the local copy · {done} of {total} files").replace("{done}", &s.done.to_string()).replace("{total}", &s.total.to_string())),
+        None => copy_counts(copy),
+    }
+}
+
+/// A server profile's local copy in short: its `folders`, and where its counts are known (the profile in
+/// use's), the share of the server's songs it holds, or that it is being scanned; None without one.
+pub fn copy_short(folders: &[String], known: Option<(Option<nori_core::CopyScan>, nori_core::CopyCounts)>) -> Option<String> {
+    if folders.is_empty() {
+        return None;
+    }
+    let names = nori_core::local::folder_names(folders);
+    Some(match known {
+        Some((Some(_), _)) => tr("Local copy: {folders}, scanning…").replace("{folders}", &names),
+        Some((None, c)) if c.songs > 0 || c.strays > 0 => tr("Local copy: {folders} ({percent}%)").replace("{folders}", &names).replace("{percent}", &c.songs_percent.to_string()),
+        _ => tr("Local copy: {folders}").replace("{folders}", &names),
+    })
+}
+
 /// The first `c` on History: a second clears it.
 pub fn history_clear_again() -> &'static str {
     tr("Press c again to clear the history")

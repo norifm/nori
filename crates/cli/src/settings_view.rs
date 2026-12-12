@@ -276,6 +276,8 @@ pub struct Facts {
     pub indexed: (u32, u32, u32),
     /// What a server's local copy holds.
     pub copy: nori_core::CopyCounts,
+    /// How far the scan of the local copy is, while one runs.
+    pub copy_scan: Option<nori_core::CopyScan>,
     pub storage: Storage,
     /// The active server's music folders.
     pub folders: Vec<MusicFolder>,
@@ -455,8 +457,22 @@ impl SettingsView {
 
     /// The facts loaded, the folders shut as they were.
     pub fn set_facts(&mut self, f: Facts) {
-        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), ..f };
+        // The folders shut and the copy's scan are followed here.
+        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), copy_scan: self.facts.copy_scan, ..f };
         self.invalidate();
+    }
+
+    /// How far the local copy's scan is now ([`Facts::copy_scan`]).
+    pub fn copy_scanned(&mut self, scan: Option<nori_core::CopyScan>) {
+        if self.facts.copy_scan != scan {
+            self.facts.copy_scan = scan;
+            self.invalidate();
+        }
+    }
+
+    /// What the profile in use's local copy holds, or how far its scan is; None for neither.
+    pub fn copy_line(&self) -> Option<String> {
+        text::copy_line(self.facts.copy_scan, self.facts.copy)
     }
 
     /// Every group's page, built if not cached.
@@ -1605,12 +1621,12 @@ fn identity_row(r: &settings_pages::SettingsRow, p: &StoredPrefs, f: &Facts, kin
     Some(Row::Choice { target: Target::Identity, title: format!("  {}", text::identities_title(kind)), options, shown, enabled: true, chips: false })
 }
 
-/// Under Offline search's counts, what the server's local copy holds; None for any other row, or
-/// without a copy.
+/// Under Offline search's counts, what the server's local copy holds or how far its scan is; None for any
+/// other row, or without a copy.
 fn copy_row(r: &settings_pages::SettingsRow, f: &Facts) -> Option<Row> {
     let RowItem::Action { action: SettingsAction::SyncLibrary } = r.item else { return None };
     let under = 2 * r.depth.min(1) as usize + unicode_width::UnicodeWidthStr::width(tr("Offline search")) + 2;
-    text::copy_counts(f.copy).map(|copy| Row::Prose { text: format!("{:under$}{copy}", ""), quiet: true })
+    text::copy_line(f.copy_scan, f.copy).map(|copy| Row::Prose { text: format!("{:under$}{copy}", ""), quiet: true })
 }
 
 /// "12 songs", "1 song".
@@ -1753,6 +1769,10 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             }
             if !sv.alt_url.trim().is_empty() {
                 parts.push(tr("second address").to_string());
+            }
+            // A server's local copy; its counts are the profile in use's alone.
+            if members.is_none() && sv.kind == nori_core::settings::ServerKind::Subsonic {
+                parts.extend(text::copy_short(&sv.folders, active.then_some((f.copy_scan, f.copy))));
             }
             let label = match &members {
                 Some(members) => text::member_label(members, sv, kinds),
@@ -2222,8 +2242,8 @@ mod tests {
     #[test]
     fn a_local_copy_is_a_line_of_its_own_under_offline_search() {
         let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
-        let under = |copy| {
-            let rows: Vec<Row> = every_row_with(&everything_on(), &Facts { copy, ..Facts::default() }).into_iter().map(|(_, r)| r).collect();
+        let under = |copy, copy_scan| {
+            let rows: Vec<Row> = every_row_with(&everything_on(), &Facts { copy, copy_scan, ..Facts::default() }).into_iter().map(|(_, r)| r).collect();
             let at = rows.iter().position(|r| row_words(r).0 == "Offline search").expect("the offline search row");
             assert!(!row_words(&rows[at]).1.contains("copy"), "the counts' own line has no copy");
             match &rows[at + 1] {
@@ -2231,8 +2251,25 @@ mod tests {
                 _ => None,
             }
         };
-        assert_eq!(under(copy).as_deref(), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
-        assert_eq!(under(nori_core::CopyCounts::default()), None, "no copy, no line");
+        assert_eq!(under(copy, None).as_deref(), Some("62346 songs (98%) from the local copy · 30022 files (33%) not on the server"));
+        assert_eq!(under(nori_core::CopyCounts::default(), None), None, "no copy, no line");
+        let scanning = Some(nori_core::CopyScan { done: 12_400, total: 92_368 });
+        assert_eq!(under(copy, scanning).as_deref(), Some("Scanning the local copy · 12400 of 92368 files"), "a scan running, in its counts' place");
+        assert_eq!(under(copy, Some(nori_core::CopyScan::default())).as_deref(), Some("Scanning the local copy…"), "still finding its files");
+    }
+
+    /// A server's profile names its local copy; the profile in use, the share of its songs there too, or
+    /// that it is being scanned.
+    #[test]
+    fn a_servers_profile_names_its_local_copy() {
+        let server = |id: &str, folders: &[&str]| nori_core::settings::SavedServer { id: id.into(), user: "ann".into(), folders: folders.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let prefs = StoredPrefs { servers: vec![server("a", &["/mnt/music"]), server("b", &["/mnt/more", "/srv/flac"]), server("c", &[])], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let copy = nori_core::CopyCounts { songs: 62_346, songs_percent: 98, strays: 30_022, strays_percent: 33 };
+        let details = |copy_scan| {
+            every_row_with(&prefs, &Facts { copy, copy_scan, ..Facts::default() }).into_iter().filter_map(|(_, r)| if let Row::Server { detail, .. } = r { Some(detail) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(details(None), ["ann · in use · Local copy: music (98%)", "ann · not in use · Local copy: more, flac", "ann · not in use"]);
+        assert_eq!(details(Some(nori_core::CopyScan::default()))[0], "ann · in use · Local copy: music, scanning…");
     }
 
     fn every_row_with(prefs: &StoredPrefs, facts: &Facts) -> Vec<(&'static str, Row)> {

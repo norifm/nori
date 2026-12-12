@@ -39,6 +39,9 @@ pub struct Form {
     plain: Rc<VecModel<FormLine>>,
     /// The advanced parts' lines, a model each, as the window's parts hold them.
     advanced: Vec<Rc<VecModel<FormLine>>>,
+    /// What the saved profile's local copy holds, or how far its scan is, under its folders; while it is
+    /// the profile in use.
+    copy: Option<String>,
 }
 
 impl Form {
@@ -46,7 +49,7 @@ impl Form {
     /// drawn on `ui`: its boxes asked, its lines, Advanced settings open when a value of its own is set.
     pub fn open(ui: &AppWindow, info: ProviderInfo, step: FirstStep, profile: SavedServer, adding: bool) -> Form {
         let headers = nori_core::settings::server_headers_text(profile.headers.clone());
-        let mut form = Form { info, step, adding, typed: profile, headers, plain: Rc::default(), advanced: Vec::new() };
+        let mut form = Form { info, step, adding, typed: profile, headers, plain: Rc::default(), advanced: Vec::new(), copy: None };
         let fields = form.fields();
         form.lines_drawn(ui, &fields);
         form.boxes_drawn(ui, &fields);
@@ -109,14 +112,28 @@ impl Form {
             SecondAddress => (0, p.alt_url.clone(), false),
             ApiKey => (0, p.api_key.clone(), false),
             Headers => (1, self.headers.clone(), false),
-            Folders | LocalCopy => (3, set(!p.folders.is_empty(), folder_names(&p.folders)), false),
+            Folders | LocalCopy => (3, set(!p.folders.is_empty(), nori_core::local::folder_names(&p.folders)), false),
             LegacyAuth => (2, String::new(), p.legacy_auth),
             SelfSigned => (2, String::new(), p.allow_self_signed),
             WifiOnly => (2, String::new(), p.wifi_only),
             ClientCert => (3, set(!p.client_cert.is_empty(), words::cert_set().into()), false),
             Proxy => (3, set(p.proxy.is_some(), nori_core::proxy::proxy_address(p.proxy.clone())), false),
         };
-        FormLine { field: field_number(what), kind, title: title.into(), hint: hint.into(), text: text.into(), placeholder: placeholder.into(), on }
+        let status = match what {
+            LocalCopy => self.copy.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        FormLine { field: field_number(what), kind, title: title.into(), hint: hint.into(), status: status.into(), text: text.into(), placeholder: placeholder.into(), on }
+    }
+
+    /// `copy` (what the local copy of profile `in_use` holds, or how far its scan is) under the folders,
+    /// where this form edits that saved profile: the session counts no other's.
+    pub fn copy_said(&mut self, in_use: &str, copy: Option<String>) {
+        let copy = copy.filter(|_| !self.adding && self.typed.id == in_use);
+        if self.copy != copy {
+            self.copy = copy;
+            self.redrawn(FormField::LocalCopy);
+        }
     }
 
     /// Field `what`'s line drawn anew with its value, wherever it shows.
@@ -192,7 +209,7 @@ impl Form {
 
     /// The folders' sheet lists the folders as they are now.
     fn folders_drawn(&self, ui: &AppWindow) {
-        let folders: Vec<FolderLine> = self.typed.folders.iter().map(|f| FolderLine { name: folder_name(f).into(), place: folder_place(f).into() }).collect();
+        let folders: Vec<FolderLine> = self.typed.folders.iter().map(|f| FolderLine { name: nori_core::local::folder_name(f).into(), place: folder_place(f).into() }).collect();
         ui.set_login_folders(ModelRc::from(Rc::new(VecModel::from(folders))));
     }
 
@@ -280,16 +297,6 @@ impl Form {
         let base = saved.unwrap_or_else(|| SavedServer { id: self.typed.id.clone(), ..Default::default() });
         SavedServer { kind: self.info.kind.clone(), ..nori_core::providers::form_taken(base, &typed, &fields) }
     }
-}
-
-/// Folders as their line shows them: their own names.
-fn folder_names(folders: &[String]) -> String {
-    folders.iter().map(|f| folder_name(f)).collect::<Vec<_>>().join(", ")
-}
-
-/// A folder's own name; the whole path for a root.
-fn folder_name(folder: &str) -> String {
-    Path::new(folder).file_name().map_or_else(|| folder.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// The folder `folder` is in; empty for a root.
@@ -593,6 +600,27 @@ mod tests {
         s.form.borrow_mut().folder_added(&s.ui, "/mnt/music".into());
         s.click("Done");
         assert_eq!((s.value("Local copy"), s.draft(None).folders), ("music".to_string(), vec!["/mnt/music".to_string()]));
+        s.form.borrow_mut().copy_said("", Some("Scanning the local copy…".into()));
+        assert_eq!(local_copy_status(&s).as_deref(), Some(""), "a profile being added has no copy counted");
+    }
+
+    /// The Local copy line of `s`'s form, as drawn: its status.
+    fn local_copy_status(s: &Shown) -> Option<String> {
+        let form = s.form.borrow();
+        form.advanced.iter().flat_map(|m| m.iter()).find(|l| l.field == field_number(FormField::LocalCopy)).map(|l| l.status.to_string())
+    }
+
+    /// A saved profile's form says, under its local copy's words, what the copy holds or how far its scan
+    /// is, while it is the profile in use.
+    #[test]
+    fn the_profile_in_uses_form_says_what_its_local_copy_holds() {
+        let data = nori_testdir::TempDir::new("form");
+        let saved = SavedServer { id: "p1".into(), kind: ServerKind::Subsonic, url: "https://music.example".into(), user: "ann".into(), folders: vec!["/mnt/music".into()], ..Default::default() };
+        let s = Shown::new(subsonic(), saved, false, data.path());
+        s.form.borrow_mut().copy_said("p1", Some("Scanning the local copy…".into()));
+        assert_eq!(local_copy_status(&s).as_deref(), Some("Scanning the local copy…"));
+        s.form.borrow_mut().copy_said("p2", Some("Scanning the local copy…".into()));
+        assert_eq!(local_copy_status(&s).as_deref(), Some(""), "another profile in use: not this one's copy");
     }
 
     /// A saved profile's Edit page opens Advanced settings on a value set there, its values in their lines

@@ -545,6 +545,8 @@ export struct FormLine {
     kind: int,
     title: string,
     hint: string,
+    // What the setting has made so far, under its hint (a local copy's counts).
+    status: string,
     text: string,
     placeholder: string,
     on: bool,
@@ -5251,6 +5253,15 @@ component OptionLine inherits Rectangle {
             text: root.line.hint;
             color: Theme.dim;
             font-size: 11.5px;
+        }
+        // Set a step further apart from the hint than the hint is from the title.
+        if root.line.status != "": VerticalLayout {
+            padding-top: 4px;
+            Wrapped {
+                text: root.line.status;
+                color: Theme.dim;
+                font-size: 11.5px;
+            }
         }
     }
     if root.divider: Rectangle {

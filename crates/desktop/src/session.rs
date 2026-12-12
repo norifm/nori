@@ -149,6 +149,8 @@ pub enum Msg {
     Overridden,
     /// The profile's rules came after it opened.
     Rules,
+    /// A scan of the local copy started or ended.
+    CopyScan,
     /// Those the signed-in account may act as, its own first; empty when it is only itself or they could
     /// not be read.
     Identities(Vec<nori_core::providers::Identity>),
@@ -385,6 +387,7 @@ impl Session {
             send(Msg::Facts(Box::new(crate::settings::Facts {
                 indexed: (index.songs, index.albums, index.artists),
                 copy: index.copy(),
+                copy_scan: None,
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
                 lyrics_bytes: core.lyrics_cache_bytes().max(0) as u64,
@@ -432,6 +435,7 @@ fn worded(s: Said) -> Msg {
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
+        Said::CopyScan => Msg::CopyScan,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),

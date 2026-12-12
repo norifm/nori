@@ -144,7 +144,7 @@ impl Provider for Subsonic {
     /// The server's library, then its local copy matched to it anew.
     async fn sync(&self, client: &Client) -> NetResult<crate::IngestStats> {
         let synced = client.subsonic_sync().await?;
-        let found = self.copies.scan(&client.core).unwrap_or_else(|e| {
+        let found = self.copies.scan(&client.core, &|| {}).unwrap_or_else(|e| {
             crate::alog::info(&format!("local copy: the scan failed: {e}"));
             None
         });

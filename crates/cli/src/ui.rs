@@ -2903,9 +2903,16 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let info = app.login_info();
     let account = app.login_account();
     let name = info.as_ref().map_or(String::new(), |i| app.provider_words(&i.kind).name);
-    let h = 12 + 2 * lines.len() as u16;
-    let r = centred(area, 64, h);
+    // Under the local copy's hint, while the form edits the profile in use, what its copy holds: two lines
+    // more.
     let l = &app.login;
+    let in_use = l.editing.as_deref().is_some_and(|id| id == app.prefs.active_server_id);
+    let copy = match l.focus {
+        LoginLine::Field(nori_core::providers::FormField::LocalCopy) if in_use && !account => app.settings.copy_line(),
+        _ => None,
+    };
+    let h = 12 + 2 * lines.len() as u16 + if copy.is_some() { 2 } else { 0 };
+    let r = centred(area, 64, h);
     // A saved profile's form is called by the profile, and saves.
     let title = match &l.editing {
         Some(_) if !l.typed.name.trim().is_empty() => l.typed.name.trim().to_string(),
@@ -2994,15 +3001,15 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 LoginLine::Advanced if l.editing.is_some() => crate::text::advanced_edit_keys(),
                 LoginLine::Advanced => crate::text::advanced_keys(),
             };
-            // What the line's name doesn't say, before its keys.
+            // What the line's name doesn't say, and what the local copy holds, before its keys.
             let hint = match l.focus {
                 LoginLine::Field(what) if !account => crate::text::login_hint(what),
                 _ => "",
             };
-            [hint, keys].into_iter().filter(|l| !l.is_empty()).map(|l| Line::from(Span::styled(l, t.dim()))).collect()
+            [Some(hint.to_string()), copy, Some(keys.to_string())].into_iter().flatten().filter(|l| !l.is_empty()).map(|l| Line::from(Span::styled(l, t.dim()))).collect()
         }
     };
-    let room = Rect { x: inner.x + 2, y, width: inner.width.saturating_sub(4), height: 3.min(bottom.saturating_sub(y)) };
+    let room = Rect { x: inner.x + 2, y, width: inner.width.saturating_sub(4), height: bottom.saturating_sub(y) };
     put(f, Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), room);
 }
 

@@ -659,9 +659,11 @@ no song of the server are counted, and so are all its music files (`copy_strays`
 The scan runs after each sync of the server's index, as the profile opens or is saved, and as the app
 comes back into sight, offline too (`Session::sync_copies`). Folders that can't be listed leave the copy
 as the last scan found it, less what was in folders no longer named: their matches go as the profile is
-configured, and the counts stand only for the folders they were counted in (`copy_folders` in `kv`).
-`Provider::file` gives a song's copy, so the engine plays it as it plays a local profile's file
-(`Client::file_of`), and the prefetch list leaves it out.
+configured, and the counts stand only for the folders they were counted in (`copy_folders` in `kv`). A
+scan the session starts says so as it starts and ends (`Said::CopyScan`); while it runs, the client
+reads how far it is each second (`Session::copy_scan`) and shows that where it shows the counts, then
+reads the counts again. `Provider::file` gives a song's copy, so the engine plays it as it plays a local
+profile's file (`Client::file_of`), and the prefetch list leaves it out.
 
 ## Add a provider
 
