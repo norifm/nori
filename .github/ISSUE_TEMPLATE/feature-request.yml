@@ -1,32 +1,24 @@
 name: Feature request
-description: Suggest something new for nori
+description: Suggest a feature or improvement for nori
 labels: ["feature request"]
 body:
-  - type: checkboxes
-    id: not-a-plugin
+  - type: markdown
     attributes:
-      label: Not a plugin
-      description: A plugin's problems and ideas (DLNA, YouTube Music, SoundCloud, Sony, Soundcore and the others) go to [nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose), where the plugins live.
-      options:
-        - label: This is about nori itself, not a plugin
-          required: true
+      value: |
+        For a feature in a specific plugin, [suggest it in nori-plugins](https://github.com/norifm/nori-plugins/issues/new/choose).
+
+        [Search existing requests](https://github.com/norifm/nori/issues?q=is%3Aissue) first. Describe one idea per request.
   - type: textarea
     id: idea
     attributes:
-      label: What would you like nori to do?
-      description: Describe the feature and how you would use it.
+      label: What would you like to do?
+      description: Describe the task, what gets in the way and how you handle it today.
     validations:
       required: true
-  - type: textarea
-    id: why
-    attributes:
-      label: Why do you need it?
-      description: What you're trying to do, and what you do today instead.
   - type: dropdown
     id: clients
     attributes:
-      label: Clients
-      description: Where you would use it.
+      label: Where would you use it?
       multiple: true
       options:
         - Android
@@ -34,9 +26,9 @@ body:
         - Web
         - Terminal
         - iPod
-        - All of them
+        - All clients
   - type: textarea
     id: examples
     attributes:
       label: Examples
-      description: Screenshots or links to other apps that already do this.
+      description: A screenshot, sketch or link can help explain the idea.
