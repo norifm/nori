@@ -929,13 +929,8 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
         val sealed = rememberSealed(s.songs, actions)
         LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
             item(key = "find") { FindBar(find) { find = it } }
-            // The songs as one list to play, the page the "Favourites" tile on Home opens too.
-            item(key = "all") {
-                NavRow(
-                    say.favouriteSongs, { nav.mix(dev.nori.music.app.vm.FAVOURITES_MIX) }, chevron = true,
-                    subtitle = remember(s.librarySongs) { say.songs(s.librarySongs.toInt()) },
-                    leading = { Icon(Kanji.Sealed, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
-                )
+            if (s.albums.isEmpty() && s.artists.isEmpty() && s.songs.isEmpty()) item(key = "none") {
+                if (find.isBlank()) EmptyNote(Note.NO_FAVOURITE_SONGS) else EmptyNote(say.nothingMatches, icon = Iconoir.Search)
             }
             if (s.albums.isNotEmpty()) item(key = "albums") {
                 LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(s.albums.firstOrNull()?.id), contentPadding = edgePadding(Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

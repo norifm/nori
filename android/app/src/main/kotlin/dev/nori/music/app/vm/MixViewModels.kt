@@ -33,7 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** The id of the favourites tile and page; every other id names one of the core's mixes (`mix_catalogue`). */
-const val FAVOURITES_MIX = "favourites"
+private const val FAVOURITES_MIX = "favourites"
 
 /** A "For you" tile: what it is called and up to four covers of what is in it. */
 data class MixCard(val id: String, val title: String, val covers: List<String>, val favourites: Boolean)

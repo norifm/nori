@@ -280,7 +280,6 @@ class Say(private val r: Resources) {
     fun importFinding(looked: Int, songs: Int, secondsLeft: Int?): String = StringBuilder(r.getString(R.string.import_finding, looked, songs)).also {
         if (secondsLeft != null) { it.append(" · "); dev.nori.music.downloads.appendEta(r, it, secondsLeft.toLong()) }
     }.toString()
-    val favouriteSongs: String = r.getString(R.string.favourite_songs)
     val starredFavourites: String = r.getString(R.string.starred_favourites)
     val newStation: String = r.getString(R.string.new_station)
     val streamUrl: String = r.getString(R.string.stream_url)

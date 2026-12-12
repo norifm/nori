@@ -139,7 +139,6 @@
     <string name="import_from_file">Z pliku</string>
     <string name="import_from_spotify">Importuj ze Spotify</string>
     <string name="spotify_link">Link do playlisty lub albumu</string>
-    <string name="favourite_songs">Ulubione utwory</string>
     <string name="starred_favourites">Ulubione</string>
     <string name="new_station">Nowa stacja</string>
     <string name="stream_url">URL strumienia</string>

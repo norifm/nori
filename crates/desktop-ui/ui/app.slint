@@ -3161,8 +3161,7 @@ component Grid inherits Remembered {
 // raised under the pointer; a right press opens its menu where it has one.
 component PlainLine inherits Rectangle {
     in property <string> text;
-    in property <string> count;
-    in property <Glyph> icon;
+    in property <int> count;
     callback clicked();
     callback menu(length, length);
     height: 48px;
@@ -3172,13 +3171,6 @@ component PlainLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
-        if root.icon != NoGlyph.glyph: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: root.icon;
-            colour: Theme.text;
-            width: 22px;
-            height: 22px;
-        }
         Text {
             horizontal-stretch: 1;
             text: root.text;
@@ -9970,8 +9962,6 @@ export component AppWindow inherits Window {
     in property <[SongRow]> songs;
     in property <bool> more-songs;
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
-    in property <string> favorite-song-count;
-    callback open-favorite-songs();
     in property <[Card]> favorite-albums;
     in property <[Card]> favorite-artists;
 
@@ -12475,17 +12465,6 @@ export component AppWindow inherits Window {
                             PageHead {
                                 title: L10n.t("Favorites");
                                 pad: root.page-gutter;
-                            }
-                            HorizontalLayout {
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
-                                PlainLine {
-                                    opacity: waiting.answer;
-                                    icon: Icons.seal;
-                                    text: L10n.t("Favorite songs");
-                                    count: root.favorite-song-count;
-                                    clicked => { root.open-favorite-songs(); }
-                                }
                             }
                             if root.favorite-albums.length > 0: liked-albums := ShelfView {
                                 flow: root.slide-flow;

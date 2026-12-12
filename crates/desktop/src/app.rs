@@ -1616,7 +1616,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_album, h, |a, card| a.open_card(card));
     on!(ui.on_open_artist, h, |a, card| a.open_card(card));
     on!(ui.on_open_playlist, h, |a, card| a.open_card(card));
-    on!(ui.on_open_favorite_songs, h, |a| a.open_page(PageAsk::Mix(nori_core::mixes::board::FAVOURITES_MIX.into())));
     on!(ui.on_open_mix, h, |a, id| a.open_page(PageAsk::Mix(id.into())));
     ui.on_open_link(|url| nori_host::desktop::open_in_browser(&url));
     on!(ui.on_play_album, h, |a, id, source| a.play_fetch(Fetch::Album(id.into(), source_of(&source))));
@@ -3091,7 +3090,6 @@ impl App {
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
-                ui.set_favorite_song_count(words::songs(v.library_songs as usize).into());
                 self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
                 self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
                 self.show_favorites();
@@ -12886,13 +12884,10 @@ pub(crate) mod tests {
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 1400));
         ui.set_view(View::Favorites);
-        ui.set_favorite_song_count(words::songs(1).into());
         ui.set_favorite_albums(cards((0..3).map(|i| Card { id: format!("al{i}").into(), title: format!("Album {i}").into(), ..Default::default() })));
         ui.set_favorite_artists(cards((0..2).map(|i| Card { id: format!("ar{i}").into(), title: format!("Artist {i}").into(), kind: 1, ..Default::default() })));
         ui.set_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
         let heard = Rc::new(RefCell::new(Vec::new()));
-        let seen = heard.clone();
-        ui.on_open_favorite_songs(move || seen.borrow_mut().push("mix".to_string()));
         let seen = heard.clone();
         ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.id)));
         let seen = heard.clone();
@@ -12912,9 +12907,7 @@ pub(crate) mod tests {
             (p.x + s.width / 2.0, p.y + s.height / 2.0)
         };
         keep_shot(&ui.window().take_snapshot().unwrap(), "library-favorites");
-        assert!(center("Favorite songs").1 < center("Album 1").1);
-        click(&ui, "Favorite songs");
-        assert_eq!(heard.take(), ["mix"]);
+        assert!(middle(&ui, "Favorite songs").is_none());
         let (album, artist, song) = (center("Album 1"), center("Artist 0"), center("Glass Harbour"));
         assert!(album.1 < artist.1 && artist.1 < song.1, "albums, then artists, then songs: {album:?} {artist:?} {song:?}");
         use slint::platform::PointerEventButton::{Left, Right};
