@@ -699,17 +699,15 @@ The workflows are in `.github/workflows/`:
 
 | Workflow | When it runs | What it does |
 | --- | --- | --- |
-| Checks (`checks.yml`) | Every push, any branch | Clippy, tests, the web build, the Kotlin compile, the iPod build |
+| Checks (`checks.yml`) | PRs into `master`, pushes to `master` and `candidate/*`, or by hand | [Checks for the affected clients](testing.md#what-ci-runs) |
 | Full release (`release.yml`) | By hand | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
-| Nix (`nix.yml`) | Pushes that touch `flake.nix`, `flake.lock` or `packaging/nix/` | `nix flake check`: builds both flake packages |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | `nix flake check`: builds both flake packages |
 | Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
-
-Checks runs only the jobs a push can affect. [Testing](testing.md) says how it picks the Rust tests.
 
 The Full release workflow takes a `source` revision. With `publish` on, it creates the GitHub release,
 and `draft` off makes it public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and

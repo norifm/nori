@@ -1,10 +1,13 @@
 name: Checks
 on:
+  pull_request:
+    branches: [master]
   push:
+    branches: [master, 'candidate/**']
   workflow_dispatch:
 concurrency:
-  # On master each commit keeps its run: a cancelled job marks its commit failed.
-  group: checks-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  # A new revision supersedes only the previous run of the same PR.
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -14,108 +17,51 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  # A job this push can't affect is skipped, which shows grey.
   changes:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     outputs:
-      rust: ${{ steps.touched.outputs.rust }}
+      jobs: ${{ steps.touched.outputs.jobs }}
       tests: ${{ steps.touched.outputs.tests }}
-      desktop: ${{ steps.touched.outputs.desktop }}
-      web: ${{ steps.touched.outputs.web }}
-      android: ${{ steps.touched.outputs.android }}
-      ipod: ${{ steps.touched.outputs.ipod }}
-      windows: ${{ steps.touched.outputs.windows }}
     steps:
-      # Affected crates per client are read from the workspace (tools/affected.py).
+      # For a PR, HEAD is GitHub's merge commit and its first parent is the base.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - id: touched
+        name: Select checks for the complete change
         env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          all() {
-            printf 'rust=true\ndesktop=true\nweb=true\nandroid=true\nipod=true\nwindows=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          case "$BEFORE" in ''|*[!0]*) ;; *) all ;; esac
-          [ -n "$BEFORE" ] || all
-          compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA") || all
-          # The API lists 300 files at most.
-          [ "$(jq '.files | length' <<< "$compare")" -lt 300 ] || all
-          # A renamed file counts at its old path too: what read it there no longer finds it.
-          files=$(jq -r '.files[] | .filename, .previous_filename // empty' <<< "$compare")
-          # Every cached job runs tools/ci-mtime.py.
-          ! grep -qx 'tools/ci-mtime.py' <<< "$files" || all
-          shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/(affected|ci-mtime)\.py)'
-          # Rust's tests and builds also read these: core's native calls and the app's Kotlin (nori-android's
-          # doors), the fonts, licenses, icons, the map, the web build's compression, the scripts that start
-          # a client (crates/testdir/tests/host_peers.rs).
-          read_by_rust='^(android/core/|android/app/src/main/kotlin/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|web/compress\.sh|tools/[^/]+\.sh$)'
-          # Every path AGENTS.md names exists (crates/testdir/tests/agents_map.rs).
-          moved=$(jq '[.files[] | select(.status == "removed" or .status == "renamed")] | length' <<< "$compare")
-          touches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
-          # The crates a change reaches; nothing when it is every crate.
-          tests=$(tools/affected.py --tests <<< "$files") || all
-          reaches() { [ -z "$tests" ] || grep -Fq "package($1)" <<< "$tests"; }
-          # Android and iPod build production code. Cargo still checks integration tests.
-          build_files=$(sed -E '\@^crates/[^/]+/(tests|examples|benches)/@d' <<< "$files")
-          build_tests=$(tools/affected.py --tests <<< "$build_files") || all
-          builds() {
-            [ -n "$build_files" ] && { [ -z "$build_tests" ] || grep -Fq "package($1)" <<< "$build_tests"; }
-          }
-          {
-            if [ "$(touches "$shared|$read_by_rust")" = true ] || [ "$moved" -gt 0 ]; then
-              echo rust=true
-            else
-              echo rust=false
-            fi
-            echo "tests=$tests"
-            # Desktop UI (385k-line Slint) and nori-desktop run on their own runner in parallel with rust.
-            if reaches nori-desktop; then
-              echo desktop=true
-            else
-              echo desktop=false
-            fi
-            # web/fonts.mjs cuts the shell's fonts from Android's.
-            if [ "$(touches '^(web/|tools/(wasm-clang\.sh|(with-resource|incremental)\.py)|android/app/src/main/res/font/)')" = true ] || reaches nori-web; then
-              echo web=true
-            else
-              echo web=false
-            fi
-            # Gradle runs uniffi-bindgen for the Kotlin bindings; no crate nori-android builds depends on it.
-            if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy|with-resource|incremental)\.py|tools/UiDump\.java)')" = true ] || builds nori-android; then
-              echo android=true
-            else
-              echo android=false
-            fi
-            # The app takes Android's fonts and license texts.
-            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/|tools/(with-resource|incremental)\.py|android/app/src/main/res/font/|android/app/src/main/assets/licences/)')" = true ] || builds nori-ios; then
-              echo ipod=true
-            else
-              echo ipod=false
-            fi
-            # The media controls, the host the job builds with them, and the plugin host under it.
-            if reaches nori-host; then
-              echo windows=true
-            else
-              echo windows=false
-            fi
-          } >> "$GITHUB_OUTPUT"
-  # Every word a client shows has its Spanish and Polish, and the generated tables match the catalog.
-  words:
-    timeout-minutes: 5
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 tools/i18n.py check
+          # A push can span several commits. If the old tip is gone, run everything.
+          if [[ "$BASE" =~ [^0] ]] && ! git cat-file -e "$BASE"; then
+            git fetch --no-tags --depth=1 origin "$BASE" || echo "::warning::Could not fetch previous tip"
+          fi
+          python3 tools/ci_checks.py
+      - name: Check changed lines for whitespace errors
+        if: github.event_name == 'pull_request'
+        run: git diff --check HEAD^1 HEAD
+      - run: python3 tools/test-ci-checks.py
+      - name: Check translations and generated text
+        run: python3 tools/i18n.py check
+      - name: Check the crate map and links without building the workspace
+        if: "!contains(fromJSON(steps.touched.outputs.jobs), 'rust')"
+        run: |
+          rustc --edition 2021 --test crates/testdir/tests/agents_map.rs -o "$RUNNER_TEMP/check-map"
+          CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE/crates/testdir" "$RUNNER_TEMP/check-map"
+      - run: python3 tools/nix.py --check
+      - name: Check issue forms
+        run: ruby -ryaml -e 'Dir[".github/ISSUE_TEMPLATE/*.yml"].each { |file| YAML.safe_load(File.read(file)) }'
   rust:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/apt
         with:
           packages: ffmpeg libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
@@ -164,14 +110,16 @@ jobs:
   # nori-desktop and its 385k-line Slint UI build and test on their own runner, in parallel with `rust`.
   desktop:
     needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'desktop')
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/apt
         with:
-          packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+          packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev xvfb xdotool sway dbus-daemon libgl1-mesa-dri
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -195,6 +143,10 @@ jobs:
       - env:
           TMPDIR: /dev/shm
         run: cargo nextest run -p nori-desktop --no-tests=pass
+      - name: Check window controls, background playback and touchpad scrolling
+        run: |
+          cargo build --locked -p nori-desktop --features test-control
+          tools/desktop-window-check.sh
       - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -205,11 +157,13 @@ jobs:
           key: plugin-fixture-${{ steps.rustc.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
   clippy:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'clippy')
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/apt
         with:
           packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
@@ -227,7 +181,7 @@ jobs:
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
   windows:
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'windows')
     timeout-minutes: 60
     runs-on: windows-2025
     defaults:
@@ -235,6 +189,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
       - uses: ./.github/actions/cargo-cache
@@ -248,11 +204,13 @@ jobs:
       - uses: ./.github/actions/cargo-cache-save
   web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'web')
     timeout-minutes: 40
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/web-toolchain
       - uses: ./.github/actions/cargo-cache
         with:
@@ -264,6 +222,25 @@ jobs:
           CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
         run: web/build.sh --check
       - run: node --experimental-strip-types --test web/check/*.test.mjs
+      # Reuse the Android job's generated songs. Keep playback timing tests on optimized builds.
+      - uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
+      - id: ffmpeg
+        run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .dev/music
+          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
+      - name: Sign in and browse the local library in Chrome
+        run: |
+          npm --prefix web/check install --ignore-scripts --no-audit --no-fund --no-package-lock
+          tools/dev-server.sh
+          python3 web/serve.py &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/ -o /dev/null
+          node web/check/check.mjs http://127.0.0.1:8080/ browse
       - name: Clippy, both web modules
         run: |
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
@@ -272,18 +249,21 @@ jobs:
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
-    if: needs.changes.outputs.android == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'android')
     uses: ./.github/workflows/android-tests.yml
     with:
       source: ${{ github.sha }}
+      playback: true
   # The iPod's Swift is compiled only here and by the release builds.
   ipod:
     needs: changes
-    if: needs.changes.outputs.ipod == 'true'
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'ipod')
     timeout-minutes: 40
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Build directly in the host daemon: buildx's docker-container driver spent ~100-140 s exporting
       # the 2 GB Swift image tarball and stored 1.5 GB in GitHub's cache.
       - name: Build iPod toolchain image
@@ -313,3 +293,35 @@ jobs:
         with:
           path: ~/nori-ios-cache
           key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
+
+  nix:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'nix')
+    uses: ./.github/workflows/nix.yml
+
+  # A selected job must run and pass, even when other jobs are skipped.
+  ci:
+    name: CI
+    if: always()
+    needs: [changes, rust, clippy, desktop, windows, web, android, ipod, nix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify the selected checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os
+          results = json.loads(os.environ["RESULTS"])
+          changes = results.pop("changes")
+          if changes["result"] != "success":
+              raise SystemExit("Quick checks or job selection failed")
+          selected = set(json.loads(changes["outputs"]["jobs"]))
+          if selected.difference(results):
+              raise SystemExit(f"Missing jobs: {selected.difference(results)}")
+          for job, info in results.items():
+              expected = "success" if job in selected else "skipped"
+              print(job, info["result"])
+              if info["result"] != expected:
+                  raise SystemExit(f"{job}: expected {expected}, got {info['result']}")
