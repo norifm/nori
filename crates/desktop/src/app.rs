@@ -193,14 +193,14 @@ enum BackTo {
 }
 
 /// Where Back leads from `view`, with a plugin's page open on Settings: the one before it; from a page of
-/// Settings' (the equalizer, support, the licenses), Settings; from Downloads or History, `place_from`,
+/// Settings' (the equalizer, support, the licenses), Settings; from Favorites, Downloads or History, `place_from`,
 /// the tab they were opened on; from the listening stats, History; from the genres or the decades, which the
 /// search's browse opens, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
 fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
     match view {
         View::Settings if plugin_page => BackTo::PluginPage,
         View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
-        View::Downloads | View::History => BackTo::View(place_from),
+        View::Favorites | View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
         View::Import => BackTo::View(View::Playlists),
         View::Genres | View::Decades => BackTo::View(View::Search),
@@ -695,7 +695,7 @@ pub struct App {
     filter_query: String,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
-    /// The tab Downloads or History was opened from, which Back returns to.
+    /// The tab Favorites, Downloads or History was opened from, which Back returns to.
     place_from: View,
     /// What the listening stats show: how far back, whose plays, and how the server account's plays stood
     /// once asked for (they are asked for once a page).
@@ -1616,6 +1616,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_album, h, |a, card| a.open_card(card));
     on!(ui.on_open_artist, h, |a, card| a.open_card(card));
     on!(ui.on_open_playlist, h, |a, card| a.open_card(card));
+    on!(ui.on_open_favorite_songs, h, |a| a.open_page(PageAsk::Mix(nori_core::mixes::board::FAVOURITES_MIX.into())));
     on!(ui.on_open_mix, h, |a, id| a.open_page(PageAsk::Mix(id.into())));
     ui.on_open_link(|url| nori_host::desktop::open_in_browser(&url));
     on!(ui.on_play_album, h, |a, id, source| a.play_fetch(Fetch::Album(id.into(), source_of(&source))));
@@ -3090,6 +3091,7 @@ impl App {
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
+                ui.set_favorite_song_count(words::songs(v.library_songs as usize).into());
                 self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
                 self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
                 self.show_favorites();
@@ -4032,12 +4034,9 @@ impl App {
         });
     }
 
-    /// Opens Downloads or History, a place the library keeps, from the tab shown; Back returns to it.
+    /// Opens Favorites, Downloads or History, a place the library keeps, from the tab shown; Back returns to it.
     fn open_place(&mut self, view: View) {
-        let from = self.ui().get_view();
-        if !matches!(from, View::Downloads | View::History) {
-            self.place_from = from;
-        }
+        self.place_from = self.ui().get_view();
         self.go(view);
     }
 
@@ -6713,7 +6712,7 @@ impl App {
                 self.on_session(|s| s.mpris_changed());
                 self.follow();
                 self.mark_playing();
-                // The Favorites tab lists what is liked now: a like from the player or a row joins or leaves it.
+                // The Favorites page lists what is liked now: a like from the player or a row joins or leaves it.
                 if self.ui().get_view() == View::Favorites {
                     self.load(Req::Page(PageAsk::Favorites));
                     // Read again in place: the list stays while it comes.
@@ -9176,6 +9175,7 @@ pub(crate) mod tests {
             (View::Shelf, false, BackTo::View(View::Home)),
             (View::ForYou, false, BackTo::View(View::Home)),
             (View::Albums, false, BackTo::View(View::Home)),
+            (View::Favorites, false, BackTo::View(View::Songs)),
             (View::History, false, BackTo::View(View::Songs)),
             (View::Downloads, false, BackTo::View(View::Songs)),
             (View::Stats, false, BackTo::View(View::History)),
@@ -10182,7 +10182,11 @@ pub(crate) mod tests {
                 let shot = settle();
                 let w = shot.width() as usize;
                 let paper = shot.as_slice()[w * 4 + 4];
-                let head = (0..124).flat_map(|y| (0..700).map(move |x| (x, y)));
+                // Only the fixed shortcuts and find field may draw over the scrolled page.
+                let end = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PlacePill")
+                    .map(|e| e.absolute_position().x as usize)
+                    .fold(field[0].0 as usize, usize::min);
+                let head = (0..124).flat_map(|y| (0..end).map(move |x| (x, y)));
                 let drawn = head.filter(|&(x, y)| shot.as_slice()[y * w + x] != paper).count();
                 assert_eq!(drawn, 0, "{title} scrolled leaves its head clear");
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 70.0 });
@@ -12111,10 +12115,10 @@ pub(crate) mod tests {
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
         let server = nori_core::browse::profile_rules(false);
         bar.set_tabs(library_tabs(&server));
-        assert_eq!(tabs(&bar), 7, "Home, All, Albums, Artists, Songs, Playlists and Favorites; genres are browsed from Search");
+        assert_eq!(tabs(&bar), 6, "Home, All, Albums, Artists, Songs and Playlists; genres are browsed from Search");
         let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server };
         bar.set_tabs(library_tabs(&provider));
-        assert_eq!(tabs(&bar), 4, "Home, All, Playlists and Favorites: no empty Albums, Artists or Songs");
+        assert_eq!(tabs(&bar), 3, "Home, All and Playlists: no empty Albums, Artists or Songs");
     }
 
     #[test]
@@ -12882,10 +12886,13 @@ pub(crate) mod tests {
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 1400));
         ui.set_view(View::Favorites);
+        ui.set_favorite_song_count(words::songs(1).into());
         ui.set_favorite_albums(cards((0..3).map(|i| Card { id: format!("al{i}").into(), title: format!("Album {i}").into(), ..Default::default() })));
         ui.set_favorite_artists(cards((0..2).map(|i| Card { id: format!("ar{i}").into(), title: format!("Artist {i}").into(), kind: 1, ..Default::default() })));
         ui.set_songs(ModelRc::new(VecModel::from(vec![SongRow { title: "Glass Harbour".into(), ..Default::default() }])));
         let heard = Rc::new(RefCell::new(Vec::new()));
+        let seen = heard.clone();
+        ui.on_open_favorite_songs(move || seen.borrow_mut().push("mix".to_string()));
         let seen = heard.clone();
         ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.id)));
         let seen = heard.clone();
@@ -12904,6 +12911,10 @@ pub(crate) mod tests {
             let (p, s) = (found.absolute_position(), found.size());
             (p.x + s.width / 2.0, p.y + s.height / 2.0)
         };
+        keep_shot(&ui.window().take_snapshot().unwrap(), "library-favorites");
+        assert!(center("Favorite songs").1 < center("Album 1").1);
+        click(&ui, "Favorite songs");
+        assert_eq!(heard.take(), ["mix"]);
         let (album, artist, song) = (center("Album 1"), center("Artist 0"), center("Glass Harbour"));
         assert!(album.1 < artist.1 && artist.1 < song.1, "albums, then artists, then songs: {album:?} {artist:?} {song:?}");
         use slint::platform::PointerEventButton::{Left, Right};
@@ -14177,28 +14188,31 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["stats", "source 1", "period 0"]);
     }
 
-    /// The library's pages offer Downloads and History beside their title, as Android's Library does, where
-    /// the profile keeps them.
     #[test]
-    fn the_library_places_open_downloads_and_history() {
+    fn library_places_are_siblings() {
         let ui = shown_window(1280.0, 820.0);
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
         ui.on_open_place(move |v| seen.borrow_mut().push(v));
-        ui.set_library_tabs(LibraryTabs { albums: true, songs: true, downloads: true, history: true, ..Default::default() });
+        ui.set_library_tabs(LibraryTabs { albums: true, songs: true, favorites: true, downloads: true, history: true, ..Default::default() });
         ui.show().unwrap();
-        for view in [View::Albums, View::Songs, View::Favorites] {
+        for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists] {
             ui.set_view(view);
             settled(&ui);
-            click(&ui, "Downloads");
-            click(&ui, "History");
+            for label in ["Favorites", "Downloads", "History"] {
+                click(&ui, label);
+            }
+            assert_eq!(opened.take(), [View::Favorites, View::Downloads, View::History]);
         }
-        assert_eq!(opened.borrow().len(), 6);
-        assert!(opened.borrow().chunks(2).all(|p| p == [View::Downloads, View::History]));
+        ui.set_view(View::Favorites);
+        settled(&ui);
+        assert!(middle(&ui, "Downloads").is_none() && middle(&ui, "History").is_none());
         ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
         ui.set_view(View::Albums);
         settled(&ui);
-        assert_eq!((middle(&ui, "Downloads"), middle(&ui, "History")), (None, None), "a profile that keeps neither");
+        for label in ["Favorites", "Downloads", "History"] {
+            assert!(middle(&ui, label).is_none());
+        }
     }
 
     /// An empty search offers what Android's does: the recent searches, the biggest genres as tiles in as many
@@ -14484,7 +14498,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Downloads and History pills and the find field on its title's line, in the narrowest window and a wide one.
+    /// Library shortcuts and the find field on its title's line, in the narrowest window and a wide one.
     #[test]
     fn library_actions_stay_clear_of_the_title_line() {
         use i_slint_backend_testing::ElementHandle;
@@ -14513,11 +14527,12 @@ pub(crate) mod tests {
         for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
             ui.set_inspector(sidebar);
-            for view in [View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites] {
+            for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists] {
                 ui.set_view(view);
                 settled(&ui);
-                let pills = ["Downloads", "History"].map(|l| ElementHandle::find_by_accessible_label(&ui, l).next().map(|e| rect(&e)).unwrap_or_else(|| panic!("{l} on {view:?}")));
+                let pills = ["Favorites", "Downloads", "History"].map(|l| ElementHandle::find_by_accessible_label(&ui, l).next().map(|e| rect(&e)).unwrap_or_else(|| panic!("{l} on {view:?}")));
                 let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
+                assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
                 let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
                 match view {

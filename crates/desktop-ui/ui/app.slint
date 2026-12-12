@@ -42,7 +42,7 @@ export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talkin
 export enum Fold { loose, open, shut, member }
 
 // A profile's circle: its plugin's icon in ink, else a letter, else a glyph.
-// The library's tabs a profile has (its rules' sections), and the places it keeps (Downloads, History).
+// The library's tabs a profile has (its rules' sections), and the places it keeps (Favorites, Downloads, History).
 export struct LibraryTabs {
     all: bool,
     albums: bool,
@@ -1233,11 +1233,9 @@ component TabButton inherits Rectangle {
         padding-left: root.rim;
         padding-right: root.rim;
         spacing: 7px * root.naming;
-        // Favorites' seal is stamped while it is the current tab, as a liked one is.
         Icon {
             y: (parent.height - self.height) / 2;
-            glyph: root.current && root.icon == Icons.seal-outline ? Icons.seal : root.icon;
-            transform-rotation: root.current && root.icon == Icons.seal-outline ? -4deg : 0deg;
+            glyph: root.icon;
             colour: root.current ? Theme.accent : (root.naming > 0 ? Theme.dim : Theme.idle-icon);
             width: 20px;
             height: 20px;
@@ -2740,6 +2738,28 @@ component BarPill inherits Rectangle {
     }
 }
 
+component PlacePill inherits BarPill {
+    in property <string> label;
+    in property <Glyph> icon;
+    in property <bool> named;
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon {
+        y: (parent.height - self.height) / 2;
+        glyph: root.icon;
+        colour: Theme.text;
+        width: 16px;
+        height: 16px;
+    }
+    if root.named: Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+}
+
 // A long list's bar, as Android's: the order it is in and which way that runs (`ways`, each order's: 1 up,
 // -1 down, 0 shuffled), which opens the others; the Filter (the favorites alone and the metadata) with a
 // removable chip for each filter on; and with `shuffle`, Shuffle at its end.
@@ -3141,7 +3161,8 @@ component Grid inherits Remembered {
 // raised under the pointer; a right press opens its menu where it has one.
 component PlainLine inherits Rectangle {
     in property <string> text;
-    in property <int> count;
+    in property <string> count;
+    in property <Glyph> icon;
     callback clicked();
     callback menu(length, length);
     height: 48px;
@@ -3151,6 +3172,13 @@ component PlainLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
+        if root.icon != NoGlyph.glyph: Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: root.icon;
+            colour: Theme.text;
+            width: 22px;
+            height: 22px;
+        }
         Text {
             horizontal-stretch: 1;
             text: root.text;
@@ -9612,15 +9640,6 @@ component TopContent inherits Rectangle {
             current: root.tab == View.playlists;
             clicked => { root.go(View.playlists); }
         }
-        if root.tabs.favorites: TabButton {
-            y: (parent.height - self.height) / 2;
-            text: L10n.t("Favorites");
-            icon: Icons.seal-outline;
-            named: root.named;
-            tight: root.tight;
-            current: root.tab == View.favorites;
-            clicked => { root.go(View.favorites); }
-        }
         Rectangle {
             horizontal-stretch: 1;
         }
@@ -9869,7 +9888,7 @@ export component AppWindow inherits Window {
     // The library's Shuffle, where the account's library is: random albums each whole, or random songs.
     in property <bool> can-shuffle;
     callback shuffle-library(/* albums */ bool);
-    // Downloads or History, opened from the tab shown.
+    // Favorites, Downloads or History, opened from the tab shown.
     callback open-place(View);
     in property <[Card]> genres;
     callback open-genre(string);
@@ -9951,6 +9970,8 @@ export component AppWindow inherits Window {
     in property <[SongRow]> songs;
     in property <bool> more-songs;
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
+    in property <string> favorite-song-count;
+    callback open-favorite-songs();
     in property <[Card]> favorite-albums;
     in property <[Card]> favorite-artists;
 
@@ -12254,6 +12275,8 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         x: artists-list.x + 300px;
+                        y: Frame.bar-y;
+                        height: parent.height - self.y;
                         width: 1px;
                         background: Theme.hairline;
                     }
@@ -12261,7 +12284,6 @@ export component AppWindow inherits Window {
                     chosen-flick := Flickable {
                         content-width: self.width;
                         x: artists-list.x + 301px;
-                        // Aligned under the page header band so Downloads, History and Find never overlap the artist header.
                         y: Frame.bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
@@ -12435,8 +12457,8 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // The favorites, as Android's page: the albums and the artists, a shelf each, then the songs.
                 if root.view == View.favorites: Fade {
+                    push: true;
                     if waiting.sketch > 0: PageSketch {
                         y: Frame.bar-y;
                         width: parent.width;
@@ -12453,6 +12475,17 @@ export component AppWindow inherits Window {
                             PageHead {
                                 title: L10n.t("Favorites");
                                 pad: root.page-gutter;
+                            }
+                            HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                PlainLine {
+                                    opacity: waiting.answer;
+                                    icon: Icons.seal;
+                                    text: L10n.t("Favorite songs");
+                                    count: root.favorite-song-count;
+                                    clicked => { root.open-favorite-songs(); }
+                                }
                             }
                             if root.favorite-albums.length > 0: liked-albums := ShelfView {
                                 flow: root.slide-flow;
@@ -13771,52 +13804,32 @@ export component AppWindow inherits Window {
                     zoom => { root.zoom-window(); }
                 }
 
-                // The places the library keeps, as Android's: a pill each with its glyph and its name, opening its
-                // page. In the title's line, which has the room on a wide window; left of the find field.
-                if root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.favorites: HorizontalLayout {
+                // Library destinations share the title line. Leave room for the title beside an open sidebar.
+                if root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs: places := HorizontalLayout {
+                    property <bool> named: parent.width >= 920px;
                     x: 0;
                     width: parent.width - root.page-gutter - 226px - 8px;
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
                     alignment: end;
-                    if root.library-tabs.downloads: BarPill {
-                        accessible-role: button;
-                        accessible-label: L10n.t("Downloads");
-                        clicked => { root.open-place(View.downloads); }
-                        Icon {
-                            y: (parent.height - self.height) / 2;
-                            glyph: Icons.download;
-                            colour: Theme.text;
-                            width: 16px;
-                            height: 16px;
-                        }
-                        Text {
-                            text: L10n.t("Downloads");
-                            color: Theme.text;
-                            font-size: 13px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
+                    if root.library-tabs.favorites: PlacePill {
+                        label: L10n.t("Favorites");
+                        icon: Icons.seal-outline;
+                        named: places.named;
+                        clicked => { root.open-place(View.favorites); }
                     }
-                    if root.library-tabs.history: BarPill {
-                        accessible-role: button;
-                        accessible-label: L10n.t("History");
+                    if root.library-tabs.downloads: PlacePill {
+                        label: L10n.t("Downloads");
+                        icon: Icons.download;
+                        named: places.named;
+                        clicked => { root.open-place(View.downloads); }
+                    }
+                    if root.library-tabs.history: PlacePill {
+                        label: L10n.t("History");
+                        icon: Icons.clock-rotate-right;
+                        named: places.named;
                         clicked => { root.open-place(View.history); }
-                        Icon {
-                            y: (parent.height - self.height) / 2;
-                            glyph: Icons.clock-rotate-right;
-                            colour: Theme.text;
-                            width: 16px;
-                            height: 16px;
-                        }
-                        Text {
-                            text: L10n.t("History");
-                            color: Theme.text;
-                            font-size: 13px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
                     }
                 }
                 // A field that narrows what the page lists.
