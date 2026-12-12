@@ -65,7 +65,7 @@ if [ ! -d "$swift_ios" ]; then
 fi
 
 echo "rust: libnori_ios.a for iOS $target_os …"
-SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=$target_os cargo build -j4 --profile dist --target aarch64-apple-ios -p nori-ios
+SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=$target_os cargo build --profile dist --target aarch64-apple-ios -p nori-ios
 ls -lh "$lib" | awk '{print "  " $5 "  libnori_ios.a"}'
 
 echo "app: …"

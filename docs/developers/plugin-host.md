@@ -607,7 +607,7 @@ At startup, `nori-plugins` in `localStorage` tells the client whether it has plu
 
 ## Tests
 
-Run the host's tests with `cargo test -j4 -p nori-plugins`. They build the test plugin in
+Run the host's tests with `cargo test -p nori-plugins`. They build the test plugin in
 `crates/plugins/fixture/` to wasm, so they need `rustup target add wasm32-wasip2`. `tests/lan.rs` also
 needs an IPv6 interface with multicast.
 
@@ -620,11 +620,11 @@ needs an IPv6 interface with multicast.
 Other crates test their side of the seam:
 
 ```sh
-cargo test -j4 -p nori-player --test pipeline stage       # stages in the chain, on the virtual clock
-cargo test -j4 -p nori-automix mixing                     # what nori checks of a plan and a refinement
-cargo test -j4 -p nori-settings overrides                 # values overridden without being written
-cargo test -j4 -p nori-engine --test engine another_card  # a card swapped mid-song plays on
-cargo test -j4 -p nori-backup                             # a backup's round trip with plugins
+cargo test -p nori-player --test pipeline stage       # stages in the chain, on the virtual clock
+cargo test -p nori-automix mixing                     # what nori checks of a plan and a refinement
+cargo test -p nori-settings overrides                 # values overridden without being written
+cargo test -p nori-engine --test engine another_card  # a card swapped mid-song plays on
+cargo test -p nori-backup                             # a backup's round trip with plugins
 ```
 
 For the test tiers and the local server, see [Testing](testing.md).

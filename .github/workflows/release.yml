@@ -175,6 +175,8 @@ jobs:
   ipod:
     needs: resolve
     runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v7
         with:

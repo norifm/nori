@@ -90,6 +90,8 @@ jobs:
     needs: stamp
     if: needs.stamp.outputs.changed == 'true'
     runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v7
       - run: tools/bump-version.sh "${{ needs.stamp.outputs.version }}"

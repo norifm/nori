@@ -9,7 +9,6 @@ licensed AGPL-3.0-or-later ([LICENSE](../../LICENSE)).
   commands, what belongs in the core and what in a client, and the rules for code and tests.
 - Read [Architecture](architecture.md) for the layers and the rules that hold.
 - Set up your machine with [Building](building.md), and learn the test tiers in [Testing](testing.md).
-- Run Cargo with at most four jobs (`-j4`). More jobs can run the machine out of memory.
 
 Two rules shape most changes:
 

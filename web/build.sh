@@ -51,7 +51,7 @@ mkdir -p "$dist/pkg" "$here/src/pkg"
 # One module: `name` built with cargo's `flags`.
 module() {
   local name="$1"; shift
-  python3 "$root/tools/with-resource.py" build cargo build -j4 --profile web --target wasm32-unknown-unknown -p nori-web "$@"
+  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
   wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
   mv "$dist/pkg/$name.d.ts" "$here/src/pkg/$name.d.ts"
   rm -f "$dist/pkg/${name}_bg.wasm.d.ts"

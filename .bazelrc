@@ -1,5 +1,3 @@
-build --jobs=4
-build --local_resources=cpu=4
 test --local_test_jobs=2
 test --test_env=RUST_TEST_THREADS=2
 test --test_env=PATH

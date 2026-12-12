@@ -55,4 +55,4 @@ Generated artifacts:
    python3 tools/i18n.py check
    ```
 4. Update `crates/settings/testdata/stored_format.txt` if the stored format changes
-   (`NORI_BLESS=1 cargo test -j4 -p nori-settings --test stored_format`).
+   (`NORI_BLESS=1 cargo test -p nori-settings --test stored_format`).

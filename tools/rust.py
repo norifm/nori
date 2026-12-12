@@ -15,7 +15,7 @@ def main():
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("-p", "--package", action="append")
     selection.add_argument("--workspace", action="store_true")
-    parser.add_argument("-j", "--jobs", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("-j", "--jobs", type=int)
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
@@ -48,7 +48,7 @@ def main():
     if args.command == "test" and client == "desktop":
         client += "-tests"
     command = [str(ROOT / "tools/check.sh"), "bazel", args.command,
-               f"--//tools/bazel:client={client}", f"--jobs={args.jobs}", *targets]
+               f"--//tools/bazel:client={client}", *([f"--jobs={args.jobs}"] if args.jobs else []), *targets]
     if args.command == "test":
         command += ["--test_arg=" + argument for argument in forwarded]
     elif args.command == "run" and forwarded:

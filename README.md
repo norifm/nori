@@ -59,13 +59,13 @@ Docker.
 ## Build
 
 ```sh
-cargo test -j4 --workspace                        # the Rust tests
+cargo test --workspace                            # the Rust tests
 cargo run --release -p nori-desktop               # the desktop app
 cargo run --release -p nori-cli                   # the terminal app
 tools/check.sh android -PrustTargets=arm64-v8a    # a debug Android APK
 ```
 
-Run Cargo with at most four jobs. Each platform needs its own tools, such as the Android SDK and NDK,
+Each platform needs its own tools, such as the Android SDK and NDK,
 or the system libraries of the desktop app. [Building](docs/developers/building.md) lists them.
 
 ## Docs

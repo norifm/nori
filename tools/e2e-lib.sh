@@ -335,7 +335,7 @@ host_peer() { # host_peer <tmux session> <data dir> <client args...>
   for a in "$@"; do
     case "$a" in --device|--silent-output) echo "host_peer: $a: a peer always plays to the silent output" >&2; return 1 ;; esac
   done
-  python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli >/dev/null || return 1
+  python3 "$here/with-resource.py" build cargo build -p nori-cli >/dev/null || return 1
   # Its usage ends in status 2, so it is read whole, not piped (pipefail).
   grep -q -- '--silent-output' <<< "$("$cli" --help 2>&1)" || { echo "host_peer: $cli has no silent output; not started" >&2; return 1; }
   rm -rf "$data/logs" "$data/nori.log"

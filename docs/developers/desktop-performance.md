@@ -19,7 +19,7 @@ cost rules its code keeps. For the engine and Android, see [Performance](perf.md
 Build with frame pointers and symbols, record the running app with `perf`, and make a flame graph:
 
 ```sh
-cargo rustc -j4 --release -p nori-desktop -- \
+cargo rustc --release -p nori-desktop -- \
   -C debuginfo=1 -C strip=none -C force-frame-pointers=yes
 perf record -e cycles:u -F 99 -g --call-graph dwarf,16384 -p "$NORI_PID" \
   -o build/desktop-cpu.data -- sleep 60
@@ -42,7 +42,7 @@ same workload each time. It needs a build with `--features test-control`, and a 
 `/tmp`.
 
 ```sh
-cargo build -j4 --profile profiling -p nori-desktop --features test-control
+cargo build --profile profiling -p nori-desktop --features test-control
 python3 tools/flame.py -o build/flame/desktop --for 60 -- \
   target/profiling/nori-desktop --data "$DATA" --control-socket /tmp/nori-desk.sock &
 python3 tools/desktop-tour.py /tmp/nori-desk.sock 1 0.5 <album id>

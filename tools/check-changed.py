@@ -130,13 +130,13 @@ def main():
     if pending != selected:
         print(f"Reused passing tests for {len(selected - pending)} crates", flush=True)
     if pending:
-        command = ["cargo", "nextest", "run", "--build-jobs", "4", "--test-threads", "4", "--no-tests=pass", *build]
+        command = ["cargo", "nextest", "run", "--test-threads", "4", "--no-tests=pass", *build]
         if pending != set(packages.values()):
             command.extend(["-E", " | ".join(f"package({name})" for name in sorted(pending))])
         result = subprocess.run(command)
         if result.returncode:
             return result.returncode
-    result = subprocess.run(["cargo", "clippy", "-j4", *build, "--all-targets", "--", "-D", "warnings"])
+    result = subprocess.run(["cargo", "clippy", *build, "--all-targets", "--", "-D", "warnings"])
     if result.returncode == 0 and pending and stamps:
         try:
             current = keys()

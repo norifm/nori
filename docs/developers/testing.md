@@ -49,9 +49,9 @@ These checks run after Android loads the APK, where Rust tests cannot reach.
 ## Run the Rust tests
 
 ```sh
-cargo test -j4 --workspace                   # everything
-cargo test -j4 -p nori-engine                # one crate
-cargo test -j4 -p nori-player --test pipeline   # the player end to end on a virtual clock
+cargo test --workspace                       # everything
+cargo test -p nori-engine                    # one crate
+cargo test -p nori-player --test pipeline    # the player end to end on a virtual clock
 tools/check.sh rust --workspace              # nextest, through the shared queue
 tools/check.sh rust-doc --workspace          # the doctests, which nextest skips
 ```
@@ -458,7 +458,7 @@ app's listener, then restores adb's previous state.
 The desktop UI tests run on Slint's testing backend, with virtual time:
 
 ```sh
-cargo test -j4 -p nori-desktop
+cargo test -p nori-desktop
 ```
 
 The compositor tests cover clicks on nested shelves, mouse wheels and touchpad
@@ -469,8 +469,8 @@ several pointer frames at once to check that a slow redraw preserves their timin
 The rendering tests need a GPU:
 
 ```sh
-cargo test -j4 -p nori-desktop compositor::tests:: -- --nocapture                         # macOS, Metal
-DISPLAY=:0 cargo test -j4 -p nori-desktop layers_resize_without_losing_pixels_or_blur -- --ignored  # Linux
+cargo test -p nori-desktop compositor::tests:: -- --nocapture                         # macOS, Metal
+DISPLAY=:0 cargo test -p nori-desktop layers_resize_without_losing_pixels_or_blur -- --ignored  # Linux
 ```
 
 On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
@@ -479,7 +479,7 @@ Run the desktop window checks on Linux with Xvfb, xdotool, Sway, swaymsg, swayba
 support, busctl, dbus-run-session and Python 3 installed.
 
 ```sh
-tools/with-resource.py build cargo build -j4 -p nori-desktop --features test-control
+tools/with-resource.py build cargo build -p nori-desktop --features test-control
 tools/desktop-window-check.sh                # or pass x11 or wayland
 ```
 
@@ -501,7 +501,7 @@ covers the path the compositor tests can't: the frames as winit and nori's own W
 To drive a running desktop app from a script, build it with the `test-control` feature (Linux and macOS):
 
 ```sh
-cargo build -j4 -p nori-desktop --features test-control
+cargo build -p nori-desktop --features test-control
 export NORI_DESKTOP_SOCKET=<private test folder>/control.sock
 target/debug/nori-desktop --data <test data folder> --control-socket "$NORI_DESKTOP_SOCKET"
 python3 tools/desktop-app.py state

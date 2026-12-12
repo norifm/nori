@@ -660,4 +660,4 @@ changes.
 - `providers/fake.rs` is a test-only provider that stands in for a third kind. Its tests search, open a
   page, play, show covers and sign in through the generic paths, with no provider named.
 
-Run them with `cargo test -j4 -p nori-core`.
+Run them with `cargo test -p nori-core`.
