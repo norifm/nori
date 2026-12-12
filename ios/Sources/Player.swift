@@ -258,6 +258,7 @@ final class PlayerCard: UIViewController {
         mixing.isHidden = !now.playing || !now.mixing
         paintOutput()
         guard let song = now.song else {
+            stopTicking()
             songTitle.text = Say.nothingPlaying
             artist.text = ""
             album.text = ""

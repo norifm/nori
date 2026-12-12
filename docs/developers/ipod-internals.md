@@ -195,8 +195,8 @@ guide shows the screens. These are the rules a contributor needs:
 - The bottom chrome is one outlined pill that holds the mini player over the tabs. It is a flat plate
   with no blur.
 - The mini player has no progress line, because it would tick.
-- The player card's times update twice a second. They do so only while the card shows, the app is
-  active and music plays.
+- The player card's times update twice a second while the card shows, the app is active and
+  music plays. Clearing the queue stops the timer even if the card stays open.
 - The core's `LyricClock` paces the lyrics page. A display link runs only while a word fill moves,
   and a one-shot timer waits between lines. Nothing runs while paused, buffering or hidden.
 - Swift picks the settings rows (`SettingsGroup`) over the core's settings model (`nori_ios_settings`,

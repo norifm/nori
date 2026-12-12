@@ -337,7 +337,9 @@ These rules hold everywhere. Some of them are absences, which code cannot show y
 - **Playback runs in bursts.** The engine decodes about 10 s ahead and sleeps until the output wakes it.
   Nothing on the audio path wakes between bursts.
 - **Nothing polls while music plays with the screen off.** The seek bar's timer runs only while the
-  player screen shows. Media controls update on events, never on a timer.
+  player screen shows. The desktop app pauses its download card's timer while the
+  window is hidden and refreshes the card when it returns. Downloads keep running.
+  Media controls update on events, never on a timer.
 - **An optional feature that is off costs nothing.** Every optional feature sits behind a setting. Off,
   it starts no thread, listener, socket or audio processor.
 - **Anything that touches samples disables offload.** Offload never reaches a USB output.

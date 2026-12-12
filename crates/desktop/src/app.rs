@@ -1388,6 +1388,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             if let Some(s) = &a.session {
                 s.in_sight(shown);
             }
+            a.follow_work();
             a.follow();
         }));
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1549,6 +1550,15 @@ pub(crate) fn form_proxy_drawn(ui: &AppWindow, proxy: Option<&nori_core::proxy::
     ui.set_login_proxy(nori_core::proxy::proxy_address(proxy.cloned()).into());
     ui.set_login_proxy_user(login.user.into());
     ui.set_login_proxy_password(login.password.into());
+}
+
+/// Refresh a visible download card once a second while work remains.
+fn progress_timer(timer: &Timer, visible: bool, working: bool, refresh: impl FnMut() + 'static) {
+    if !visible || !working {
+        timer.stop();
+    } else if !timer.running() {
+        timer.start(TimerMode::Repeated, Duration::from_secs(1), refresh);
+    }
 }
 
 /// The progress card for `p`: its words, the song's cover, and its bar (the bytes, then the work after them).
@@ -6162,13 +6172,12 @@ impl App {
         saved || self.identities.iter().any(|i| i.picture.as_deref() == Some(id))
     }
 
-    /// Follows what the downloads are doing: the card shows it now, then each second until they are done.
     fn follow_work(&mut self) {
-        self.work_shown();
-        if self.ui().get_working() && !self.work.running() {
-            let me = self.me.clone();
-            self.work.start(TimerMode::Repeated, Duration::from_secs(1), move || me.with(App::work_shown));
+        if !self.hidden {
+            self.work_shown();
         }
+        let me = self.me.clone();
+        progress_timer(&self.work, !self.hidden, self.ui().get_working(), move || me.with(App::work_shown));
     }
 
     /// The progress card as the downloads stand now; gone, and no longer followed, once they are done.
@@ -9033,6 +9042,19 @@ pub(crate) mod tests {
         ui.global::<Motion>().set_page(0);
         words::bind(ui.global::<crate::L10n>());
         ui
+    }
+
+    #[test]
+    fn download_refreshes_pause_off_screen() {
+        i_slint_backend_testing::init_no_event_loop();
+        let timer = Timer::default();
+        let paints = Rc::new(std::cell::Cell::new(0));
+        for (visible, working, expected) in [(true, true, 1), (false, true, 1), (true, true, 2), (true, false, 2)] {
+            let count = paints.clone();
+            progress_timer(&timer, visible, working, move || count.set(count.get() + 1));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            assert_eq!(paints.get(), expected);
+        }
     }
 
     /// Back, from the mouse, takes one step out of what is shown: Now Playing, the first run's screens and
