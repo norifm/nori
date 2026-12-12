@@ -639,10 +639,10 @@ pub fn library_facets_empty(facets: LibraryFacets) -> bool {
     facets.is_empty()
 }
 
-/// Minimum number of choices in a filter facet value picker before showing a search field.
+/// Minimum number of choices in a picker before showing a search field.
 pub const FILTER_SEARCH_MIN: u32 = 10;
 
-/// Whether a filter facet value picker with `count` choices should show an inline search field.
+/// Whether a picker with `count` choices should show an inline search field.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn filter_search_offered(count: u32) -> bool {
     count >= FILTER_SEARCH_MIN
@@ -651,9 +651,20 @@ pub fn filter_search_offered(count: u32) -> bool {
 /// Whether filter choice `label` matches search `query`: a part of it, ignoring case and accents.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn filter_value_matches(label: &str, query: &str) -> bool {
+    choice_matcher(query)(label)
+}
+
+fn choice_matcher(query: &str) -> impl Fn(&str) -> bool {
     let plain = |t: &str| crate::search::folded(&crate::merged::plain(t));
     let q = plain(query);
-    q.is_empty() || plain(label).contains(&q)
+    move |label| q.is_empty() || plain(label).contains(&q)
+}
+
+/// Original indices of the choices visible after a search.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn matching_choices(labels: Vec<String>, query: &str) -> Vec<u32> {
+    let matches = choice_matcher(query);
+    labels.iter().enumerate().filter(|(_, label)| matches(label)).map(|(i, _)| i as u32).collect()
 }
 
 /// The songs list's order as it was left (by title the first time), by [`song_sorts`] name.
@@ -1504,5 +1515,6 @@ mod tests {
         assert!(filter_value_matches("1994", "94"));
         assert!(!filter_value_matches("Ambient", "jazz"));
         assert!(filter_value_matches("Białas", "bialas"));
+        assert_eq!(matching_choices(vec!["Automatic".into(), "Türkiye".into()], "turk"), [1]);
     }
 }

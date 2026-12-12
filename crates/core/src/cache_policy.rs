@@ -35,6 +35,7 @@ const SAVED_PAGES: u32 = 200;
 const SAVED_FOR: i64 = 30 * DAY;
 /// The keys of the saved provider pages: this, then the page's kept key.
 const SAVED: &str = "saved:";
+const HOME: &str = "page:home";
 
 /// A read of the profile's source. Variants up to `FolderById`, and `HomeFeed`, are kept; the rest
 /// always ask.
@@ -185,7 +186,7 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::LyricsBySong { song_id } => (format!("page:lyrics/{song_id}"), HOUR),
         Read::FolderIndex => ("page:folders".into(), HOUR),
         Read::FolderById { id } => (format!("page:folder/{id}"), BROWSE),
-        Read::HomeFeed => ("page:home".into(), BROWSE),
+        Read::HomeFeed => (HOME.into(), BROWSE),
         // Kept only to offer at once what the server last said; always asked again.
         Read::PullQueue => ("page:queue".into(), 0),
         Read::MusicFolders
@@ -293,6 +294,18 @@ fn digest(bytes: &[u8]) -> u64 {
 /// What tells two kept pages apart.
 fn page_digest(page: &Page) -> u64 {
     digest(format!("{page:?}").as_bytes())
+}
+
+/// The feed a refresh can extend, within one set of provider preferences.
+pub(crate) struct Home {
+    scope: String,
+    shown: Option<Vec<FeedShelf>>,
+}
+
+impl Home {
+    fn saved_key(&self) -> String {
+        format!("{HOME}{}:last", self.scope)
+    }
 }
 
 /// `shown` with what `fresh` adds: items new to a shelf at its end, new shelves at the end, so nothing
@@ -577,17 +590,38 @@ impl Client {
         }
     }
 
+    /// Keep a single Home per profile, including when another profile changed the provider's settings.
+    fn home_for_scope(&self) -> NetResult<parking_lot::MutexGuard<'_, Option<Home>>> {
+        let mut home = self.core.home.lock();
+        let scope = self.core.provider().scope(self, &Read::HomeFeed);
+        if home.as_ref().is_some_and(|h| h.scope == scope) {
+            return Ok(home);
+        }
+        let previous = match home.as_ref() {
+            Some(h) => h.scope.clone(),
+            None => crate::db::kv_get(&self.core.db.lock(), "home_scope")?.unwrap_or_default(),
+        };
+        if previous != scope {
+            self.core.cache_evict(HOME.into())?;
+            crate::db::kv_put(&self.core.db.lock(), "home_scope", &scope)?;
+        }
+        *home = Some(Home { scope, shown: None });
+        Ok(home)
+    }
+
     /// Home stays as first shown for the whole session; after a refresh dropped it, the last one shows
     /// until the merged one comes. A session's first shows the last session's until its own is asked.
     fn home_stored(&self) -> NetResult<Stored> {
+        let home = self.home_for_scope()?;
         let kept = self.stored(Read::HomeFeed, Some(i64::MAX))?;
         if kept.page.is_some() {
             return Ok(kept);
         }
-        if let Some(v) = self.core.home.lock().clone() {
+        if let Some(v) = home.as_ref().and_then(|h| h.shown.clone()) {
             return Ok(Stored { page: Some(Page::Feed { v }), digest: None, fresh: false });
         }
-        let saved = self.home_saved_key().and_then(|key| {
+        let saved = home.as_ref().and_then(|h| {
+            let key = h.saved_key();
             let c = self.core.db.lock();
             let mut st = c.prepare_cached("SELECT body FROM cache WHERE server=sid() AND key=?1").ok()?;
             let body: Vec<u8> = st.query_row([key], |r| r.get(0)).optional().ok()??;
@@ -602,28 +636,20 @@ impl Client {
         })
     }
 
-    /// Where the session's Home is kept on disk for the next one's first moments.
-    pub(crate) fn home_saved_key(&self) -> Option<String> {
-        self.kept_key(&Read::HomeFeed).map(|(key, _)| key + ":last")
-    }
-
     /// A source may reshuffle Home on every request: a refresh keeps what was shown and adds what is new.
     async fn home_fetch(&self, digest: Option<u64>) -> NetResult<Option<Page>> {
+        let scope = self.core.provider().scope(self, &Read::HomeFeed);
         let Page::Feed { v } = self.read_now(Read::HomeFeed).await? else { return Ok(None) };
-        let v = {
-            let mut home = self.core.home.lock();
-            let v = merged(home.take().unwrap_or_default(), v);
-            *home = Some(v.clone());
-            v
-        };
+        let mut home = self.home_for_scope()?;
+        let Some(h) = home.as_mut().filter(|h| h.scope == scope) else { return Ok(None) };
+        let v = merged(h.shown.take().unwrap_or_default(), v);
+        h.shown = Some(v.clone());
         let saved = serde_json::to_vec(&v);
         let page = Page::Feed { v };
         let kept = page_digest(&page);
-        if let Some((key, _)) = self.kept_key(&Read::HomeFeed) {
-            self.core.kept.lock().insert(key, Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept });
-        }
-        if let (Some(key), Ok(body)) = (self.home_saved_key(), saved) {
-            self.core.cache_put(key, body)?;
+        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept });
+        if let Ok(body) = saved {
+            self.core.cache_put(h.saved_key(), body)?;
         }
         Ok((Some(kept) != digest).then_some(page))
     }
@@ -708,12 +734,11 @@ impl crate::Core {
     }
 
     /// Drops the provider pages saved on disk and Home's, which were the account's.
-    pub(crate) fn saved_drop(&self, home: Option<String>) -> crate::Result<()> {
+    pub(crate) fn saved_drop(&self) -> crate::Result<()> {
         self.cache_evict(SAVED.into())?;
-        if let Some(home) = home {
-            self.cache_drop(&home)?;
-        }
-        Ok(())
+        let mut home = self.home.lock();
+        *home = None;
+        self.cache_evict(HOME.into())
     }
 
     /// Keeps `kept` under `key` unless a write since `revision` made what it shows stale.

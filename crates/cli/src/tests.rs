@@ -3179,6 +3179,27 @@ fn the_list_of_plugins_keeps_each_to_a_line() {
 }
 
 #[test]
+fn searching_plugin_choices_keeps_the_original_index() {
+    use crate::app::PluginCmd;
+    use nori_plugins::{RowKind, Value};
+    let options = ["Automatic", "Argentina", "Brazil", "Canada", "France", "India", "Japan", "Poland", "Spain", "Türkiye", "Zimbabwe"];
+    let row = nori_plugins::PluginRow {
+        label: "Recommendation country".into(), options: options.map(String::from).to_vec(),
+        ..plugin_row("home_country", RowKind::Choice, Some(Value::Choice(0)))
+    };
+    let mut a = plugins_app(vec![card("dev.music", "Music", vec![row])], vec![official()], Default::default());
+    open_plugin(&mut a, "dev.music");
+    select_row(&mut a, |r| matches!(r, Row::Choice { title, .. } if title == "Recommendation country"));
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, "/turk");
+    let screen = draw(&mut a, 96, 32);
+    dump("plugin-country", &screen);
+    assert!(screen.contains("Türkiye") && !screen.contains("Argentina"), "{screen}");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Set("dev.music".into(), "home_country".into(), Value::Choice(9)))));
+}
+
+#[test]
 fn a_plugins_page_draws_a_row_of_each_kind() {
     use crate::app::PluginCmd;
     use nori_plugins::{RowKind, Value};

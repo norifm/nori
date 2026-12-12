@@ -1714,7 +1714,7 @@ pub enum Target {
     /// A sound level the equalizer's tools set.
     Level(EqLevel),
     /// A row of plugin `plugin`, of `kind`.
-    Plugin { plugin: String, row: String, kind: nori_plugins::RowKind },
+    Plugin { plugin: String, row: String, kind: nori_plugins::RowKind, query: String, searching: bool },
     /// The plugin file or folder to install.
     Install,
     /// The new name of the repo at this address.
@@ -1768,9 +1768,9 @@ pub enum Target {
     FilterValue { albums: bool, field: FilterField, query: String, searching: bool },
 }
 
-/// The visible entries of an `Overlay::Picker`, narrowed when a long filter value list has a query.
+/// The visible entries of an `Overlay::Picker`, narrowed when a long list has a query.
 pub(crate) fn picker_visible_options<'a>(options: &'a [(String, String)], target: &Target) -> Vec<&'a (String, String)> {
-    if let Target::FilterValue { query, .. } = target {
+    if let Target::FilterValue { query, .. } | Target::Plugin { query, .. } = target {
         if nori_core::browse::filter_search_offered(options.len() as u32) && !query.trim().is_empty() {
             return options
                 .iter()
@@ -1844,7 +1844,7 @@ impl Target {
             // The Support page and library filters keep these themselves.
             Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
             Target::Level(l) => value.parse().ok().map(|v| Cmd::Level(l, v)),
-            Target::Plugin { plugin, row, kind } => {
+            Target::Plugin { plugin, row, kind, .. } => {
                 use nori_plugins::{RowKind, Value};
                 let v = match kind {
                     RowKind::Switch => Value::Switch(value.parse().ok()?),
@@ -4387,7 +4387,7 @@ impl App {
             },
             Overlay::Picker { options, sel, target, .. } => {
                 let visible_len = picker_visible_options(options, target).len();
-                if let Target::FilterValue { query, searching, .. } = target {
+                if let Target::FilterValue { query, searching, .. } | Target::Plugin { query, searching, .. } = target {
                     if *searching {
                         match k.code {
                             KeyCode::Esc => {

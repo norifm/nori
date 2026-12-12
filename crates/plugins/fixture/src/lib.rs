@@ -237,7 +237,7 @@ impl Provider for Test {
     }
 
     fn rules(&mut self, profile: provider::Profile, _: bool) -> Option<provider::ProfileRules> {
-        // A profile with a Home of its own, which fails to come.
+        // A profile with a Home of its own.
         if profile.name == "feed" {
             return Some(provider::ProfileRules { account: false, downloads: false, radio: false, feed: true, stars: false, scrobbles: false, sections: Vec::new(), measures: false, ahead: None });
         }
@@ -262,6 +262,17 @@ impl Provider for Test {
         }
         Ok(match request {
             provider::Request::Song(id) if id == "trap" => panic!("told to"),
+            #[cfg(feature = "home")]
+            provider::Request::HomeFeed => {
+                let name = match nori_plugin_sdk::rows::get("home_region") {
+                    Some(Value::Choice(1)) => "Away",
+                    _ => "Here",
+                };
+                provider::Page::Feed(vec![nori_plugin_sdk::types::Shelf {
+                    title: "Picks".into(), songs: vec![song(name.into())], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new(),
+                }])
+            }
+            #[cfg(not(feature = "home"))]
             provider::Request::HomeFeed => return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Network, detail: "no feed".into() }),
             provider::Request::Song(id) if id == "who" => provider::Page::OneSong(Some(song(self.opened.clone()))),
             // A playlist of three pages, a request each: what came is shown before each next one is asked.
@@ -346,7 +357,11 @@ const MANIFEST: Manifest = Manifest {
     stage: Some(if cfg!(feature = "song") { Slot::Song } else { Slot::Master }),
     net: &["allowed.example", "lan", "server", "*"],
     overrides: &["playback.speed"],
-    rows: &[Row::level("gain", -1.0, 2.0, 0.1, 0.5)],
+    rows: &[
+        Row::level("gain", -1.0, 2.0, 0.1, 0.5),
+        #[cfg(feature = "home")]
+        Row::choice("home_region", &["here", "away"], 0),
+    ],
     menu: &[MenuAction::new("count", Glyph::Info, &[ItemKind::Song])],
     places: &[Place::Artwork, Place::SongInfo, Place::PlayerStatus, Place::Devices],
     signin: hooked::SIGNIN,

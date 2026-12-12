@@ -20,6 +20,7 @@ struct Fake {
     hearts: Mutex<Vec<String>>,
     /// Home feeds read; each answers with another shelf, as a service's feed does.
     feeds: Mutex<u32>,
+    home_scope: Mutex<String>,
     /// The source ended the session; and whether the client was told to stop reminding of it.
     ended: Mutex<(bool, bool)>,
     /// Album pages read.
@@ -90,6 +91,13 @@ impl Provider for Fake {
     /// Its account has hearts for songs alone.
     fn keeps_favorites(&self, kind: Starrable) -> bool {
         kind == Starrable::Song
+    }
+
+    fn scope(&self, _: &Client, read: &Read) -> String {
+        match read {
+            Read::HomeFeed => self.home_scope.lock().clone(),
+            _ => String::new(),
+        }
     }
 
     async fn read(&self, c: &Client, read: Read) -> NetResult<Option<Answer>> {
@@ -374,6 +382,54 @@ mod tests {
         assert_eq!(*fake.feeds.lock(), 1);
         c.drop_cached(crate::browse::home_refresh_drops()).unwrap();
         assert_eq!(shown(), [vec!["feed 1"], vec!["feed 1", "feed 2"]], "a refresh asks again and keeps what was shown");
+    }
+
+    #[test]
+    fn changing_home_scope_replaces_the_feed_even_after_reopening() {
+        let dir = nori_testdir::TempDir::new("home-scope");
+        let db = dir.join("nori.db").to_str().unwrap().to_string();
+        let (c, fake) = fake_at(db.clone());
+        let titles = || block(c.clone().home_feed_refreshed()).unwrap().unwrap().into_iter().map(|s| s.title).collect::<Vec<_>>();
+        assert_eq!(titles(), ["feed 1"]);
+        *fake.home_scope.lock() = "JP".into();
+        assert!(c.home_feed_kept().unwrap().is_none());
+        assert_eq!(titles(), ["feed 2"]);
+        fake.home_scope.lock().clear();
+        assert!(c.home_feed_kept().unwrap().is_none());
+        assert_eq!(titles(), ["feed 3"]);
+        drop(c);
+        let (c, fake) = fake_at(db);
+        *fake.home_scope.lock() = "JP".into();
+        assert!(c.home_feed_kept().unwrap().is_none());
+    }
+
+    #[test]
+    fn signing_out_drops_home_even_when_the_choice_just_changed() {
+        let dir = nori_testdir::TempDir::new("home-sign-out");
+        let db = dir.join("nori.db").to_str().unwrap().to_string();
+        let (c, fake) = fake_at(db.clone());
+        assert!(block(c.clone().home_feed_refreshed()).unwrap().is_some());
+        *fake.home_scope.lock() = "JP".into();
+        c.sign_out();
+        drop(c);
+        let (c, _) = fake_at(db);
+        assert!(c.home_feed_kept().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_late_feed_from_the_previous_scope_is_discarded() {
+        let (c, fake) = fake();
+        block(async {
+            use std::future::Future;
+            use std::task::{Context, Waker};
+            let mut first = std::pin::pin!(c.read_refreshed(Read::HomeFeed));
+            assert!(first.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            *fake.home_scope.lock() = "JP".into();
+            let Some(Page::Feed { v }) = c.read_refreshed(Read::HomeFeed).await.unwrap() else { panic!("fresh feed") };
+            assert_eq!(v[0].title, "feed 1");
+            assert!(first.await.unwrap().is_none());
+            assert_eq!(c.home_feed_kept().unwrap().unwrap(), v);
+        });
     }
 
     /// A feed that lists an item twice, or a shelf's title twice, shows one shelf of each title with each

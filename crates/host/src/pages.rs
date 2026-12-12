@@ -526,6 +526,31 @@ enum Came {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_provider_choice_replaces_only_its_home() {
+        use nori_core::settings::{SavedServer, ServerKind};
+        use nori_plugins::{testing::FIXTURE, Value};
+        use std::sync::Arc;
+        let dir = nori_testdir::TempDir::new("home-choice");
+        let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("home")).unwrap();
+        let core = nori_core::Core::new(String::new(), "feed".into(), Default::default()).unwrap();
+        core.use_kinds(nori_core::providers::Kinds::with_plugins(plugins.clone()));
+        core.configure_profile(SavedServer { id: "feed".into(), name: "feed".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() }).unwrap();
+        let client = nori_core::client::Client::new(core, Arc::new(Lists), Default::default());
+        let titles = || block_on(client.clone().home_feed_refreshed()).unwrap().unwrap().into_iter()
+            .flat_map(|s| s.songs.into_iter().map(|s| s.title)).collect::<Vec<_>>();
+        let choose = |i| plugins.set(FIXTURE.into(), "home_region".into(), Value::Choice(i));
+        assert_eq!(titles(), ["Here"]);
+        assert!(!choose(0));
+        assert!(!plugins.set(FIXTURE.into(), "gain".into(), Value::Level(1.0)));
+        assert!(block_on(client.clone().home_feed_refreshed()).unwrap().is_none());
+        assert!(choose(1));
+        assert_eq!(titles(), ["Away"]);
+        assert!(choose(0));
+        assert_eq!(titles(), ["Here"]);
+    }
+
     /// A group's Home whose member with a Home of its own fails still shows its other members' shelves,
     /// those kept nothing of yet too.
     #[test]

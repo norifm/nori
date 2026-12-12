@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -707,14 +709,40 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
         RowKind.CHOICE -> {
             var open by remember { mutableStateOf(false) }
             val chosen = (r.value as? Value.Choice)?.v1?.toInt()
+            val selected = chosen?.let(r.options::getOrNull)
+            val searchable = remember(r.options.size) { dev.nori.music.ffi.library.filterSearchOffered(r.options.size.toUInt()) }
+            val pick = { i: Int ->
+                if (i != chosen) vm.set(card.id, r.id, Value.Choice(i.toUInt()))
+                open = false
+            }
             GroupRow(
-                r.label, if (enabled) ({ open = true }) else null, dim, subtitle = r.hint, value = chosen?.let(r.options::getOrNull), icon = icon, chevron = true, divider = divider,
+                r.label, if (enabled) ({ open = true }) else null, dim, icon = icon, chevron = true, divider = divider,
+                subtitle = if (searchable) selected else r.hint, value = if (searchable) null else selected,
                 trailing = {
-                    NoriPopover(open, { open = false }) {
-                        r.options.forEachIndexed { i, o -> PopoverItem(o, chosen = i == chosen) { vm.set(card.id, r.id, Value.Choice(i.toUInt())); open = false } }
+                    if (!searchable) NoriPopover(open, { open = false }) {
+                        r.options.forEachIndexed { i, o -> PopoverItem(o, chosen = i == chosen) { pick(i) } }
                     }
                 },
             )
+            if (searchable) NoriSheet(open, { open = false }) {
+                var query by remember { mutableStateOf("") }
+                val shown = remember(r.options, query) { dev.nori.music.ffi.library.matchingChoices(r.options, query) }
+                val list = rememberLazyListState(initialFirstVisibleItemIndex = ((chosen ?: 0) - 3).coerceIn(0, r.options.lastIndex))
+                SheetTitle(r.label)
+                Column(Modifier.padding(horizontal = Space.gutter).windowInsetsPadding(gestureBarRoom), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    r.hint?.let { Quiet(it) }
+                    SearchField(query, { query = it; list.requestScrollToItem(0) }, say.filterValues)
+                    GroupCard {
+                        LazyColumn(Modifier.remoteRestores().height(360.dp), state = list) {
+                            if (shown.isEmpty()) item { Quiet(say.nothingMatches, Modifier.padding(16.dp)) }
+                            items(shown.size) { position ->
+                                val i = shown[position].toInt()
+                                PopoverItem(r.options[i], chosen = i == chosen) { pick(i) }
+                            }
+                        }
+                    }
+                }
+            }
         }
         RowKind.FLAGS -> {
             val on = (r.value as? Value.Flags)?.v1 ?: 0uL

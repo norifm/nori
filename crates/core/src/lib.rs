@@ -182,7 +182,7 @@ pub struct Core {
     asking: cache_policy::Asking,
     /// Home as last shown this session: a refresh drops the kept page, and the new feed is merged into
     /// this one.
-    home: Mutex<Option<Vec<FeedShelf>>>,
+    home: Mutex<Option<cache_policy::Home>>,
     /// The queue this core saves and restores and its clients fill.
     pub session: Arc<nori_queue::Session>,
     /// The Subsonic account the LAN's remote control proves with; None for a guest or a provider's

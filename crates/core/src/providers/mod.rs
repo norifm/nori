@@ -1296,7 +1296,7 @@ impl Client {
     /// on disk go.
     pub fn sign_out(&self) {
         self.core.provider().sign_out(self);
-        if let Err(e) = self.core.saved_drop(self.home_saved_key()) {
+        if let Err(e) = self.core.saved_drop() {
             crate::alog::info(&format!("sign out: the saved pages could not be dropped: {e}"));
         }
     }

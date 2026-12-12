@@ -129,6 +129,7 @@ private data class HomeKey(
     val profile: String,
     val core: dev.nori.music.ffi.Core,
     val rules: dev.nori.music.ffi.library.ProfileRules,
+    val feedVersion: Int,
 )
 
 /** How much of Home its first screen shows: mix tiles, shelves under them, and prints of each shelf. */
@@ -243,10 +244,10 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      * mixes' covers and the queue offered. Only then are the server's answers asked for, each moving only
      * what it changes. Only the rows the user kept are requested at all; a hidden shelf costs no request.
      */
-    val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules) { p, (key, core), _ ->
+    val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules, nori.plugins.homeVersion) { p, (key, core), _, feedVersion ->
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
         // member is added or removed (the group opens again with another core).
-        HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules).takeIf { key == p.activeServerId }
+        HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
     }.filterNotNull().distinctUntilChanged().flatMapLatest { (rows, pins, profile, _, rules) ->
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)

@@ -154,7 +154,8 @@ the same way for every provider:
 - A write makes the pages of its kind stale (`cache_policy::stale`). Stale pages still show, offline
   too, until the source answers again.
 - Home stays as first shown for the whole session. A refresh merges the new feed into it, so nothing
-  that shows moves.
+  that shows moves. A change to a provider's `home_` choice starts a separate feed. The core drops
+  the previous feed from memory and disk and ignores late replies for the old choice.
 
 ### The offline index kept up
 
@@ -183,7 +184,7 @@ The core saves a `Page` answer of an album, an artist, its about part or a playl
 page's digest. The next session
 shows the saved copy at once and asks the source again, once, as the page opens. The same answer shows
 nothing more. A changed one replaces the copy, and the clients move its items with the core's
-`pages::row_keys` and `pages::newer_places`. Home has its own saved copy (`home_saved_key`).
+`pages::row_keys` and `pages::newer_places`. Home has its own saved copy (`Home::saved_key`).
 
 - A saved copy is only a page's last answer. It is never indexed, so it never reaches search, the library
   or autofill.

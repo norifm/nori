@@ -484,8 +484,14 @@ impl rows::Host for Host {
         for (row, value) in values {
             if self.manifest.rows.iter().any(|r| r.id == row) {
                 let key = format!("{}{row}", crate::ROWS);
-                let bytes = Value::from(value).encode();
-                changed |= self.store.get(&key).as_deref() != Some(bytes.as_slice()) && self.store.set(&key, &bytes);
+                let value = Value::from(value);
+                let bytes = value.encode();
+                if self.store.get(&key).as_deref() != Some(bytes.as_slice()) && self.store.set(&key, &bytes) {
+                    changed = true;
+                    if let Some(plugins) = self.plugins() {
+                        plugins.home_changed(&self.id, &row, &value);
+                    }
+                }
             }
         }
         if changed {

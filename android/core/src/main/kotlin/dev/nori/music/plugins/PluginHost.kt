@@ -80,6 +80,10 @@ class PluginHost(
     /** The installed plugins in their order, in the user's language; empty until [refresh]. */
     val cards: StateFlow<List<PluginCard>> = _cards
 
+    private val _homeVersion = MutableStateFlow(0)
+    /** A provider choice changed which feed belongs on Home. */
+    val homeVersion: StateFlow<Int> = _homeVersion
+
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     /** The kinds of profile that can be added (the core's `Kinds::providers`), in the order offered. */
     val providers: StateFlow<List<ProviderInfo>> = _providers
@@ -343,7 +347,7 @@ class PluginHost(
 
     /** Sets row [row] of plugin [id]; the card takes the value without reading every card again. */
     suspend fun set(id: String, row: String, value: Value) = withContext(Dispatchers.IO) {
-        plugins.set(id, row, value)
+        if (plugins.set(id, row, value)) _homeVersion.update { it + 1 }
         lay(id, row, value)
     }
 

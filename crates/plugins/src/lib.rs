@@ -620,6 +620,11 @@ impl Plugins {
         self.pipes.busy(id)
     }
 
+    fn home_changed(&self, id: &str, row: &str, value: &Value) -> bool {
+        let Value::Choice(i) = value else { return false };
+        held(&self.workers).get(id).is_some_and(|w| w.change_home(row, *i))
+    }
+
     /// Plugin `id`'s stored row values.
     pub fn rows(&self, id: &str) -> BTreeMap<String, Value> {
         let s = store::Store::new(&self.folder(id));
@@ -769,15 +774,19 @@ impl Plugins {
     }
 
     /// Sets one of plugin `id`'s rows: a sound stage takes it as an input, a lifecycle hears of it.
-    pub fn set(&self, id: String, row: String, value: Value) {
+    /// Returns whether a running provider's Home changed.
+    pub fn set(&self, id: String, row: String, value: Value) -> bool {
         let id = id.as_str();
-        store::Store::new(&self.folder(id)).set(&format!("{ROWS}{row}"), &value.encode());
+        if !store::Store::new(&self.folder(id)).set(&format!("{ROWS}{row}"), &value.encode()) {
+            return false;
+        }
+        let home_changed = self.home_changed(id, &row, &value);
         // A controlled device's page draws its rows: it has to hear what the row is now.
         let devices = self.controls.of_plugin(id);
         if !devices.is_empty() {
             self.side.devices_changed();
         }
-        let Some(i) = self.installed().into_iter().find(|i| i.enabled && i.manifest.id == id) else { return };
+        let Some(i) = self.installed().into_iter().find(|i| i.enabled && i.manifest.id == id) else { return false };
         if i.manifest.extends("sound-stage") {
             self.side.laid(id);
         }
@@ -792,6 +801,7 @@ impl Plugins {
                 });
             }
         }
+        home_changed
     }
 
     /// Switches option `at` of flags row `row` of plugin `id`, from what is stored now: quick taps each build

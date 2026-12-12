@@ -335,6 +335,7 @@ export struct SongRow {
 // 6 a lyrics source in its ranked list, 7 a key typed in, 8 a server, 9 a note,
 // 11 a page it opens, 12 a lone button, 13 the season tiles, 14 the four modes. `first` and `last` round the group's corners.
 export struct SettingRow {
+    searchable: bool,
     kind: int,
     name: string,
     title: string,
@@ -2410,6 +2411,7 @@ export struct PluginMenuEntry {
 }
 
 export global PluginMenus {
+    pure callback matches([string], string) -> [int];
     // A card's plugin lines, by its `Card::kind` and id; `rev` moves when they may have changed.
     pure callback entries(int, string, int) -> [PluginMenuEntry];
     in-out property <int> rev;
@@ -5677,44 +5679,96 @@ component ChoiceMenu inherits PopupWindow {
     in property <[string]> options;
     in property <int> chosen;
     callback picked(int);
-    width: MenuShape.fit(choice-rows.preferred-width);
+    in property <bool> searchable;
+    in property <bool> opened;
+    property <string> query;
+    property <[int]> filtered: root.query == "" ? [] : PluginMenus.matches(root.options, root.query);
+    property <int> count: root.query == "" ? root.options.length : root.filtered.length;
+    pure function option(i: int) -> int {
+        return root.query == "" ? i : root.filtered[i];
+    }
+    property <length> header: root.searchable ? 34px + MenuShape.inset : 0px;
+    height: root.header + min(root.options.length, 12) * MenuShape.row + 2 * MenuShape.inset;
+    width: root.searchable ? MenuShape.width : MenuShape.fit(choice-rows.preferred-width + (scroll.visible ? scroll.width : 0px));
     close-policy: close-on-click-outside;
     Popover {
-        choice-rows := VerticalLayout {
-            padding: MenuShape.inset;
-            for o[i] in root.options: Rectangle {
-                height: MenuShape.row;
-                border-radius: MenuShape.inner;
-                background: oa.has-hover ? Theme.hover : transparent;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 10px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: o;
-                        color: Theme.text;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
+        // The popup takes focus from the previous window when it opens. Focus the field after that.
+        if root.searchable && root.opened: Field {
+            x: MenuShape.inset;
+            y: MenuShape.inset;
+            width: parent.width - 2 * MenuShape.inset;
+            icon: Icons.search;
+            placeholder: L10n.t("Filter values");
+            text <=> root.query;
+            edited(t) => { choices.content-y = 0px; }
+            accepted => {
+                if root.count > 0 && root.query != "" {
+                    root.picked(root.option(0));
+                    root.close();
+                }
+            }
+            init => { self.take-focus(); }
+        }
+        if root.count == 0: Text {
+            x: 14px;
+            y: root.header + MenuShape.inset;
+            height: MenuShape.row;
+            text: L10n.t("Nothing matches");
+            color: Theme.dim;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        choices := Flickable {
+            width: parent.width - (scroll.visible ? scroll.width : 0px);
+            y: root.header;
+            height: parent.height - root.header;
+            content-width: self.width;
+            content-height: choice-rows.preferred-height;
+            content-y: -clamp((root.chosen - 5) * MenuShape.row, 0px, max(0px, self.content-height - self.height));
+            choice-rows := VerticalLayout {
+                padding: MenuShape.inset;
+                for i in root.count: Rectangle {
+                    height: MenuShape.row;
+                    border-radius: MenuShape.inner;
+                    background: oa.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.options[root.option(i)];
+                            color: Theme.text;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.option(i) == root.chosen: VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                glyph: Icons.check;
+                                colour: Theme.dim;
+                                width: 18px;
+                                height: 18px;
+                            }
+                        }
                     }
-                    if i == root.chosen: VerticalLayout {
-                        alignment: center;
-                        Icon {
-                            glyph: Icons.check;
-                            colour: Theme.dim;
-                            width: 18px;
-                            height: 18px;
+                    oa := TouchArea {
+                        clicked => {
+                            root.picked(root.option(i));
+                            root.close();
                         }
                     }
                 }
-                oa := TouchArea {
-                    clicked => {
-                        root.picked(i);
-                        root.close();
-                    }
-                }
             }
+        }
+        scroll := SlimScrollBar {
+            x: parent.width - self.width;
+            y: root.header;
+            height: parent.height - root.header;
+            content-height: choices.content-height;
+            visible-height: choices.height;
+            content-y <=> choices.content-y;
         }
     }
 }
@@ -6203,6 +6257,7 @@ component QueueView inherits Rectangle {
 
 // A menu of choices: the one chosen and a chevron; a click opens the list under it.
 component Chooser inherits Rectangle {
+    in property <bool> searchable;
     in property <[string]> options;
     in property <int> chosen;
     in property <bool> enabled: true;
@@ -6237,7 +6292,10 @@ component Chooser inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { menu.show(); }
     }
+    property <bool> menu-open: menu.is-open;
     menu := ChoiceMenu {
+        opened: root.menu-open;
+        searchable: root.searchable;
         x: root.width - self.width;
         y: root.height + 4px;
         options: root.options;
@@ -7208,6 +7266,7 @@ component SettingLine inherits VerticalLayout {
                     chosen(v) => { root.action(v); }
                 }
                 if root.item.kind == 2: Chooser {
+                    searchable: root.item.searchable;
                     y: (parent.height - self.height) / 2;
                     options: root.item.options;
                     chosen: root.item.chosen;

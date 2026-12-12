@@ -120,6 +120,10 @@ key nori keeps its value under. nori keeps the values, so the page draws while t
 | Link | `Row::link(id, url)` | None: opens `url` | Nothing |
 | Page | `Row::page(id)` | None: opens the rows placed on it | Nothing |
 
+For a provider, start a choice row's ID with `home_` when its value changes the Home feed.
+For example, YouTube Music reads `home_country` once for all pages of a feed. When the choice
+changes, nori replaces the [cached feed](providers.md#what-the-core-does-for-every-provider) for each profile that uses the provider.
+
 A sound stage reads its rows' numbers in manifest order, in `Inputs::rows`. Only switches, choices,
 segments and levels take a place in that list.
 

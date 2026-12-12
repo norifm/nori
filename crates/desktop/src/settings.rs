@@ -1090,6 +1090,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
             out.push(SettingRow {
                 kind: r.kind,
+                searchable: r.kind == CHOICE && nori_core::browse::filter_search_offered(labels.len() as u32) && matches!(PluginAct::of(&r.name), Some(PluginAct::Row(..))),
                 name: r.name.into(),
                 title: r.title.into(),
                 detail: r.detail.into(),

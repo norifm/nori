@@ -1332,7 +1332,7 @@ fn device_controls(d: &ControlledDevice) -> Vec<Row> {
 
 /// One row of plugin `plugin`'s page (`device`'s, on a device's), drawn as the settings' own rows are.
 pub fn plugin_row(plugin: &str, r: &PluginRow, device: Option<&str>) -> Row {
-    let target = Target::Plugin { plugin: plugin.into(), row: r.id.clone(), kind: r.kind };
+    let target = Target::Plugin { plugin: plugin.into(), row: r.id.clone(), kind: r.kind, query: String::new(), searching: false };
     let title = r.label.clone();
     match r.kind {
         RowKind::Switch => Row::Toggle { switch: Switch::Plugin { plugin: plugin.into(), row: r.id.clone() }, title, detail: String::new(), on: r.value == Some(Value::Switch(true)), enabled: true },

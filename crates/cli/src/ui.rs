@@ -3056,7 +3056,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")
             });
             let search_bar = match target {
-                crate::app::Target::FilterValue { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
+                crate::app::Target::FilterValue { query, searching, .. } | crate::app::Target::Plugin { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
                     Some((query.as_str(), *searching))
                 }
                 _ => None,

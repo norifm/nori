@@ -2,6 +2,7 @@
 //! core's transport and blocks there), so no executor of the core's ever waits on a plugin. The thread
 //! ends when the last handle to it goes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -99,10 +100,31 @@ impl Drop for InfoReply {
     }
 }
 
+/// A provider's Home choices, shared by every profile it serves. Reading the cache key never
+/// waits for a plugin call or a file read.
+struct HomeChoices(Mutex<BTreeMap<String, u32>>);
+
+impl HomeChoices {
+    fn load(manifest: &Manifest, dir: &std::path::Path) -> Option<Arc<Self>> {
+        let rows = manifest.rows.iter().filter(|r| r.kind == crate::RowKind::Choice && r.id.starts_with("home_"));
+        let mut choices = BTreeMap::new();
+        for r in rows {
+            let bytes = crate::store::Store::new(dir).get(&format!("{}{}", crate::ROWS, r.id));
+            let choice = match bytes.and_then(|b| crate::Value::decode(&b)) {
+                Some(crate::Value::Choice(i)) if (i as usize) < r.options.len() => i,
+                _ => r.default.unwrap_or_default() as u32,
+            };
+            choices.insert(r.id.clone(), choice);
+        }
+        (!choices.is_empty()).then(|| Arc::new(Self(Mutex::new(choices))))
+    }
+}
+
 /// The handle the core calls a plugin through.
 #[derive(Clone)]
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
+    home: Option<Arc<HomeChoices>>,
     /// The profile the instance served last: a fresh one opens it before its calls.
     opening: Arc<Mutex<Option<Arc<Opening>>>>,
     /// The profile this handle's calls are made for ([`Worker::serving`]).
@@ -115,10 +137,24 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// The provider's selected Home options, in a stable order.
+    pub fn home_scope(&self) -> String {
+        let Some(home) = &self.home else { return String::new() };
+        crate::held(&home.0).iter().map(|(row, i)| format!("/{row}={i}")).collect()
+    }
+
+    pub(crate) fn change_home(&self, row: &str, choice: u32) -> bool {
+        let Some(home) = &self.home else { return false };
+        let mut choices = crate::held(&home.0);
+        let Some(i) = choices.get_mut(row) else { return false };
+        std::mem::replace(i, choice) != choice
+    }
+
     /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode. The plugin is
     /// compiled there, before its first call: a caller never waits for it.
     pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
+        let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
         let (jobs, rx) = mpsc::channel::<Job>();
         let name = format!("plugin {}", manifest.id);
         let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
@@ -162,7 +198,7 @@ impl Worker {
                 }
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, opening, serves: None, through: None, info: Arc::default() };
+        let worker = Worker { jobs, home, opening, serves: None, through: None, info: Arc::default() };
         if provider {
             *worker.info.lock().expect("not poisoned") = Some(worker.ask_info());
         }

@@ -551,7 +551,12 @@ impl Runner {
                 // It waits for an install under way, so off the screen's thread.
                 nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
             }
-            PluginCmd::Set(id, row, v) => host.set(id, row, v),
+            PluginCmd::Set(id, row, v) => {
+                if host.set(id, row, v) {
+                    app.home.shelves = crate::app::Load::Idle;
+                    app.home.sel = Default::default();
+                }
+            }
             PluginCmd::Act(id, row) => host.act(id, row),
             PluginCmd::CastTo(target) => host.cast_to(target),
             PluginCmd::EndCast => {

@@ -406,6 +406,13 @@ impl Provider for PluginProvider {
         !self.unkept.read().contains(&kind)
     }
 
+    fn scope(&self, _: &Client, read: &Read) -> String {
+        match read {
+            Read::HomeFeed => self.worker.home_scope(),
+            _ => String::new(),
+        }
+    }
+
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         self.answer(client, read, None).await
     }

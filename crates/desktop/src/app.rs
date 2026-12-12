@@ -1573,6 +1573,12 @@ fn work_card(p: &nori_core::transfers::Progress) -> WorkCard {
     WorkCard { title: title.into(), line: line.into(), header: header.into(), cover: cover.into(), kind, stages, stage, permille }
 }
 
+fn matching_choices(options: ModelRc<SharedString>, query: SharedString) -> ModelRc<i32> {
+    let labels = options.iter().map(|o| o.to_string()).collect();
+    let indices = nori_core::browse::matching_choices(labels, &query);
+    ModelRc::new(VecModel::from(indices.into_iter().map(|i| i as i32).collect::<Vec<_>>()))
+}
+
 fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
     on!(ui.on_go, h, |a, v| {
@@ -1618,6 +1624,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_play_mix, h, |a, id| a.play_fetch(Fetch::Mix(id.into())));
     on!(ui.on_queue_card, h, |a, kind, id, source, mixed, next| a.queue_card(kind, id.into(), &source, mixed, next));
     let plugin_menus = ui.global::<crate::PluginMenus>();
+    plugin_menus.on_matches(matching_choices);
     on!(plugin_menus.on_run, h, |a, kind, i, id, title| a.plugin_card_menu(kind, i as usize, None, id.into(), title.into()));
     on!(plugin_menus.on_rate, h, |a, kind, i, step, id, title| a.plugin_card_menu(kind, i as usize, Some(step), id.into(), title.into()));
     {
@@ -5864,8 +5871,16 @@ impl App {
         match (act, v) {
             (PluginAct::Turn(id), nori_plugins::Value::Switch(on)) => host.turn(id, on),
             (PluginAct::Hold(id), nori_plugins::Value::Switch(on)) => host.hold(id, on),
-            (PluginAct::Row(id, row), v) => host.set(id, row, v),
-            (PluginAct::Flags(id, row, bits), _) => host.set(id, row, nori_plugins::Value::Flags(bits)),
+            (PluginAct::Row(id, row), v) => {
+                if host.set(id, row, v) {
+                    self.home_parts.1.clear();
+                    self.home_parts.2.retain(|p| matches!(p, HomePlace::Row { .. }));
+                    self.show_home();
+                }
+            }
+            (PluginAct::Flags(id, row, bits), _) => {
+                host.set(id, row, nori_plugins::Value::Flags(bits));
+            }
             (PluginAct::Noise(device), nori_plugins::Value::Choice(i)) => {
                 let Some(&mode) = self.plugged.controlled.iter().find(|d| d.id == device).and_then(|d| d.noise_modes.get(i as usize)) else { return };
                 return host.set_noise(device, mode);
@@ -5983,7 +5998,9 @@ impl App {
         use crate::settings::PluginAct;
         let host = self.plugin_host().clone();
         match act {
-            PluginAct::Row(id, row) => host.set(id, row, nori_plugins::Value::Text(text)),
+            PluginAct::Row(id, row) => {
+                host.set(id, row, nori_plugins::Value::Text(text));
+            }
             PluginAct::Install => {
                 let (tx, path) = (self.tx.clone(), text.trim().to_string());
                 nori_host::spawn("nori-plugin-preview", move || tx.send(Msg::PluginPreview(host.preview_file(path, crate::i18n_gen::language().into()))));
@@ -10906,6 +10923,46 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(pane().is_none(), "a press beside it closes it from a page on a page");
         assert_eq!(plugged.borrow().dialog, None);
+    }
+
+    #[test]
+    fn search_a_long_plugin_choice() {
+        use crate::settings::{PluginPage, Plugged};
+        use i_slint_backend_testing::ElementHandle;
+        use nori_plugins::{PluginRow, RowKind, Value};
+        let ui = testing_window();
+        ui.global::<crate::PluginMenus>().on_matches(matching_choices);
+        ui.global::<crate::Chrome>().set_top_x(120.0);
+        ui.global::<crate::Chrome>().set_top_w(1040.0);
+        ui.set_view(View::Settings);
+        ui.set_plugins_tab(true);
+        let mut card = paged_headphones().card;
+        card.points.clear();
+        card.name = "YouTube Music".into();
+        let mut options = vec!["Automatic".to_string()];
+        options.extend((1..100).map(|i| format!("Option {i}")));
+        options.push("Türkiye".into());
+        card.rows = vec![PluginRow {
+            id: "home_country".into(), kind: RowKind::Choice, label: "Recommendation country".into(),
+            options, value: Some(Value::Choice(0)), ..card.rows.remove(0)
+        }];
+        let p = Plugged { stack: vec![PluginPage::Plugin(card.id.clone())], cards: vec![card], ..Default::default() };
+        ui.set_plugin_top(crate::settings::plugin_top(&p, false));
+        ui.set_settings(crate::settings::plugin_rows(&p, &Default::default(), &Default::default(), crate::look::Today::now()));
+        let picked = Rc::new(RefCell::new(None));
+        let seen = picked.clone();
+        ui.on_setting_chosen(move |_, index| *seen.borrow_mut() = Some(index));
+        ui.show().unwrap();
+        settled(&ui);
+        let chooser = ElementHandle::find_by_element_type_name(&ui, "Chooser").next().unwrap();
+        click_middle(&ui, &chooser);
+        for key in ["t", "u", "r", "k"] {
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
+        }
+        keep_shot(&settled(&ui), "plugin-choice-search");
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Return.into() });
+        assert_eq!(*picked.borrow(), Some(100));
     }
 
     /// Settings › Plugins opens a plugin's page rows as pages over its page, under the page's name with the
