@@ -103,7 +103,9 @@ The desktop app keeps these cost rules. Tests in `crates/desktop` guard most of 
   of 0 ms still reads the animation clock and draws again on the next tick. The composite is
   one render pass, and uniforms are written only when they change.
 - **Retained layers.** A layer keeps its texture between frames and repaints only what changed
-  (`SkiaWGPU30Renderer::retained` on wgpu, the OpenGL layers otherwise).
+  (`SkiaWGPU30Renderer::retained` on wgpu, the OpenGL layers otherwise). Skia clears whole pixels.
+  The renderer uses the same pixel boundaries to decide which items to draw, so it preserves thin
+  edges such as the tip of the playhead.
 - **Frame pacing.** Redraws coalesce at the monitor's refresh interval, and with nothing to redraw there
   is no frame timer. Where the compositor paces frames, a swap does not wait for vsync as well: on
   Wayland, and on composited X11 (OpenGL's swap interval 0, wgpu's Immediate). Waiting twice halved the

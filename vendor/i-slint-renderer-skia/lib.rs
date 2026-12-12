@@ -940,11 +940,12 @@ impl SkiaRenderer {
                     logical_window_size,
                     buffer_dirty_region,
                 );
-                // NORI: An item's repaint region is its box, but text inks a little past it (descenders, a
-                // glyph placed a fraction of a pixel lower): widened, a repaint clears and draws that ink too.
+                // NORI: Allow for text overhang, then cull against every pixel Skia clears.
+                // An adjacent item can cover part of the last pixel of a fractional clip.
                 let mut widened = DirtyRegion::default();
                 for rect in partial_renderer.dirty_region.iter() {
-                    widened.add_box(rect.inflate(INK_MARGIN, INK_MARGIN));
+                    let pixels = (rect.inflate(INK_MARGIN, INK_MARGIN) * scale_factor).round_out();
+                    widened.add_box(pixels / scale_factor);
                 }
                 partial_renderer.dirty_region = widened;
 
@@ -966,12 +967,12 @@ impl SkiaRenderer {
                     matches!(self.dirty_region_debug_mode, DirtyRegionDebugMode::Visualize);
                 if !visualize && partial_renderer.dirty_region.iter().count() == 1 {
                     let dirty_rect = partial_renderer.dirty_region.iter().next().unwrap();
-                    let physical_rect = (dirty_rect * scale_factor).to_rect().round_out();
+                    let physical_rect = (dirty_rect * scale_factor).round().to_rect();
                     skia_canvas.clip_rect(to_skia_rect(&physical_rect), None, false);
                 } else {
                     let mut clip_path_builder = skia_safe::PathBuilder::new();
                     for dirty_rect in partial_renderer.dirty_region.iter() {
-                        let physical_rect = (dirty_rect * scale_factor).to_rect().round_out();
+                        let physical_rect = (dirty_rect * scale_factor).round().to_rect();
                         clip_path_builder.add_rect(to_skia_rect(&physical_rect), None, None);
                     }
                     let clip_path = clip_path_builder.detach();
