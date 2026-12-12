@@ -521,7 +521,8 @@ DISPLAY=:0 cargo test -p nori-desktop layers_resize_without_losing_pixels_or_blu
 On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
 
 Run the desktop window checks on Linux with Xvfb, xdotool, Sway, swaymsg, swaybar with tray
-support, busctl, dbus-run-session and Python 3 installed.
+support, busctl, dbus-run-session and Python 3 installed. On Ubuntu, install
+`libxkbcommon-x11-0` for the keyboard library winit loads when the X11 window opens.
 
 ```sh
 tools/with-resource.py build cargo build -p nori-desktop --features test-control

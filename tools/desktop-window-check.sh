@@ -297,6 +297,11 @@ for mode in "$@"; do
   esac
   work=$(mktemp -d "$root/$mode.XXXXXX")
   export work HOME="$work" XDG_RUNTIME_DIR="$work" XDG_SESSION_TYPE="$mode"
-  dbus-run-session -- bash -c 'source "$1"; session "$2"' _ "$0" "$mode" || failed=1
+  if ! dbus-run-session -- bash -c 'source "$1"; session "$2"' _ "$0" "$mode"; then
+    failed=1
+    for log in "$work"/*.log "$work"/data.*/out.log "$work"/data.*/logs/nori-crash.log; do
+      if [[ -s $log ]]; then tail -v -n 40 "$log" >&2; fi
+    done
+  fi
 done
 exit "$failed"
