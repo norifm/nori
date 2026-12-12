@@ -80,7 +80,7 @@
   {#if ui.wide}
     <section class="left">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="art" class:held={!player.playing} oncontextmenu={menu}><Cover src={s.cover} radius="var(--r-cover)" /><Sleeve song={s.key} /></div>
+      <div class="art" oncontextmenu={menu}><Cover src={s.cover} radius="var(--r-cover)" /><Sleeve song={s.key} /></div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="title-row" oncontextmenu={menu}>
         <span class="title clip">{s.title}</span>
@@ -188,17 +188,14 @@
     white-space: nowrap;
   }
 
-  /* Wide: the cover and the controls centred in the left half, as tall as they are. The cover shrinks
-     with the window; the column keeps at least the transport's width (36 + 50 + 76 + 50 + 36), the cover
-     centred over it, so the controls and the seek bar never get narrower than the transport. */
+  /* The cover and seek bar share a column at least as wide as the transport. */
   .left {
-    --side: min(460px, 100vh - 366px, 50vw - 120px);
-    --column: max(var(--side), 248px);
+    --column: clamp(248px, 100vh - 366px, min(460px, 50vw - 120px));
     position: absolute;
     left: calc(25vw - var(--column) / 2);
     top: 50%;
     width: var(--column);
-    transform: translateY(max(-50%, 64px - 50vh));
+    transform: translateY(clamp(-50%, 64px - 50vh, 50vh - 100% - 16px));
     display: flex;
     flex-direction: column;
     animation: rise 420ms cubic-bezier(0.2, 0.9, 0.3, 1);
@@ -209,17 +206,12 @@
     }
   }
   .wide .art {
-    width: var(--side);
-    align-self: center;
+    width: 100%;
     margin-bottom: 26px;
     cursor: default;
   }
   .art {
     position: relative;
-    transition: transform 500ms cubic-bezier(0.3, 1.35, 0.6, 1);
-  }
-  .art.held {
-    transform: scale(0.9);
   }
   .title-row {
     display: flex;
@@ -369,6 +361,10 @@
     width: 100%;
     max-width: min(420px, 52vh);
     margin: auto auto 8px;
+    transition: transform 500ms cubic-bezier(0.3, 1.35, 0.6, 1);
+  }
+  .main .art.held {
+    transform: scale(0.9);
   }
   .small-head {
     display: flex;

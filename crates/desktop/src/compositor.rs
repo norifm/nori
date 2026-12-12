@@ -47,7 +47,8 @@ const PILL_MAX_W: f32 = 1040.0;
 const MENU_RADIUS: f32 = 14.0;
 /// The window's side margin, and at the top left what the traffic lights take.
 const SIDE: f32 = 16.0;
-pub(super) const BACK_INSET: f32 = if cfg!(target_os = "macos") { 92.0 } else { SIDE };
+#[cfg(target_os = "macos")]
+const TRAFFIC: f32 = 92.0;
 /// The caption buttons nori draws in the top right corner (`CaptionBar`), and the gap the top pill keeps from
 /// them.
 const CAPTION_W: f32 = 128.0;
@@ -465,7 +466,7 @@ impl Shared {
     /// What the window's top corners keep clear of the top pill on each side.
     fn corner(&self) -> f32 {
         #[cfg(target_os = "macos")]
-        return BACK_INSET;
+        return TRAFFIC;
         #[cfg(not(target_os = "macos"))]
         if self.own_title_bar.get() { CAPTION_W + CAPTION_GAP } else { SIDE }
     }
@@ -720,6 +721,11 @@ impl Compositor {
 
     pub fn set_raised_source(&self, f: impl Fn() -> Vec<Raised> + 'static) {
         *self.0.raised.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// macOS moves its window controls out of the content area in native full screen.
+    pub fn traffic_lights(&self) -> bool {
+        cfg!(target_os = "macos") && self.0.window.borrow().as_ref().is_some_and(|w| w.fullscreen().is_none())
     }
 
     /// The pills' x and width (logical pixels), top then player, for the page's popovers.
@@ -1855,11 +1861,11 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn back_clears_the_traffic_lights_with_the_sidebar_open() {
+    fn top_pill_clears_the_traffic_lights_with_the_sidebar_open() {
         for width in [1000.0, 1280.0, 1728.0] {
             for sidebar in [0.0, 352.0] {
-                let top = pill_rect(Role::Top, LogicalSize::new(width, 720.0), BACK_INSET, sidebar);
-                assert!(top.x >= BACK_INSET && top.x + top.w <= width - sidebar);
+                let top = pill_rect(Role::Top, LogicalSize::new(width, 720.0), TRAFFIC, sidebar);
+                assert!(top.x >= TRAFFIC && top.x + top.w <= width - sidebar);
             }
         }
     }

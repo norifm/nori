@@ -1404,7 +1404,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 if let Some(ui) = weak.upgrade() { ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1)); }
             });
         }
-        ui.set_back_inset(crate::compositor::BACK_INSET);
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
         menu_actions(ui, &a.compositor);
@@ -7140,6 +7139,7 @@ impl App {
     /// Positions the pills; hidden over Now Playing, the login page and the first run's pages.
     fn place_player(&self) {
         let ui = self.ui();
+        ui.set_traffic_lights(self.compositor.traffic_lights());
         let shown = !ui.get_full_player() && ui.get_view() != View::Login && self.setup.is_none() && !ui.get_welcome_signing();
         self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some(), !ui.global::<Motion>().get_reduced());
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
@@ -11631,12 +11631,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn full_cover_keeps_the_seek_bars_edges_on_pause() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        ui.on_art(|_, _, _| sample_cover("paper"));
+        ui.set_now_art("paper".into());
+        ui.set_has_song(true);
+        ui.set_full_player(true);
+        ui.show().unwrap();
+        for (width, height) in [(1280, 820), (1000, 560)] {
+            ui.window().set_size(slint::PhysicalSize::new(width, height));
+            for playing in [true, false] {
+                ui.set_playing(playing);
+                settled(&ui);
+                let shot = settled(&ui);
+                let cover = ElementHandle::find_by_element_type_name(&ui, "Art").find(|e| e.size().width > 150.0).unwrap();
+                let y = (cover.absolute_position().y + cover.size().height / 2.0) as usize;
+                let row = &shot.as_slice()[y * width as usize..][..width as usize / 2];
+                let mid = row.len() / 2;
+                let edge = (ui.get_full_seek_width() / 2.0).round() as usize;
+                assert!(edge >= 124 && edge < mid);
+                // Inspect the painted pixels. A scale transform leaves the layout bounds unchanged.
+                for x in [mid - edge + 2, mid + edge - 3] {
+                    assert_ne!(row[x], row[0], "{width} × {height}, playing {playing}, x {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn full_player_panels_share_the_tabs_left_edge() {
         use i_slint_backend_testing::ElementHandle;
         let ui = testing_window();
         ui.set_playing(true);
         ui.set_devices_on(true);
-        ui.set_back_inset(crate::compositor::BACK_INSET);
         ui.set_full_player(true);
         ui.set_full_panel(Panel::Queue);
         ui.set_queue_settings(crate::settings::queue_settings(Default::default(), false));
@@ -11648,10 +11676,14 @@ pub(crate) mod tests {
         assert!((first.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
         assert!(first.size().width <= 128.0);
         let back = ElementHandle::find_by_accessible_label(&ui, "Back").next().unwrap();
-        assert!(back.absolute_position().x >= crate::compositor::BACK_INSET);
+        assert_eq!(back.absolute_position().x, 16.0);
         assert_eq!(back.absolute_position().y, tabs.absolute_position().y);
         let cover = ElementHandle::find_by_element_type_name(&ui, "Art").find(|e| e.size().width > 300.0).unwrap();
-        assert!(cover.absolute_position().y >= back.absolute_position().y + back.size().height + 8.0, "cover at {:?}", cover.absolute_position());
+        ui.set_traffic_lights(true);
+        settled(&ui);
+        assert_eq!(back.absolute_position().x, 16.0);
+        assert!(back.absolute_position().y >= 44.0, "below the draggable title strip");
+        assert!(back.absolute_position().x + back.size().width + 8.0 <= cover.absolute_position().x);
         ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![crate::SungLine { text: "First line".into(), ..Default::default() }])));
         ui.set_full_panel(Panel::Lyrics);
         settled(&ui);

@@ -910,6 +910,18 @@ if (!only || only.includes("queue")) {
     return mode.width <= 128 && mode.left === box(".panel-tabs .tab .icon").left && mode.left === box(".row .art").left;
   });
   expect(aligned, "the full player lines up compact queue controls with the tabs and covers");
+  for (const action of ["Play", "Pause"]) {
+    await page.click("#full .transport .main");
+    await page.waitForSelector(`#full .transport .main[aria-label="${action}"]`);
+    const fits = await page.evaluate(async () => {
+      const art = document.querySelector("#full .left .art");
+      await Promise.all(art.getAnimations().map((a) => a.finished));
+      const seek = document.querySelector("#full .left .seek").getBoundingClientRect();
+      const box = art.getBoundingClientRect();
+      return box.left === seek.left && box.right === seek.right;
+    });
+    expect(fits, `the cover keeps the seek bar's edges with ${action} showing`);
+  }
   await page.click("#full .close");
   await page.waitForSelector("#full", { hidden: true });
 }

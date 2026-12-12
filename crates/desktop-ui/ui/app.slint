@@ -9681,7 +9681,7 @@ component TopContent inherits Rectangle {
 
 export component AppWindow inherits Window {
     // The window's corner holds macOS's traffic lights.
-    in property <length> back-inset;
+    in property <bool> traffic-lights;
     // nori draws the window's caption buttons, at its top right (`CaptionBar`).
     in property <bool> caption-buttons;
     init => {
@@ -14398,17 +14398,17 @@ export component AppWindow inherits Window {
             }
             // Swallows the clicks meant for the page underneath.
             TouchArea { }
-            TitleStrip {
+            full-strip := TitleStrip {
                 y: 0;
                 drag => { root.drag-window(); }
                 zoom => { root.zoom-window(); }
             }
-            // The tabs and Back share a baseline clear of the window controls.
+            // Back stays at the left edge, below the window controls when present.
             property <length> toolbar-y: 12px;
             property <length> panel-x: self.width / 2 + 29px;
             IconButton {
-                x: root.back-inset;
-                y: full-screen.toolbar-y;
+                x: 16px;
+                y: root.traffic-lights ? full-strip.height + 4px : full-screen.toolbar-y;
                 glyph: Icons.arrow-left;
                 size: 36px;
                 accessible-role: button;
@@ -14416,31 +14416,24 @@ export component AppWindow inherits Window {
                 clicked => { root.full-player = false; }
             }
 
-            // The artwork and the controls in the left half; the panel in the right. The cover shrinks with the
-            // window; the column keeps at least the transport's width (36 + 50 + 76 + 50 + 36), the cover centred
-            // over it, so the controls and the seek bar never get narrower than the transport.
-            property <length> side: min(460px, root.height - 366px, root.width / 2 - 120px);
-            property <length> column: max(self.side, 248px);
+            // The cover and seek bar share a column at least as wide as the transport.
+            property <length> column: clamp(root.height - 366px, 248px, min(460px, root.width / 2 - 120px));
             property <length> art-rise: root.full-player ? 0px : 30px;
             animate art-rise { duration: Motion.reduced ? 0ms : 420ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
             full-art := VerticalLayout {
                 x: root.width / 4 - parent.column / 2;
-                y: max(parent.toolbar-y + 52px, (root.height - self.preferred-height) / 2) + parent.art-rise;
+                property <length> room: root.height - self.preferred-height;
+                y: clamp(parent.toolbar-y + 52px, self.room / 2, self.room - 16px) + parent.art-rise;
                 width: parent.column;
                 height: self.preferred-height;
                 spacing: 0;
-                HorizontalLayout {
-                    alignment: center;
-                    Art {
-                        width: full-screen.side;
-                        height: self.width;
-                        border-radius: 8px;
-                        source: root.sleeved ? root.sleeve : root.art(root.now-art, 1, root.covers-rev);
-                        transform-scale: root.playing ? 1 : 0.9;
-                        animate transform-scale { duration: Motion.reduced ? 0ms : 500ms; enabled: !Motion.reduced; easing: cubic-bezier(0.3, 1.35, 0.6, 1); }
-                        RightPress {
-                            menu(x, y) => { root.song-menu-at(x, y); }
-                        }
+                Art {
+                    width: parent.width;
+                    height: self.width;
+                    border-radius: 8px;
+                    source: root.sleeved ? root.sleeve : root.art(root.now-art, 1, root.covers-rev);
+                    RightPress {
+                        menu(x, y) => { root.song-menu-at(x, y); }
                     }
                 }
                 Rectangle {
