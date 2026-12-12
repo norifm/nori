@@ -976,6 +976,12 @@ pub struct StoredPrefs {
     pub controls_side: ControlsSide,
     #[setting("motion", PICK, default = Motion::Full, show = K::Choice(Motion::NAMES))]
     pub motion: Motion,
+    /// The desktop app: closing its window hides it, and playing goes on until it is quit.
+    #[setting("closeKeepsPlaying", FLAG, default = false, show = K::Switch)]
+    pub close_keeps_playing: bool,
+    /// The desktop app's icon in the system tray (the menu bar on macOS).
+    #[setting("trayIcon", FLAG, default = false, show = K::Switch)]
+    pub tray_icon: bool,
     // Lyrics.
     #[setting("lyricsSweep", FLAG, default = true, show = K::Switch)]
     pub lyrics_sweep: bool,

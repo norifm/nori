@@ -87,7 +87,7 @@ pub struct Opened {
 /// desktop app's that asks no running app for its window.
 pub fn claimed(data: &Path, client: Client) -> Result<Opened, FolderError> {
     std::fs::create_dir_all(data).map_err(named(data))?;
-    let (held, unlocked) = match instance::claim(data, client, None).map_err(named(data))? {
+    let (held, unlocked) = match instance::claim(data, client, &instance::Given::default()).map_err(named(data))? {
         Claim::Held(held) => (Some(held), None),
         Claim::Unlocked(e) => (None, Some(e)),
         Claim::Running(running) => return Err(FolderError::Running(running)),

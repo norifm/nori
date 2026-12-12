@@ -75,8 +75,10 @@ adds what the terminal app and the desktop app share:
   user signs in again.
 - `nori_host::desktop::instance`, one app per data folder. Each client takes the folder's one lock
   before it opens anything there, and writes beside it which client it is. A later desktop launch on
-  the same folder asks a running desktop app to show its window over a loopback port, then exits. A
-  launch that finds the other client there says so and exits. An error taking the lock ends the launch.
+  the same folder asks a running desktop app to show its window over a loopback port, then exits. It
+  hands over its activation token (`XDG_ACTIVATION_TOKEN`), which Wayland needs to bring a window
+  forward. A launch that finds the other client there says so and exits. An error taking the lock ends
+  the launch.
 
 ## What the core already does
 
@@ -319,10 +321,26 @@ A client that keeps downloads elsewhere does the same with `Core::download_names
 
 ### Media controls
 
-The media controls are `nori-mpris` on Linux and macOS, the media session on Android, and
+The media controls are `nori-mpris` on Linux, macOS and Windows, the media session on Android, and
 `MPRemoteCommandCenter` with `MPNowPlayingInfoCenter` on the iPod. Media keys go to
 `Handle::media_key`, and a toggle or a skip goes to the core's `media_button`, where a plugin can
 decide.
+
+On desktop, **Settings → Appearance → Keep playing when closed** makes the close button hide
+the window. Launching nori again, calling MPRIS Raise or clicking the tray icon brings it back.
+On macOS, nori hides the app so you can also reopen it from the Dock. Ctrl+Q quits on Linux and
+Windows. On macOS, use ⌘Q.
+
+On Wayland, nori detaches the window's buffer immediately. A hidden workspace may never get another
+frame callback. When you reopen the window, winit creates a new surface and waits for the compositor
+to configure it. The renderer attaches the existing OpenGL context to that surface, keeping the
+textures for the interface and covers.
+
+**Show in the tray** adds a StatusNotifierItem on Linux or an icon in the Windows notification area.
+On macOS, **Show in the menu bar** adds a status item. The menu lets you show the window, play or
+pause, skip tracks and quit.
+Changing the language rebuilds the menu. On Linux, turning the icon off closes its session bus
+connection, which removes the icon.
 
 While another device plays, MPRIS, Now Playing and the iPod's lock screen show nothing
 (`Playback::shown_to_system`). The system takes them for sound that comes out of this device, and it

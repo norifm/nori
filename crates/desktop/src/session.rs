@@ -279,15 +279,16 @@ impl Session {
 
     /// Opens the profile as session `id` ([`Session::next_id`]) without touching the network, so an
     /// unreachable server still opens. `mpris`: the process's media controls, driven by this session
-    /// while it is open. Run off the window's thread: a damaged database is repaired as it opens.
-    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, id: u64) -> Result<Session, String> {
+    /// while it is open. `output`: where it plays; None for the device the settings keep. Run off the
+    /// window's thread: a damaged database is repaired as it opens.
+    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64) -> Result<Session, String> {
         let to = tx.clone();
         let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(worded(s)))));
         let settings = &root.app.settings;
         let o = nori_host::desktop::DesktopOpen {
             root,
             profile,
-            output: nori_host::desktop::Output::Card(own::text(settings, own::DEVICE)),
+            output: output.unwrap_or_else(|| nori_host::desktop::Output::Card(own::text(settings, own::DEVICE))),
             volume: own::number(settings, own::VOLUME, 1.0),
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,

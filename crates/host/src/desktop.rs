@@ -493,6 +493,9 @@ impl nori_plugins::Client for Watched {
     fn layer_changed(&self, effect: u32) {
         if let Some(session) = self.session() {
             session.overrides_changed(effect);
+        } else {
+            // The welcome screen can change plugins before a profile opens.
+            self.tell_changed();
         }
     }
     fn status(&self, id: String, row: String, words: String, args: Vec<String>) {
@@ -895,6 +898,16 @@ mod tests {
             command.args(["-c", status]);
             assert_eq!(browser_accepted(command), accepted);
         }
+    }
+
+    #[test]
+    fn plugin_overrides_reach_the_client_before_a_profile_opens() {
+        use nori_plugins::Client;
+        let watched = Watched::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        watched.on_changed(move || tx.send(()).unwrap());
+        watched.layer_changed(0);
+        rx.try_recv().expect("settings changed without an active session");
     }
 
     #[test]

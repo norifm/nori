@@ -24,6 +24,11 @@ pub(crate) fn message(template: &str, values: &[(&str, String)]) -> String {
     result
 }
 
+/// The tray icon's menu.
+pub fn tray() -> nori_mpris::TrayWords {
+    nori_mpris::TrayWords { show: tr("Open nori").into(), play_pause: tr("Play/Pause").into(), next: tr("Next").into(), previous: tr("Previous").into(), quit: tr("Quit").into() }
+}
+
 /// What the desktop says of a kind of profile (nori-core's providers): the only words a provider needs
 /// here.
 pub struct ProviderWords {

@@ -141,6 +141,8 @@ fn sample() -> StoredPrefs {
         system_title_bar: true,
         hide_status_bar: vec![HideBarWhen::Sideways, HideBarWhen::Upright],
         keep_awake: vec![AwakeWhen::Sideways, AwakeWhen::Charging],
+        close_keeps_playing: true,
+        tray_icon: true,
         burn_in_protection: true,
         dim_when_idle: DimIdle::FiveMinutes,
         dim_level: DimLevel::Strong,

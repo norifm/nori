@@ -1,6 +1,7 @@
 //! Windows media controls: System Media Transport Controls (SMTC) for global hardware media keys
 //! (`VK_MEDIA_*`), Windows media overlay metadata/artwork/timeline, direct `WM_APPCOMMAND` handling,
-//! and taskbar thumbnail toolbar buttons (`ITaskbarList3::ThumbBarAddButtons`).
+//! taskbar thumbnail toolbar buttons (`ITaskbarList3::ThumbBarAddButtons`), and the icon in the
+//! notification area (`Shell_NotifyIconW`), added again when Explorer starts anew.
 //!
 //! All COM/WinRT calls run on the window's STA UI thread via a `SetWindowSubclass` callback and a custom
 //! `WM_APP` refresh message; nothing polls or spawns a background thread.
@@ -122,7 +123,7 @@ mod native {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{mpsc, Arc, Mutex};
 
     use nori_model::alog;
     use nori_model::recovery::{self, Step};
@@ -136,26 +137,61 @@ mod native {
     use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
     use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, ISystemMediaTransportControlsInterop, BSOS_DEFAULT};
-    use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, THBF_ENABLED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBN_CLICKED, THUMBBUTTON};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, PostMessageW, RegisterWindowMessageW, HICON, ICONINFO, WM_APP, WM_APPCOMMAND, WM_COMMAND, WM_NCDESTROY,
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, SHCreateMemStream, Shell_NotifyIconW, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+        NOTIFYICONDATAW, THBF_ENABLED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBN_CLICKED, THUMBBUTTON,
     };
-    use windows_core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
+        TrackPopupMenu, HICON, ICONINFO, IMAGE_ICON, LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_APPCOMMAND,
+        WM_COMMAND, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+    };
+    use windows_core::{w, HSTRING, PCWSTR};
 
     use super::{appcommand_action, glyph_bgra, thumb_action, Action, Glyph, BTN_NEXT, BTN_PLAY_PAUSE, BTN_PREV, ICON_SIDE};
-    use crate::{Controls, Current, Now, Status};
+    use crate::{tray_act, Act, Controls, Current, Now, Status, TrayReach, TRAY_MENU};
 
     /// Posted to the main HWND whenever `Mpris::changed` or `Mpris::seeked` runs from any thread.
     const WM_NORI_REFRESH: u32 = WM_APP + 0x4E;
+    /// Posted to the main HWND when the tray icon is wanted or no longer is.
+    const WM_NORI_TRAY: u32 = WM_APP + 0x4F;
+    /// The tray icon's mouse messages, in its `lParam`.
+    const WM_NORI_TRAY_EVENT: u32 = WM_APP + 0x50;
     const SUBCLASS_ID: usize = 0x4E4F_5249;
+    const TRAY_ID: u32 = 1;
+    /// The program's icon (crates/windows-res).
+    const PROGRAM_ICON: u16 = 1;
+
+    /// The tray icon wanted, what its clicks reach; read by the window's procedure, which shows it.
+    type TrayWish = Arc<Mutex<Option<Arc<TrayReach>>>>;
 
     pub(crate) struct Handle {
         hwnd: AtomicIsize,
+        tray: TrayWish,
     }
 
     impl Handle {
         pub(crate) fn new() -> Handle {
-            Handle { hwnd: AtomicIsize::new(0) }
+            Handle { hwnd: AtomicIsize::new(0), tray: Arc::default() }
+        }
+
+        /// Shows the tray icon reaching `reach`, or takes it away with None; it shows once the window is
+        /// attached.
+        pub(crate) fn set_tray(&self, reach: Option<TrayReach>) {
+            *self.tray.lock().unwrap_or_else(|p| p.into_inner()) = reach.map(Arc::new);
+            self.post(WM_NORI_TRAY);
+        }
+
+        fn post(&self, msg: u32) {
+            let hwnd = self.hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                // SAFETY: `PostMessageW` is thread-safe for a live HWND; fails harmlessly if destroyed.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut c_void)), msg, WPARAM(0), LPARAM(0));
+                }
+            }
         }
 
         /// Attaches Windows SMTC, `WM_APPCOMMAND`, and `ITaskbarList3` thumbnail buttons to `hwnd`.
@@ -184,23 +220,20 @@ mod native {
                     last_playing: None,
                 };
                 state.refresh(raw, &current);
-                let window = Window { current, taskbar_msg, state: RefCell::new(state), again: Cell::new(false), rebuild: Cell::new(false) };
+                let tray = Tray { wish: self.tray.clone(), shown: RefCell::new(None), explorer_msg: RegisterWindowMessageW(w!("TaskbarCreated")) };
+                let window = Window { current, taskbar_msg, state: RefCell::new(state), again: Cell::new(false), rebuild: Cell::new(false), tray };
                 let ptr = Box::into_raw(Box::new(window));
                 if !SetWindowSubclass(raw, Some(wnd_proc), SUBCLASS_ID, ptr as usize).as_bool() {
                     drop(Box::from_raw(ptr));
                     self.hwnd.store(0, Ordering::SeqCst);
+                    return;
                 }
+                self.post(WM_NORI_TRAY);
             }
         }
 
         pub(crate) fn notify(&self) {
-            let hwnd = self.hwnd.load(Ordering::SeqCst);
-            if hwnd != 0 {
-                // SAFETY: `PostMessageW` is thread-safe for a live HWND; fails harmlessly if destroyed.
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut c_void)), WM_NORI_REFRESH, WPARAM(0), LPARAM(0));
-                }
-            }
+            self.post(WM_NORI_REFRESH);
         }
     }
 
@@ -245,6 +278,97 @@ mod native {
         again: Cell<bool>,
         /// The taskbar made its button again: the thumbnail buttons are added again.
         rebuild: Cell<bool>,
+        tray: Tray,
+    }
+
+    /// The icon in the notification area, on the window's thread.
+    struct Tray {
+        wish: TrayWish,
+        /// What the icon shown reaches.
+        shown: RefCell<Option<Arc<TrayReach>>>,
+        /// Explorer started anew: the icon is added again.
+        explorer_msg: u32,
+    }
+
+    impl Tray {
+        /// The icon shown as wished: added, taken away, or with `again`, added again.
+        fn follow(&self, hwnd: HWND, again: bool) {
+            let wish = self.wish.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let mut shown = self.shown.borrow_mut();
+            let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TRAY_ID, ..Default::default() };
+            if shown.is_some() && (wish.is_none() || again) {
+                // SAFETY: `data` names this window's icon.
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                }
+                *shown = None;
+            }
+            let Some(reach) = wish else { return };
+            if shown.is_none() {
+                data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+                data.uCallbackMessage = WM_NORI_TRAY_EVENT;
+                data.hIcon = program_icon();
+                for (dst, ch) in data.szTip.iter_mut().zip("nori".encode_utf16()) {
+                    *dst = ch;
+                }
+                // SAFETY: `data` is filled for this window, with a shared icon.
+                if unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
+                    *shown = Some(reach);
+                }
+            } else {
+                *shown = Some(reach);
+            }
+        }
+
+        /// A mouse message on the icon.
+        fn clicked(&self, hwnd: HWND, mouse: u32) {
+            let Some(reach) = self.shown.borrow().clone() else { return };
+            match mouse {
+                WM_LBUTTONUP => reach.clicked(),
+                WM_MBUTTONUP => reach.act(Act::Toggle),
+                // SAFETY: on the window's thread.
+                WM_RBUTTONUP => unsafe { menu(hwnd, &reach) },
+                _ => {}
+            }
+        }
+    }
+
+    /// The program's icon at the notification area's size, shared: never destroyed.
+    fn program_icon() -> HICON {
+        // SAFETY: loads a resource of this executable.
+        unsafe {
+            let module = GetModuleHandleW(None).ok();
+            let image = LoadImageW(module.map(Into::into), PCWSTR(PROGRAM_ICON as usize as *const u16), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+            image.map(|h| HICON(h.0)).unwrap_or_default()
+        }
+    }
+
+    /// Shows the tray menu at the pointer and does what is chosen.
+    ///
+    /// # Safety
+    /// On `hwnd`'s thread.
+    unsafe fn menu(hwnd: HWND, reach: &TrayReach) {
+        // SAFETY: a menu made, shown and destroyed here, its labels alive while it is.
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let labels: Vec<Vec<u16>> = TRAY_MENU.iter().map(|act| act.map_or_else(Vec::new, |a| reach.words.of(a).encode_utf16().chain([0]).collect())).collect();
+            for (place, (act, label)) in TRAY_MENU.iter().zip(&labels).enumerate() {
+                let _ = match act {
+                    Some(_) => AppendMenuW(menu, MF_STRING, place + 1, PCWSTR(label.as_ptr())),
+                    None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+                };
+            }
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            // The menu closes on a click elsewhere only while its window is in front.
+            let _ = SetForegroundWindow(hwnd);
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, at.x, at.y, None, hwnd, None);
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            if let Some(act) = tray_act(chosen.0) {
+                reach.act(act);
+            }
+        }
     }
 
     impl Window {
@@ -506,6 +630,16 @@ mod native {
                 w.refresh(hwnd);
                 return LRESULT(0);
             }
+            if msg == WM_NORI_TRAY || (w.tray.explorer_msg != 0 && msg == w.tray.explorer_msg) {
+                w.tray.follow(hwnd, msg != WM_NORI_TRAY);
+                if msg == WM_NORI_TRAY {
+                    return LRESULT(0);
+                }
+            }
+            if msg == WM_NORI_TRAY_EVENT {
+                w.tray.clicked(hwnd, (lparam.0 as u32) & 0xFFFF);
+                return LRESULT(0);
+            }
             if w.taskbar_msg != 0 && msg == w.taskbar_msg {
                 w.rebuild.set(true);
                 w.refresh(hwnd);
@@ -524,6 +658,8 @@ mod native {
                 }
             }
             if msg == WM_NCDESTROY {
+                *w.tray.wish.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                w.tray.follow(hwnd, false);
                 // SAFETY: the arguments Windows passed this subclass procedure.
                 let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 // SAFETY: the subclass set in `attach`; the box is freed only when no call in progress

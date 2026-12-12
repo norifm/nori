@@ -470,6 +470,22 @@ DISPLAY=:0 cargo test -j4 -p nori-desktop layers_resize_without_losing_pixels_or
 
 On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
 
+Run the desktop window checks on Linux with Xvfb, xdotool, Sway, swaymsg, swaybar with tray
+support, busctl, dbus-run-session and Python 3 installed.
+
+```sh
+tools/with-resource.py build cargo build -j4 -p nori-desktop --features test-control
+tools/desktop-window-check.sh                # or pass x11 or wayland
+```
+
+Each check starts its own display, session bus and local music server. It plays a test track through
+the silent output and checks that the playback position advances while the window is hidden. It also
+pauses and resumes from the tray, then reopens the window by launching nori again and by calling
+MPRIS Raise.
+
+On Wayland, the check closes a window on an inactive workspace and restarts its own tray watcher.
+It also verifies that a launch with an activation token moves focus back to the original window.
+
 ### Drive the running desktop app
 
 To drive a running desktop app from a script, build it with the `test-control` feature (Linux and macOS):
@@ -501,13 +517,15 @@ python3 tools/desktop-app.py do pause
 | `setup_answer` | The index of an answer to the first-run question shown, and picks it |
 | `setup_back` | Nothing, and goes to the first-run question before |
 | `appearance` | 0 System, 1 Day, 2 Night or 3 Midnight |
+| `language` | 0 System, 1 English, 2 Spanish or 3 Polish |
 | `click` | An x and y in the window's logical pixels, and presses and releases the left button there |
 | `state` | Nothing, and prints the UI's state |
 
 - `login` fills the sign-in form shown and sends it.
 - Each instance needs its own socket and data folder. The app never replaces an existing socket.
 - Playback requests finish after the reply, so wait for the state to change before you assert.
-- Run unattended checks in Xvfb, with a private audio sink, so the owner's desktop and audio stay free.
+- Run unattended checks in Xvfb, with `--silent-output`, so the owner's desktop and sound card stay
+  free. The app then plays into nothing, at real time, as the terminal app does with the same flag.
 
 To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-performance.md).
 

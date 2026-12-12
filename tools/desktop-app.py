@@ -7,7 +7,7 @@ import socket
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--socket", default=os.environ.get("NORI_DESKTOP_SOCKET"))
-parser.add_argument("command", choices=["state", "open", "do", "panel", "play_album", "find", "new_playlist", "tab", "shot", "profiles", "login", "setup_answer", "setup_back", "appearance", "click", "welcome_pick", "welcome_continue"])
+parser.add_argument("command", choices=["state", "open", "do", "panel", "play_album", "find", "new_playlist", "tab", "shot", "profiles", "login", "setup_answer", "setup_back", "appearance", "language", "click", "welcome_pick", "welcome_continue"])
 parser.add_argument("arg", nargs="*")
 args = parser.parse_args()
 if not args.socket:
@@ -22,7 +22,7 @@ elif args.command == "click":
     request["arg"] = [float(a) for a in args.arg]
 elif args.arg:
     arg = args.arg[0]
-    request["arg"] = int(arg) if args.command in ("tab", "setup_answer", "appearance", "welcome_pick") else os.path.abspath(arg) if args.command == "shot" else arg
+    request["arg"] = int(arg) if args.command in ("tab", "setup_answer", "appearance", "language", "welcome_pick") else os.path.abspath(arg) if args.command == "shot" else arg
 try:
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(5)

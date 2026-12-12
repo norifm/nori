@@ -77,7 +77,7 @@ struct Native {
     surface: OpenGLSurface,
     gl: glow::Context,
     // The drawable lives until the last layer texture releases its context.
-    _window: Arc<WinitWindow>,
+    window: RefCell<Arc<WinitWindow>>,
 }
 
 impl Gpu {
@@ -152,7 +152,7 @@ impl Gpu {
             },
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(Mosaic::Pending(images));
-                native._window.request_redraw();
+                native.window.borrow().request_redraw();
                 None
             }
         }
@@ -493,7 +493,7 @@ impl Draw {
         let native = Rc::new(Native {
             surface,
             gl: gl.ok_or("no OpenGL function loader")?,
-            _window: window,
+            window: RefCell::new(window),
         });
         let gl = &native.gl;
         let shader = |desktop, embedded| {
@@ -607,6 +607,22 @@ impl Draw {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn replace_window(&self, window: Arc<WinitWindow>) -> Result<(), String> {
+        use winit::raw_window_handle::HasWindowHandle;
+        let size = window.inner_size();
+        let handle = window.window_handle().map_err(|e| e.to_string())?;
+        let mut current = self.native.window.borrow_mut();
+        // SAFETY: both windows use winit's display. Native drops the drawable before its window.
+        unsafe { self.native.surface.replace_window(handle, PhysicalSize::new(size.width, size.height)) }
+            .map_err(|e| e.to_string())?;
+        *current = window;
+        if let Err(e) = self.native.surface.set_swap_interval(false) {
+            nori_core::alog::info(&format!("keeping the default swap interval: {e}"));
+        }
+        Ok(())
+    }
+
     pub(super) fn size(&self) -> PhysicalSize {
         self.size
     }
@@ -620,13 +636,13 @@ impl Draw {
     pub(super) fn frame(&mut self, shared: &Shared, mut win: LogicalSize) -> Result<bool, String> {
         self.gpu.prepare_mosaics()?;
         let native = self.native.clone();
-        let actual = native._window.inner_size();
+        let actual = native.window.borrow().inner_size();
         let actual = PhysicalSize::new(actual.width.max(1), actual.height.max(1));
         if self.size != actual {
             shared.size.set(actual);
             self.resize(actual.width, actual.height);
             layout_layers(shared);
-            let scale = native._window.scale_factor() as f32;
+            let scale = native.window.borrow().scale_factor() as f32;
             win = LogicalSize::new(actual.width as f32 / scale, actual.height as f32 / scale);
         }
         native
@@ -638,7 +654,7 @@ impl Draw {
             .present(&mut |context| {
                 self.paint(shared, win, context)
                     .map_err(slint::PlatformError::from)?;
-                native._window.pre_present_notify();
+                native.window.borrow().pre_present_notify();
                 Ok(())
             })
             .map_err(|e| e.to_string())?;
@@ -656,7 +672,7 @@ impl Draw {
         context: &mut skia_safe::gpu::DirectContext,
     ) -> Result<(), String> {
         let native = self.native.clone();
-        let scale = native._window.scale_factor() as f32;
+        let scale = native.window.borrow().scale_factor() as f32;
         context.reset(None);
         for (layer, role) in shared.layers.borrow().iter() {
             let Some(role) = role.get().filter(|r| shared.seen(*r) > 0.0) else {

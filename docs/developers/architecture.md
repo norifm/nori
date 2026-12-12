@@ -238,7 +238,7 @@ measure storage or start a download.
 Some crates exist only for one platform:
 
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
-  and media controls.
+  and media controls, with its tray icon.
 - `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
 - `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)).
 - `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an

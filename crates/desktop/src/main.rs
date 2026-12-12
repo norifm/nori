@@ -73,9 +73,11 @@ fn run() -> Result<(), String> {
     }
     let usage = || {
         let control = if cfg!(all(feature = "test-control", unix)) { " [--control-socket PATH]" } else { "" };
-        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD]{control}")
+        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD] [--silent-output]{control}")
     };
     let mut data = None;
+    // Plays into nothing at real time and opens no sound card: a test on the computer it runs on.
+    let mut output = None;
     #[cfg(all(feature = "test-control", unix))]
     let mut control_socket = None;
     let (mut url, mut user, mut password) = (None, None, String::new());
@@ -89,6 +91,7 @@ fn run() -> Result<(), String> {
             "--url" => url = Some(v()?),
             "--user" => user = Some(v()?),
             "--password" => password = v()?,
+            "--silent-output" => output = Some(nori_host::desktop::Output::Silent),
             _ => return Err(usage()),
         }
     }
@@ -107,12 +110,14 @@ fn run() -> Result<(), String> {
     // ends. `held` keeps the directory until main returns; where files cannot be locked, nothing does.
     // A server given on the command line is added if new, and made active, here or in the running app.
     let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
+    // A running app's window comes forward with this launch's token; this one's own takes it at its making.
+    let handed = nori_host::desktop::instance::Given { server: given.clone(), activation: std::env::var("XDG_ACTIVATION_TOKEN").ok() };
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+    let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, &handed);
     // A nori that holds the folder but is hung: on Windows the user may end it, and this launch goes on.
     #[cfg(windows)]
     if matches!(claimed, Ok(Claim::Unanswered | Claim::Stuck)) && nori_host::desktop::instance::end_stuck_if_asked() {
-        claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref());
+        claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, &handed);
     }
     let (held, unlocked) = match claimed {
         Ok(Claim::Held(held)) => (Some(held), None),
@@ -153,7 +158,7 @@ fn run() -> Result<(), String> {
     let ui = AppWindow::new().inspect_err(|_| alog::crash(CrashEvent::WindowStartFailed)).map_err(|e| e.to_string())?;
     watch::phase(watch::Phase::App);
     // Held for the whole run: the exit hook only has a weak handle.
-    let _app = app::start(&ui, root, compositor, crashed);
+    let _app = app::start(&ui, root, compositor, crashed, output);
     if let Some(held) = &held {
         app::serve_launches(&_app, held, shower);
     }

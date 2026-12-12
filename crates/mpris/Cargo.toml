@@ -3,7 +3,7 @@ name = "nori-mpris"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "nori in the desktop's media controls: MPRIS over D-Bus on Linux, Now Playing and the media keys on macOS, SMTC and taskbar controls on Windows"
+description = "nori in the desktop's media controls and tray: MPRIS and a StatusNotifierItem over D-Bus on Linux, Now Playing, the media keys and a menu bar item on macOS, SMTC, taskbar controls and a notification area icon on Windows"
 
 [lib]
 name = "nori_mpris"
@@ -28,8 +28,9 @@ nori-testdir = { path = "../testdir" }
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSValue", "NSDictionary", "NSData", "NSObject"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSValue", "NSDictionary", "NSData", "NSObject", "NSGeometry"] }
+# The tray's status item, its menu and template icon.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSMenu", "NSMenuItem"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem"] }
 
@@ -42,6 +43,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_SystemServices",
     "Win32_System_WinRT",
     "Win32_UI_Shell",

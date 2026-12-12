@@ -3,10 +3,15 @@
 //! media keys (MediaPlayer's info and command centers), told the position and rate at each change and running
 //! on from there by themselves; on Windows, System Media Transport Controls (SMTC), `WM_APPCOMMAND`, and
 //! taskbar thumbnail toolbar buttons (`ITaskbarList3`). Nothing ticks.
+//!
+//! And the app's icon in the system tray ([`Mpris::tray`]): a StatusNotifierItem on Linux (sni.rs), an icon
+//! in the notification area on Windows, a status item in the menu bar on macOS, with one menu on each.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod sni;
 #[cfg(any(target_os = "windows", test))]
 mod win;
 
@@ -22,6 +27,117 @@ pub trait Controls: Send + Sync + 'static {
     /// Hearts the song playing, or takes its heart away; controls that cannot star leave it.
     fn like(&self) {}
     fn now(&self) -> Now;
+}
+
+/// The app's window, for the system's controls that show it or quit the app, called on their thread.
+pub trait Window: Send + Sync + 'static {
+    /// Shows the window, raised and focused, with the system's `activation` token where it gave one.
+    fn show(&self, activation: Option<String>);
+    /// Hides the window if it is in front, else shows it as [`Window::show`] does.
+    fn toggle(&self, activation: Option<String>);
+    fn quit(&self);
+}
+
+/// The tray menu's words, in the client's language.
+pub struct TrayWords {
+    pub show: String,
+    pub play_pause: String,
+    pub next: String,
+    pub previous: String,
+    pub quit: String,
+}
+
+/// The tray's icon: its name in the icon theme (the app id, on Linux), and its picture, `side` by
+/// `side` straight RGBA: on Linux for a theme without the icon, on macOS a template (its alpha alone is
+/// drawn). Windows draws the program's own icon.
+pub struct TrayIcon {
+    pub name: String,
+    pub rgba: Vec<u8>,
+    pub side: u32,
+}
+
+/// What a tray menu item does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Show,
+    /// Plays or pauses.
+    Toggle,
+    Next,
+    Previous,
+    Quit,
+}
+
+/// The tray's menu in order, a separator as None; an item's id is its place from 1.
+const TRAY_MENU: [Option<Act>; 7] = [Some(Act::Show), None, Some(Act::Toggle), Some(Act::Next), Some(Act::Previous), None, Some(Act::Quit)];
+
+/// What tray menu item `id` does; None for a separator or no item.
+fn tray_act(id: i32) -> Option<Act> {
+    usize::try_from(id - 1).ok().and_then(|i| TRAY_MENU.get(i).copied().flatten())
+}
+
+impl TrayWords {
+    fn of(&self, act: Act) -> &str {
+        match act {
+            Act::Show => &self.show,
+            Act::Toggle => &self.play_pause,
+            Act::Next => &self.next,
+            Act::Previous => &self.previous,
+            Act::Quit => &self.quit,
+        }
+    }
+}
+
+/// What the tray's clicks and menu reach, from the system's thread.
+struct TrayReach {
+    controls: Arc<dyn Controls>,
+    window: Arc<dyn Window>,
+    words: TrayWords,
+    /// The token the system gave for the next click to bring the window forward with.
+    activation: std::sync::Mutex<Option<String>>,
+}
+
+impl TrayReach {
+    fn new(controls: Arc<dyn Controls>, window: Arc<dyn Window>, words: TrayWords) -> TrayReach {
+        TrayReach { controls, window, words, activation: Default::default() }
+    }
+
+    fn activation(&self) -> Option<String> {
+        self.activation.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn act(&self, act: Act) {
+        match act {
+            Act::Show => self.window.show(self.activation()),
+            Act::Toggle => self.controls.toggle(),
+            Act::Next => self.controls.next(),
+            Act::Previous => self.controls.previous(),
+            Act::Quit => self.window.quit(),
+        }
+    }
+
+    /// A click on the icon itself; on macOS it opens the menu.
+    #[cfg(any(target_os = "linux", target_os = "windows", all(test, unix)))]
+    fn clicked(&self) {
+        self.window.toggle(self.activation());
+    }
+}
+
+/// The app's icon in the system tray, there while this lives.
+pub struct Tray {
+    #[cfg(target_os = "linux")]
+    _item: sni::Tray,
+    /// The media controls whose window shows the icon.
+    #[cfg(target_os = "windows")]
+    win: Arc<win::Handle>,
+    #[cfg(target_os = "macos")]
+    _item: status_item::Item,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for Tray {
+    fn drop(&mut self) {
+        self.win.set_tray(None);
+    }
 }
 
 /// Playback state and current song.
@@ -93,7 +209,7 @@ mod bus {
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
     use zbus::Connection;
 
-    use super::{Controls, Now, Status};
+    use super::{Controls, Now, Status, Window};
 
     const OBJECT: &str = "/org/mpris/MediaPlayer2";
     const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -161,12 +277,22 @@ mod bus {
     struct Root {
         /// The app's .desktop file, without `.desktop`: its name and icon in the desktop's controls.
         desktop_entry: String,
+        /// A windowed app's window: Raise shows it and Quit quits.
+        window: Option<Arc<dyn Window>>,
     }
 
     #[interface(name = "org.mpris.MediaPlayer2")]
     impl Root {
-        fn raise(&self) {}
-        fn quit(&self) {}
+        fn raise(&self) {
+            if let Some(w) = &self.window {
+                w.show(None);
+            }
+        }
+        fn quit(&self) {
+            if let Some(w) = &self.window {
+                w.quit();
+            }
+        }
         #[zbus(property)]
         fn identity(&self) -> String {
             "nori".into()
@@ -177,11 +303,11 @@ mod bus {
         }
         #[zbus(property)]
         fn can_quit(&self) -> bool {
-            false
+            self.window.is_some()
         }
         #[zbus(property)]
         fn can_raise(&self) -> bool {
-            false
+            self.window.is_some()
         }
         #[zbus(property)]
         fn has_track_list(&self) -> bool {
@@ -286,7 +412,7 @@ mod bus {
     /// The session bus. Its Unix socket is connected here: zbus would connect it on the `blocking` crate's
     /// pool, whose thread then stays and wakes twice a second.
     #[cfg(target_os = "linux")]
-    fn session() -> zbus::Result<Builder<'static>> {
+    pub(crate) fn session() -> zbus::Result<Builder<'static>> {
         use std::os::linux::net::SocketAddrExt;
         use std::os::unix::net::{SocketAddr, UnixStream};
         use zbus::address::transport::{Transport, UnixSocket};
@@ -303,7 +429,7 @@ mod bus {
 
     /// `builder`'s connection, its executor run on a thread of its own named `name`, where its objects
     /// are called.
-    fn running(builder: Builder<'static>, name: &str) -> Result<Connection, String> {
+    pub(crate) fn running(builder: Builder<'static>, name: &str) -> Result<Connection, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name(name.into())
@@ -388,16 +514,16 @@ mod bus {
 
     impl Served {
         #[cfg(target_os = "linux")]
-        pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>) -> Result<Served, String> {
-            let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls)?;
+        pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> Result<Served, String> {
+            let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls, window)?;
             block_on(served.conn.request_name(bus_name(desktop_entry))).map_err(|e| e.to_string())?;
             Ok(served)
         }
 
-        fn on(builder: Builder<'static>, desktop_entry: &str, controls: Arc<dyn Controls>) -> Result<Served, String> {
+        fn on(builder: Builder<'static>, desktop_entry: &str, controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> Result<Served, String> {
             let builder = builder
                 .internal_executor(false)
-                .serve_at(OBJECT, Root { desktop_entry: desktop_entry.to_string() })
+                .serve_at(OBJECT, Root { desktop_entry: desktop_entry.to_string(), window })
                 .and_then(|b| b.serve_at(OBJECT, Player(controls.clone())))
                 .map_err(|e| e.to_string())?;
             Ok(Served { conn: running(builder, "nori-mpris")?, controls })
@@ -468,11 +594,28 @@ mod bus {
             Now { playing: true, loaded: true, index: Some(2), title: "T".into(), artist: "A".into(), album: "B".into(), length_ms: 200_000, position_ms: 30_000, ..Now::default() }
         }
 
+        impl Window for Asked {
+            fn show(&self, _: Option<String>) {
+                self.ask("show".into());
+            }
+            fn toggle(&self, _: Option<String>) {
+                self.ask("toggle window".into());
+            }
+            fn quit(&self) {
+                self.ask("quit".into());
+            }
+        }
+
         /// `controls` served over a socket pair, and the client on its other end.
         fn served(controls: Arc<Asked>) -> (Served, Connection) {
+            served_with(controls, None)
+        }
+
+        /// As [`served`], for an app with `window`.
+        fn served_with(controls: Arc<Asked>, window: Option<Arc<dyn Window>>) -> (Served, Connection) {
             let (server, client) = UnixStream::pair().unwrap();
             let guid = Guid::generate();
-            let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls));
+            let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls, window));
             let client = block_on(Builder::async_io_unix_stream(client).p2p().build()).unwrap();
             (served.join().unwrap().unwrap(), client)
         }
@@ -518,10 +661,23 @@ mod bus {
             call(&client, PLAYER, "Seek", &-60_000_000i64).unwrap();
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_2"), 90_000_000i64)).unwrap();
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_1"), 10_000_000i64)).unwrap();
-            call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
-            call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
             let asked = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
             assert_eq!(asked, ["play", "pause", "toggle", "pause", "next", "previous", "seek 35000", "seek 0", "seek 90000"]);
+        }
+
+        #[test]
+        fn raise_and_quit_reach_a_windowed_apps_window() {
+            for windowed in [false, true] {
+                let asked = Arc::new(Asked::default());
+                let (_served, client) = served_with(asked.clone(), windowed.then(|| asked.clone() as Arc<dyn Window>));
+                for property in ["CanRaise", "CanQuit"] {
+                    assert_eq!(bool::try_from(get(&client, "org.mpris.MediaPlayer2", property)).unwrap(), windowed, "{property}");
+                }
+                call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
+                call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
+                let heard = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                assert_eq!(heard, if windowed { vec!["show", "quit"] } else { vec![] }, "windowed: {windowed}");
+            }
         }
 
         #[test]
@@ -786,6 +942,119 @@ mod mac {
     }
 }
 
+/// The tray icon on macOS: a status item in the menu bar, whose click opens its menu.
+#[cfg(target_os = "macos")]
+mod status_item {
+    use std::sync::Arc;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
+    use objc2_foundation::{NSSize, NSString};
+
+    use super::{tray_act, TrayIcon, TrayReach, TRAY_MENU};
+
+    /// The menu bar's height for an icon, points.
+    const SIDE: f64 = 18.0;
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements, and `Target` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "NoriTrayTarget"]
+        #[ivars = Arc<TrayReach>]
+        struct Target;
+
+        impl Target {
+            /// A menu item chosen: its tag is its place in [`TRAY_MENU`].
+            #[unsafe(method(act:))]
+            fn act(&self, item: &NSMenuItem) {
+                let id = item.tag() as i32;
+                super::from_system("the tray", || {
+                    if let Some(act) = tray_act(id) {
+                        self.ivars().act(act);
+                    }
+                });
+            }
+        }
+    );
+
+    pub(super) struct Item {
+        item: Retained<NSStatusItem>,
+        _target: Retained<Target>,
+    }
+
+    impl Item {
+        pub(super) fn new(reach: TrayReach, icon: &TrayIcon) -> Result<Item, String> {
+            let mtm = MainThreadMarker::new().ok_or("the tray is made on the main thread")?;
+            let target = Target::alloc(mtm).set_ivars(Arc::new(reach));
+            // SAFETY: NSObject's init on a freshly allocated object.
+            let target: Retained<Target> = unsafe { msg_send![super(target), init] };
+            let menu = NSMenu::new(mtm);
+            for (place, act) in TRAY_MENU.iter().enumerate() {
+                let entry = match act {
+                    Some(act) => {
+                        let title = NSString::from_str(target.ivars().words.of(*act));
+                        // SAFETY: `act:` is the target's method, taking the item; the target lives as long as the menu.
+                        let entry = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &title, Some(sel!(act:)), &NSString::new()) };
+                        // SAFETY: as above.
+                        unsafe { entry.setTarget(Some(&target)) };
+                        entry.setTag(place as isize + 1);
+                        entry
+                    }
+                    None => NSMenuItem::separatorItem(mtm),
+                };
+                menu.addItem(&entry);
+            }
+            let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+            if let (Some(button), Some(image)) = (item.button(mtm), template(icon)) {
+                button.setImage(Some(&image));
+            }
+            item.setMenu(Some(&menu));
+            Ok(Item { item, _target: target })
+        }
+    }
+
+    impl Drop for Item {
+        fn drop(&mut self) {
+            NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        }
+    }
+
+    /// `icon` as a template image: the menu bar draws its alpha in the bar's own colour.
+    fn template(icon: &TrayIcon) -> Option<Retained<NSImage>> {
+        let side = icon.side as isize;
+        let bytes = icon.side as usize * icon.side as usize * 4;
+        if icon.rgba.len() != bytes {
+            return None;
+        }
+        // SAFETY: a null plane makes the rep allocate its own pixels, `bytes` long by its size and layout,
+        // into which the icon's are copied.
+        let rep = unsafe {
+            let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                side,
+                side,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                side * 4,
+                32,
+            )?;
+            std::ptr::copy_nonoverlapping(icon.rgba.as_ptr(), rep.bitmapData(), bytes);
+            rep
+        };
+        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(SIDE, SIDE));
+        image.addRepresentation(&rep);
+        image.setTemplate(true);
+        Some(image)
+    }
+}
+
 /// The controls of the session open now; nothing while none is.
 #[derive(Default)]
 struct Current(RwLock<Option<Arc<dyn Controls>>>);
@@ -837,7 +1106,7 @@ pub struct Mpris {
     #[cfg(target_os = "linux")]
     served: bus::Served,
     #[cfg(target_os = "windows")]
-    win: win::Handle,
+    win: Arc<win::Handle>,
 }
 
 /// Runs a handler the system calls (a media key, a button on its controls); a panic in it is logged here,
@@ -858,36 +1127,62 @@ impl Mpris {
     /// `desktop_entry`: the app's .desktop file without `.desktop`, empty for one without (the terminal's).
     /// Errors without a session bus, or off Linux.
     pub fn start(desktop_entry: &str) -> Result<Mpris, String> {
+        Mpris::started(desktop_entry, None)
+    }
+
+    fn started(desktop_entry: &str, window: Option<Arc<dyn Window>>) -> Result<Mpris, String> {
         let _running = running()?;
         let current = Arc::new(Current::default());
         #[cfg(target_os = "linux")]
-        return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone())?, current });
+        return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone(), window)?, current });
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (desktop_entry, current);
+            let _ = (desktop_entry, current, window);
             Err("MPRIS is Linux's".into())
         }
     }
 
     /// [`Mpris::start`] for a windowed app, whose main thread runs the system's event loop: on macOS, Now
     /// Playing and the media keys (their commands arrive on that loop); on Windows, call [`Mpris::attach`]
-    /// once the main window's HWND is created. Called on the main thread.
-    pub fn for_app(desktop_entry: &str) -> Result<Mpris, String> {
+    /// once the main window's HWND is created; on Linux, MPRIS with `window` raised and quit through it.
+    /// Called on the main thread.
+    pub fn for_app(desktop_entry: &str, window: Arc<dyn Window>) -> Result<Mpris, String> {
         #[cfg(target_os = "macos")]
         {
             let _running = running()?;
-            let _ = desktop_entry;
+            let _ = (desktop_entry, window);
             let current = Arc::new(Current::default());
             mac::listen(current.clone());
             Ok(Mpris { current })
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = desktop_entry;
-            Ok(Mpris { current: Arc::new(Current::default()), win: win::Handle::new() })
+            let _ = (desktop_entry, window);
+            Ok(Mpris { current: Arc::new(Current::default()), win: Arc::new(win::Handle::new()) })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        Mpris::start(desktop_entry)
+        Mpris::started(desktop_entry, Some(window))
+    }
+
+    /// Puts the app's icon in the system tray (the menu bar on macOS): a click shows or hides `window`
+    /// (on macOS opens the menu), a middle click plays or pauses, and its menu shows the window, plays,
+    /// skips and quits. On macOS, on the main thread.
+    pub fn tray(&self, window: Arc<dyn Window>, icon: TrayIcon, words: TrayWords) -> Result<Tray, String> {
+        #[cfg(target_os = "linux")]
+        return Ok(Tray { _item: sni::Tray::start(bus::session().map_err(|e| e.to_string())?, self.current.clone(), window, icon, words)? });
+        #[cfg(target_os = "windows")]
+        {
+            let _ = icon;
+            self.win.set_tray(Some(TrayReach::new(self.current.clone(), window, words)));
+            Ok(Tray { win: self.win.clone() })
+        }
+        #[cfg(target_os = "macos")]
+        return Ok(Tray { _item: status_item::Item::new(TrayReach::new(self.current.clone(), window, words), &icon)? });
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = (window, icon, words);
+            Err("no system tray".into())
+        }
     }
 
     /// Binds Windows SMTC, `WM_APPCOMMAND`, and taskbar thumbnail buttons to the main window's `hwnd`.

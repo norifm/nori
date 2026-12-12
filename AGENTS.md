@@ -80,7 +80,7 @@ via nori-core):
 | plugin-index | a plugin repo's `index.json`, what stops a plugin running in a browser (`web_blocks`) and whether a package may install (its sha256, signature and pinned key), pure, for every client |
 | plugin-sdk | for plugin authors: `wit/` as Rust, a trait per extension point (build.rs writes them), the manifest kept in the wasm, `plugin!` |
 | android | Android only: the `norimusic` cdylib, uniffi scaffolding, JNI doors, AudioTrack writer (track.rs), playback path (player.rs) |
-| http, output-cpal, mpris | desktop: ureq transport, cpal output, Linux media controls |
+| http, output-cpal, mpris | desktop: ureq transport, cpal output, the system's media controls and tray icon |
 | cli, desktop | terminal (ratatui) and desktop (Slint) clients |
 | sign-in-window | desktop: a provider's sign-in page in the system web view, the client's own binary run as a second process |
 | web | the web client's core in a browser's Dedicated Worker (`core.wasm`, `player.wasm`), over fetch, played through an AudioWorklet |

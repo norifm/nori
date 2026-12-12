@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# The desktop window, tray, MPRIS and playback in a private Xvfb or headless sway session.
+#   tools/desktop-window-check.sh [x11|wayland]...    (both by default, inside nix develop)
+#   NORI_DESKTOP=path/to/nori-desktop (default: the debug build, needs --features test-control)
+# Needs Xvfb, xdotool, sway, swaymsg, swaybar, busctl, dbus-run-session and python3.
+# wait_until calls its condition by name.
+# shellcheck disable=SC2329
+set -euo pipefail
+
+wait_until() { # wait_until <seconds> <command...>
+  local end=$(( $(date +%s) + $1 )); shift
+  until "$@"; do [ "$(date +%s)" -ge "$end" ] && return 1; sleep 0.1; done
+}
+
+check() { # check <name> <command...>
+  local name="$1"; shift
+  if "$@"; then echo "  PASS  $name"; else echo "  FAIL  $name" >&2; return 1; fi
+}
+
+cleanup() {
+  local pid
+  for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
+  wait
+}
+
+session() {
+  trap cleanup EXIT
+  trap 'exit 1' INT TERM HUP
+  local nori=("${NORI_DESKTOP:-$here/../target/debug/nori-desktop}" --silent-output)
+  dir=$(data true true)
+  export dir
+  "$1"
+}
+
+data() {
+  local dir
+  dir=$(mktemp -d "$work/data.XXXXXX")
+  python3 - "$dir/nori.db" "$1" "$2" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("create table settings(key text primary key, value text not null) without rowid")
+for key, on in (("closeKeepsPlaying", sys.argv[2]), ("trayIcon", sys.argv[3]),
+                ("thirdPartyLookups", "false"), ("updateCheck", "false"), ("remoteControl", "false")):
+    db.execute("insert into settings values(?, ?)", (key, '{"b":%s}' % on))
+db.commit()
+EOF
+  echo "$dir"
+}
+
+launch() {
+  "${nori[@]}" --data "$1" "${@:2}" >>"$1/out.log" 2>&1 &
+  app=$!
+  mpris=org.mpris.MediaPlayer2.com.norifm.nori.instance$app
+}
+
+gone() { ! kill -0 "$1" 2>/dev/null; }
+quit_cleanly() { wait_until 20 gone "$app" && wait "$app"; }
+relaunch() {
+  "${nori[@]}" --data "$dir" >>"$dir/out.log" 2>&1 & local pid=$!
+  wait_until 15 gone "$pid" && wait "$pid"
+}
+
+bus() { busctl --address="$DBUS_SESSION_BUS_ADDRESS" "$@"; }
+mpris_call() { bus call "$mpris" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2 "$1" >/dev/null; }
+player() { bus get-property "$mpris" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "$1"; }
+status() { [[ $(player PlaybackStatus) == "s \"$1\"" ]]; }
+position() { player Position | awk '$1 == "x" { print $2 }'; }
+advanced() { local now; now=$(position) && (( now >= $1 + 500000 )); }
+
+# The tray has its own connection, even without a watcher on X11.
+find_tray() {
+  local name
+  for name in $(bus list --unique --no-legend | awk -v pid="$app" '$2 == pid { print $1 }'); do
+    if bus get-property "$name" /StatusNotifierItem org.kde.StatusNotifierItem Id >/dev/null 2>&1; then
+      tray=$name
+      return 0
+    fi
+  done
+  return 1
+}
+menu() { bus call "$tray" /MenuBar com.canonical.dbusmenu Event isvu "$1" clicked i 0 0; }
+
+tray_label() {
+  local label
+  find_tray && label=$(bus call "$tray" /MenuBar com.canonical.dbusmenu GetProperty is 7 label) &&
+    [[ $label == "v s \"$1\"" ]]
+}
+
+start_player() {
+  python3 "$here/desktop-window-fixture.py" "$work" >"$work/fixture.log" 2>&1 &
+  wait_until 10 test -s "$work/url"
+  launch "$dir" --url "$(<"$work/url")" --user test --password test --control-socket "$work/control"
+  check "the profile opens" wait_until 60 test -e "$work/ready"
+  python3 "$here/desktop-app.py" --socket "$work/control" play_album window >/dev/null
+  check "the fixture plays" wait_until 15 status Playing
+  check "the tray is available" wait_until 10 find_tray
+}
+
+hidden_playback() {
+  local before
+  before=$(position)
+  check "MPRIS Position advances while hidden" wait_until 10 advanced "$before"
+  menu 3
+  check "the tray pauses playback" wait_until 10 status Paused
+  before=$(position)
+  menu 3
+  check "the tray resumes playback" wait_until 10 status Playing
+  check "MPRIS Position advances again" wait_until 10 advanced "$before"
+}
+
+x11() {
+  Xvfb -displayfd 3 -screen 0 1600x1000x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
+  wait_until 10 test -s "$work/display"
+  local number
+  read -r number <"$work/display"
+  export DISPLAY=":$number"
+  window() { xdotool search --limit 1 --classname nori 2>/dev/null; }
+  shown() { xdotool search --onlyvisible --classname nori >/dev/null 2>&1; }
+  hidden() { window >/dev/null && ! shown; }
+  # nori draws its close button in the top right corner.
+  close() {
+    local w
+    w=$(window)
+    eval "$(xdotool getwindowgeometry --shell "$w")"
+    xdotool mousemove $((X + WIDTH - 18)) $((Y + 24)) click 1
+  }
+  click_tray() { bus call "$tray" /StatusNotifierItem org.kde.StatusNotifierItem Activate ii 0 0; }
+
+  local first
+  first=$(data false false)
+  launch "$first"
+  check "a launch shows the window" wait_until 60 shown
+  close
+  check "closing quits by default" quit_cleanly
+
+  start_player
+  wait_until 60 shown
+  python3 "$here/desktop-app.py" --socket "$work/control" language 2 >/dev/null
+  check "the tray switches to Spanish" wait_until 10 tray_label Salir
+  python3 "$here/desktop-app.py" --socket "$work/control" language 1 >/dev/null
+  check "the tray switches back to English" wait_until 10 tray_label Quit
+  close
+  check "closing hides the window" wait_until 10 hidden
+  hidden_playback
+  check "the tray controls leave the window hidden" hidden
+  relaunch
+  check "a later launch shows it" wait_until 10 shown
+  close
+  wait_until 10 hidden
+  mpris_call Raise
+  check "MPRIS Raise shows it" wait_until 10 shown
+  xdotool windowfocus --sync "$(window)"
+  click_tray
+  check "the tray's click hides the window in front" wait_until 10 hidden
+  click_tray
+  check "  and shows it again" wait_until 10 shown
+  menu 7
+  check "the tray's Quit quits" quit_cleanly
+
+  launch "$dir"
+  wait_until 60 shown
+  mpris_call Quit
+  check "MPRIS Quit quits" quit_cleanly
+
+  launch "$dir"
+  wait_until 60 shown
+  xdotool windowfocus --sync "$(window)" key ctrl+q
+  check "Ctrl+Q quits" quit_cleanly
+}
+
+wayland() {
+  # The launch started by Sway inherits the same binary and data folder.
+  export desktop="${nori[0]}"
+  # Start the bar ourselves so only our watcher is stopped and replaced.
+  cat >"$work/sway.conf" <<'EOF'
+output HEADLESS-1 resolution 1600x1000
+focus_on_window_activation focus
+bar window-test {
+  swaybar_command true
+  tray_output *
+}
+EOF
+  WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    sway -c "$work/sway.conf" >"$work/sway.log" 2>&1 &
+  sockets() {
+    local ipc=("$work"/sway-ipc.*.sock) display=("$work"/wayland-*)
+    [[ -S ${ipc[0]} && -S ${display[0]} ]] || return 1
+    export SWAYSOCK="${ipc[0]}" WAYLAND_DISPLAY="${display[0]##*/}"
+  }
+  wait_until 10 sockets
+  swayctl() { swaymsg -r -s "$SWAYSOCK" "$@"; }
+  start_bar() { swaybar -s "$SWAYSOCK" -b window-test >>"$work/bar.log" 2>&1 & bar=$!; }
+  watcher() {
+    bus call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s org.kde.StatusNotifierWatcher 2>/dev/null
+  }
+  replaced() { local owner; owner=$(watcher) && [[ $owner != "$1" ]]; }
+  registered() {
+    local items
+    items=$(bus get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null) &&
+      [[ $items == *"$tray"* ]]
+  }
+  windows() {
+    swayctl -t get_tree | python3 -c '
+import json, sys
+def walk(n):
+    if n.get("type") in ("con", "floating_con") and n.get("pid"):
+        print(n["id"], n["pid"], n.get("app_id"), n.get("focused"))
+    for child in n.get("nodes", []) + n.get("floating_nodes", []):
+        walk(child)
+walk(json.load(sys.stdin))'
+  }
+  front() { windows | awk -v pid="$1" '$2 == pid && $3 == "com.norifm.nori" && $4 == "True" { print $1 }'; }
+  focused() { local id; id=$(front "$1") && [[ -n $id && $id == "${2:-$id}" ]]; }
+  unmapped() { local tree; tree=$(windows) && ! grep -Eq "^($1 |[0-9]+ $app )" <<<"$tree"; }
+
+  start_bar
+  start_player
+  check "a launch maps the window" wait_until 60 focused "$app"
+  local first mine previous other second
+  first=$(front "$app")
+  swayctl "[con_id=$first] kill" >/dev/null
+  check "closing unmaps the window" wait_until 10 unmapped "$first"
+  hidden_playback
+  check "the tray controls leave the window hidden" unmapped "$first"
+  relaunch
+  check "a later launch maps it again, with its app id" wait_until 10 focused "$app"
+  mine=$(front "$app")
+  check "the tray is registered with the watcher" wait_until 10 registered
+  previous=$(watcher)
+  kill "$bar"
+  wait "$bar" || true
+  start_bar
+  check "a new watcher takes over" wait_until 10 replaced "$previous"
+  check "the tray registers with the new watcher" wait_until 10 registered
+
+  other=$(data false false)
+  "${nori[@]}" --data "$other" >>"$other/out.log" 2>&1 & second=$!
+  check "the second window takes focus" wait_until 60 focused "$second"
+  # Sway expands the variables when it launches the second instance.
+  # shellcheck disable=SC2016
+  swayctl exec 'exec "$desktop" --silent-output --data "$dir"' >/dev/null
+  check "a later launch's token brings the window forward" wait_until 15 focused "$app" "$mine"
+  kill "$second"
+  wait "$second" || true
+
+  swayctl workspace 2 >/dev/null
+  swayctl "[con_id=$mine] kill" >/dev/null
+  check "closing on an inactive workspace unmaps the window" wait_until 10 unmapped "$mine"
+  swayctl workspace 1 >/dev/null
+  mpris_call Raise
+  check "MPRIS Raise restores the window" wait_until 10 focused "$app"
+  mpris_call Quit
+  check "MPRIS Quit quits" quit_cleanly
+}
+
+# Each mode sources these functions inside its own session bus.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export here
+unset DISPLAY XAUTHORITY WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK I3SOCK XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
+unset DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+root=$(mktemp -d "${TMPDIR:-/tmp}/nori-window.XXXXXX")
+trap 'rm -rf "$root"' EXIT
+if (( $# == 0 )); then set -- x11 wayland; fi
+failed=0
+for mode in "$@"; do
+  case "$mode" in
+    x11|wayland) echo "== $mode" ;;
+    *) echo "unknown mode $mode: x11 or wayland" >&2; exit 2 ;;
+  esac
+  work=$(mktemp -d "$root/$mode.XXXXXX")
+  export work HOME="$work" XDG_RUNTIME_DIR="$work" XDG_SESSION_TYPE="$mode"
+  dbus-run-session -- bash -c 'source "$1"; session "$2"' _ "$0" "$mode" || failed=1
+done
+exit "$failed"
