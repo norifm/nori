@@ -180,7 +180,11 @@
   .gear {
     margin-left: 6px;
   }
-  .gear :global(.icon), .back :global(.icon) {
+  .back :global(.icon) {
+    width: 18px;
+    height: 18px;
+  }
+  .gear :global(.icon) {
     width: 20px;
     height: 20px;
   }
