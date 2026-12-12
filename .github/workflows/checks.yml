@@ -236,16 +236,16 @@ jobs:
           CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
         run: web/build.sh --check
       - run: node --experimental-strip-types --test web/check/*.test.mjs
-      # Reuse the Android job's generated songs. Keep playback timing tests on optimized builds.
-      - uses: ./.github/actions/apt
-        with:
-          packages: ffmpeg
-      - id: ffmpeg
-        run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      # The Android job saves the generated library. Only the seed script needs FFmpeg.
+      - id: dev-music
+        uses: actions/cache/restore@v4
         with:
           path: .dev/music
-          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+      - if: steps.dev-music.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
       - name: Sign in and browse the local library in Chrome
         run: |
           npm --prefix web/check install --ignore-scripts --no-audit --no-fund --no-package-lock

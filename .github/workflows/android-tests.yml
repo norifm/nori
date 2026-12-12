@@ -23,23 +23,21 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           persist-credentials: false
-      - uses: ./.github/actions/apt
-        with:
-          packages: ffmpeg
       - uses: ./.github/actions/android-toolchain
         with:
           targets: x86_64-linux-android
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
-      # The songs are the seed script's and this ffmpeg build's.
-      - id: ffmpeg
-        run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: dev-music
         uses: actions/cache/restore@v4
         with:
           path: .dev/music
-          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+      - if: steps.dev-music.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
       - name: Build and test the APK while preparing the emulator and music
         id: build
         shell: bash
@@ -58,7 +56,6 @@ jobs:
           server=$!
           tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
           wait "$avd"
-          time tools/with-resource.py build tools/ui-dump.sh --build
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:
@@ -66,6 +63,9 @@ jobs:
           NORI_E2E_SERVER: local
           PLAYBACK: ${{ inputs.playback }}
         run: |
+          # Only search needs the accessibility helper. Compile it while the device boots.
+          tools/with-resource.py build tools/ui-dump.sh --build &
+          helper=$!
           sudo chmod a+rw /dev/kvm
           tools/emulator.sh nori-test
           trap 'adb emu kill || true' EXIT
@@ -74,6 +74,7 @@ jobs:
           done
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
+          wait "$helper"
           tools/feature-e2e.sh --only search
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
@@ -85,7 +86,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .dev/music
-          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
+          key: ${{ steps.dev-music.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
