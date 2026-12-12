@@ -287,7 +287,11 @@ if (!only || only.includes("lit")) {
 
 if (!only || only.includes("wash")) {
   await hash(`#/album/${album("Long Album", "Nori E2E")}`, "album");
-  await page.waitForFunction(() => document.querySelector(".shell")?.style.getPropertyValue("--dissolve"), { timeout: 30000 });
+  await page.waitForFunction(() => {
+    const shell = document.querySelector(".shell");
+    const page = shell?.style.getPropertyValue("--page");
+    return page && page !== document.documentElement.style.getPropertyValue("--page") && !shell.getAnimations().some((a) => a.transitionProperty === "--page");
+  }, { timeout: 30000 });
   const paper = await page.evaluate(() => ({
     album: getComputedStyle(document.querySelector(".shell")).getPropertyValue("--page").trim(),
     season: getComputedStyle(document.documentElement).getPropertyValue("--page").trim(),
