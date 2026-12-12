@@ -733,8 +733,11 @@ fn the_all_list_keeps_order_and_direction() {
     }
     let mut reopened = app_over(prefs);
     reopened.go(View::All);
-    assert_eq!(reopened.cmds.last(), Some(&Cmd::Load(descending)));
+    assert_eq!(reopened.cmds.last(), Some(&Cmd::Load(descending.clone())));
     assert!(draw(&mut reopened, 120, 30).contains("Sort by  Name ↓"));
+    reopened.cmds.clear();
+    reopened.handle(Msg::Reload(Req::Playlists));
+    assert!(reopened.cmds.contains(&Cmd::Load(descending)));
     reopened.cmds.clear();
     key(&mut reopened, KeyCode::Char('S'));
     assert_eq!(reopened.cmds, [
@@ -840,6 +843,27 @@ fn a_feed_shelf_shows_songs_and_playlists_too() {
 }
 
 #[test]
+fn a_playlist_write_refreshes_the_shelf_and_search_left_open() {
+    let mut a = app();
+    let p = nori_core::Playlist { id: "p".into(), name: "Orchard".into(), ..Default::default() };
+    a.go(View::Search);
+    a.search.text = "orchard".into();
+    a.handle(Msg::Search(answered("orchard", nori_core::SearchResult { playlists: vec![p.clone()], ..Default::default() }, None)));
+    a.go(View::Home);
+    let row = nori_core::settings::HomeRow::Playlists;
+    let shelf = Shelf { row: Some(row), title: "Playlists".into(), items: vec![Item::Playlist(p)] };
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(shelf)]))));
+    key(&mut a, KeyCode::Enter);
+    let read = Req::Row { row, offset: 0 };
+    assert!(a.cmds.contains(&Cmd::Load(read.clone())));
+    open_playlist(&mut a, "p");
+    a.cmds.clear();
+    a.handle(Msg::Reload(Req::Playlists));
+    assert!(a.cmds.contains(&Cmd::Load(read)), "{:?}", a.cmds);
+    assert!(a.cmds.contains(&Cmd::SearchServer("orchard".into())), "{:?}", a.cmds);
+}
+
+#[test]
 fn home_shelves() {
     let mut a = app();
     a.go(View::Home);
@@ -901,6 +925,9 @@ fn mouse() {
     let vol = hit_rect(&a, Hit::Volume);
     click(&mut a, vol.x + vol.width / 2, vol.y);
     assert!(matches!(a.cmds.last(), Some(Cmd::Volume(v)) if (v - 0.5).abs() < 0.06), "{:?}", a.cmds.last());
+    let level = a.volume;
+    a.handle(Msg::Mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: vol.x, row: vol.y, modifiers: KeyModifiers::NONE }, moment()));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Volume(level - 0.05)));
     // The song opens the full player, whose panels are clicked by name, and whose transport has next.
     let title = hit_rect(&a, Hit::Button(crate::app::Button::Full));
     click(&mut a, title.x + 1, title.y);
@@ -1472,6 +1499,12 @@ fn seeking() {
     a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: later, ..Default::default() });
     assert_eq!(a.now.position(later), 120_000);
 
+    a.now.state = State::Paused;
+    a.handle(press(MouseEventKind::ScrollUp));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Seek(125_000)));
+    a.handle(press(MouseEventKind::ScrollDown));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Seek(120_000)));
+
     // Seek bounds.
     let mut a = app();
     // On a list ← and → seek (on the cards of Home and Albums they move: , and . seek there).
@@ -1713,7 +1746,7 @@ fn an_own_playlists_rows_move_and_go() {
     let mut a = page(true);
     let edits: Vec<MenuLine> = [PlaylistEdit::MoveUp, PlaylistEdit::MoveDown, PlaylistEdit::Remove].map(|e| MenuLine::Act(MenuAct::Edit(e))).into();
     assert!(lines(&a).windows(3).any(|w| w == edits.as_slice()), "{:?}", lines(&a));
-    assert!(lines(&a).contains(&MenuLine::Act(MenuAct::RenamePlaylist)));
+    assert!(lines(&a).contains(&MenuLine::Act(MenuAct::EditPlaylist)));
     let up = lines(&a).iter().position(|l| *l == edits[0]).unwrap();
     if let Some(Overlay::Menu { sel, .. }) = &mut a.overlay {
         sel.at = up;
@@ -1722,8 +1755,29 @@ fn an_own_playlists_rows_move_and_go() {
     let songs = vec!["1".to_string(), "2".into(), "3".into()];
     let change = nori_host::session::PlaylistChange::Edit { songs, index: 1, edit: PlaylistEdit::MoveUp };
     assert!(a.cmds.contains(&Cmd::EditPlaylist { playlist: pl.clone(), change, said: "Moved".into() }), "{:?}", a.cmds);
+    let mut editor = page(true);
+    let server = client(&editor, r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.64.0","playlists":{}}}"#);
+    block_on(server.clone().read_now(nori_core::cache_policy::Read::PlaylistList)).unwrap();
+    editor.client = std::sync::Arc::downgrade(&server);
+    key(&mut editor, KeyCode::Esc);
+    draw(&mut editor, 100, 30);
+    let title = hit_rect(&editor, Hit::PlaylistTitle);
+    editor.handle(Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: title.x, row: title.y, modifiers: KeyModifiers::NONE }, moment()));
+    let edit = lines(&editor).iter().position(|l| *l == MenuLine::Act(MenuAct::EditPlaylist)).unwrap();
+    if let Some(Overlay::Menu { sel, .. }) = &mut editor.overlay {
+        sel.at = edit;
+    }
+    key(&mut editor, KeyCode::Enter);
+    let drawn = draw(&mut editor, 100, 30);
+    dump("playlist-editor", &drawn);
+    assert!(drawn.contains("Edit playlist") && drawn.contains("Rain"), "{drawn}");
+    key(&mut editor, KeyCode::Char('y'));
+    key(&mut editor, KeyCode::Tab);
+    editor.handle(Msg::Paste("cover.png".into()));
+    key(&mut editor, KeyCode::Enter);
+    assert!(matches!(editor.cmds.last(), Some(Cmd::PlaylistDetails { playlist, name, picture: Some(path) }) if playlist == &pl && name == "Rainy" && path == "cover.png"));
     let a = page(false);
-    assert!(!lines(&a).iter().any(|l| matches!(l, MenuLine::Act(MenuAct::Edit(_) | MenuAct::RenamePlaylist))), "{:?}", lines(&a));
+    assert!(!lines(&a).iter().any(|l| matches!(l, MenuLine::Act(MenuAct::Edit(_) | MenuAct::EditPlaylist))), "{:?}", lines(&a));
 }
 
 #[test]

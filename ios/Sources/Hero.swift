@@ -21,6 +21,7 @@ final class HeroHeader: UIView {
     /// The songs' fade under the head.
     private static let edgeHeight: CGFloat = 18
 
+    var held: (() -> Void)?
     var play: (() -> Void)?
     var shuffle: (() -> Void)?
     /// The artist line was tapped.
@@ -61,6 +62,12 @@ final class HeroHeader: UIView {
         backgroundColor = .clear
 
         let name = label(Fonts.title(kind == "artist" ? 32 : 27, .title1), look.ink, lines: 2)
+        if kind == "playlist" || kind == "artist" || kind == "album" {
+            for target in [name as UIView, picture].compactMap({ $0 }) {
+                target.isUserInteractionEnabled = true
+                target.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
+            }
+        }
         name.text = title
         name.textAlignment = .center
         let sub = label(Fonts.font(17, .medium, .headline), look.ink)
@@ -180,6 +187,10 @@ final class HeroHeader: UIView {
         let pausing = bits & 4 != 0
         playButton.set(pausing ? Say.pause : Say.play, pausing ? Glyph.pausePill : Glyph.playPill)
         shuffleButton.lit = bits & 1 != 0
+    }
+
+    @objc private func hold(_ press: UILongPressGestureRecognizer) {
+        if press.state == .began { held?() }
     }
 
     @objc private func subTapped() { subtitleTapped?() }

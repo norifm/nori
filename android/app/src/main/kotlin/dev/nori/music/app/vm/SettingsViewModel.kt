@@ -876,18 +876,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
 
-    /** [stream]'s bytes up to [most]. */
-    private fun readAtMost(stream: java.io.InputStream, most: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (out.size() < most) {
-            val n = stream.read(buffer, 0, minOf(buffer.size, most - out.size()))
-            if (n < 0) break
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
-    }
-
     /** Where the profiles' own pictures are kept (`profile_picture`), the app's files. */
     val dataDir: String = app.filesDir.path
 
@@ -1305,3 +1293,15 @@ fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map
     dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
         dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
     }
+
+/** [stream]'s bytes up to [most]. */
+internal fun readAtMost(stream: java.io.InputStream, most: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() < most) {
+        val n = stream.read(buffer, 0, minOf(buffer.size, most - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
+}

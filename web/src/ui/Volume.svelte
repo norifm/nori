@@ -2,6 +2,7 @@
   // The volume of the device playing: a speaker glyph and a slider. `ends`: the quiet speaker before the
   // slider and the loud one after it, as the full player's; `mute`: the speaker a button that mutes, and
   // again brings back the level it had, as the player bar's.
+  import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
@@ -20,7 +21,7 @@
   }
 </script>
 
-<div class="vol" class:mute>
+<div class="vol" class:mute use:wheel={(steps) => void player.control("wheel_volume", steps)}>
   {#if mute}
     <button class="glyph quiet" aria-label={W.volume} title={W.volume} onclick={toggle}><Icon name={glyph} /></button>
   {:else}

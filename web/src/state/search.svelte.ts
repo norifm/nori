@@ -87,6 +87,15 @@ export async function typed(text: string) {
   }
 }
 
+/** Keep the current kind and replace the old matches in place after a playlist write. */
+export function refreshPlaylistSearch() {
+  const query = request?.query;
+  if (!query || !search.view?.playlists.length) return;
+  request = { query };
+  clearTimeout(timer);
+  void show((part) => searchShowing(query, part));
+}
+
 /** Kind chip `kind` picked, null for All. */
 export async function pick(kind: Kind | null) {
   await show(() => ask<string>("search_pick", kind));

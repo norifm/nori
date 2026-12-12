@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -238,6 +239,13 @@ private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cl
 private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchResult, vm: SearchViewModel, actions: ActionsViewModel, play: (Song) -> Unit, cloud: CloudResults) {
     val nav = LocalNav.current
     val at = t.at.toInt()
+    val menu = LocalCardMenu.current
+    val hold: (() -> Unit)? = when (t.kind) {
+        SearchKind.PLAYLISTS -> ({ menu(dev.nori.music.app.vm.CardItem.OfPlaylist(r.playlists[at])) })
+        SearchKind.ALBUMS -> ({ menu(dev.nori.music.app.vm.CardItem.OfAlbum(r.albums[at])) })
+        SearchKind.ARTISTS -> ({ menu(dev.nori.music.app.vm.CardItem.OfArtist(r.artists[at])) })
+        SearchKind.SONGS -> null
+    }
     data class Top(val name: String, val line: String, val cover: String?, val remote: Boolean, val open: () -> Unit, val playIt: () -> Unit)
     val top = when (t.kind) {
         SearchKind.SONGS -> r.songs[at].let { s -> Top(say.title(s.title), s.artist, s.coverArt, s.isExternal, { play(s) }, { play(s) }) }
@@ -256,7 +264,7 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
     val url = vm.cover(top.cover, CoverSize.CARD)
     Box(
         Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).then(cloud.style(top.remote)).clip(TileShape).background(page)
-            .clickable(enabled = enabled, onClick = top.open).testTag("search-top"),
+            .secondaryClick(hold.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = top.open, onLongClick = hold).testTag("search-top"),
     ) {
         Row {
             Box(Modifier.size(TOP_HEIGHT)) {

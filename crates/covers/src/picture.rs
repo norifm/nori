@@ -41,15 +41,25 @@ impl std::error::Error for PictureError {}
 
 /// Picture file `bytes` as a profile's circle keeps it: center-cropped square, [`SIDE`] px, a PNG.
 pub fn square_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
+    square_png(bytes, SIDE)
+}
+
+/// The square PNG shown in the playlist editor and sent to the server.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_picture(bytes: Vec<u8>) -> Result<Vec<u8>, PictureError> {
+    square_png(&bytes, 1024)
+}
+
+fn square_png(bytes: &[u8], side: usize) -> Result<Vec<u8>, PictureError> {
     if bytes.len() > MOST_BYTES {
         return Err(PictureError::TooLarge);
     }
-    let px = Decoder::new().decode(bytes, SIDE, SIDE, Alpha::Straight).map_err(|e| match e {
+    let px = Decoder::new().decode(bytes, side, side, Alpha::Straight).map_err(|e| match e {
         DecodeError::TooLarge => PictureError::TooLarge,
         _ => PictureError::Unreadable,
     })?;
     let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, SIDE as u32, SIDE as u32);
+    let mut encoder = png::Encoder::new(&mut png, side as u32, side as u32);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().and_then(|mut w| w.write_image_data(&px)).map_err(|_| PictureError::NotKept)?;
@@ -75,9 +85,13 @@ pub fn picture_read_most() -> u32 {
 
 /// [`profile_picture_kept`] of the file at `from`, read no further than [`picture_read_most`].
 pub fn profile_picture_file_kept(data_dir: &Path, id: &str, from: &Path) -> Result<String, PictureError> {
+    profile_picture_kept(data_dir.to_string_lossy().into(), id.into(), picked_file(from)?)
+}
+
+pub fn picked_file(from: &Path) -> Result<Vec<u8>, PictureError> {
     let mut bytes = Vec::new();
     std::fs::File::open(from).and_then(|f| f.take(picture_read_most().into()).read_to_end(&mut bytes)).map_err(|_| PictureError::Unreadable)?;
-    profile_picture_kept(data_dir.to_string_lossy().into(), id.into(), bytes)
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -140,6 +154,15 @@ mod tests {
             // Scaled up, an edge's pixels blend a little of the next one beyond it.
             assert!(px.chunks(4).all(|p| p[0] < p[2] / 2), "{w}x{h}: only the middle");
         }
+    }
+
+    #[test]
+    fn playlist_art_keeps_the_center_at_cover_size() {
+        let png = playlist_picture(framed(300, 600)).unwrap();
+        let head = header(&png).unwrap();
+        assert_eq!((head.format, head.width, head.height), (Format::Png, 1024, 1024));
+        let px = Decoder::new().decode(&png, 32, 32, Alpha::Straight).unwrap();
+        assert!(px.as_chunks::<4>().0.iter().all(|p| p[2] > p[0]));
     }
 
     /// A file over the cap, or one that is no picture, is refused.

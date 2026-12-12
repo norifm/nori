@@ -40,12 +40,18 @@ pub struct CoverKey {
     pub size: CoverSize,
 }
 
-/// Messages from other threads to the UI thread.
+pub struct PlaylistPicture {
+    pub png: Vec<u8>,
+    pub pixels: Vec<u8>,
+}
+
 /// The side icons are decoded at.
 pub const ICON_SIDE: u32 = 96;
 
+/// Messages from other threads to the UI thread.
 pub enum Msg {
     Engine(Event),
+    PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
     Opened(u64, Box<Result<Session, String>>),
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
@@ -200,9 +206,8 @@ pub enum Msg {
 /// What a playlist write did, for the pages that show it.
 pub enum PlaylistChange {
     Made,
-    /// Its songs or its name, by id.
-    Changed(String),
-    Deleted(String),
+    Changed(PageAsk),
+    Deleted(PageAsk),
 }
 
 /// Sends [`Msg`]s to the UI thread: queued in the app's inbox, then the window is woken to drain it.

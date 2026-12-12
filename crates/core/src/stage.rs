@@ -169,6 +169,16 @@ pub fn seek_times(dragging: bool, drag: f32, held_ms: i64, position_ms: i64, dur
     SeekTimes { at_s: shown / 1000, left_s: (duration_ms - shown).max(0) / 1000 }
 }
 
+/// Positive wheel steps move forward or raise the volume.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn wheel_seek(position_ms: i64, steps: i32, duration_ms: i64) -> i64 {
+    seek_by(position_ms, i64::from(steps) * 5_000, duration_ms)
+}
+
+pub fn wheel_volume(level: f32, steps: i32) -> f32 {
+    (level + steps as f32 * 0.05).clamp(0.0, 1.0)
+}
+
 /// How far a remote's Left or Right moves the song while its seek bar is focused (a TV's D-pad).
 pub const REMOTE_SEEK_MS: i64 = 15_000;
 
@@ -278,6 +288,10 @@ mod tests {
 
     #[test]
     fn seeks_stay_in_the_song() {
+        assert_eq!(wheel_seek(13_000, -2, 60_000), 3_000);
+        assert_eq!(wheel_seek(58_000, 1, 60_000), 59_000);
+        assert_eq!(wheel_volume(0.98, 1), 1.0);
+        assert_eq!(wheel_volume(0.05, -2), 0.0);
         assert_eq!(remote_seek(60_000, true, 200_000), 75_000);
         assert_eq!(remote_seek(60_000, false, 200_000), 45_000);
         // Not before the start, and a second short of the end, so a step forward does not skip the song.

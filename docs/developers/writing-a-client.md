@@ -396,6 +396,20 @@ wholly in its client. What it shows still comes from the core.
   never compute them again.
 - nori does not decode HEIF or AVIF. The view keeps its placeholder.
 
+### Editing a playlist
+
+Open the same editor from the playlist menu and the page's edit button. Keep the playlist's source
+and its local or server identity with the dialog, even if the user opens another page. Ask
+`Client::playlist_editable_in` before offering edits and `Client::playlist_cover_allowed` before
+offering a picture. The latter needs an editable server playlist and a password on Navidrome 0.61
+or later. OpenSubsonic's `updatePlaylist` takes the name alone.
+
+Read at most `picture_read_most()` bytes from a picked file. Off the UI thread, `playlist_picture`
+crops the center square and returns a 1024 px PNG for the preview and the upload. Send the name
+and optional PNG together in `PlaylistChange::Details`. The client uploads the picture first through
+Navidrome's native API, then sends a changed name. If the second request fails, the server keeps
+the picture. Refresh the playlist and its cards after a save.
+
 ### The interface
 
 - **Screens** take each page's contents from the core as data.

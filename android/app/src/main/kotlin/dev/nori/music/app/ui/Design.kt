@@ -1267,7 +1267,7 @@ fun NavRow(
     val links = if (onClick != null && action != null) rememberRowLinks() else null
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier)
+            Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.secondaryClick(onLongClick).combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier)
                 .padding(start = Space.gutter, end = if (action != null) 4.dp else Space.gutter, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

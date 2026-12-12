@@ -359,6 +359,7 @@ impl Runner {
                 (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.import_serial) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
+                app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
                 app.output = match self.o.output.clone() {
                     Some(Output::Card(name)) => name,
@@ -1378,7 +1379,7 @@ impl Runner {
             },
             Cmd::AddToPlaylist { playlist, songs } => {
                 let said = crate::text::added_to(&playlist.name);
-                self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said);
+                self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said, None);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
             Cmd::ImportPlaylist { name, link, list, picks } => {
@@ -1426,7 +1427,8 @@ impl Runner {
                     let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
                 });
             }
-            Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said),
+            Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
+            Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said, None),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
                 nori_host::spawn("nori-mix", move || {
@@ -1641,7 +1643,7 @@ impl Runner {
 impl Runner {
     /// Changes `playlist` where it is kept, then says `said` and reads the playlists and its page again;
     /// a playlist that does not take the songs says why.
-    fn playlist_change(&self, s: &Session, app: &App, playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String) {
+    fn playlist_change(&self, s: &Session, app: &App, playlist: nori_core::Playlist, mut change: nori_host::session::PlaylistChange, said: String, picture: Option<String>) {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
         let (prefs, kinds) = (app.prefs.clone(), app.settings.own.kinds.clone());
         nori_host::spawn("nori-playlist", move || {
@@ -1649,11 +1651,18 @@ impl Runner {
                 let _ = tx.send(Msg::From(id, Box::new(m)));
             };
             let (name, page) = (playlist.name.clone(), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
+            if let (nori_host::session::PlaylistChange::Details { cover, .. }, Some(path)) = (&mut change, picture) {
+                match nori_covers::picture::picked_file(std::path::Path::new(&path)).and_then(nori_covers::picture::playlist_picture) {
+                    Ok(png) => *cover = Some(png),
+                    Err(e) => return send(Msg::Note { text: crate::text::picture_error(e).into(), error: true }),
+                }
+            }
+            let deleting = change == nori_host::session::PlaylistChange::Delete;
             match handle.playlist_change(playlist, change) {
                 Ok(nori_host::session::PlaylistChanged::Done { .. }) => {
                     send(Msg::Note { text: said, error: false });
                     send(Msg::Reload(crate::backend::Req::Playlists));
-                    send(Msg::Reload(page));
+                    send(if deleting { Msg::PlaylistDeleted(page) } else { Msg::Reload(page) });
                 }
                 Ok(nori_host::session::PlaylistChanged::Refused { why }) => {
                     let text = crate::text::playlist_refused(&name, &why, |source| crate::text::source_name(&prefs, &kinds, source));

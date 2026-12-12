@@ -120,6 +120,14 @@ impl SearchSession {
 }
 
 impl SearchSession {
+    /// A page reusing the same query needs fresh playlist matches after a write.
+    pub fn playlists_changed(&self) {
+        let mut s = self.session.lock();
+        if matches!(&s.answer, Answer::Server(r) if !r.playlists.is_empty()) {
+            s.answer = Answer::Asking(None);
+        }
+    }
+
     /// Keep a usable index answer or the first preview stable until the full answer arrives.
     fn preview(&self, query: &str, page: Page) -> Option<SearchView> {
         let Page::Found { v } = page else { return None };

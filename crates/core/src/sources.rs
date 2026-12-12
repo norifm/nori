@@ -757,7 +757,8 @@ pub enum PlaylistChange {
     Edit { songs: Vec<String>, index: u32, edit: crate::menus::PlaylistEdit },
     /// Row `from` of its songs (`songs`, by id) moved to `to`, as a drag does.
     Move { songs: Vec<String>, from: u32, to: u32 },
-    Rename { name: String },
+    /// The edited name and, when picked, a square PNG.
+    Details { name: String, cover: Option<Vec<u8>> },
     Delete,
 }
 
@@ -799,6 +800,13 @@ impl Client {
         }
     }
 
+    /// Whether this playlist's source accepts a replacement cover.
+    pub fn playlist_cover_allowed(self: Arc<Self>, playlist: crate::Playlist) -> bool {
+        !playlist.mixed
+            && self.playlist_editable_in(&playlist, &self.core.user_of(&playlist.source).unwrap_or_default())
+            && self.in_source(&playlist.source).is_ok_and(|c| c.takes_playlist_covers())
+    }
+
     /// Changes `playlist` where it is kept: nori's own on this device, a source's in that source, which
     /// takes only its own songs ([`crate::menus::playlist_refusal`]). A playlist kept downloaded follows.
     pub async fn playlist_change(self: Arc<Self>, playlist: crate::Playlist, change: PlaylistChange) -> NetResult<PlaylistChanged> {
@@ -807,6 +815,19 @@ impl Client {
             return Err(crate::transport::NetError::PlaylistReadOnly);
         }
         let id = playlist.id.clone();
+        let mut change = change;
+        if let PlaylistChange::Details { name, cover } = &mut change {
+            *name = name.trim().to_owned();
+            if name.is_empty() || (cover.is_some() && !self.clone().playlist_cover_allowed(playlist.clone())) {
+                return Err(crate::transport::NetError::PlaylistReadOnly);
+            }
+            if let Some(png) = cover {
+                self.in_source(&playlist.source)?.upload_playlist_cover(&id, png).await?;
+            }
+            if *name == playlist.name {
+                return Ok(PlaylistChanged::Done { kept: Default::default() });
+            }
+        }
         if let PlaylistChange::Add { songs } = &change {
             if let Some(why) = crate::menus::playlist_refusal(&playlist, songs) {
                 return Ok(PlaylistChanged::Refused { why });
@@ -823,7 +844,7 @@ impl Client {
                 PlaylistChange::Add { songs } => self.core.mixed_playlist_add(id, songs),
                 PlaylistChange::Edit { index, edit, .. } => self.core.mixed_playlist_edit(id, index, edit),
                 PlaylistChange::Move { from, to, .. } => self.core.mixed_playlist_move(id, from, to),
-                PlaylistChange::Rename { name } => self.core.mixed_playlist_rename(id, name),
+                PlaylistChange::Details { name, .. } => self.core.mixed_playlist_rename(id, name),
                 PlaylistChange::Delete => self.core.mixed_playlist_delete(id),
             }?;
             return Ok(PlaylistChanged::Done { kept: Default::default() });
@@ -838,7 +859,7 @@ impl Client {
                 Some(w) => w,
                 None => return Ok(PlaylistChanged::Done { kept: Default::default() }),
             },
-            PlaylistChange::Rename { name } => Write::RenamePlaylist { id, name },
+            PlaylistChange::Details { name, .. } => Write::RenamePlaylist { id, name },
             PlaylistChange::Delete => Write::DeletePlaylist { id },
         };
         let c = self.in_source(&playlist.source)?;
@@ -967,6 +988,43 @@ pub(crate) mod tests {
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
         c.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
         (c, wire)
+    }
+
+    #[test]
+    fn playlist_cover_goes_only_to_its_server() {
+        let (group, other) = merged();
+        let (member, wire) = client(NetProfile { url: "https://music/nd".into(), ..Default::default() });
+        group.core.source_added("nd".into(), member.clone()).unwrap();
+        let p = crate::Playlist { source: Some("nd".into()), id: "p &1".into(), name: "Road".into(), ..Default::default() };
+        let details = |name: &str| PlaylistChange::Details { name: name.into(), cover: Some(vec![0, 255, 1]) };
+        for (kind, version, offered) in [("other", "1.0", false), ("navidrome", "0.60.3", false), ("Navidrome", "0.61.0 (build)", true)] {
+            member.core.heard_from_server(crate::ServerInfo { server_type: kind.into(), server_version: version.into(), ..Default::default() });
+            assert_eq!(group.clone().playlist_cover_allowed(p.clone()), offered);
+        }
+        for blocked in [crate::Playlist { mixed: true, ..p.clone() }, crate::Playlist { read_only: Some(true), ..p.clone() }] {
+            assert!(block(group.clone().playlist_change(blocked, details("Trip"))).is_err());
+        }
+        assert!(wire.asked().is_empty());
+        wire.answer(r#"{"token":"session"}"#);
+        wire.answer(r#"{"status":"ok"}"#);
+        block(group.clone().playlist_change(p.clone(), details("Road"))).unwrap();
+        let sent = wire.sent.lock().clone();
+        assert_eq!(wire.asked().len(), 2, "changing only the picture leaves the name alone");
+        assert_eq!(sent[1].url, "https://music/nd/api/playlist/p%20%261/image");
+        assert_eq!(sent[1].headers["x-nd-authorization"], "Bearer session");
+        let body = sent[1].body.as_deref().unwrap();
+        assert!(String::from_utf8_lossy(body).contains("name=\"image\""));
+        assert!(body.windows(3).any(|b| b == [0, 255, 1]));
+        wire.answer(r#"{"token":"session"}"#);
+        wire.answers.lock().push_back(Ok((403, vec![])));
+        assert!(matches!(block(group.clone().playlist_change(p.clone(), details("Trip"))), Err(crate::transport::NetError::Http { status: 403 })));
+        assert_eq!(wire.asked().len(), 4, "a refused picture also leaves the name alone");
+        wire.answer(r#"{"token":"session"}"#);
+        wire.answer(r#"{"status":"ok"}"#);
+        wire.answer(crate::client::tests::OK);
+        block(group.playlist_change(p, details(" Trip "))).unwrap();
+        assert!(wire.asked().last().unwrap().contains("name=Trip"));
+        assert!(other.asked().is_empty());
     }
 
     fn ids(songs: &[crate::Song]) -> Vec<(&str, Option<&str>)> {
@@ -1732,7 +1790,7 @@ pub(crate) mod tests {
         let star = |c: &Client| c.core.starred(crate::client::Starrable::Song, "f-2", false);
         assert_eq!((star(&a), star(&b), star(&g)), (false, false, false), "and written nowhere");
         let lost = crate::Playlist { id: "f-own".into(), ..Default::default() };
-        assert!(block(g.clone().playlist_change(lost, PlaylistChange::Rename { name: "x".into() })).is_err(), "a playlist that lost its source changes nowhere");
+        assert!(block(g.clone().playlist_change(lost, PlaylistChange::Details { name: "x".into(), cover: None })).is_err(), "a playlist that lost its source changes nowhere");
         assert!(block(g.clone().radio_in(None, "f-1".into())).is_err(), "nothing to read in the group itself");
     }
 

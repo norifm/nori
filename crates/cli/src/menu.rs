@@ -35,7 +35,8 @@ pub enum MenuAct {
     Page(PageAction),
     /// The account's own playlist shown: a change of the song's row, or its name.
     Edit(PlaylistEdit),
-    RenamePlaylist,
+    EditPlaylist,
+    DeletePlaylist,
     /// The item pinned to the top of the Library's All list (true), or let go.
     LibraryPin(bool),
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
@@ -47,11 +48,25 @@ fn offered(a: &SongAction) -> bool {
     !matches!(a, SongAction::AddToLibrary | SongAction::Details)
 }
 
+fn playlist_actions() -> [MenuLine; 2] {
+    [MenuAct::EditPlaylist, MenuAct::DeletePlaylist].map(MenuLine::Act)
+}
+
 impl App {
     /// Opens the menu of the song playing (from the full player), or of what is selected.
     pub fn open_menu(&mut self) {
         let from_player = self.full && matches!(self.panel, Panel::Playing | Panel::Lyrics);
         let item = if from_player { self.song.clone().map(|s| Item::Song(vec![s], 0)) } else { self.selected() };
+        self.item_menu(item, from_player);
+    }
+
+    pub(crate) fn playlist_menu(&mut self) {
+        if let Some(Page::Playlist { detail: Load::Ready(d), .. }) = self.page() {
+            self.item_menu(Some(Item::Playlist(d.playlist.clone())), false);
+        }
+    }
+
+    fn item_menu(&mut self, item: Option<Item>, from_player: bool) {
         let menu = match item {
             Some(Item::Song(songs, at)) => {
                 let song = songs[at].clone();
@@ -78,7 +93,11 @@ impl App {
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
                 let pin = self.library_row().map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
-                let lines = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
+                let editable = matches!(&item, Item::Playlist(p) if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())));
+                let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
+                if editable {
+                    lines.extend(playlist_actions());
+                }
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }
             _ => None,
@@ -138,7 +157,7 @@ impl App {
             lines.push(MenuLine::Act(MenuAct::SaveMix));
         }
         if self.own_playlist().is_some() {
-            lines.push(MenuLine::Act(MenuAct::RenamePlaylist));
+            lines.extend(playlist_actions());
         }
         lines.extend(self.page_actions().into_iter().filter(|a| *a != PageAction::Edit).map(|a| MenuLine::Act(MenuAct::Page(a))));
         lines
@@ -174,10 +193,21 @@ impl App {
                     self.reload_list();
                 }
             }
-            (MenuAct::RenamePlaylist, _) => {
-                if let Some(d) = self.own_playlist() {
-                    let target = Target::PlaylistName(d.playlist.clone());
-                    self.overlay = Some(Overlay::Input { title: crate::text::rename_playlist().into(), text: d.playlist.name.clone(), secret: false, target });
+            (a @ (MenuAct::EditPlaylist | MenuAct::DeletePlaylist), _) => {
+                let playlist = match item {
+                    Item::Playlist(p) => Some(p),
+                    _ => self.own_playlist().map(|d| d.playlist.clone()),
+                };
+                if let Some(p) = playlist {
+                    if a == MenuAct::EditPlaylist {
+                        let picture = self.client.upgrade().filter(|c| c.clone().playlist_cover_allowed(p.clone())).map(|_| String::new());
+                        self.overlay = Some(Overlay::PlaylistEditor { name: p.name.clone(), playlist: p, picture, choosing: false });
+                    } else {
+                        let title = crate::i18n_gen::tr("Delete “%1$s”?").replace("%1$s", &p.name);
+                        let said = crate::i18n_gen::tr("Deleted {name}").replace("{name}", &p.name);
+                        let cmd = Cmd::EditPlaylist { playlist: p, change: nori_host::session::PlaylistChange::Delete, said };
+                        self.overlay = Some(Overlay::Confirm { title, lines: vec![], yes: crate::i18n_gen::tr("Delete").into(), cmd: Box::new(cmd), link: None, scroll: 0 });
+                    }
                 }
             }
             (MenuAct::Plugin(mut e, v), _) => {

@@ -395,6 +395,29 @@ fn edit_bit(edit: PlaylistEdit) -> i32 {
     }
 }
 
+/// Saves a playlist name and an optional picked image. Blocks.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8. A non-null image holds len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_save(playlist: *const c_char, old: *const c_char, name: *const c_char, image: *const u8, len: usize) -> *mut c_char {
+    nori_core::door::door(|| {
+        let mut p = ItemRef::taken(&c_text(playlist)).playlist();
+        p.name = c_text(old);
+        let cover = if image.is_null() || len == 0 {
+            None
+        } else {
+            if len > nori_covers::picture::MOST_BYTES {
+                return action(Ok(false));
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(image, len) };
+            let Ok(png) = nori_covers::picture::playlist_picture(bytes.to_vec()) else { return action(Ok(false)) };
+            Some(png)
+        };
+        changed(p, PlaylistChange::Details { name: c_text(name), cover })
+    })
+}
+
 /// Deletes playlist `playlist` (its page's `ref`) where it is kept. Blocks. The action value is true when done.
 ///
 /// # Safety

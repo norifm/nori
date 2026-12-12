@@ -60,6 +60,7 @@ pub enum Msg {
     Indexed(String),
     /// A plugin's cast started, changed or ended (None).
     Cast(Option<nori_plugins::Cast>),
+    PlaylistDeleted(Req),
     /// Read again what `Req` reads, where it is on screen.
     Reload(Req),
     /// The queue another device left on the server, to offer here.
@@ -180,6 +181,7 @@ impl Msg {
             Msg::Indexed(text) => format!("indexed: {text}"),
             Msg::Cast(c) => format!("cast {c:?}"),
             Msg::Offer(o) => format!("queue offered: {}", o.is_some()),
+            Msg::PlaylistDeleted(_) => "playlist deleted".into(),
             Msg::Reload(r) => format!("read {r:?} again"),
             Msg::LoggedIn(r) => format!("logged in: {}", r.is_ok()),
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),

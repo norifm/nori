@@ -1379,6 +1379,7 @@ impl Handle {
     pub fn playlist_change(&self, playlist: nori_core::Playlist, change: PlaylistChange) -> Result<PlaylistChanged, NetError> {
         let changed = block_on(self.client.clone().playlist_change(playlist, change))?;
         if let PlaylistChanged::Done { kept } = &changed {
+            self.search.playlists_changed();
             self.kept_changed(kept.clone());
         }
         Ok(changed)
@@ -2592,6 +2593,21 @@ mod tests {
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
         let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         assert!(matches!(s.search_typed("orchard").answer, SearchShown::NothingFound), "not asking a server it never asks");
+    }
+
+    #[test]
+    fn editing_a_playlist_reopens_its_search() {
+        use nori_core::search::SearchShown;
+        let dir = nori_testdir::TempDir::new("playlist-search");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
+        let s = Session::open(test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))).unwrap();
+        let p = s.core.mixed_playlist_create("Orchard".into(), vec![]).unwrap();
+        let query = s.search_typed("orchard").query;
+        s.search.server(query, nori_core::SearchResult { playlists: vec![p.clone()], ..Default::default() }).unwrap();
+        s.playlist_change(p, PlaylistChange::Details { name: "Orchard walk".into(), cover: None }).unwrap();
+        let view = s.search_typed("orchard");
+        assert!(matches!(view.answer, SearchShown::Asking { .. }));
     }
 
     #[test]

@@ -155,6 +155,8 @@
     <string name="similar_artists">Similar artists</string>
     <string name="sleep_timer">Sleep timer</string>
     <string name="add_to_playlist">Add to playlist</string>
+    <string name="edit_playlist">Edit playlist</string>
+    <string name="playlist_saved">Playlist saved</string>
     <string name="playlist_name">Playlist name</string>
     <plurals name="playlist_has_all">
         <item quantity="one">Has it</item>

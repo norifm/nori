@@ -806,6 +806,8 @@ pub struct App {
     /// The downloads asked to be removed, waiting for the ask sheet's yes.
     removing: Vec<nori_core::ItemKey>,
     picker: Vec<nori_core::menus::PlaylistChoice>,
+    playlist_editor: u64,
+    picked_cover: Option<Vec<u8>>,
     /// The sleep timer's choices as offered.
     sleep_choices: Vec<nori_core::menus::SleepChoice>,
     /// Whose playback the player shows and controls, as last read.
@@ -858,7 +860,10 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
         let Some(m) = main.upgrade() else { return };
         if card.kind != 3 {
             let mut pin = 0;
-            app.with(|a| pin = a.menu_pin(&card));
+            app.with(|a| {
+                pin = a.menu_pin(&card);
+                m.set_menu_editable(card.kind == 2 && a.editable(&card_playlist(&card)));
+            });
             m.set_menu_pin(pin);
             return m.invoke_card_menu_at(card, picture, x, y);
         }
@@ -892,6 +897,8 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) ->
             m.invoke_player_changed();
         }
     }));
+    bar.on_wheel_seek(to_main_with(ui, |m, n| m.invoke_wheel_seek(n)));
+    bar.on_wheel_volume(to_main_with(ui, |m, n| m.invoke_wheel_volume(n)));
     bar.on_seek(to_main_with(ui, |m, v| m.invoke_seek(v)));
     bar.on_set_volume(to_main_with(ui, |m, v| m.invoke_set_volume(v)));
     bar.on_song_menu(to_main_with(ui, |m, x| {
@@ -1340,6 +1347,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             emptying: None,
             removing: Vec::new(),
             picker: Vec::new(),
+            playlist_editor: 0,
+            picked_cover: None,
             sleep_choices: Vec::new(),
             playback: Playback::Here,
             jam_controls: None,
@@ -1684,8 +1693,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_lyrics_nudge, h, |a, dir| a.lyrics_nudge(dir));
     on!(ui.on_add_to_playlist, h, |a, i| a.add_to_playlist(Ok(i as usize)));
     on!(ui.on_add_to_new_playlist, h, |a, name| a.add_to_playlist(Err(name.into())));
-    on!(ui.on_rename_playlist, h, |a, id, name| a.rename_playlist(id.into(), name.as_str()));
-    on!(ui.on_delete_playlist, h, |a, id, name| a.delete_playlist(id.into(), name.into()));
+    on!(ui.on_editing_playlist, h, |a, c| {
+        a.playlist_editor += 1;
+        a.picked_cover = None;
+        a.ui().set_cover_allowed(a.session.as_ref().is_some_and(|s| s.client.clone().playlist_cover_allowed(card_playlist(&c))));
+    });
+    on!(ui.on_choose_cover, h, |a| a.choose_cover());
+    on!(ui.on_save_playlist, h, |a, card, name| a.save_playlist(card, name.as_str()));
+    on!(ui.on_delete_playlist, h, |a, card| a.delete_playlist(card));
+    on!(ui.on_editor_closed, h, |a| a.picked_cover = None);
     on!(ui.on_play_page, h, |a, shuffle| a.play_page(shuffle));
     on!(ui.on_page_star, h, |a| a.star_page());
     on!(ui.on_page_act, h, |a, act| a.page_act(act));
@@ -1714,12 +1730,19 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_next, h, |a| a.on_session(|s| s.next()));
     on!(ui.on_previous, h, |a| a.on_session(|s| s.previous()));
-    on!(ui.on_seek, h, |a, f| a.seek(f));
-    on!(ui.on_set_volume, h, |a, v| {
-        a.on_session(|s| s.set_volume(v));
-        a.ui().set_volume(v);
-        a.mirror();
+    on!(ui.on_wheel_seek, h, |a, steps| {
+        if let Some(s) = a.song.as_ref().filter(|s| s.duration > 0) {
+            let ms = nori_core::stage::wheel_seek(a.position_now(), steps, s.duration as i64 * 1000);
+            position_shown(&a.ui(), a.player.as_ref(), ms as i32);
+            a.seek_to(ms);
+        }
     });
+    on!(ui.on_wheel_volume, h, |a, steps| {
+        let v = nori_core::stage::wheel_volume(a.ui().get_volume(), steps);
+        a.set_volume(v);
+    });
+    on!(ui.on_seek, h, |a, f| a.seek(f));
+    on!(ui.on_set_volume, h, |a, v| a.set_volume(v));
     on!(ui.on_toggle_shuffle, h, |a| {
         let on = !a.ui().get_shuffle();
         a.on_session(|s| s.shuffle(on));
@@ -2800,6 +2823,7 @@ impl App {
             PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id, _) | PageAsk::DownloadedArtist { id, .. } | PageAsk::DownloadedPlaylist { id, .. } => id.as_str().into(),
             _ => "".into(),
         });
+        ui.set_page_mixed(matches!(&ask, PageAsk::Playlist(_, PlaylistAt::Device) | PageAsk::DownloadedPlaylist { mixed: true, .. }));
         ui.set_page_source(match &ask {
             PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::DownloadedArtist { source, .. } | PageAsk::Playlist(_, PlaylistAt::Source { source }) | PageAsk::DownloadedPlaylist { source, .. } => card_source(source),
             _ => SharedString::default(),
@@ -4773,7 +4797,7 @@ impl App {
             Ok(i) => {
                 let Some(c) = self.picker.get(i) else { return };
                 let (playlist, songs) = (c.playlist.clone(), c.adds.clone());
-                let (done, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist.id.clone()));
+                let (done, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
                 self.playlist_change(move |h| h.playlist_change(playlist, nori_core::sources::PlaylistChange::Add { songs }), done, change);
             }
             Err(name) => {
@@ -5003,7 +5027,7 @@ impl App {
         use nori_core::imported::ImportUpdated;
         match done {
             Ok(ImportUpdated::Done { added, removed, ask }) => {
-                self.playlist_changed(&words::synced(added, removed), PlaylistChange::Changed(playlist.id.clone()));
+                self.playlist_changed(&words::synced(added, removed), PlaylistChange::Changed(playlist_ask(&playlist)));
                 if !ask.is_empty() {
                     self.import_opened();
                     self.ui().set_loading(false);
@@ -5037,7 +5061,7 @@ impl App {
         let (picks, chosen) = (review.review.picks.clone(), review.review.found());
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-answer", move || {
-            let (text, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist.id.clone()));
+            let (text, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
             match handle.playlist_import_answer(playlist, asked, picks) {
                 Ok(()) if chosen > 0 => tx.send(Msg::Playlist { text, change }),
                 Ok(()) => {}
@@ -5060,28 +5084,27 @@ impl App {
         let Some(p) = self.page_playlist().cloned() else { return };
         let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
         let done = if edit == PlaylistEdit::Remove { words::removed_from_playlist(&p.name) } else { words::moved().into() };
-        let change = PlaylistChange::Changed(p.id.clone());
+        let change = PlaylistChange::Changed(playlist_ask(&p));
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit }), done, change);
     }
 
-    /// Names playlist `id` `name`, as the dialog opened for it asked.
-    fn rename_playlist(&self, id: String, name: &str) {
+    fn save_playlist(&mut self, card: Card, name: &str) {
         let name = name.trim();
         if name.is_empty() {
             return;
         }
         self.ui().set_rename_open(false);
-        let p = self.page_playlist().filter(|p| p.id == id).cloned().unwrap_or_else(|| nori_core::Playlist { id, ..Default::default() });
-        let (done, name) = (words::playlist_renamed(name), name.to_string());
-        let change = PlaylistChange::Changed(p.id.clone());
-        self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Rename { name }), done, change);
+        let p = card_playlist(&card);
+        let cover = self.picked_cover.take();
+        let (done, name) = (crate::i18n_gen::tr("Playlist saved").into(), name.to_string());
+        let change = PlaylistChange::Changed(playlist_ask(&p));
+        self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Details { name, cover }), done, change);
     }
 
-    /// Deletes playlist `id`, called `name`, once the dialog opened for it asked.
-    fn delete_playlist(&self, id: String, name: String) {
+    fn delete_playlist(&self, card: Card) {
         self.ui().set_delete_open(false);
-        let p = self.page_playlist().filter(|p| p.id == id).cloned().unwrap_or_else(|| nori_core::Playlist { id, name: name.clone(), ..Default::default() });
-        let (done, change) = (words::playlist_deleted(&name), PlaylistChange::Deleted(p.id.clone()));
+        let p = card_playlist(&card);
+        let (done, change) = (words::playlist_deleted(&p.name), PlaylistChange::Deleted(playlist_ask(&p)));
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Delete), done, change);
     }
 
@@ -5099,21 +5122,35 @@ impl App {
         });
     }
 
-    /// A playlist write the server took: the playlists are read again, and the page of the one it changed,
-    /// or Back from it once deleted.
+    /// Refresh the collection in place, or leave the deleted playlist's page.
     fn playlist_changed(&mut self, text: &str, change: PlaylistChange) {
+        use nori_core::settings::HomeRow;
         self.say(text, false);
-        self.on_session(|s| s.load(Req::Page(PageAsk::Playlists)));
-        let on_page = self.ui().get_view() == View::Page;
-        let shown = |id: &str| on_page && self.page_playlist().is_some_and(|p| p.id == id);
+        let ui = self.ui();
+        let view = ui.get_view();
+        self.on_session(|s| {
+            match view {
+                View::All => s.load(self.library_req()),
+                View::Home => s.load(Req::Home(self.home_rows.clone())),
+                View::Shelf => {
+                    if let Some(row @ (HomeRow::Playlists | HomeRow::Pinned)) = self.row_view.as_ref().map(|v| v.row) {
+                        s.load(Req::Page(PageAsk::HomeRow { row, offset: 0 }));
+                    }
+                }
+                _ => s.load(Req::Page(PageAsk::Playlists)),
+            }
+            if !self.search_found.playlists.is_empty() {
+                s.search_server(ui.get_search_query().to_string());
+            }
+        });
+        let shown = self.page_playlist().filter(|_| view == View::Page).map(playlist_ask);
         match change {
-            PlaylistChange::Changed(id) if shown(&id) => {
-                let Some(ask) = self.page_playlist().map(playlist_ask) else { return };
+            PlaylistChange::Changed(ask) if shown.as_ref() == Some(&ask) => {
                 self.load(Req::Page(ask));
                 // Read again in place: the page stays while it comes.
                 self.ui().set_loading(false);
             }
-            PlaylistChange::Deleted(id) if shown(&id) => self.back(),
+            PlaylistChange::Deleted(ask) if shown.as_ref() == Some(&ask) => self.back(),
             _ => {}
         }
     }
@@ -5146,6 +5183,12 @@ impl App {
             let origin = fetch.origin();
             self.on_session(|s| s.play(songs.to_vec(), 0, shuffle, Some(origin)));
         }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.on_session(|s| s.set_volume(v));
+        self.ui().set_volume(v);
+        self.mirror();
     }
 
     fn seek(&mut self, fraction: f32) {
@@ -6872,6 +6915,19 @@ impl App {
                 self.output_shown();
                 self.devices_shown();
             }
+            Msg::PlaylistPicture(serial, result) => {
+                if self.playlist_editor == serial && self.ui().get_rename_open() {
+                    self.ui().set_picking_cover(false);
+                    let Some(result) = result else { return };
+                    match result {
+                        Ok(session::PlaylistPicture { png, pixels }) => {
+                            self.picked_cover = Some(png);
+                            self.ui().set_picked_cover(self.compositor.picture(&pixels, 144, 144));
+                        }
+                        Err(e) => self.say(words::picture_error(e), true),
+                    }
+                }
+            }
             Msg::PicturePicked { id, picked } => self.picture_picked(&id, picked),
             Msg::DownloadFolderPicked(picked) => {
                 self.download_location_change = None;
@@ -8112,14 +8168,30 @@ impl App {
         }
     }
 
+    fn choose_cover(&self) {
+        let ui = self.ui();
+        if ui.get_picking_cover() {
+            return;
+        }
+        ui.set_picking_cover(true);
+        let (tx, serial) = (self.tx.clone(), self.playlist_editor);
+        nori_host::spawn("nori-playlist-picture", move || {
+            let Some(file) = pick_picture() else { return tx.send(Msg::PlaylistPicture(serial, None)) };
+            let picked = nori_covers::picture::picked_file(file.path()).and_then(nori_covers::picture::playlist_picture).and_then(|png| {
+                let pixels = nori_covers::Decoder::new().decode(&png, 144, 144, nori_covers::Alpha::Straight).map_err(|_| nori_covers::PictureError::Unreadable)?;
+                Ok(session::PlaylistPicture { png, pixels })
+            });
+            tx.send(Msg::PlaylistPicture(serial, Some(picked)));
+        });
+    }
+
     /// Profile `id`'s circle takes a picture from a file the user picks, made square and kept away from
     /// the window's thread ([`Msg::PicturePicked`]).
     fn choose_picture(&mut self, id: String) {
         let data = self.root.data().to_path_buf();
         let tx = self.tx.clone();
         nori_host::spawn("nori-picture", move || {
-            let dialog = rfd::AsyncFileDialog::new().add_filter(crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"]);
-            let Some(file) = pollster::block_on(dialog.pick_file()) else { return };
+            let Some(file) = pick_picture() else { return };
             tx.send(Msg::PicturePicked { picked: nori_covers::profile_picture_file_kept(&data, &id, file.path()), id });
         });
     }
@@ -8865,13 +8937,27 @@ fn artist_card(a: &nori_core::Artist) -> Card {
     Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, ..Default::default() }
 }
 
+fn pick_picture() -> Option<rfd::FileHandle> {
+    let dialog = rfd::AsyncFileDialog::new().add_filter(crate::i18n_gen::tr("Pictures"), &["jpg", "jpeg", "png", "webp", "gif"]);
+    pollster::block_on(dialog.pick_file())
+}
+
+fn card_playlist(c: &Card) -> nori_core::Playlist {
+    nori_core::Playlist {
+        id: c.id.to_string(), name: c.title.to_string(), source: source_of(&c.source), mixed: c.mixed,
+        owner: (!c.owner.is_empty()).then(|| c.owner.to_string()),
+        read_only: (c.readonly || c.writable).then_some(c.readonly),
+        ..Default::default()
+    }
+}
+
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
 fn playlist_card(p: &nori_core::Playlist) -> Card {
     let sub = match &p.comment {
         Some(line) if p.song_count == 0 => line.clone(),
         _ => words::songs(p.song_count as usize),
     };
-    Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
+    Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
 
 /// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
@@ -12148,6 +12234,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_wheel_moves_only_the_bar_under_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = pill();
+        bar.window().set_size(slint::LogicalSize::new(1200.0, 64.0));
+        bar.set_room(1200.0);
+        bar.set_has_song(true);
+        bar.set_duration_ms(200_000);
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let seen = steps.clone();
+        bar.on_wheel_volume(move |n| seen.borrow_mut().push(("volume", n)));
+        let seen = steps.clone();
+        bar.on_wheel_seek(move |n| seen.borrow_mut().push(("seek", n)));
+        bar.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        bar.window().take_snapshot().unwrap();
+        let mut tracks: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&bar, "Bar")
+            .map(|e| slint::LogicalPosition::new(e.absolute_position().x + e.size().width / 2.0, e.absolute_position().y + e.size().height / 2.0))
+            .collect();
+        tracks.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(tracks.len(), 2);
+        let scroll = |position, delta_y| bar.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y });
+        let hover = |position| bar.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        hover(tracks[0]);
+        scroll(tracks[0], 90.0);
+        hover(tracks[1]);
+        scroll(tracks[1], -30.0);
+        scroll(tracks[1], -30.0);
+        scroll(tracks[1], 90.0);
+        bar.set_can_seek(false);
+        hover(tracks[0]);
+        scroll(tracks[0], 90.0);
+        assert_eq!(*steps.borrow(), [("seek", 1), ("volume", -1), ("volume", 1)], "{tracks:?}");
+    }
+
+    #[test]
     fn volume_and_seek_animate_between_updates() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -13728,9 +13852,9 @@ pub(crate) mod tests {
         ui.set_page_editable(true);
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
-        ui.on_rename_playlist(move |id, name| seen.borrow_mut().push(format!("rename {id} {name}")));
+        ui.on_save_playlist(move |card, name| seen.borrow_mut().push(format!("rename {} {name}", card.id)));
         let seen = did.clone();
-        ui.on_delete_playlist(move |id, name| seen.borrow_mut().push(format!("delete {id} {name}")));
+        ui.on_delete_playlist(move |card| seen.borrow_mut().push(format!("delete {} {}", card.id, card.title)));
         ui.show().unwrap();
         let settle = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -13756,6 +13880,14 @@ pub(crate) mod tests {
         let (cancel, confirm) = ((675.0, 170.0), (765.0, 170.0));
         tap(rename.0, rename.1);
         assert_eq!(ui.get_rename_name(), "Road trip", "the field starts with the playlist's name");
+        ui.set_rename_open(false);
+        ui.set_cover_allowed(true);
+        tap(rename.0, rename.1);
+        assert!(titled("Choose picture"));
+        shot(&ui, "playlist-editor");
+        ui.set_rename_open(false);
+        ui.set_cover_allowed(false);
+        tap(rename.0, rename.1);
         ui.set_rename_name("Rain".into());
         tap(confirm.0, 189.0 + below());
         assert_eq!(*did.borrow(), ["rename road Rain"]);

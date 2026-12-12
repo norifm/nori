@@ -461,6 +461,19 @@ impl Nori {
         self.with(|h| h.previous());
     }
 
+    pub fn wheel_seek(&self, steps: i32) {
+        self.with(|h| {
+            let now = h.now();
+            if let Some(song) = now.song.as_ref().filter(|s| s.duration > 0) {
+                h.seek(nori_core::stage::wheel_seek(now.position_now(), steps, song.duration as i64 * 1000));
+            }
+        });
+    }
+
+    pub fn wheel_volume(&self, steps: i32) {
+        self.with(|h| h.set_volume(nori_core::stage::wheel_volume(h.volume(), steps)));
+    }
+
     pub fn seek(&self, ms: f64) {
         self.with(|h| h.seek(ms as i64));
     }

@@ -1306,6 +1306,9 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     if area.height < 5 {
         return;
     }
+    if matches!(p, Page::Playlist { detail: Load::Ready(_), .. }) {
+        hits.push((row_of(area, 0), Hit::PlaylistTitle));
+    }
     // The title, and the seal at its end.
     let sealed = star;
     let seal_w = if sealed.is_some() { 3 } else { 0 };
@@ -3205,6 +3208,21 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let r = centred(area, w, lines.len() as u16 + 3);
             let inner = popup(f, r, Span::styled(crate::text::pair_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
+        }
+        Overlay::PlaylistEditor { name, picture, choosing, .. } => {
+            let r = centred(area, 72.min(area.width), if picture.is_some() { 7 } else { 5 });
+            let inner = popup(f, r, Span::styled(format!(" {} ", crate::text::edit_playlist()), bold().fg(t.ink)), t);
+            let mut lines = Vec::new();
+            for (i, (label, value)) in [(tr("Playlist name"), Some(name)), (tr("Picture file"), picture.as_mut())].into_iter().enumerate() {
+                let Some(value) = value else { continue };
+                let active = *choosing == (i == 1);
+                let cursor = if active { "▏" } else { "" };
+                lines.push(Line::from(vec![Span::styled(format!(" {label:<16}"), if active { t.current() } else { t.dim() }), Span::raw(format!("{value}{cursor}"))]));
+                lines.push(Line::default());
+            }
+            let hint = if picture.is_some() { tr("tab next field · enter save · esc cancel") } else { tr("enter keeps, esc drops") };
+            lines.push(Line::from(Span::styled(format!(" {hint}"), t.dim())));
+            put(f, Paragraph::new(lines), inner);
         }
         Overlay::Proxy(d) => {
             let w = 64.min(area.width);

@@ -169,7 +169,8 @@ pub enum Cmd {
     ImportMatch { serial: u32, songs: Vec<nori_core::M3uEntry>, from: u32 },
     /// Searches what may stand in for row `row` of import `serial`.
     StandIns { serial: u32, row: usize, entry: nori_core::M3uEntry, query: String },
-    /// A change of `playlist` (renamed, a song moved or taken out), and what is said once it is made.
+    /// The edited name and the path of a replacement cover, if picked.
+    PlaylistDetails { playlist: Playlist, name: String, picture: Option<String> },
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
     /// Reads which of these songs are downloaded.
     ReadDownloads(Vec<nori_core::ItemKey>),
@@ -1599,6 +1600,7 @@ impl QueueRow {
 
 /// A popup over the screen.
 pub enum Overlay {
+    PlaylistEditor { playlist: Playlist, name: String, picture: Option<String>, choosing: bool },
     Help { scroll: usize },
     /// A choice list; `target` receives the value picked.
     Picker { title: String, options: Vec<(String, String)>, sel: Sel, target: Target },
@@ -1752,8 +1754,6 @@ pub enum Target {
     /// The next field of a scrobbling account being added to `profile`: `step` of
     /// [`nori_core::scrobblers::scrobbler_fields`].
     ScrobblerField { profile: String, form: Box<nori_core::scrobblers::ScrobblerForm>, step: usize },
-    /// The playlist's new name.
-    PlaylistName(Playlist),
     /// Which of the account's identities it acts as, by its place among them.
     Identity,
     /// The amount typed for Other on the Support page.
@@ -1835,11 +1835,6 @@ impl Target {
                 Some(Cmd::Scrobbler { profile, change })
             }
             Target::ScrobblerKind(_) => None,
-            Target::PlaylistName(playlist) => {
-                let name = value.trim().to_string();
-                let said = crate::text::playlist_renamed(&name);
-                (!name.is_empty()).then_some(Cmd::EditPlaylist { playlist, change: nori_host::session::PlaylistChange::Rename { name }, said })
-            }
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
             // The Support page and library filters keep these themselves.
             Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
@@ -1889,6 +1884,7 @@ pub enum Hit {
     Place(Place),
     /// A section's chip on the library's second row.
     Chip(View),
+    PlaylistTitle,
     /// A list row or card by index.
     Row(ListRef, usize),
     /// A list's whole area, for the wheel.
@@ -2117,6 +2113,7 @@ pub struct App {
     /// Songs' download states as last read, by id.
     pub downloaded: HashMap<nori_core::ItemKey, SongDownload>,
     pub seals: Seals,
+    pub client: std::sync::Weak<nori_core::client::Client>,
     /// Ratings set this session via plugin scale actions, by item id.
     pub ratings: HashMap<String, u8>,
     pub devices: Devices,
@@ -2961,18 +2958,39 @@ impl App {
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
             Msg::Cast(c) => self.devices.cast = c,
+            Msg::PlaylistDeleted(req) => {
+                if self.page().and_then(Page::req).as_ref() == Some(&req) {
+                    self.back();
+                }
+            }
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => self.cmds.push(Cmd::Load(Req::Work)),
-            Msg::Reload(req) => {
-                let playlists = req == Req::Playlists;
-                if playlists && self.library.playlists.ready().is_some() {
+            Msg::Reload(Req::Playlists) => {
+                if self.view == View::All {
+                    self.read_rows(View::All);
+                } else {
+                    self.library.all = Load::Idle;
+                }
+                if let Some(view) = &self.search.view {
+                    if view.answer.result().is_some_and(|r| !r.playlists.is_empty()) {
+                        self.cmds.push(Cmd::SearchServer(view.query.clone()));
+                    }
+                }
+                for page in &self.pages {
+                    if let Page::Row { row: Some(row @ (HomeRow::Playlists | HomeRow::Pinned)), .. } = page {
+                        self.cmds.push(Cmd::Load(Req::Row { row: *row, offset: 0 }));
+                    }
+                }
+                if self.library.playlists.ready().is_some() {
                     self.cmds.push(Cmd::Load(Req::Playlists));
                 }
                 // Home's playlist rows are read with Home.
                 let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(s.row, Some(HomeRow::Playlists | HomeRow::Pinned)));
-                if playlists && self.home.rows().iter().any(rows) {
+                if self.home.rows().iter().any(rows) {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }
+            }
+            Msg::Reload(req) => {
                 if self.pages.iter().any(|p| p.req().as_ref() == Some(&req)) {
                     self.cmds.push(Cmd::Load(req));
                 }
@@ -3632,6 +3650,8 @@ impl App {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
             t.push_str(&text);
+        } else if let Some(Overlay::PlaylistEditor { name, picture, choosing, .. }) = &mut self.overlay {
+            picture.as_mut().filter(|_| *choosing).unwrap_or(name).push_str(&text);
         } else if let Some(Overlay::Proxy(d)) = &mut self.overlay {
             d.fields[d.focus].push_str(&text);
         } else if let Some(Overlay::Cert(d)) = &mut self.overlay {
@@ -4375,6 +4395,25 @@ impl App {
     fn overlay_key(&mut self, k: KeyEvent) {
         let Some(o) = &mut self.overlay else { return };
         match o {
+            Overlay::PlaylistEditor { playlist, name, picture, choosing } => {
+                match k.code {
+                    KeyCode::Esc => self.overlay = None,
+                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down if picture.is_some() => *choosing = !*choosing,
+                    KeyCode::Enter if !name.trim().is_empty() => {
+                        let picture = picture.take().filter(|path| !path.is_empty());
+                        self.cmds.push(Cmd::PlaylistDetails { playlist: playlist.clone(), name: name.clone(), picture });
+                        self.overlay = None;
+                    }
+                    code => {
+                        let field = picture.as_mut().filter(|_| *choosing).unwrap_or(name);
+                        match code {
+                            KeyCode::Backspace => { field.pop(); }
+                            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => field.push(c),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             Overlay::Proxy(_) => self.proxy_key(k),
             Overlay::Cert(_) => self.cert_key(k),
             Overlay::Help { scroll } => match k.code {
@@ -6574,6 +6613,19 @@ impl App {
             return;
         }
         match m.kind {
+            MouseEventKind::Down(MouseButton::Right) if self.overlay.is_none() => {
+                match self.hit(m.column, m.row) {
+                    Some(Hit::PlaylistTitle) => self.playlist_menu(),
+                    Some(Hit::Row(l @ (ListRef::Home | ListRef::Playlists | ListRef::All | ListRef::Search | ListRef::Favorites | ListRef::Page | ListRef::Albums | ListRef::Artists | ListRef::Songs | ListRef::Queue), i)) => {
+                        self.focus = l.focus();
+                        if let Some((sel, len)) = self.list() {
+                            sel.to(i, len);
+                            self.open_menu();
+                        }
+                    }
+                    _ => self.dirty = false,
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some(h) = self.hit(m.column, m.row) else {
                     self.dirty = false;
@@ -6605,7 +6657,12 @@ impl App {
                         self.eq_step(d < 0);
                     }
                     Some(Hit::Row(l, _) | Hit::List(l)) => self.scroll(l, d),
-                    Some(Hit::Volume) => self.set_volume(self.volume - d as f32 * 0.05),
+                    Some(Hit::Volume) => self.set_volume(nori_core::stage::wheel_volume(self.volume, -d as i32)),
+                    Some(Hit::Seek) => {
+                        if let Some(song) = self.song.as_ref().filter(|s| s.duration > 0) {
+                            self.sought(nori_core::stage::wheel_seek(self.now.position(at), -d as i32, song.duration as i64 * 1000), at);
+                        }
+                    }
                     _ => self.dirty = false,
                 }
             }
@@ -6656,6 +6713,7 @@ impl App {
 
     fn click(&mut self, h: Hit, col: u16, row: u16, again: bool) {
         match h {
+            Hit::PlaylistTitle => self.playlist_menu(),
             Hit::Tab(view) => self.go(view),
             Hit::Seek => self.drag = Some(Drag::Seek(share(self.seek_rect, col))),
             Hit::Volume => {

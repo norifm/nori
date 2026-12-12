@@ -136,7 +136,7 @@ def handler(server, log, kbps, files_kbps):
         def forward(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
-            keep = {k: v for k, v in self.headers.items() if k.lower() in ("range", "content-type", "accept")}
+            keep = {k: v for k, v in self.headers.items() if k.lower() in ("range", "content-type", "accept", "x-nd-authorization")}
             request = urllib.request.Request(server + self.path, data=body, headers=keep, method=self.command)
             try:
                 answer = urllib.request.urlopen(request, timeout=60)

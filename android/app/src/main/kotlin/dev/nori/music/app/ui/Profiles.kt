@@ -141,7 +141,7 @@ fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: (
                                         Modifier.size(PICKED).clip(CircleShape).border(hairlineBorder(), CircleShape)
                                             .clickable {
                                                 vm.pictureFailedShown()
-                                                choose.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                choose.launchPicker(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                                             }.testTag("choose-picture")
                                             .clearAndSetSemantics { contentDescription = say.choosePicture; role = androidx.compose.ui.semantics.Role.Button },
                                         Alignment.Center,

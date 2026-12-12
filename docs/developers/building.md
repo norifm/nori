@@ -355,6 +355,7 @@ At startup, `web/docker/entrypoint.sh` reads the environment and configures Cadd
 can omit it.
 
 - `NORI_NAVIDROME_URL=http://navidrome:4533` forwards `/rest/*` and `/nori/*` from Caddy to Navidrome.
+  For playlist covers it also forwards `/auth/login` and `/api/playlist/*/image`.
 - `NORI_NAVIDROME_PROXY_ALL=true` requires `NORI_NAVIDROME_URL`. It also forwards `/app`, `/app/*`,
   `/auth/*`, `/api/*`, `/share/*` and `/ping`. It redirects `/navi` to `/app/` and enables the Navidrome
   button. Neither mode forwards `/metrics`.

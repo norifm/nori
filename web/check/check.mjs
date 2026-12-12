@@ -16,6 +16,7 @@
 // Headless Chrome is muted: what the AudioWorklet played is checked instead (frames, running dry,
 // silences over 20 ms).
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
@@ -1323,6 +1324,16 @@ if (!only || only.includes("seekbar")) {
   await wait(1500);
   const p1 = await bar();
   const pausedTimers = (await facts()).clockTimers;
+  const { positionMs, volume } = await now();
+  await page.hover("#bar .seek .bar");
+  await page.mouse.wheel({ deltaY: -100 });
+  await page.waitForFunction(async (ms) => Math.abs(JSON.parse(await window.ask("now")).positionMs - ms) < 100, {}, positionMs + 5000);
+  await page.hover("#bar .vol input");
+  const direction = volume >= 0.5 ? 1 : -1;
+  await page.mouse.wheel({ deltaY: direction * 120 });
+  await page.waitForFunction(async (v) => Math.abs(JSON.parse(await window.ask("now")).volume - v) < 0.001, {}, volume - direction * 0.05);
+  await ask("volume", volume);
+  expect(Math.abs((await now()).positionMs - positionMs - 5000) < 100, "scrolling over volume leaves the new seek position alone");
   await page.click("#bar [aria-label=Play]");
   await stateIs("Playing");
   // Hidden: the times stop; seen again, they run on.
@@ -1335,6 +1346,7 @@ if (!only || only.includes("seekbar")) {
     delete document.hidden;
     document.dispatchEvent(new Event("visibilitychange"));
   });
+  await page.waitForFunction(() => window.nori.clockTimers > 0);
   const shownTimers = (await facts()).clockTimers;
   const length = (await now()).song.duration * 1000;
   report.seekbar = { playing: [a0, a1], paused: [p0, p1], expectedStep: 1500 / length, timers: { playing: playingTimers, paused: pausedTimers, hidden: hiddenTimers, shown: shownTimers } };
@@ -1347,9 +1359,10 @@ if (!only || only.includes("edit")) {
   // Playlists made, filled, renamed, reordered, emptied and deleted, and hearts, through the pages' own
   // menus; what the server then holds is read back.
   const named = async (text) => {
-    await page.waitForSelector("dialog.menu input");
-    await page.$eval("dialog.menu input", (i) => (i.value = ""));
-    await page.type("dialog.menu input", text);
+    const field = "dialog.menu input:not([type=file])";
+    await page.waitForSelector(field);
+    await page.$eval(field, (i) => (i.value = ""));
+    await page.type(field, text);
     await page.keyboard.press("Enter");
   };
   const playlistNamed = async (name) => (await read({ kind: "playlists" })).playlists.find((p) => p.name === name);
@@ -1390,8 +1403,17 @@ if (!only || only.includes("edit")) {
   const songsOf = async () => (await read({ kind: "playlist", id: made.id })).songs.map((s) => s.title);
   const added = await songsOf();
   await hash(`#/playlist/${made.id}`, "playlist");
-  await page.click(".hero-actions button[aria-label='More']");
-  await pickInMenu("Rename");
+  await page.click(".hero h1", { button: "right" });
+  await pickInMenu("Edit playlist");
+  await page.waitForSelector("dialog.menu input.field");
+  if (await page.$eval("dialog.menu input.field", (i) => i.value) !== name) throw new Error("playlist name missing from editor");
+  await page.keyboard.press("Escape");
+  await page.click(".hero .art", { button: "right" });
+  await pickInMenu("Edit playlist");
+  await page.waitForSelector("dialog.menu .picture:enabled");
+  const file = await page.$("dialog.menu input[type=file]");
+  await file.uploadFile(fileURLToPath(new URL("../../crates/covers/testdata/photo.jpg", import.meta.url)));
+  await page.waitForFunction(() => document.querySelector("dialog.menu .preview img")?.src.startsWith("blob:"));
   await named(`${name} renamed`);
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, `${name} renamed`);
   // The page is drawn again with the new name: its rows before that are gone.
@@ -1406,6 +1428,12 @@ if (!only || only.includes("edit")) {
   await pickInMenu("Remove from playlist");
   await page.waitForFunction(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs.length === 2, { timeout: 30000, polling: 250 }, made.id);
   const removed = await songsOf();
+  await hash(`#/search/${encodeURIComponent(name)}`, "search");
+  await page.waitForSelector(`#search-top[data-title="${name} renamed"]`);
+  await page.click("#search-top .title", { button: "right" });
+  await pickInMenu("Edit playlist");
+  await named(name);
+  await page.waitForSelector(`#search-top[data-title="${name}"]`);
   // A heart on a song, seen on the Favorites page, and taken off again.
   const first = (await read({ kind: "album", id: far })).songs[0];
   await hash(`#/album/${far}`, "album");
@@ -1589,7 +1617,7 @@ if (!only || only.includes("switch")) {
   await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
   await page.waitForSelector("#main .songs li");
   await page.click("#main .hero-actions button[aria-label='More']");
-  await pickInMenu("Rename");
+  await pickInMenu("Edit playlist");
   await page.waitForSelector("dialog input.field");
   await page.$eval("dialog input.field", (f) => (f.value = ""));
   await page.type("dialog input.field", `${name} again`);
@@ -1603,7 +1631,7 @@ if (!only || only.includes("switch")) {
   await profilesListed(1, first.id);
   report.switch = { searchedAgain, renamedAfter };
   expect(searchedAgain, "a search showing as another profile opens is asked again of that one");
-  expect(renamedAfter, "after a switch, a playlist page's Rename goes through");
+  expect(renamedAfter, "after a switch, a playlist editor goes through");
 }
 
 if (!only || only.includes("filterswitch")) {

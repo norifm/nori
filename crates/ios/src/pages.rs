@@ -1909,7 +1909,8 @@ pub unsafe extern "C" fn nori_ios_collection_menu(kind: i32, id: *const c_char) 
         match collection(&core, &client, kind, id) {
             Ok((songs, playlist)) => {
                 let editable = playlist.as_ref().is_some_and(|p| playlist_editable(&client, p));
-                with_session(|s| action(Ok(json!({ "downloads": entries_of(s, &songs), "editable": editable })))).unwrap_or(std::ptr::null_mut())
+                let picture = playlist.is_some_and(|p| client.clone().playlist_cover_allowed(p));
+                with_session(|s| action(Ok(json!({ "downloads": entries_of(s, &songs), "editable": editable, "picture": picture })))).unwrap_or(std::ptr::null_mut())
             }
             Err(error) => action(Err::<Value, _>(error)),
         }

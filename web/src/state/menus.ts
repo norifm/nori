@@ -6,7 +6,8 @@ import { W } from "../words";
 import { bound, library } from "./library.svelte";
 import { player } from "./player.svelte";
 import { remote } from "./remote.svelte";
-import { goItem, href, itemHref, route } from "./route.svelte";
+import { go, goItem, href, itemHref, route } from "./route.svelte";
+import { refreshPlaylistSearch } from "./search.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
 import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
@@ -27,7 +28,7 @@ export async function addToPlaylist(songs: Song[]) {
 
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it
  * next, add it to the queue, pin it to the All list or let it go where it is on it (`pinned` says which),
- * start a jam with it where one can start, and for a playlist the account may change (`editable`), delete it. */
+ * start a jam with it where one can start, and for a playlist the account may change (`editable`), edit or delete it. */
 export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept: Kept, editable = false, pinned?: boolean) {
   ui.menu(
     head,
@@ -37,16 +38,24 @@ export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept:
       { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, kept) },
       ...(pinned === undefined ? [] : [{ label: pinned ? W.unpin : W.pin, icon: "pin", run: () => void library.pinToLibrary(kind, id, kept, !pinned) }]),
       ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
-      ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist({ id, ...kept }, head.title) }] : []),
-    ]],
+    ], ...(editable ? [playlistActions({ id, ...kept }, head)] : [])],
     at,
   );
+}
+
+export function playlistActions(playlist: PlaylistAt, head: Head): Item[] {
+  return [
+    { label: W.editPlaylist, icon: "edit-pencil", run: () => (ui.editingPlaylist = { playlist, head }) },
+    { label: W.deletePlaylist, icon: "trash", run: async () => {
+      if (await deletePlaylist(playlist, head.title) && location.hash === itemHref("playlist", playlist.id, playlist)) go("playlists");
+    } },
+  ];
 }
 
 const WHOLES: readonly string[] = ["album", "artist", "playlist", "mix"] satisfies Whole[];
 
 /** What makes an element album, artist, playlist or mix `id`, kept where `kept` says: a right click on it
- * opens its menu ([`itemMenu`]), with `head` at the menu's head, Delete for a playlist the account may
+ * opens its menu ([`itemMenu`]), with `head` at the menu's head, Edit and Delete for a playlist the account may
  * change (`editable`), and Pin or Unpin on the All list (`pinned`). Spread on the element. */
 export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editable = false, pinned?: boolean) => ({
   "data-item": (kind === "mix" ? href(kind, id) : itemHref(kind, id, kept)).slice(2),
@@ -90,6 +99,7 @@ async function jamWith(kind: Whole, id: string, kept: Kept) {
 export async function changePlaylist(change: Record<string, unknown>): Promise<boolean> {
   try {
     await library.change(change);
+    refreshPlaylistSearch();
     return true;
   } catch (e) {
     if (!(e instanceof Elsewhere)) ui.say(W.playlistChangeFailed(e));
