@@ -1,5 +1,5 @@
 // The web client in headless Chrome against the local Navidrome (tools/dev-server.sh) through
-// web/serve.py: sign-in, browsing, an album's cover wash across the page, the songs' orders, the genres and a long playlist's filter, the listening
+// web/serve.py: sign-in, browsing, an album's dyed paper, the songs' orders, the genres and a long playlist's filter, the listening
 // stats, search, a profile's icon picked, a song streamed and played, next and previous, a seek to just before the queue's end played out, a song taken out
 // of the queue, a right click's menu on each kind of item, Back one step out of Now Playing, synced lyrics,
 // a crossfade and an AutoMix transition heard as continuous samples, the seek bar running and holding, a
@@ -241,6 +241,17 @@ if (!only || only.includes("browse")) {
     counts[h] = await page.$$eval(sel, (e) => e.length);
     expect(counts[h] > 0 && !(await facts()).pageError, `${h} lists something`);
   }
+  const settingsBox = () => page.$eval(".framed .column", (col) => col.getBoundingClientRect().toJSON());
+  const beside = await settingsBox();
+  await pane("queue");
+  const below = await settingsBox();
+  const fit = await page.$$eval(".framed .tabs a", (links) => links.every((link) => {
+    const box = link.getBoundingClientRect();
+    return box.width > 0 && box.left >= 0 && box.right <= document.querySelector("main").getBoundingClientRect().right;
+  }));
+  expect(below.left < beside.left && below.top > beside.top && fit, "opening the sidebar moves Settings below all its categories");
+  await noPane();
+  await page.waitForFunction((x) => document.querySelector(".framed .column").getBoundingClientRect().left === x, {}, beside.left);
   await hash("#/search/light", "search");
   await page.waitForFunction(() => window.nori.searched?.query === "light", { timeout: 30000 });
   report.browse = { counts, search: (await facts()).searched };
@@ -253,6 +264,13 @@ if (!only || only.includes("lit")) {
   const id = album("Second Wind", "Alpha Waves");
   const lit = () => page.$$eval("#nav .tab.on", (t) => t.map((x) => x.getAttribute("href")));
   await hash("#/home", "home");
+  const homeX = () => page.$eval("#nav [data-top=home]", (e) => e.getBoundingClientRect().left);
+  const x = await homeX();
+  expect(await page.$("#nav .back:disabled"), "Home keeps a disabled Back button");
+  await hash(`#/album/${id}`, "album");
+  expect((await homeX()) === x && !(await page.$("#main .page > .back")), "opening an album leaves the tabs in place with one way back");
+  await page.click("#nav .back");
+  await page.waitForFunction(() => window.nori.page === "home");
   await hash(`#/album/${id}`, "album");
   const fromHome = await lit();
   await hash("#/albums", "albums");
@@ -268,15 +286,19 @@ if (!only || only.includes("lit")) {
 }
 
 if (!only || only.includes("wash")) {
-  // An album's page stands in a column narrower than the window; its cover's wash still spans the page.
   await hash(`#/album/${album("Long Album", "Nori E2E")}`, "album");
-  await page.waitForSelector(".head-wash canvas", { timeout: 30000 });
-  const span = await page.evaluate(() => {
-    const r = document.querySelector(".head-wash").getBoundingClientRect();
-    return { left: r.left, right: r.right, page: document.querySelector("#main").clientWidth };
-  });
-  report.wash = span;
-  expect(Math.abs(span.left) < 1 && Math.abs(span.right - span.page) < 1, "an album's cover wash spans the page's whole width");
+  await page.waitForFunction(() => {
+    const shell = document.querySelector(".shell");
+    const page = shell?.style.getPropertyValue("--page");
+    return page && page !== document.documentElement.style.getPropertyValue("--page") && !shell.getAnimations().some((a) => a.transitionProperty === "--page");
+  }, { timeout: 30000 });
+  const paper = await page.evaluate(() => ({
+    album: getComputedStyle(document.querySelector(".shell")).getPropertyValue("--page").trim(),
+    season: getComputedStyle(document.documentElement).getPropertyValue("--page").trim(),
+    backdrop: !!document.querySelector(".head-wash"),
+  }));
+  report.wash = paper;
+  expect(paper.album && paper.album !== paper.season && !paper.backdrop, "the album dyes the paper without a blurred header");
 }
 
 if (!only || only.includes("lists")) {
@@ -882,6 +904,30 @@ if (!only || only.includes("queue")) {
     }
   }
   await noPane();
+  await page.click(".song button.art");
+  await page.waitForSelector("#full .panel-tabs [data-pane=queue]");
+  await page.click("#full .panel-tabs [data-pane=queue]");
+  await page.waitForSelector("#full .side.queue .mode.wide");
+  const aligned = await page.evaluate(() => {
+    const box = (sel) => document.querySelector("#full " + sel).getBoundingClientRect();
+    const mode = box(".mode.wide");
+    return mode.width <= 128 && mode.left === box(".panel-tabs .tab .icon").left && mode.left === box(".row .art").left;
+  });
+  expect(aligned, "the full player lines up compact queue controls with the tabs and covers");
+  for (const action of ["Play", "Pause"]) {
+    await page.click("#full .transport .main");
+    await page.waitForSelector(`#full .transport .main[aria-label="${action}"]`);
+    const fits = await page.evaluate(async () => {
+      const art = document.querySelector("#full .left .art");
+      await Promise.all(art.getAnimations().map((a) => a.finished));
+      const seek = document.querySelector("#full .left .seek").getBoundingClientRect();
+      const box = art.getBoundingClientRect();
+      return box.left === seek.left && box.right === seek.right;
+    });
+    expect(fits, `the cover keeps the seek bar's edges with ${action} showing`);
+  }
+  await page.click("#full .close");
+  await page.waitForSelector("#full", { hidden: true });
 }
 
 if (!only || only.includes("menus")) {

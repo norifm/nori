@@ -1083,14 +1083,9 @@ impl Nori {
         .to_string()
     }
 
-    /// What a cover's page wears (an album's, an artist's, the player's), from `rgba` (a `w` x `h` copy
-    /// the page decoded), dyed on the season's paper as Android's pages are: `[colors, wash, own]`, the colors JSON
-    /// `{ page, surface, ink, ink2, idle, outline, hair, accent, onAccent, heroEdge, heroMid, heroStops, melt,
-    /// washSide }` (each color a `#rrggbbaa`; `heroStops` where the artwork's dissolve reaches `heroEdge`,
-    /// `heroMid` and the page; `melt` the share of the player's sleeve that fades) and the wash (the cover
-    /// blurred and dyed, RGBA, `washSide` square, the player's ground) and `own` (the same undyed, a page's
-    /// head, as the desktop's) or null. All null where the appearance wears no cover colors (Midnight). The
-    /// date, zone and `system_dark` as for [`Nori::theme`].
+    /// The page colors and sleeve fade as JSON, the player's dyed backdrop and the artist's undyed
+    /// backdrop. Each backdrop is a square of RGBA pixels with side `washSide`. All three are null
+    /// when the appearance disables cover colors. The date, zone and `system_dark` are as for [`Nori::theme`].
     #[allow(clippy::too_many_arguments)]
     pub fn cover_look(&self, rgba: Vec<u8>, w: u32, h: u32, month: u32, day: u32, zone: String, system_dark: bool) -> js_sys::Array {
         use nori_look::dress;
@@ -1111,7 +1106,6 @@ impl Nori {
             "page": hex(t[dress::BACKGROUND]), "surface": hex(t[dress::SURFACE_CONTAINER]), "ink": hex(t[dress::ON]),
             "ink2": hex(t[dress::ON_VARIANT]), "idle": hex(t[dress::IDLE_ICON]), "outline": hex(t[dress::ON_35]), "hair": hex(t[dress::OUTLINE_VARIANT]),
             "accent": hex(t[dress::ACCENT]), "onAccent": hex(t[dress::ON_PRIMARY]),
-            "heroEdge": hex(t[dress::HERO_EDGE]), "heroMid": hex(t[dress::HERO_MID]), "heroStops": nori_look::sleeve::HERO_STOPS,
             "melt": nori_look::cover::FADE_SHARE, "washSide": side,
         });
         let rgba = |dyed: bool| {

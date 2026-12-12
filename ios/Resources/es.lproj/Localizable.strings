@@ -379,6 +379,7 @@
 "Pause" = "Pausar";
 "Paused here · Jam still playing" = "En pausa aquí · La Jam sigue sonando";
 "Peak" = "Pico";
+"Pin" = "Fijar";
 "Play" = "Reproducir";
 "Play downloads when offline" = "Reproducir las descargas sin conexión";
 "Play next" = "Reproducir a continuación";
@@ -597,6 +598,7 @@
 "US Dollar" = "Dólar estadounidense";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar de favoritos";
+"Unpin" = "Dejar de fijar";
 "Up next" = "El siguiente";
 "Used when the first one doesn’t respond." = "Se usa cuando la primera no responde.";
 "User" = "Usuario";

@@ -6,9 +6,7 @@ import { today } from "./theme.svelte";
 
 const SIDE = 64;
 
-/** The cover's address, the CSS custom properties to wear (the page's roles, the artwork's dissolve), the
- * cover blurred and dyed to lie behind the player, the same undyed for a page's head, and where the
- * player's sleeve starts to fade. */
+/** The page colors, the player's dyed backdrop, the artist's undyed backdrop and the player sleeve's fade. */
 export type CoverLook = { cover: string; vars: string; wash: ImageData | null; own: ImageData | null; melt: number };
 
 type Colors = {
@@ -21,9 +19,6 @@ type Colors = {
   hair: string;
   accent: string;
   onAccent: string;
-  heroEdge: string;
-  heroMid: string;
-  heroStops: number[];
   melt: number;
   washSide: number;
 };
@@ -42,9 +37,7 @@ export async function coverLook(src: string): Promise<CoverLook | null> {
     const [json, wash, own] = await ask<[string | null, Uint8ClampedArray | null, Uint8ClampedArray | null]>("cover_look", rgba, SIDE, SIDE, ...today());
     if (!json) return null;
     const c = JSON.parse(json) as Colors;
-    const [a, b, m] = c.heroStops.map((s) => `${(s * 100).toFixed(1)}%`);
-    const dissolve = `linear-gradient(to bottom, transparent ${a}, ${c.heroEdge} ${b}, ${c.heroMid} ${m}, ${c.page})`;
-    const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--idle:${c.idle};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent};--dissolve:${dissolve}`;
+    const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--idle:${c.idle};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent}`;
     const image = (px: Uint8ClampedArray | null) => (px && c.washSide ? new ImageData(new Uint8ClampedArray(px), c.washSide, c.washSide) : null);
     return { cover: src, vars, wash: image(wash), own: image(own), melt: c.melt };
   } catch {

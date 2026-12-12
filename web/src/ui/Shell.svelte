@@ -164,6 +164,7 @@
      sidebar's own slide (`cubicOut`); the shell's own transition is its colors'. */
   .shell {
     --sidebar: 352px;
+    --slide: 240ms cubic-bezier(0.33, 1, 0.68, 1);
   }
   .docked {
     --sidebar-in: var(--sidebar);
@@ -171,7 +172,7 @@
   main,
   .shell > :global(#nav),
   .shell > :global(#bar) {
-    transition: --sidebar-in 240ms cubic-bezier(0.33, 1, 0.68, 1);
+    transition: --sidebar-in var(--slide);
   }
   .shell > :global(#nav),
   .shell > :global(#bar) {

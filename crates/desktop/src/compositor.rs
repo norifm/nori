@@ -723,15 +723,23 @@ impl Compositor {
         *self.0.raised.borrow_mut() = Some(Box::new(f));
     }
 
+    /// macOS moves its window controls out of the content area in native full screen.
+    pub fn traffic_lights(&self) -> bool {
+        cfg!(target_os = "macos") && self.0.window.borrow().as_ref().is_some_and(|w| w.fullscreen().is_none())
+    }
+
     /// The pills' x and width (logical pixels), top then player, for the page's popovers.
-    pub fn pills(&self) -> ((f32, f32), (f32, f32)) {
+    pub fn pills(&self, panel: f32) -> PillLayout {
         let size = self.0.window.borrow().as_ref().map_or(LogicalSize::new(1280.0, 820.0), |w| {
             let l = w.inner_size().to_logical::<f32>(w.scale_factor());
             LogicalSize::new(l.width, l.height)
         });
         let (corner, sidebar) = (self.0.corner(), self.0.sidebar.get().to);
-        let (top, player) = (pill_rect(Role::Top, size, corner, sidebar), pill_rect(Role::Player, size, corner, sidebar));
-        ((top.x, top.w), (player.x, player.w))
+        let wide = pill_rect(Role::Top, size, corner, 0.0);
+        let narrow = pill_rect(Role::Top, size, corner, panel);
+        let top = if sidebar > 0.0 { narrow } else { wide };
+        let player = pill_rect(Role::Player, size, corner, sidebar);
+        PillLayout { top: (top.x, top.w), player: (player.x, player.w), wide: wide.w, narrow: narrow.w }
     }
 
     /// Gives the sidebar at the window's right edge `width`, sliding to it when `smooth`: the pills centre on
@@ -903,6 +911,14 @@ fn redraw(s: &Shared) {
     if let Some(w) = s.window.borrow().as_ref() {
         w.request_redraw();
     }
+}
+
+/// The popover anchors and the top pill's widths at both ends of a sidebar slide.
+pub(super) struct PillLayout {
+    pub top: (f32, f32),
+    pub player: (f32, f32),
+    pub wide: f32,
+    pub narrow: f32,
 }
 
 /// A rect in the window, logical pixels.
@@ -1841,6 +1857,17 @@ mod tests {
         let top = pill_rect(Role::Top, window, corner, 352.0);
         let clear = if cfg!(target_os = "macos") { corner } else { SIDE };
         assert_eq!((top.x, top.w), (clear, 648.0 - 2.0 * clear), "the caption buttons stand over the sidebar");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn top_pill_clears_the_traffic_lights_with_the_sidebar_open() {
+        for width in [1000.0, 1280.0, 1728.0] {
+            for sidebar in [0.0, 352.0] {
+                let top = pill_rect(Role::Top, LogicalSize::new(width, 720.0), TRAFFIC, sidebar);
+                assert!(top.x >= TRAFFIC && top.x + top.w <= width - sidebar);
+            }
+        }
     }
 
     #[test]

@@ -379,6 +379,7 @@
 "Pause" = "Wstrzymaj";
 "Paused here · Jam still playing" = "Tutaj wstrzymano · wspólne słuchanie trwa";
 "Peak" = "Szczytowy";
+"Pin" = "Przypnij";
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
 "Play next" = "Odtwórz jako następny";
@@ -597,6 +598,7 @@
 "US Dollar" = "Dolar amerykański";
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";
+"Unpin" = "Odepnij";
 "Up next" = "Następne w kolejce";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";
