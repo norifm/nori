@@ -747,10 +747,7 @@ impl Runner {
             Msg::Rules => self.account_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
-            Msg::DownloadFolder(result) => return match result {
-                Ok(()) => prefs_changed(app),
-                Err(_) => app.say(tr("Choose a folder nori can write to"), true),
-            },
+            Msg::DownloadLocationSet(_) => prefs_changed(app),
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
             Msg::Restored(Ok(r)) => {
                 let said = crate::text::restored(r);
@@ -1148,11 +1145,26 @@ impl Runner {
                 });
                 return;
             }
-            Cmd::Setting(name, value) if name == "downloadFolder" && !value.is_empty() => {
+            Cmd::CheckDownloadLocation(parent) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
-                nori_host::spawn("nori-download-folder", move || {
-                    let _ = tx.send(Msg::DownloadFolder(root.download_folder(std::path::Path::new(&value))));
+                let worker = std::thread::Builder::new().name("nori-download-location".into()).spawn(move || {
+                    let result = root.download_location(parent.as_deref().map(std::path::Path::new));
+                    let _ = tx.send(Msg::DownloadLocationChecked(result.map(|count| (parent, count))));
                 });
+                if let Err(e) = worker {
+                    app.handle(Msg::DownloadLocationChecked(Err(e)));
+                }
+                return;
+            }
+            Cmd::SetDownloadLocation { parent, move_existing } => {
+                let (root, tx) = (self.root.clone(), self.tx.clone());
+                let worker = std::thread::Builder::new().name("nori-download-location".into()).spawn(move || {
+                    let result = root.set_download_location(parent.as_deref().map(std::path::Path::new), move_existing);
+                    let _ = tx.send(Msg::DownloadLocationSet(result));
+                });
+                if let Err(e) = worker {
+                    app.handle(Msg::DownloadLocationSet(Err(e)));
+                }
                 return;
             }
             Cmd::Setting(name, value) => {
@@ -1619,7 +1631,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 

@@ -1492,13 +1492,15 @@ impl Handle {
         if ids.is_empty() {
             return;
         }
-        for id in ids {
-            // Its row names the file: read before the row goes.
-            let name = self.core.download_name(id);
-            let _ = self.core.download_remove(id.clone());
-            if let Some(path) = self.store.as_ref().and_then(|store| store.downloaded(&name)) {
-                let _ = std::fs::remove_file(path);
+        let names = ids.iter().map(|id| self.core.download_name(id)).collect::<Vec<_>>();
+        if let Some(store) = &self.store {
+            if let Err(e) = store.delete_downloads(&names) {
+                nori_core::alog::info(&format!("removing downloads: {e}"));
+                return;
             }
+        }
+        for id in ids {
+            let _ = self.core.download_remove(id.clone());
         }
         self.keep_download_covers();
     }

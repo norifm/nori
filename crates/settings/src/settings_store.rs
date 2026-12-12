@@ -330,7 +330,25 @@ pub struct Settings {
 /// See [`Settings::watch`].
 pub type Watch = Arc<dyn Fn(&StoredPrefs, &StoredPrefs) + Send + Sync>;
 
+fn removal_prefix(folder: &str) -> String {
+    format!("removeDownload:{}:", json!(folder))
+}
+
 impl Settings {
+    fn change_removals(&self, folder: &str, names: &[String], sql: &str) -> nori_model::Result<()> {
+        let Some(db) = self.app_db() else { return Ok(()) };
+        let mut db = db.lock();
+        let tx = db.transaction()?;
+        let prefix = removal_prefix(folder);
+        {
+            let mut change = tx.prepare_cached(sql)?;
+            for name in names {
+                change.execute([&prefix, name])?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
     /// What enabled plugins lay over the settings now: nothing while the switch turns every plugin off.
     pub fn layer(&self) -> crate::overrides::Layer {
         if self.with_prefs(|p| p.plugins_off) == Some(true) {
@@ -358,6 +376,30 @@ impl Settings {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Settings {
+    /// Before moving files, make sure the app can find both locations after a restart.
+    pub fn download_location_saved(&self) -> bool {
+        self.writer.flush();
+        self.kept.read().as_ref().is_some_and(|s| s.at == s.asked && s.written.lock().download_folders == s.prefs.download_folders)
+    }
+
+    /// Downloads removed while their drive was absent. Only that drive's copies may go.
+    pub fn pending_download_removals(&self, folder: &str) -> nori_model::Result<Vec<String>> {
+        let Some(db) = self.app_db() else { return Ok(Vec::new()) };
+        let db = db.lock();
+        let mut rows = db.prepare_cached("SELECT value FROM app_kv WHERE key GLOB 'removeDownload:*' AND key = ?1 || value")?;
+        let names = rows.query_map([removal_prefix(folder)], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// Keep a batch until the client confirms that the files are gone.
+    pub fn defer_download_removals(&self, folder: &str, names: Vec<String>) -> nori_model::Result<()> {
+        self.change_removals(folder, &names, "INSERT OR IGNORE INTO app_kv(key, value) VALUES(?1 || ?2, ?2)")
+    }
+
+    pub fn downloads_deleted(&self, folder: &str, names: Vec<String>) -> nori_model::Result<()> {
+        self.change_removals(folder, &names, "DELETE FROM app_kv WHERE key = ?1 || ?2")
+    }
+
     /// Empty (the defaults) until [`Settings::open`].
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new() -> Arc<Settings> {
@@ -842,6 +884,24 @@ mod tests {
 
     fn open(dir: &nori_testdir::TempDir) -> SettingsStore {
         SettingsStore::open(&dir.join("nori.db").display().to_string(), Writer::default()).unwrap()
+    }
+
+    #[test]
+    fn deferred_removals_survive_a_restart_and_only_apply_to_their_drive() {
+        let dir = nori_testdir::TempDir::new("download-removals");
+        let open = || {
+            let settings = Settings::new();
+            settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+            settings
+        };
+        let settings = open();
+        settings.defer_download_removals("/card", vec!["a".into(), "b".into()]).unwrap();
+        settings.defer_download_removals("/card:2", vec!["b".into()]).unwrap();
+        settings.downloads_deleted("/card", vec!["b".into()]).unwrap();
+        drop(settings);
+        let reopened = open();
+        assert_eq!(reopened.pending_download_removals("/card").unwrap(), ["a"]);
+        assert_eq!(reopened.pending_download_removals("/card:2").unwrap(), ["b"]);
     }
 
     #[test]

@@ -376,9 +376,11 @@ pub fn music_dir(data: &Path) -> std::path::PathBuf {
 /// Forgets removed profile `id`: its rows in the database and its downloads' files (nori-transfers'
 /// `profile_forget`). Slow (a library is many rows, and a download being written is waited for): callers
 /// run it on a thread of its own.
-pub fn forget_profile(data: &Path, id: &str, folders: &nori_core::settings::DownloadFolders) -> Result<(), String> {
-    let names = nori_core::transfers::profile_forget(db_path(data), id.to_string()).map_err(|e| format!("the database: {e}"))?;
-    nori_engine::Store::remove_downloads(&music_dir(data), folders, &names).map_err(|e| format!("the downloads: {e}"))
+pub fn forget_profile(data: &Path, id: &str, settings: &Settings) -> Result<(), String> {
+    let db = db_path(data);
+    let names = nori_core::transfers::profile_download_names(&db, id).map_err(|e| format!("the database: {e}"))?;
+    nori_engine::Store::remove_downloads(&music_dir(data), settings, &names).map_err(|e| format!("the downloads: {e}"))?;
+    nori_core::transfers::profile_forget(&db, id).map_err(|e| format!("the database: {e}"))
 }
 
 /// Runs `f` on a named thread.
@@ -646,7 +648,7 @@ mod tests {
         for f in [&mine, &half, &theirs] {
             std::fs::write(f, [0u8; 8]).unwrap();
         }
-        super::forget_profile(data, "a", &Default::default()).unwrap();
+        super::forget_profile(data, "a", &Settings::new()).unwrap();
         assert!(!mine.exists() && !half.exists(), "its files went");
         assert!(theirs.exists(), "another profile's stayed");
         let left: i64 = c.query_row("SELECT count(*) FROM downloads WHERE server='a'", [], |r| r.get(0)).unwrap();

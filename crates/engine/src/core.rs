@@ -758,7 +758,8 @@ impl Downloader {
         if core.download_finished(id).map_err(|e| (Failure::Storage, e.to_string()))? {
             return Ok(writing);
         }
-        let part = self.store.download_part(&name, &format!("{}{}", quality.bit_rate, quality.format));
+        let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
+        let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref()).map_err(storage)?;
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = || match std::fs::metadata(&part) {

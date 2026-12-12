@@ -10227,6 +10227,10 @@ export component AppWindow inherits Window {
     in property <string> analysis-why;
     in property <string> analysis-time;
     callback analyse-downloads();
+    in-out property <bool> download-location-open;
+    in property <bool> download-location-moving;
+    callback download-location-chosen(bool);
+    callback download-location-dismissed();
     in-out property <string> key-service;
     in-out property <string> key-title;
     in-out property <string> key-text;
@@ -10318,11 +10322,12 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
         root.analysis-open = false;
+        root.download-location-open = false;
         root.key-open = false;
         root.lyrics-sheet-open = false;
         root.details-open = false;
@@ -15375,6 +15380,55 @@ export component AppWindow inherits Window {
                         root.analysis-open = false;
                         root.analyse-downloads();
                     }
+                }
+            }
+        }
+
+        if root.download-location-open: Dialog {
+            title: L10n.t("Move existing downloads?");
+            dismissed => {
+                root.download-location-open = false;
+                root.download-location-dismissed();
+            }
+            Text {
+                text: L10n.t("This includes completed downloads from all profiles. Downloads in progress will finish where they started.");
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Keep in place");
+                    clicked => {
+                        root.download-location-open = false;
+                        root.download-location-chosen(false);
+                    }
+                }
+                Capsule {
+                    text: L10n.t("Move downloads");
+                    clicked => {
+                        root.download-location-open = false;
+                        root.download-location-chosen(true);
+                    }
+                }
+            }
+        }
+
+        if root.download-location-moving: Dialog {
+            title: L10n.t("Moving downloads…");
+            Rectangle {
+                height: 3px;
+                border-radius: self.height / 2;
+                clip: true;
+                background: Theme.text.with-alpha(0.22);
+                Rectangle {
+                    property <float> t: Motion.reduced ? 0.35 : mod(animation-tick() / 1.4s, 1);
+                    x: (self.t * 1.4 - 0.4) * parent.width;
+                    width: parent.width * 0.4;
+                    border-radius: parent.border-radius;
+                    background: Theme.text;
                 }
             }
         }

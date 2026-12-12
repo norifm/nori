@@ -1,8 +1,13 @@
 package dev.nori.music.playback
 
+import android.content.BroadcastReceiver
 import android.content.Context
-import dalvik.annotation.optimization.FastNative
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -21,16 +26,20 @@ import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import dalvik.annotation.optimization.CriticalNative
+import dalvik.annotation.optimization.FastNative
 import dev.nori.music.downloads.DownloadsJni
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.net.StreamQuality
 import dev.nori.music.ffi.net.isStreamErrorType
+import dev.nori.music.ffi.settings.SavedQuality
 import dev.nori.music.net.Http
 import dev.nori.music.settings.Settings
-import dev.nori.music.ffi.settings.SavedQuality
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 
 /** The stream cache's keys and their order of use, kept in the core (crates/transfers/src/stream_cache.rs). */
 internal object StreamCacheJni {
@@ -116,6 +125,69 @@ class ResizableEvictor(
     }
 }
 
+/** A data source can outlive a mount. Media3 treats a missing file as a stale index entry. */
+@UnstableApi
+private class CardCache(private val dir: File, private val cache: SimpleCache) : Cache by cache {
+    private var retired = false
+
+    private fun available() {
+        cache.checkInitialization()
+        if (retired || !dir.isDirectory) throw Cache.CacheException("Download storage unavailable")
+    }
+
+    override fun startReadWrite(key: String, position: Long, length: Long): CacheSpan = synchronized(cache) {
+        available()
+        cache.startReadWrite(key, position, length)
+    }
+
+    override fun startReadWriteNonBlocking(key: String, position: Long, length: Long): CacheSpan? = synchronized(cache) {
+        available()
+        cache.startReadWriteNonBlocking(key, position, length)
+    }
+
+    override fun startFile(key: String, position: Long, length: Long): File = synchronized(cache) {
+        available()
+        cache.startFile(key, position, length)
+    }
+
+    override fun commitFile(file: File, length: Long) = synchronized(cache) {
+        available()
+        cache.commitFile(file, length)
+    }
+
+    override fun releaseHoleSpan(span: CacheSpan) = synchronized(cache) {
+        if (!retired) cache.releaseHoleSpan(span)
+    }
+
+    override fun release() = synchronized(cache) {
+        retired = true
+        cache.release()
+    }
+
+    fun delete(keys: List<String>) = synchronized(cache) {
+        available()
+        for (key in keys) cache.removeResource(key)
+        available()
+    }
+}
+
+internal class DownloadCards<T : Any>(private val open: (File) -> T, private val release: (T) -> Unit) {
+    private val cards = mutableMapOf<String, T>()
+    @Volatile var mounted = emptyMap<String, File>()
+        private set
+
+    @Synchronized fun refresh(folders: Map<String, File>) {
+        // SimpleCache.release drops index entries for absent files. Wait until the card is back.
+        for (path in folders.keys - mounted.keys) cards.remove(path)?.let(release)
+        mounted = folders
+    }
+
+    @Synchronized operator fun get(path: String): T? {
+        val folder = mounted[path] ?: return null
+        return cards.getOrPut(path) { open(folder) }
+    }
+}
+
 /**
  * Where audio bytes come from, in order: a finished download, the rolling
  * stream cache, the network. Both caches are keyed by song id and quality, never
@@ -129,8 +201,49 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     val streamCache = SimpleCache(File(context.cacheDir, "stream"), streamEvictor, database)
     private val primary = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
     private val local = SimpleCache(primary, Arrivals(::added), database)
-    private val cards = java.util.concurrent.ConcurrentHashMap<String, SimpleCache>()
-    @Volatile private var mounted = if (settings.value.downloadFolders == dev.nori.music.ffi.settings.DownloadFolders(null, emptyList())) emptyMap() else cardFolders()
+    private val cards = DownloadCards({ CardCache(it, SimpleCache(it, Arrivals(::added), database)) }, CardCache::release)
+    private val moving = Any()
+
+    init {
+        val folders = settings.value.downloadFolders
+        if (folders.selected != null || folders.previous.isNotEmpty()) refreshCards()
+    }
+
+    internal fun cardEvents() = callbackFlow<File?> {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+            addDataScheme("file")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                // A move may delay processing the eject until the same card has already returned.
+                trySend(if (intent.action == Intent.ACTION_MEDIA_MOUNTED) null else intent.data?.path?.let(::File))
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        trySend(null)
+        awaitClose { context.unregisterReceiver(receiver) }
+    }
+
+    internal fun refreshCards(removed: File? = null) = synchronized(moving) {
+        val folders = cardFolders().filterValues { removed == null || !it.startsWith(removed) }
+        val arrived = folders.keys - cards.mounted.keys
+        if (folders == cards.mounted) return@synchronized
+        synchronized(cards) {
+            cards.refresh(folders)
+            for (path in arrived) dev.nori.music.logged("removing downloads from a returned card") {
+                val keys = settings.core.pendingDownloadRemovals(path)
+                if (keys.isNotEmpty()) {
+                    val cache = cards[path] ?: return@logged
+                    cache.delete(keys)
+                    settings.core.downloadsDeleted(path, keys)
+                }
+            }
+        }
+    }
 
     private fun cardFolders(): Map<String, File> = context.getExternalFilesDirs(null).drop(1).filterNotNull()
         .filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED && it.canWrite() }
@@ -139,41 +252,124 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     /** Android grants these app folders without permission to browse the rest of the card. */
     fun downloadVolumes(): Map<String, String> {
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
-        val folders = cardFolders()
-        mounted = folders
-        return folders.mapValues { (path, _) -> storage?.getStorageVolume(File(path))?.getDescription(context) ?: File(path).parentFile?.name.orEmpty() }
+        refreshCards()
+        return cards.mounted.mapValues { (path, _) -> storage?.getStorageVolume(File(path))?.getDescription(context) ?: File(path).parentFile?.name.orEmpty() }
     }
 
     val downloadDir: File? get() {
         val selected = settings.value.downloadFolders.selected ?: return primary
-        return mounted[selected]?.parentFile
+        return cards.mounted[selected]?.parentFile
     }
 
-    private fun card(path: String): SimpleCache? {
-        val folder = mounted[path] ?: return null
-        return cards.computeIfAbsent(path) { SimpleCache(folder, Arrivals(::added), database) }
-    }
-
-    private fun caches(): List<SimpleCache> {
+    private fun caches(): List<Cache> {
         val folders = settings.value.downloadFolders
         return buildList {
             add(local)
-            folders.selected?.let { card(it)?.let(::add) }
-            folders.previous.mapNotNullTo(this, ::card)
+            folders.selected?.let { cards[it]?.let(::add) }
+            folders.previous.mapNotNullTo(this, cards::get)
         }
     }
 
-    /** A partial download resumes on its original volume, even after a change of destination. */
-    internal fun downloadTarget(key: String): SimpleCache? {
+    /** Already cached bytes stay on their original volume. */
+    internal fun downloadTarget(key: String, folder: String?): Cache? {
         val folders = settings.value.downloadFolders
         if (folders.selected == null && folders.previous.isEmpty()) return local
         caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }?.let { return it }
-        return card(folders.selected ?: return local)
+        return cards[folder ?: return local]
     }
 
-    internal fun downloadCache(key: String): Cache = downloadTarget(key) ?: local
+    internal fun downloadCache(key: String): Cache = downloadTarget(key, null) ?: local
 
     internal fun downloadKeys(): Set<String> = caches().flatMapTo(mutableSetOf()) { it.keys }
+
+    /** Also removes songs whose Media3 request was lost. Keep absent cards' keys until they return. */
+    internal fun removeDownloads(keys: List<String>) = synchronized(moving) {
+        val folders = settings.value.downloadFolders
+        for (path in listOfNotNull(folders.selected) + folders.previous) {
+            val cache = cards[path]
+            if (cache == null || runCatching { cache.delete(keys) }.isFailure) {
+                settings.core.deferDownloadRemovals(path, keys)
+            }
+        }
+        for (key in keys) local.removeResource(key)
+    }
+
+    /** Writes a downloaded song's files, and the folders listing them, through to the disk. */
+    internal fun syncToDisk(cache: Cache, key: String) {
+        val dirs = HashSet<File>()
+        for (span in cache.getCachedSpans(key)) {
+            val file = span.file ?: continue
+            RandomAccessFile(file, "r").use { it.fd.sync() }
+            file.parentFile?.let(dirs::add)
+        }
+        // Media3 creates numbered buckets under downloads. Persist each new directory entry too.
+        for (dir in dirs) syncDirectory(dir)
+        for (root in dirs.mapNotNull { it.parentFile }.distinct()) {
+            syncDirectory(root)
+            root.parentFile?.let(::syncDirectory)
+        }
+    }
+
+    private fun syncDirectory(dir: File) {
+        val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
+    }
+
+    /** Copy finished songs between Media3 caches without a network request. */
+    internal fun moveDownloads(path: String, names: List<String>, progress: (Int) -> Unit) {
+        var missing = false
+        for ((index, name) in names.withIndex()) {
+            synchronized(moving) {
+                val target = if (path.isEmpty()) local else cards[path] ?: throw IOException("Download storage unavailable")
+                val key = dev.nori.music.ffi.net.downloadKey(name)
+                val source = caches().firstOrNull { it.getCachedBytes(key, 0, Long.MAX_VALUE) > 0 }
+                when {
+                    source == null -> missing = true
+                    source !== target -> moveDownload(key, source, target)
+                }
+            }
+            progress(index + 1)
+        }
+        if (missing) throw IOException("Some downloads are unavailable")
+    }
+
+    private fun moveDownload(key: String, source: Cache, target: Cache) {
+        val spans = source.getCachedSpans(key)
+        val length = spans.sumOf { it.length }
+        if (length <= 0 || !source.isCached(key, 0, length)) throw IOException("Incomplete download")
+        val expected = ContentMetadata.getContentLength(source.getContentMetadata(key))
+        if (expected > length) throw IOException("Incomplete download")
+        val hole = target.startReadWriteNonBlocking(key, 0, length) ?: throw IOException("Download in use")
+        if (hole.isCached || hole.length != length) {
+            if (!hole.isCached) target.releaseHoleSpan(hole)
+            throw IOException("Destination already holds part of this download")
+        }
+        try {
+            val file = target.startFile(key, 0, length)
+            // Media3 indexes .exo files on startup. A partial copy must never have that extension.
+            val temp = File(file.parentFile, file.name + ".moving")
+            try {
+                temp.outputStream().use { out ->
+                    for (span in spans) {
+                        val input = span.file ?: throw IOException("Missing download file")
+                        if (input.inputStream().use { it.copyTo(out, 64 * 1024) } != span.length) throw IOException("Short download file")
+                    }
+                }
+                if (temp.length() != length || !temp.renameTo(file)) throw IOException("Could not save download")
+                target.commitFile(file, length)
+                target.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, length) })
+                if (!target.isCached(key, 0, length)) throw IOException("Incomplete copy")
+                syncToDisk(target, key)
+            } catch (e: Exception) {
+                temp.delete()
+                target.removeResource(key)
+                throw e
+            }
+        } finally {
+            target.releaseHoleSpan(hole)
+        }
+        source.removeResource(key)
+    }
 
     private val motionDir = File(context.cacheDir, "motion")
 

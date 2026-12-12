@@ -220,12 +220,18 @@ mixes AutoMix transitions, and keeps the queue's list and order. It does no I/O,
 ### Download locations
 
 `DownloadFolders` keeps the destination for new downloads and the earlier locations on this device.
-The app always checks its original folder too. A switch leaves completed songs in place.
-Partial downloads resume where they started. The stream cache stays in its own folder.
+The app also checks its original folder. Backups omit these paths. The stream cache stays in its own folder.
 
-On Android, `MediaSources` opens a Media3 cache in each storage volume the user chooses.
-On desktop and in the terminal, `Store` keeps each client's files under `.nori-downloads` in the
-chosen folder. Backups omit these paths.
+When the location changes, you can leave completed downloads in place or move them across all profiles.
+The core records the folder of an unfinished transfer in `downloads.partial_folder` so it can resume
+on the same drive. The app saves both locations before it moves any files.
+It checks each copy before it deletes the original, so a failed move leaves the songs playable.
+
+On Android, `MediaSources` opens a Media3 cache in the app folder on each volume you choose.
+The desktop and terminal apps keep separate caches under `.nori-downloads` in the chosen folder.
+When you remove a download while a drive is away, `Settings` records the removal for that drive in `app_kv`.
+Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
+measure storage or start a download.
 
 ### Platform pieces in Rust
 

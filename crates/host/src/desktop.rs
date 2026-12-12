@@ -146,19 +146,53 @@ impl Root {
         Ok(prefs)
     }
 
-    /// Checks the chosen folder on the picking thread, before it becomes the destination.
-    pub fn download_folder(&self, parent: &Path) -> std::io::Result<()> {
+    fn completed_downloads(&self) -> std::io::Result<Vec<String>> {
+        let Some(db) = self.app.db.get() else { return Ok(Vec::new()) };
+        let profiles = nori_core::transfers::downloads_by_profile(&db.lock()).map_err(std::io::Error::other)?;
+        Ok(profiles.into_iter().flat_map(|p| p.files).collect())
+    }
+
+    /// Check the destination before asking about existing downloads.
+    pub fn download_location(&self, parent: Option<&Path>) -> std::io::Result<u64> {
+        self.check_download_folder(parent)?;
+        Ok(self.completed_downloads()?.len() as u64)
+    }
+
+    fn check_download_folder(&self, parent: Option<&Path>) -> std::io::Result<()> {
         use std::{fs, io};
+        let Some(parent) = parent else { return Ok(()) };
         if !parent.is_absolute() || !parent.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        let path = parent.to_str().ok_or(io::ErrorKind::InvalidInput)?;
         let folder = nori_engine::store::download_folder(&crate::music_dir(&self.data), parent);
         fs::create_dir_all(&folder)?;
+        // The chosen folder and .nori-downloads hold the two new directory entries.
+        #[cfg(unix)]
+        for parent in folder.ancestors().skip(1).take(2) {
+            fs::File::open(parent)?.sync_all()?;
+        }
         let probe = folder.join(nori_core::settings::new_server_id());
         drop(fs::File::create_new(&probe)?);
-        fs::remove_file(probe)?;
-        self.app.settings.edit_by_name("downloadFolder", path).ok_or(io::ErrorKind::InvalidInput)?;
+        fs::remove_file(probe)
+    }
+
+    /// Record both locations before moving any file so an interrupted move stays playable.
+    pub fn set_download_location(&self, parent: Option<&Path>, move_existing: bool) -> std::io::Result<()> {
+        use std::io;
+        self.check_download_folder(parent)?;
+        let path = match parent {
+            Some(p) => p.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+            None => "",
+        };
+        let names = if move_existing { self.completed_downloads()? } else { Vec::new() };
+        let settings = &self.app.settings;
+        settings.edit_by_name("downloadFolder", path).ok_or(io::ErrorKind::InvalidInput)?;
+        if !names.is_empty() {
+            if !settings.download_location_saved() {
+                return Err(io::Error::other("could not save the download location"));
+            }
+            nori_engine::Store::move_downloads(&crate::music_dir(&self.data), settings, &names)?;
+        }
         Ok(())
     }
 
@@ -218,9 +252,9 @@ impl Root {
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.
     fn forget(&self, id: &str) {
         let (data, server) = (self.data.clone(), id.to_string());
-        let folders = self.app.settings.prefs(|p| p.download_folders.clone());
+        let settings = self.app.settings.clone();
         crate::spawn("nori-forget", move || {
-            if let Err(e) = crate::forget_profile(&data, &server, &folders) {
+            if let Err(e) = crate::forget_profile(&data, &server, &settings) {
                 nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
             }
         });
@@ -733,6 +767,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_location_moves_only_completed_downloads_when_asked() {
+        let home = nori_testdir::TempDir::new("change-location");
+        let root = Root::new(home.path());
+        root.open_settings().unwrap();
+        let db = nori_core::db::open(&crate::db_path(home.path()), "a").unwrap();
+        db.execute_batch("INSERT INTO downloads(server, id, ts, named, done) VALUES ('a','first',0,1,1),('b','second',0,1,1),('a','waiting',0,1,0)").unwrap();
+        let db = Arc::new(parking_lot::Mutex::new(db));
+        root.app.db.set(&db);
+        let store = nori_engine::Store::open_for(crate::music_dir(home.path()), root.app.settings.clone()).unwrap();
+        let names = root.completed_downloads().unwrap();
+        assert_eq!(names.len(), 2);
+        for name in &names {
+            std::fs::write(store.download_path(name), name).unwrap();
+        }
+        let original = store.download_dir();
+        let card = home.join("card");
+        std::fs::create_dir(&card).unwrap();
+        assert_eq!(root.download_location(Some(&card)).unwrap(), 2);
+        root.set_download_location(Some(&card), false).unwrap();
+        for name in &names {
+            assert!(store.downloaded(name).unwrap().starts_with(&original));
+        }
+        root.set_download_location(None, false).unwrap();
+        root.set_download_location(Some(&card), true).unwrap();
+        for name in &names {
+            let path = store.downloaded(name).unwrap();
+            assert!(path.starts_with(&card));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), *name);
+        }
+    }
+
+    #[test]
     fn download_folders_are_writable_and_separate_for_each_app() {
         let home = nori_testdir::TempDir::new("download-folders");
         let music = home.path().join("Music");
@@ -741,13 +807,14 @@ mod tests {
             let root = Root::new(&home.path().join(client));
             std::fs::create_dir(root.data()).unwrap();
             root.open_settings().unwrap();
-            root.download_folder(&music).unwrap();
+            assert_eq!(root.download_location(Some(&music)).unwrap(), 0);
+            root.set_download_location(Some(&music), false).unwrap();
             let store = nori_engine::Store::open_for(crate::music_dir(root.data()), root.app.settings.clone()).unwrap();
             let song = store.download_path("track");
             assert!(song.starts_with(&music));
             assert!(!song.exists(), "each app owns its downloads");
             std::fs::write(&song, client).unwrap();
-            assert!(root.download_folder(&song).is_err());
+            assert!(root.download_location(Some(&song)).is_err());
             assert_eq!(store.downloaded("track"), Some(song));
         }
     }

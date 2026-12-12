@@ -298,10 +298,17 @@
     <string name="settings_quality_original">Original</string>
     <string name="settings_quality_mp3" translatable="false">MP3 %1$d</string>
     <string name="settings_quality_opus" translatable="false">Opus %1$d</string>
-    <string name="settings_download_folder">New downloads</string>
+    <string name="settings_download_folder">Download location</string>
     <string name="settings_hint_download_folder">Location, storage, SD card</string>
     <string name="settings_internal_storage">Internal storage</string>
     <string name="settings_storage_unavailable">Storage unavailable</string>
+    <string name="settings_move_downloads_title">Move existing downloads?</string>
+    <string name="settings_move_downloads_detail">This includes completed downloads from all profiles. Downloads in progress will finish where they started.</string>
+    <string name="settings_keep_downloads_in_place">Keep in place</string>
+    <string name="settings_move_downloads">Move downloads</string>
+    <string name="settings_moving_downloads">Moving downloads…</string>
+    <string name="settings_move_downloads_failed">Could not move all downloads. Check the storage and free space.</string>
+    <string name="settings_download_location_failed">Could not change the download location. Check the storage and try again.</string>
     <string name="settings_download_library">Download the whole library</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
     <string name="settings_download">Download</string>

@@ -224,7 +224,9 @@ impl Store {
     #[cfg(feature = "core")]
     pub fn open_for(dir: PathBuf, settings: Arc<Settings>) -> io::Result<Arc<Store>> {
         let limit = settings.prefs(|p| p.cache_mb.max(0) as u64 * 1024 * 1024);
-        Store::opened(dir, limit, Arc::default(), Some(settings))
+        let store = Store::opened(dir, limit, Arc::default(), Some(settings))?;
+        store.finish_removals();
+        Ok(store)
     }
 
     /// [`Store::open`], its fetching ahead among `fetching`'s, on whose clock its requests stall.
@@ -278,6 +280,15 @@ impl Store {
         DownloadDirs { selected: self.dir.join(DOWNLOADS), others: Vec::new() }
     }
 
+    /// Remove songs from the open store, including earlier locations.
+    #[cfg(feature = "core")]
+    pub fn delete_downloads(&self, names: &[String]) -> io::Result<()> {
+        match &self.settings {
+            Some(settings) => Self::remove_downloads(&self.dir, settings, names),
+            None => Self::remove_in(&self.dir, None, [&self.dir.join(DOWNLOADS)], names),
+        }
+    }
+
     /// The directory to check for free space before a batch.
     pub fn download_dir(&self) -> PathBuf {
         self.download_dirs().selected
@@ -290,9 +301,13 @@ impl Store {
 
     /// Resume the same encoding where it started, discarding parts of other encodings.
     pub fn download_part(&self, name: &str, quality: &str) -> PathBuf {
+        let dirs = self.download_dirs();
+        Self::part_in(name, quality, &dirs.selected, &dirs)
+    }
+
+    fn part_in(name: &str, quality: &str, destination: &Path, dirs: &DownloadDirs) -> PathBuf {
         let name = file_name(name);
         let part = format!("{name}.{}{PART}", file_name(quality));
-        let dirs = self.download_dirs();
         let mut target = None;
         for dir in dirs.all() {
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -304,7 +319,17 @@ impl Store {
                 }
             }
         }
-        target.unwrap_or_else(|| dirs.selected.join(part))
+        target.unwrap_or_else(|| destination.join(part))
+    }
+
+    #[cfg(feature = "core")]
+    pub(crate) fn resume_download(&self, name: &str, quality: &str, folder: Option<&str>) -> io::Result<PathBuf> {
+        let destination = folder.map_or_else(|| self.dir.join(DOWNLOADS), |p| download_folder(&self.dir, Path::new(p)));
+        let part = Self::part_in(name, quality, &destination, &self.download_dirs());
+        if !part.parent().is_some_and(Path::is_dir) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(part)
     }
 
     /// A change during a transfer must not rename the file across volumes.
@@ -318,29 +343,139 @@ impl Store {
     /// another writes it. The lock goes with the process that held it; its empty file stays, read by
     /// nothing else.
     pub fn download_writing(&self, name: &str) -> io::Result<File> {
+        #[cfg(feature = "core")]
+        if let Some(settings) = &self.settings {
+            Self::clean_drives(&self.dir, settings, &self.download_dirs())?;
+        }
         writing(&self.dir, name)
     }
 
-    /// Deletes the downloads saved under `names` in the store at `dir`, whole and in part, each once its
-    /// writer is done ([`Store::download_writing`]): a removed profile's (nori-transfers' `profile_forget`).
-    /// Opens no store, so one open on `dir` keeps its stream cache.
+    /// Move completed songs under the same per-song lock as downloads and removals.
     #[cfg(feature = "core")]
-    pub fn remove_downloads(dir: &Path, folders: &DownloadFolders, names: &[String]) -> io::Result<()> {
-        for downloads in DownloadDirs::for_device(dir, folders).all() {
-            Self::remove_in(dir, downloads, names)?;
+    pub fn move_downloads(dir: &Path, settings: &Settings, names: &[String]) -> io::Result<()> {
+        let dirs = settings.prefs(|p| DownloadDirs::for_device(dir, &p.download_folders));
+        Self::clean_drives(dir, settings, &dirs)?;
+        let mut missing = false;
+        for name in names {
+            let _writing = writing(dir, name)?;
+            let file = file_name(name);
+            let target = dirs.selected.join(&file);
+            if target.is_file() {
+                continue;
+            }
+            let Some(source) = dirs.others.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
+                missing = true;
+                continue;
+            };
+            // Publish only a complete file. A failed copy leaves the original playable.
+            let temp = dirs.selected.join(format!(".move-{file}"));
+            let copy = || -> io::Result<()> {
+                let mut from = File::open(&source)?;
+                if temp.try_exists()? {
+                    fs::remove_file(&temp)?;
+                }
+                {
+                    let mut to = File::create_new(&temp)?;
+                    let length = from.metadata()?.len();
+                    if io::copy(&mut from, &mut to)? != length || to.metadata()?.len() != length {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    to.sync_all()?;
+                }
+                fs::rename(&temp, &target)?;
+                #[cfg(unix)]
+                File::open(&dirs.selected)?.sync_all()?;
+                Ok(())
+            };
+            if let Err(e) = copy() {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
+            fs::remove_file(source)?;
+        }
+        if missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+    }
+
+    /// Delete each drive's copies. Keep the names for drives that are away.
+    #[cfg(feature = "core")]
+    pub fn remove_downloads(dir: &Path, settings: &Settings, names: &[String]) -> io::Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let dirs = settings.prefs(|p| DownloadDirs::for_device(dir, &p.download_folders));
+        Self::remove_in(dir, Some(settings), dirs.all(), names)
+    }
+
+    /// Check returning drives when opening, measuring or starting a download, before reusing a name.
+    #[cfg(feature = "core")]
+    fn finish_removals(&self) {
+        let Some(settings) = &self.settings else { return };
+        if let Err(e) = Self::clean_drives(&self.dir, settings, &self.download_dirs()) {
+            nori_core::alog::info(&format!("removing downloads: {e}"));
+        }
+    }
+
+    #[cfg(feature = "core")]
+    fn clean_drives(dir: &Path, settings: &Settings, dirs: &DownloadDirs) -> io::Result<()> {
+        if dirs.others.is_empty() {
+            return Ok(());
+        }
+        let original = dir.join(DOWNLOADS);
+        for folder in dirs.all().filter(|d| **d != original && d.is_dir()) {
+            let path = folder.to_string_lossy();
+            let pending = || settings.pending_download_removals(&path).map_err(io::Error::other);
+            if pending()?.is_empty() {
+                continue;
+            }
+            // Two sessions can notice the same drive. Only one may act on a pending removal.
+            let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("removals.lock"))?;
+            lock.lock()?;
+            let names = pending()?;
+            if !names.is_empty() {
+                Self::remove_in(dir, None, [folder], &names)?;
+                settings.downloads_deleted(&path, names).map_err(io::Error::other)?;
+            }
         }
         Ok(())
     }
 
     #[cfg(feature = "core")]
-    fn remove_in(dir: &Path, downloads: &Path, names: &[String]) -> io::Result<()> {
-        let Ok(entries) = fs::read_dir(downloads) else { return Ok(()) };
-        let saved: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    fn remove_in<'a>(dir: &Path, settings: Option<&Settings>, folders: impl IntoIterator<Item = &'a PathBuf>, names: &[String]) -> io::Result<()> {
+        let folders: Vec<_> = folders.into_iter().collect();
+        let mut names = names.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        // Lock in a fixed order, in batches small enough to leave descriptors for playback.
+        // A writer may have created its first part while we waited, so list files only afterward.
+        for batch in names.chunks(64) {
+            let _locks = batch.iter().map(|name| writing(dir, name)).collect::<io::Result<Vec<_>>>()?;
+            for folder in &folders {
+                if let Err(e) = Self::remove_batch(folder, batch) {
+                    let Some(settings) = settings.filter(|_| **folder != dir.join(DOWNLOADS)) else { return Err(e) };
+                    settings.defer_download_removals(&folder.to_string_lossy(), batch.to_vec()).map_err(io::Error::other)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "core")]
+    fn remove_batch(folder: &Path, names: &[String]) -> io::Result<()> {
+        let mut parts = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            let Ok(file) = entry?.file_name().into_string() else { continue };
+            if file.ends_with(PART) {
+                parts.push(file);
+            }
+        }
         for name in names {
             let file = file_name(name);
-            let _writing = writing(dir, name)?;
-            for n in saved.iter().filter(|n| **n == file || part_of(&file, n)) {
-                fs::remove_file(downloads.join(n))?;
+            for n in std::iter::once(&file).chain(parts.iter().filter(|n| part_of(&file, n))) {
+                match fs::remove_file(folder.join(n)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && folder.is_dir() => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(())
@@ -478,6 +613,8 @@ impl Store {
 
     /// Bytes a profile's finished downloads hold across the device's folders.
     pub fn download_bytes_of(&self, names: &[String]) -> u64 {
+        #[cfg(feature = "core")]
+        self.finish_removals();
         let dirs = self.download_dirs();
         names.iter().filter_map(|name| {
             let file = file_name(name);
@@ -811,15 +948,46 @@ mod tests {
         fs::write(&part, [2; 4]).unwrap();
         settings.edit_by_name("downloadFolder", "").unwrap();
         assert_eq!(s.download_part("b", "opus"), part);
+        let away = d.join("away");
+        fs::rename(&card, &away).unwrap();
+        let resume = || s.resume_download("b", "opus", d.path().to_str());
+        assert_eq!(resume().unwrap_err().kind(), io::ErrorKind::NotFound);
+        fs::rename(&away, &card).unwrap();
+        assert_eq!(resume().unwrap(), part);
         Store::finish_download(&part, "b").unwrap();
         let reopened = store();
         assert_eq!(reopened.download_path("c"), original.join("c"));
         assert_eq!(reopened.downloaded("b"), Some(card.join("b")));
         assert!(reopened.saved_downloads().has("b", true));
         assert_eq!(reopened.download_bytes_of(&["a".into(), "b".into()]), 12);
-        Store::remove_downloads(&s.dir, &settings.current().unwrap().download_folders, &["b".into()]).unwrap();
+        Store::remove_downloads(&s.dir, &settings, &["b".into()]).unwrap();
         assert!(s.downloaded("b").is_none());
         assert_eq!(s.downloaded("a"), Some(original.join("a")));
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn moving_downloads_keeps_parts_and_missing_songs_recoverable() {
+        let d = dir("move-downloads");
+        let settings = Settings::new();
+        settings.open(&d.join("app.db").to_string_lossy()).unwrap();
+        let store = Store::open_for(d.join("music"), settings.clone()).unwrap();
+        let song = store.download_path("a");
+        let part = store.download_part("b", "opus");
+        fs::write(&song, b"finished").unwrap();
+        fs::write(&part, b"partial").unwrap();
+        settings.edit_by_name("downloadFolder", &d.path().to_string_lossy()).unwrap();
+        let move_songs = || Store::move_downloads(&store.dir, &settings, &["away".into(), "a".into()]);
+        assert!(move_songs().is_err());
+        assert_eq!(fs::read(&song).unwrap(), b"finished");
+        fs::create_dir_all(store.download_dir()).unwrap();
+        assert_eq!(move_songs().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!song.exists());
+        assert_eq!(fs::read(store.download_path("a")).unwrap(), b"finished");
+        assert_eq!(fs::read(&part).unwrap(), b"partial");
+        settings.edit_by_name("downloadFolder", "").unwrap();
+        Store::move_downloads(&store.dir, &settings, &["a".into()]).unwrap();
+        assert_eq!(fs::read(&song).unwrap(), b"finished");
     }
 
     #[test]

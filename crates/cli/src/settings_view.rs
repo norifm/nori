@@ -1193,7 +1193,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
                 title: tr("Folder for new downloads (empty for app storage)").into(),
                 text: path.unwrap_or_default(),
                 secret: false,
-                target: Target::Setting("downloadFolder".into()),
+                target: Target::DownloadLocation,
             }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
         },
@@ -1665,7 +1665,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     chore(tr("Offline search"), counts, tr("Update"), Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => Row::Action {
-                    title: tr("New downloads").into(),
+                    title: tr("Download location").into(),
                     detail: p.download_folders.selected.clone().unwrap_or_else(|| tr("App storage").into()),
                     button: tr("Choose").into(),
                     enabled,

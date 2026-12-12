@@ -13,8 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
@@ -61,10 +59,13 @@ import dev.nori.music.playback.MediaSources
 import dev.nori.music.settings.Settings
 import dev.nori.music.text.Fmt
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.net.SocketTimeoutException
-import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -108,6 +109,12 @@ class DownloadState internal constructor(
 
 /** The number sent to the download manager and any failure that stopped or limited submission. */
 data class DownloadSubmission(val accepted: Int, val failure: Exception? = null)
+
+sealed interface DownloadMove {
+    data class Running(val progress: Float) : DownloadMove
+    data object Failed : DownloadMove
+    data object LocationFailed : DownloadMove
+}
 
 class DownloadSourceUnavailable : Exception()
 
@@ -321,8 +328,22 @@ class Downloads(
     /** Whether the queue has been handed back to media3 in this process; see [resume]. */
     @Volatile private var resumed = false
 
+    private val storage = MutableStateFlow(0L)
+    val storageChanges: StateFlow<Long> = storage
+
     /** Opens the profile on the pool, which publishes its table ([opened]); called once, when [Nori] is built. */
     fun start() {
+        watcher.launch {
+            // Before the first card is selected only the open storage picker needs mount events.
+            combine(settings.prefs, storage.subscriptionCount) { prefs, viewers ->
+                viewers > 0 || prefs.downloadFolders.selected != null || prefs.downloadFolders.previous.isNotEmpty()
+            }.distinctUntilChanged().collectLatest { watch ->
+                if (watch) sources.cardEvents().collect { removed ->
+                    dev.nori.music.logged("refreshing download cards") { sources.refreshCards(removed) }
+                    storage.update { it + 1 }
+                }
+            }
+        }
         io.execute {
             // Saved songs are read back from the download cache (their analysis, the beat model), whether or not
             // the playback service runs.
@@ -362,18 +383,19 @@ class Downloads(
             .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
     }
 
-    /**
-     * A removed profile's downloads, saved under [names] (the core's `profile_forget`), leave media3's queue and
-     * their files the download cache, finished ones too.
-     */
-    fun forget(names: List<String>) {
-        if (names.isEmpty()) return
+    /** Off the main thread. Remove or defer the files before letting the core forget their names. */
+    fun forget(names: List<String>): Boolean {
+        if (names.isEmpty()) return true
+        dev.nori.music.logged("remove download files") {
+            sources.removeDownloads(names.map { dev.nori.music.ffi.net.downloadKey(it) })
+        } ?: return false
         main.post {
             runCatching {
                 DownloadService.start(context, DownloadWorker::class.java)
                 for (name in names) manager.removeDownload(name)
-            }.onFailure { Log.w(TAG, "could not remove ${names.size} downloads of a removed profile", it) }
+            }.onFailure { Log.w(TAG, "could not remove ${names.size} downloads", it) }
         }
+        return true
     }
 
     /**
@@ -687,13 +709,45 @@ class Downloads(
         if (changed) main.post { refreshMarks() }
     }
 
+    private val moving = MutableStateFlow<DownloadMove?>(null)
+    val move: StateFlow<DownloadMove?> = moving
+
+    fun filesToMove(): List<String>? {
+        val files = dev.nori.music.logged("list completed downloads") { core.downloadsByProfile().flatMap { it.files }.distinct() }
+        if (files == null) moving.value = DownloadMove.LocationFailed
+        return files
+    }
+
+    /** A confirmed move belongs to the app, even after the settings screen closes. */
+    fun changeLocation(path: String, files: List<String>) {
+        if (path == settings.value.downloadFolders.selected.orEmpty() || moving.value is DownloadMove.Running) return
+        val change = dev.nori.music.logged("change download location") { settings.core.settingSet("downloadFolder", path) }
+        if (change == null) {
+            moving.value = DownloadMove.LocationFailed
+            return
+        }
+        settings.took(change)
+        moving.value = if (files.isEmpty()) null else DownloadMove.Running(0f)
+        if (files.isEmpty()) return
+        watcher.launch {
+            val moved = dev.nori.music.logged("move downloads") {
+                if (!settings.core.downloadLocationSaved()) throw java.io.IOException("Could not save download location")
+                sources.moveDownloads(path, files) { processed ->
+                    moving.value = DownloadMove.Running(processed.toFloat() / files.size)
+                }
+            }
+            moving.value = if (moved == null) DownloadMove.Failed else null
+            storage.update { it + 1 }
+        }
+    }
+
+    /** The room left where downloads are kept; null when it can't be read. */
+    fun freeBytes(): Long? = runCatching { sources.downloadDir?.let { android.os.StatFs(it.path).availableBytes } }.getOrNull()
+
     /**
      * Queues what is not downloaded yet. Which songs are new and which are asked for again is the core's
      * (`download_queue`); one asked again that media3 is still working on is left to it.
      */
-    /** The room left where downloads are kept; null when it can't be read. */
-    fun freeBytes(): Long? = runCatching { sources.downloadDir?.let { android.os.StatFs(it.path).availableBytes } }.getOrNull()
-
     suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
         if (playlist == null) queued(core.downloadQueue(songs)) else applyKept(core.downloadPlaylist(playlist, songs))
     }
@@ -777,13 +831,13 @@ class Downloads(
      */
     fun remove(ids: List<ItemKey>) {
         if (ids.isEmpty()) return
-        runCatching {
-            DownloadService.start(context, DownloadWorker::class.java)
-            for (id in ids) name(id)?.let(manager::removeDownload)
-        }.onFailure { Log.w(TAG, "could not remove ${ids.size} downloads", it) }
         val h = DownloadsJni.h
-        for (id in ids) settle(h, id, false)
-        keepCovers()
+        val names = ids.mapNotNull { DownloadsJni.name(h, it.source, it.id) }
+        io.execute {
+            if (!forget(names)) return@execute
+            for (id in ids) settle(h, id, false)
+            keepCovers()
+        }
     }
 
     /** Stops downloads that have not finished and forgets them. */
@@ -807,10 +861,8 @@ class Downloads(
         for (id in ids) progress.remove(id)
         publish()
         keepCovers()
-        main.post {
-            refreshMarks()
-            for (name in names) manager.removeDownload(name)
-        }
+        main.post { refreshMarks() }
+        forget(names)
     }
 
     /**
@@ -1051,18 +1103,22 @@ class Downloads(
     private inner class TrackedDownloaders : DownloaderFactory {
         override fun createDownloader(request: DownloadRequest): Downloader {
             val key = request.customCacheKey ?: dev.nori.music.ffi.net.downloadKey(request.id)
-            val cache = sources.downloadTarget(key) ?: return object : Downloader {
+            val h = DownloadsJni.h
+            val id = request.keyIn(h)
+            val cache = dev.nori.music.logged("opening download storage") {
+                val pending = id != null && DownloadsJni.held(h, id.source, id.id) == DownloadsJni.PENDING
+                sources.downloadTarget(key, if (id != null && pending) core.downloadDestination(id) else null)
+            } ?: return object : Downloader {
                 override fun download(listener: Downloader.ProgressListener?) = throw CacheException("Download storage unavailable")
                 override fun cancel() = Unit
-                override fun remove() = Unit
+                override fun remove() = sources.removeDownloads(listOf(key))
             }
             val downloader = downloaders(downloadOwner(request.id), cache).createDownloader(request)
             // Another profile's download, not yet stopped for it ([claim]): its requests are refused, and nothing here follows it.
-            val h = DownloadsJni.h
-            val id = request.keyIn(h) ?: return downloader
-            val flow = progressOf(id)
+            val flow = id?.let(::progressOf)
             return object : Downloader {
                 override fun download(listener: Downloader.ProgressListener?) {
+                    if (id == null || flow == null) return downloader.download(listener)
                     // The tracker it started in: after a switch its chunks reach no other profile's rows.
                     val slot = DownloadsJni.open(h, id.source, id.id, SystemClock.elapsedRealtime())
                     downloader.download { length, bytes, percent ->
@@ -1072,25 +1128,11 @@ class Downloads(
                     }
                     // Returning is what has media3 and the core write the song down as downloaded, both durably;
                     // its bytes must be on the disk first, or a phone dying now keeps a song that is empty files.
-                    syncToDisk(cache, key)
+                    sources.syncToDisk(cache, key)
                 }
                 override fun cancel() = downloader.cancel()
-                override fun remove() = downloader.remove()
+                override fun remove() = sources.removeDownloads(listOf(key))
             }
-        }
-    }
-
-    /** Writes a downloaded song's files, and the folders listing them, through to the disk. */
-    private fun syncToDisk(cache: androidx.media3.datasource.cache.Cache, key: String) {
-        val dirs = HashSet<File>()
-        for (span in cache.getCachedSpans(key)) {
-            val file = span.file ?: continue
-            RandomAccessFile(file, "r").use { it.fd.sync() }
-            file.parentFile?.let(dirs::add)
-        }
-        for (dir in dirs) {
-            val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
-            try { Os.fsync(fd) } finally { Os.close(fd) }
         }
     }
 

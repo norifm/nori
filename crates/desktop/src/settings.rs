@@ -654,7 +654,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                         options.push((path.clone(), path.clone()));
                     }
                     options.push((tr("Choose folder…").into(), String::new()));
-                    Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("New downloads").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
+                    Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
                 SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),

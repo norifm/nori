@@ -18,6 +18,21 @@ pub struct ProfileDownloads {
     pub files: Vec<String>,
 }
 
+/// Completed files across profiles, also used when changing the device's download location.
+pub fn downloads_by_profile(c: &rusqlite::Connection) -> crate::Result<Vec<ProfileDownloads>> {
+    let mut st = c.prepare_cached("SELECT server, id, named FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?;
+    let mut out: Vec<ProfileDownloads> = Vec::new();
+    for (profile, id, named) in rows.filter_map(|r| r.ok()) {
+        let file = stored_name(&id, &profile, named);
+        match out.last_mut() {
+            Some(p) if p.profile == profile => p.files.push(file),
+            _ => out.push(ProfileDownloads { profile, files: vec![file] }),
+        }
+    }
+    Ok(out)
+}
+
 impl Core {
     /// The name song `id`'s download is saved under in the platform's store (`Held::name`).
     pub fn download_name(&self, id: &ItemKey) -> String {
@@ -60,6 +75,18 @@ impl Core {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
+    /// The folder a transfer started in, even when that drive is absent on retry.
+    pub fn download_destination(&self, id: ItemKey) -> crate::Result<Option<String>> {
+        let selected = self.session.settings.prefs(|p| p.download_folders.selected.clone());
+        let (source, song) = crate::db::key_params(&id);
+        let c = self.db.lock();
+        let mut start = c.prepare_cached(concat!(
+            "UPDATE downloads SET partial_folder=coalesce(partial_folder, ?3) WHERE ", crate::db::of_key!(),
+            " AND done=0 RETURNING nullif(partial_folder, '')"
+        ))?;
+        Ok(start.query_row(rusqlite::params![source, song, selected.as_deref().unwrap_or_default()], |r| r.get(0))?)
+    }
+
     /// Finished albums, artists, loose songs, all songs and kept playlists, in newest-download order.
     pub fn downloaded_library(&self) -> crate::Result<crate::library::DownloadedLibrary> {
         let songs = self.downloads(true)?;
@@ -130,18 +157,7 @@ impl Core {
 
     /// Every profile's finished downloads on this device, from the one database they share.
     pub fn downloads_by_profile(&self) -> crate::Result<Vec<ProfileDownloads>> {
-        let c = self.db.lock();
-        let mut st = c.prepare_cached("SELECT server, id, named FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?;
-        let mut out: Vec<ProfileDownloads> = Vec::new();
-        for (profile, id, named) in rows.filter_map(|r| r.ok()) {
-            let file = stored_name(&id, &profile, named);
-            match out.last_mut() {
-                Some(p) if p.profile == profile => p.files.push(file),
-                _ => out.push(ProfileDownloads { profile, files: vec![file] }),
-            }
-        }
-        Ok(out)
+        downloads_by_profile(&self.db.lock())
     }
 
     /// The names the downloads from before 1.3 may be saved under, for those whose names are not settled
@@ -294,7 +310,7 @@ impl Core {
             let mut c = self.db.lock();
             let tx = c.transaction()?;
             {
-                let mut done = tx.prepare_cached(concat!("UPDATE downloads SET done=1 WHERE ", crate::db::of_key!()))?;
+                let mut done = tx.prepare_cached(concat!("UPDATE downloads SET done=1, partial_folder=NULL WHERE ", crate::db::of_key!()))?;
                 let mut delete = tx.prepare_cached(concat!("DELETE FROM downloads WHERE ", crate::db::of_key!()))?;
                 for (id, f) in ids.iter().zip(&finished) {
                     let now = state.get_mut(id).expect("read above");
@@ -728,6 +744,31 @@ mod tests {
 
     fn core() -> std::sync::Arc<Core> {
         Core::new(String::new(), "t".into(), Default::default()).unwrap()
+    }
+
+    #[test]
+    fn retries_keep_the_original_download_location() {
+        let dir = nori_testdir::TempDir::new("download-resume");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let card = dir.join("card").to_string_lossy().into_owned();
+        let open = || {
+            let c = Core::new(path.clone(), "profile".into(), Default::default()).unwrap();
+            c.session.settings.open(&path).unwrap();
+            c
+        };
+        let c = open();
+        c.download_queue(vec![song("a"), song("b")]).unwrap();
+        assert_eq!(c.download_destination(ItemKey::own("b")).unwrap(), None);
+        c.session.settings.edit_by_name("downloadFolder", &card).unwrap();
+        assert_eq!(c.download_destination(ItemKey::own("b")).unwrap(), None);
+        assert_eq!(c.download_destination(ItemKey::own("a")).unwrap().as_ref(), Some(&card));
+        c.session.settings.edit_by_name("downloadFolder", "").unwrap();
+        assert!(c.session.settings.download_location_saved());
+        drop(c);
+        let c = open();
+        c.download_queue(vec![song("a"), song("b")]).unwrap();
+        assert_eq!(c.download_destination(ItemKey::own("a")).unwrap(), Some(card));
+        assert_eq!(c.download_destination(ItemKey::own("b")).unwrap(), None);
     }
 
     #[test]

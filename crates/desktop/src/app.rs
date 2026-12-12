@@ -4,7 +4,7 @@
 use nori_host::desktop::{Opened, Opening, Root};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -567,6 +567,12 @@ struct OpenThen {
     view: Option<View>,
 }
 
+enum DownloadLocationChange {
+    Checking,
+    Choosing(Option<PathBuf>),
+    Applying { move_existing: bool },
+}
+
 pub struct App {
     me: AppHandle,
     ui: slint::Weak<AppWindow>,
@@ -624,6 +630,7 @@ pub struct App {
     /// How many of this session's downloads were done when the Downloads page read what is downloaded:
     /// it reads that again only once more are.
     downloads_finished: Option<usize>,
+    download_location_change: Option<DownloadLocationChange>,
     /// The songs of the Downloads page's queue lines, by the place their buttons send.
     download_keys: Vec<nori_core::ItemKey>,
     /// What the share sheet is open on: its kind, source and id.
@@ -1211,6 +1218,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             shelf_songs: Vec::new(),
             card_song: None,
             downloads_finished: None,
+            download_location_change: None,
             download_keys: Vec::new(),
             sharing: None,
             downloads_stored: None,
@@ -1852,7 +1860,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         move || {
             if let Some(ui) = ui.upgrade() {
                 let ui = ui.as_weak();
-                crate::form::pick_folder(move |path| {
+                crate::form::pick_folder(move |picked| {
+                    let Some(path) = picked else { return };
                     let _ = ui.upgrade_in_event_loop(move |ui| ui.invoke_folder_picked(path.to_string_lossy().as_ref().into()));
                 });
             }
@@ -1985,6 +1994,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         Some(act) => a.plugin_set(act, nori_plugins::Value::Choice(i.max(0) as u32)),
         None => a.setting_chosen(&name, i.max(0) as usize),
     });
+    on!(ui.on_download_location_chosen, h, |a, move_existing| a.download_location_chosen(move_existing));
+    on!(ui.on_download_location_dismissed, h, |a| a.download_location_change = None);
     on!(ui.on_setting_action, h, |a, name| match (crate::settings::PluginAct::of(&name), crate::settings::ProfilePart::of(&name)) {
         (Some(act), _) => a.plugin_act(act),
         (None, Some(part)) => a.profile_part(part, true),
@@ -2069,11 +2080,16 @@ impl App {
 
     fn setting_chosen(&mut self, name: &str, i: usize) {
         if name == crate::settings::DOWNLOAD_FOLDER {
-            if i == 0 {
-                self.setting(name, "");
-            } else if i > self.root.app.settings.prefs(|p| usize::from(p.download_folders.selected.is_some())) {
-                let (root, tx) = (self.root.clone(), self.tx.clone());
-                crate::form::pick_folder(move |path| tx.send(Msg::DownloadFolder(root.download_folder(&path))));
+            if self.download_location_change.is_some() {
+                return;
+            }
+            let custom = self.root.app.settings.prefs(|p| p.download_folders.selected.is_some());
+            if i == 0 && custom {
+                self.check_download_location(None);
+            } else if i == 1 + usize::from(custom) {
+                self.download_location_change = Some(DownloadLocationChange::Checking);
+                let tx = self.tx.clone();
+                crate::form::pick_folder(move |picked| tx.send(Msg::DownloadFolderPicked(picked)));
             }
             return;
         }
@@ -2095,6 +2111,53 @@ impl App {
             }
             Target::Setting(name) => self.setting(name, &v),
         }
+    }
+
+    fn check_download_location(&mut self, parent: Option<PathBuf>) {
+        let current = self.root.app.settings.prefs(|p| p.download_folders.selected.as_deref().map(Path::new) == parent.as_deref());
+        if current {
+            return;
+        }
+        self.download_location_change = Some(DownloadLocationChange::Checking);
+        let (root, tx) = (self.root.clone(), self.tx.clone());
+        nori_host::spawn("nori-check-download-location", move || {
+            let result = root.download_location(parent.as_deref());
+            tx.send(Msg::DownloadLocationChecked(parent, result));
+        });
+    }
+
+    fn download_location_checked(&mut self, parent: Option<PathBuf>, result: std::io::Result<u64>) {
+        self.download_location_change = None;
+        match result {
+            Ok(0) => self.apply_download_location(parent, false),
+            Ok(_) => {
+                use crate::settings::Tab;
+                use nori_core::settings_pages::SettingsPage;
+                let ui = self.ui();
+                let tab = ui.get_settings_tab().max(0) as usize;
+                if ui.get_view() != View::Settings || crate::settings::tabs(&self.facts.rules.settings).get(tab) != Some(&Tab::Page(SettingsPage::Data)) {
+                    return;
+                }
+                self.download_location_change = Some(DownloadLocationChange::Choosing(parent));
+                ui.set_download_location_open(true);
+            }
+            Err(_) => self.say(crate::i18n_gen::tr("Choose a folder nori can write to"), true),
+        }
+    }
+
+    fn download_location_chosen(&mut self, move_existing: bool) {
+        if let Some(DownloadLocationChange::Choosing(parent)) = self.download_location_change.take() {
+            self.apply_download_location(parent, move_existing);
+        }
+    }
+
+    fn apply_download_location(&mut self, parent: Option<PathBuf>, move_existing: bool) {
+        self.download_location_change = Some(DownloadLocationChange::Applying { move_existing });
+        self.ui().set_download_location_moving(move_existing);
+        let (root, tx) = (self.root.clone(), self.tx.clone());
+        nori_host::spawn("nori-set-download-location", move || {
+            tx.send(Msg::DownloadLocationApplied(root.set_download_location(parent.as_deref(), move_existing)));
+        });
     }
 
     fn say(&self, text: &str, error: bool) {
@@ -2594,6 +2657,9 @@ impl App {
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
+        if matches!(self.download_location_change, Some(DownloadLocationChange::Choosing(_))) {
+            self.download_location_change = None;
+        }
         self.ui().invoke_close_dialogs();
         self.compositor.close_menus();
         if self.plugged.dialog.is_some() {
@@ -6723,10 +6789,26 @@ impl App {
                 self.devices_shown();
             }
             Msg::PicturePicked { id, picked } => self.picture_picked(&id, picked),
-            Msg::DownloadFolder(result) => match result {
-                Ok(()) => self.settings_shown(),
-                Err(_) => self.say(crate::i18n_gen::tr("Choose a folder nori can write to"), true),
-            },
+            Msg::DownloadFolderPicked(picked) => {
+                self.download_location_change = None;
+                if let Some(parent) = picked {
+                    self.check_download_location(Some(parent));
+                }
+            }
+            Msg::DownloadLocationChecked(parent, result) => self.download_location_checked(parent, result),
+            Msg::DownloadLocationApplied(result) => {
+                let moving = matches!(self.download_location_change.take(), Some(DownloadLocationChange::Applying { move_existing: true }));
+                self.ui().set_download_location_moving(false);
+                self.settings_shown();
+                if result.is_err() {
+                    let text = if moving {
+                        crate::i18n_gen::tr("Could not move all downloads. Check the storage and free space.")
+                    } else {
+                        crate::i18n_gen::tr("Choose a folder nori can write to")
+                    };
+                    self.say(text, true);
+                }
+            }
             Msg::BackedUp(r) => match r {
                 Ok(()) => self.say(words::backup_saved(), false),
                 Err(f) => self.say(&words::backup_failed(&f), true),
@@ -9354,6 +9436,7 @@ pub(crate) mod tests {
             ui.set_settings(settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today::now()));
             let shot = settled(&ui);
             let row = ui.get_settings().iter().find(|r| r.name == settings::DOWNLOAD_FOLDER).expect("folder choice");
+            assert_eq!(row.title, "Download location");
             assert_eq!(row.options.row_data(row.chosen as usize).unwrap(), label);
             assert_eq!(row.options.row_data(0).unwrap(), "App storage");
             assert_eq!(row.options.iter().last().unwrap(), "Choose folder…");
@@ -9367,6 +9450,49 @@ pub(crate) mod tests {
             press(ui.window(), x, y + 42.0 + 32.0 * choice as f32, slint::platform::PointerEventButton::Left);
             assert_eq!(picked.borrow_mut().pop(), Some((settings::DOWNLOAD_FOLDER.into(), choice)));
         }
+    }
+
+    #[test]
+    fn the_download_folder_dialog_keeps_moves_or_dismisses() {
+        let ui = shown_window(1280.0, 820.0);
+        let choices = Rc::new(RefCell::new(Vec::new()));
+        let seen = choices.clone();
+        ui.on_download_location_chosen(move |move_existing| seen.borrow_mut().push(move_existing));
+        let dismissed = Rc::new(std::cell::Cell::new(0));
+        let seen = dismissed.clone();
+        ui.on_download_location_dismissed(move || seen.set(seen.get() + 1));
+        ui.show().unwrap();
+
+        for button in ["Keep in place", "Move downloads"] {
+            ui.set_download_location_open(true);
+            let shot = settled(&ui);
+            assert!(ui.get_dialog_open());
+            if button == "Keep in place" {
+                keep_shot(&shot, "download-folder-move-confirmation");
+            }
+            click(&ui, button);
+            assert!(!ui.get_dialog_open());
+        }
+
+        ui.set_download_location_open(true);
+        settled(&ui);
+        let text = slint::platform::Key::Escape.into();
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text });
+        settled(&ui);
+        assert!(!ui.get_dialog_open());
+
+        ui.set_download_location_open(true);
+        settled(&ui);
+        press(ui.window(), 10.0, 210.0, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        assert!(!ui.get_dialog_open());
+        assert_eq!(*choices.borrow(), [false, true]);
+        assert_eq!(dismissed.get(), 2);
+
+        ui.set_download_location_moving(true);
+        keep_shot(&settled(&ui), "download-folder-moving");
+        assert!(ui.get_dialog_open());
+        assert!(middle(&ui, "Moving downloads…").is_some());
     }
 
     /// Music library toggles on Settings -> Profiles respond to real clicks in the Slint UI, persist to
@@ -13170,6 +13296,7 @@ pub(crate) mod tests {
         let ui = window();
         ui.set_ask_open(true);
         ui.set_analysis_open(true);
+        ui.set_download_location_open(true);
         ui.set_key_open(true);
         ui.set_lyrics_sheet_open(true);
         ui.set_details_open(true);

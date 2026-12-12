@@ -261,10 +261,17 @@
     </plurals>
     <string name="settings_quality_download">Jakość pobierania</string>
     <string name="settings_quality_original">Oryginalny</string>
-    <string name="settings_download_folder">Nowe pobrania</string>
+    <string name="settings_download_folder">Miejsce pobierania</string>
     <string name="settings_hint_download_folder">Lokalizacja, pamięć, karta SD</string>
     <string name="settings_internal_storage">Pamięć wewnętrzna</string>
     <string name="settings_storage_unavailable">Pamięć niedostępna</string>
+    <string name="settings_move_downloads_title">Przenieść pobrane utwory?</string>
+    <string name="settings_move_downloads_detail">Dotyczy utworów pobranych ze wszystkich profili. Trwające pobrania zakończą się w dotychczasowym miejscu.</string>
+    <string name="settings_keep_downloads_in_place">Zostaw na miejscu</string>
+    <string name="settings_move_downloads">Przenieś pobrane</string>
+    <string name="settings_moving_downloads">Przenoszenie pobranych utworów…</string>
+    <string name="settings_move_downloads_failed">Nie udało się przenieść wszystkich utworów. Sprawdź dostęp do pamięci i ilość wolnego miejsca.</string>
+    <string name="settings_download_location_failed">Nie udało się zmienić miejsca pobierania. Sprawdź dostęp do pamięci i spróbuj ponownie.</string>
     <string name="settings_download_library">Pobierz całą bibliotekę</string>
     <string name="settings_download_library_detail">Wszystkie utwory w wybranej jakości pobierania.</string>
     <string name="settings_download">Pobierz</string>

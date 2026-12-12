@@ -953,22 +953,71 @@ fn the_download_folder_can_be_chosen_and_reset() {
     select_row(&mut a, |r| matches!(r, Row::Action { action: crate::settings_view::Act::DownloadFolder(_), .. }));
     let page = draw(&mut a, 132, 32);
     dump("download-folder", &page);
-    assert!(page.contains("App storage"), "{page}");
+    assert!(page.contains("Download location") && page.contains("App storage"), "{page}");
     key(&mut a, KeyCode::Enter);
     chars(&mut a, "/Music");
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("downloadFolder".into(), "/Music".into())));
+    assert_eq!(a.cmds.pop(), Some(Cmd::CheckDownloadLocation(Some("/Music".into()))));
+    a.handle(Msg::DownloadLocationChecked(Ok((Some("/Music".into()), 0))));
+    assert!(a.overlay.is_none());
+    assert_eq!(a.cmds.pop(), Some(Cmd::SetDownloadLocation { parent: Some("/Music".into()), move_existing: false }));
+    a.handle(Msg::DownloadLocationSet(Ok(())));
     a.prefs.download_folders.selected = Some("/Music".into());
     a.settings.invalidate();
     let page = draw(&mut a, 132, 32);
     dump("download-folder-selected", &page);
     assert!(page.contains("/Music"), "{page}");
+
+    let before = a.cmds.len();
     key(&mut a, KeyCode::Enter);
-    for _ in "/Music".chars() {
-        key(&mut a, KeyCode::Backspace);
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none() && a.cmds.len() == before);
+
+    for move_existing in [None, Some(false), Some(true)] {
+        key(&mut a, KeyCode::Enter);
+        for _ in "/Music".chars() {
+            key(&mut a, KeyCode::Backspace);
+        }
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.pop(), Some(Cmd::CheckDownloadLocation(None)));
+        a.handle(Msg::DownloadLocationChecked(Ok((None, 2))));
+        let dialog = draw(&mut a, 132, 32);
+        dump("download-folder-move", &dialog);
+        for words in [
+            "Move existing downloads?",
+            "This includes completed downloads from all profiles.",
+            "Downloads in progress will finish where they started.",
+            "Keep in place",
+            "Move downloads",
+        ] {
+            assert!(dialog.contains(words), "{dialog}");
+        }
+        match move_existing {
+            None => key(&mut a, KeyCode::Esc),
+            Some(false) => key(&mut a, KeyCode::Enter),
+            Some(true) => {
+                let (r, _) = a.hits.iter().find(|(_, hit)| *hit == Hit::Row(ListRef::Picker, 1)).expect("move row");
+                let (x, y) = (r.x, r.y);
+                click(&mut a, x, y);
+            }
+        }
+        assert!(a.overlay.is_none());
+        let Some(move_existing) = move_existing else {
+            assert_eq!(a.cmds.len(), before, "dismiss leaves the location alone");
+            continue;
+        };
+        assert_eq!(a.cmds.pop(), Some(Cmd::SetDownloadLocation { parent: None, move_existing }));
+        if move_existing {
+            let busy = draw(&mut a, 132, 32);
+            assert!(busy.contains("Moving downloads…"), "{busy}");
+            a.handle(Msg::DownloadLocationSet(Err(std::io::ErrorKind::StorageFull.into())));
+            let failed = draw(&mut a, 132, 32);
+            assert!(failed.contains("Could not move all downloads. Check the storage and free space."), "{failed}");
+            assert!(!failed.contains("Moving downloads…"), "{failed}");
+        } else {
+            a.handle(Msg::DownloadLocationSet(Ok(())));
+        }
     }
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("downloadFolder".into(), String::new())));
 }
 
 #[test]

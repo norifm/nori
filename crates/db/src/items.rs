@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT,
-  named INTEGER, probed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)) WITHOUT ROWID;
+  named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
 /// The statement that adds a download to the rows of its song's source, its file named by its id and

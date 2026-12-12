@@ -1,6 +1,7 @@
 //! The open server profile (nori-host's session), its reports worded as [`Msg`]s for the UI thread, and
 //! the pages' reads.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -183,7 +184,9 @@ pub enum Msg {
     PluginsUpdated(nori_plugins::Looked),
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control, changed.
     PluginsChanged,
-    DownloadFolder(std::io::Result<()>),
+    DownloadFolderPicked(Option<PathBuf>),
+    DownloadLocationChecked(Option<PathBuf>, std::io::Result<u64>),
+    DownloadLocationApplied(std::io::Result<()>),
     /// A backup saved, or why not.
     BackedUp(Result<(), nori_host::desktop::BackupFailure>),
     /// What a backup restored, or why it couldn't.

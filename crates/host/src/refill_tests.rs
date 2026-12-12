@@ -307,6 +307,31 @@ fn playlist_server(entries: &'static [&'static str]) -> String {
     url
 }
 
+#[test]
+fn removing_a_download_waits_for_its_drive() {
+    let dir = nori_testdir::TempDir::new("host-drive");
+    let (s, _) = session_of_songs(&dir, "http://127.0.0.1:1", &Card::new(), Virtual::default());
+    let store = s.store.as_ref().unwrap();
+    let drive = dir.join("drive");
+    let away = dir.join("away");
+    let song = ItemKey::own("a");
+    let name = s.core.download_name(&song);
+    let internal = store.download_path(&name);
+    s.setting("downloadFolder", &drive.to_string_lossy()).unwrap();
+    let copy = store.download_path(&name);
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::rename(&internal, &copy).unwrap();
+    std::fs::rename(&drive, &away).unwrap();
+    s.downloads_remove(&[song]);
+    s.setting("downloadFolder", "").unwrap();
+    std::fs::write(&internal, b"saved again").unwrap();
+    std::fs::rename(&away, &drive).unwrap();
+    let reopened = nori_engine::Store::open_for(crate::music_dir(dir.path()), s.core.session.settings.clone()).unwrap();
+    assert!(!copy.exists(), "the old drive still holds the removed download");
+    assert_eq!(std::fs::read(reopened.downloaded(&name).unwrap()).unwrap(), b"saved again");
+    s.close();
+}
+
 /// A song that left a kept playlist, taken out here, is deleted at once when keeping brought it; one
 /// downloaded by itself stays.
 #[test]

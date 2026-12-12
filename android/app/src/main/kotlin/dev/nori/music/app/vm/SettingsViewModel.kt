@@ -32,6 +32,7 @@ import dev.nori.music.ffi.model.SoundProfile
 import dev.nori.music.settings.serverList
 import dev.nori.music.settings.sound
 import dev.nori.music.settings.withSound
+import dev.nori.music.downloads.DownloadMove
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -50,6 +51,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import dev.nori.music.settings.server
 import dev.nori.music.update.Updates
 
@@ -140,7 +143,7 @@ data class SyncUi(val running: Boolean = false, val indexed: IngestStats = Inges
 
 /** What lives on the phone: streamed music, covers, lyrics found online, finished downloads and the library index. */
 data class StorageUi(
-    val downloadVolumes: Map<String, String> = emptyMap(),
+    val downloadVolumes: Map<String, String>? = null,
     val streamBytes: Long = 0L,
     val coverBytes: Long = 0L,
     val lyricsBytes: Long = 0L,
@@ -155,6 +158,8 @@ data class StorageUi(
     val unsentWaiting: Int = 0,
     val unsentDropped: Int = 0,
 )
+
+internal data class DownloadLocationChange(val path: String, val files: List<String>)
 
 class SettingsViewModel(app: Application) : NoriViewModel(app) {
     val prefs: StateFlow<StoredPrefs> = nori.settings.prefs
@@ -443,11 +448,19 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     private val _storage = MutableStateFlow(StorageUi())
     val storage: StateFlow<StorageUi> = _storage
+    private val storageMeasure = Mutex()
+    internal val downloadMove = nori.downloads.move
+
+    /** Measures storage when the Data page opens, volumes change, or a move finishes. */
+    fun watchStorage() = viewModelScope.launch(Dispatchers.IO) {
+        nori.downloads.storageChanges.collect { refreshStorage() }
+    }
 
     /** Measures what is on the phone; the caches answer from their index, the rest is weighed. */
-    fun refreshStorage() = viewModelScope.launch(Dispatchers.IO) {
-        // Weighed again later; what showed stays, no longer busy.
-        logged("storage") { weighStorage() } ?: _storage.update { it.copy(busy = false) }
+    private suspend fun refreshStorage() = withContext(Dispatchers.IO) {
+        storageMeasure.withLock {
+            logged("storage") { weighStorage() } ?: _storage.update { it.copy(busy = false) }
+        }
     }
 
     private fun weighStorage() {
@@ -470,6 +483,17 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             unsentDropped = unsent?.dropped?.toInt() ?: 0,
         )
     }
+
+    internal suspend fun prepareDownloadLocation(path: String): DownloadLocationChange? {
+        if (path == prefs.value.downloadFolders.selected.orEmpty() || downloadMove.value is DownloadMove.Running) return null
+        val files = withContext(Dispatchers.IO) { nori.downloads.filesToMove() } ?: return null
+        if (files.isNotEmpty()) return DownloadLocationChange(path, files)
+        changeDownloadLocation(path)
+        return null
+    }
+
+    internal fun changeDownloadLocation(path: String, files: List<String> = emptyList()) =
+        nori.downloads.changeLocation(path, files)
 
     /** Empties the streamed-music cache; downloads, covers and the index stay. */
     fun clearStreamCache() = viewModelScope.launch(Dispatchers.IO) {
