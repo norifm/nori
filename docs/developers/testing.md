@@ -76,9 +76,16 @@ in `AGENTS.md` without building the workspace. The final `CI` check requires eve
 to pass. A skipped job counts only when the change did not require it.
 
 For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
-workflow edits and changes to the selector run all client checks. Changes to the flake or
-Nix packaging also build both Nix packages. A rename counts at both paths.
+workflow edits and changes to the selector run all client checks. A rename counts at both paths.
 Edits confined to Rust integration tests do not rebuild the Android or iPod app.
+
+For a full run or a change that reaches `nori-engine`, nextest splits the Rust tests across
+three runners. Check all three results for the total. The first runner also runs the doctests.
+Linux jobs share Cargo downloads and keep separate build directories.
+
+Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
+reuse a package when its store path matches exactly. To build both packages locally, run
+`nix flake check`.
 
 - Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
   scrolling on Wayland.

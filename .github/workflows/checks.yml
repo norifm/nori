@@ -43,6 +43,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
       - run: python3 tools/test-ci-checks.py
+      - run: python3 tools/test-ci-caches.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
       - name: Check the crate map and links without building the workspace
@@ -56,6 +57,11 @@ jobs:
   rust:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
+    # Split long runs by test name. Keep focused checks on one runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)')) && '[1,2,3]' || '[1]') }}
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
@@ -96,10 +102,14 @@ jobs:
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
           TMPDIR: /dev/shm
-        run: cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
-      - run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
-      - uses: ./.github/actions/cargo-cache-save
-      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
+          PARTITION: hash:${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo nextest run --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
+      # Only one runner needs to run doctests or publish the shared caches.
+      - if: matrix.shard == 1
+        run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
+      - if: matrix.shard == 1
+        uses: ./.github/actions/cargo-cache-save
+      - if: matrix.shard == 1 && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |

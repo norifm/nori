@@ -32,12 +32,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
-      - name: Build the debug APK and run unit tests
-        id: build
-        shell: bash
-        run: |
-          tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-      - run: sudo chmod a+rw /dev/kvm
       # The songs are the seed script's and this ffmpeg build's.
       - id: ffmpeg
         run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -46,8 +40,17 @@ jobs:
         with:
           path: .dev/music
           key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
-      - name: Prepare the search fixtures
-        run: tools/dev-server.sh
+      - name: Build the debug APK, run unit tests and prepare the local server
+        id: build
+        shell: bash
+        run: |
+          tools/dev-server.sh &
+          server=$!
+          tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
+          wait "$server"
+          # Compile the accessibility helper before the emulator starts competing for CPU.
+          tools/with-resource.py build tools/ui-dump.sh --build
+      - run: sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           NORI_E2E_SERVER: local
