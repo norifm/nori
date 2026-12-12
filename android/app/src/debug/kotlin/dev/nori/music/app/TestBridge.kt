@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.nori.music.ffi.model.ItemKey
 
 /**
  * Debug builds only: lets `adb shell am broadcast` drive the app directly.
@@ -101,11 +102,16 @@ class TestBridge : BroadcastReceiver() {
             }, "plugincheck").start()
             return
         }
-        // Whether the core holds a saved queue a play button can resume, asked as MediaButtons asks it: off the
-        // main thread, since it opens the profile.
-        if (cmd == "queuesaved") {
+        // Opening the profile and reading its database can block.
+        if (cmd == "queuesaved" || cmd == "measured") {
             val nori = dev.nori.music.Nori.get(context)
-            Thread({ answer(runCatching { nori.core.queueSaved().toString() }.getOrElse { "failed: ${it.message}" }) }, "queuesaved").start()
+            Thread({
+                answer(runCatching {
+                    val core = nori.core
+                    val found = if (cmd == "queuesaved") core.queueSaved() else core.analysisGet(ItemKey(null, arg)) != null
+                    found.toString()
+                }.getOrElse { "failed: ${it.message}" })
+            }, cmd).start()
             return
         }
         Handler(Looper.getMainLooper()).post {

@@ -157,15 +157,18 @@ if want tuning; then section "the buffer is shallow only while a sound page is t
 fi
 
 if want automix; then section "AutoMix measures the songs coming up on the device"
-  # The measuring reads songs out of the media3 cache through the Java side (crates/android measure.rs);
-  # what is measured and planned from it is tested in crates/engine/tests/core.rs and the automix tests.
-  "$app" play "album:$(mix_album)" >/dev/null; sounds 20
-  watch_from_now
+  # Lyrics can trigger analysis before AutoMix is on. Check the stored result for the next song.
+  album=$(mix_album)
+  first=$(api getAlbum "&id=$album" | python3 -c "import json,sys; print(json.load(sys.stdin)['subsonic-response']['album']['song'][0]['id'])")
+  "$app" play "album:$album" >/dev/null
+  check "the album starts on its first song" wait_for songId "$first" 20
+  check "the album plays" sounds 20
   "$app" set autoMix smooth >/dev/null
-  check "measuring starts when AutoMix is switched on" waitfor_log "measuring ahead:" 20
-  # A song is measured as it is fetched ahead, or from bytes already on the device; the log says when
-  # neither has happened yet.
-  check "the songs coming up are measured" waitfor_log "analysed [^ ]+ (ahead|as it came): [0-9]|not on the device yet" 120
+  check "AutoMix is on" wait_for autoMix SMOOTH 10
+  measured() { [ "$("$app" measured "$1")" = true ]; }
+  if check "another song is queued" wait_for upNext "!" 10; then
+    check "the next song has an analysis" wait_until 120 measured "${WAITED%% *}"
+  fi
   "$app" set autoMix off >/dev/null
 fi
 

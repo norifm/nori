@@ -340,7 +340,7 @@ with that reason.
 | `crossfade` | The mix plays, and the next song plays out of it | The real track |
 | `eq` | Leaving the equalizer does not stop the track | The real track |
 | `tuning` | The buffer is shallow only while a sound page is open and tuned | The app's lifecycle |
-| `automix` | Measuring starts with AutoMix, from the media3 cache | media3's cache read through JNI |
+| `automix` | With AutoMix on, the app has an analysis for the next song | media3's cache read through JNI |
 | `restart` | After a force stop, the queue, its order and the place come back | A new service restoring the queue |
 | `container-seek` | An M4A seek while paused resumes (local server) | Android's source after Rust's seek |
 | `transcode` | A transcode stated too long plays past its real end (local server) | media3 and OkHttp on real HTTP |
