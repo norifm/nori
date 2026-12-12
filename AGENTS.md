@@ -6,7 +6,7 @@ performance come first; the UI speaks nori's own design language, Nori Seasons (
 ## Commands
 
 ```sh
-cargo test -j4 -p <crate>                           # one crate while iterating; never -j above 4 (the machine runs out of memory)
+cargo test -p <crate>                               # one crate while iterating
 tools/check.sh changed                              # tests and clippy of the crates the change reaches; each commit
 tools/check.sh rust --workspace                     # every Rust test (nextest), queued across worktrees; once per batch
 tools/check.sh clippy --workspace                   # none; CI fails on any; once per batch
@@ -40,8 +40,9 @@ host, engine, remote): natively nori-web is empty, and a workspace build gives t
 parts the iPod leaves out; if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
 `--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
 run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
-never straight to cargo: two at once make the machine swap. Worktrees building at the same time each
-use their own `target/`; a shared one mixes their crates. Device scripts lease their emulator from
+never straight to cargo: each uses every core, and two at once make the machine swap. CI caps Cargo's
+jobs with `CARGO_BUILD_JOBS` in each workflow; a developer's machine is not capped. Worktrees building at
+the same time each use their own `target/`; a shared one mixes their crates. Device scripts lease their emulator from
 `NORI_E2E_DEVICES` (docs/developers/building.md).
 
 Bazel is optional, for cached native checks; its BUILD files are generated from the Cargo manifests

@@ -42,17 +42,18 @@ sudo apt install build-essential pkg-config clang libasound2-dev libfontconfig1-
 Optional tools: `cargo-nextest` for `tools/check.sh rust`, and `bazelisk` for the Bazel backend. On a
 Mac, `brew install cargo-nextest bazelisk` installs both.
 
-### Never use more than four jobs
+### Parallel jobs
 
-The build machine runs out of memory above four parallel jobs. `.cargo/config.toml` sets `jobs = 4`, and
-`gradle.properties` sets four Gradle workers. When you pass `-j` yourself, pass `-j4` or less.
+Cargo and Bazel use every core of a developer's machine. CI caps Cargo with `CARGO_BUILD_JOBS` in each
+workflow, to fit its runners' memory. To cap a machine of your own, set `CARGO_BUILD_JOBS` in your
+environment. `gradle.properties` keeps four Gradle workers everywhere.
 
 ## Build and test the Rust workspace
 
 ```sh
-cargo build -j4 --workspace
-cargo test -j4 --workspace            # every Rust test, doctests included
-cargo test -j4 -p nori-player         # one crate
+cargo build --workspace
+cargo test --workspace            # every Rust test, doctests included
+cargo test -p nori-player         # one crate
 ```
 
 The plugin host's tests build a plugin to WebAssembly. Add its target once:
@@ -218,7 +219,7 @@ comparisons.
 ## Build the desktop app
 
 ```sh
-cargo run -j4 --release -p nori-desktop
+cargo run --release -p nori-desktop
 ```
 
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
@@ -266,7 +267,7 @@ For Windows crash reports, see
 ## Build the terminal app
 
 ```sh
-cargo run -j4 --release -p nori-cli
+cargo run --release -p nori-cli
 ```
 
 On a machine without a desktop, build it with `--no-default-features`. That leaves out the
@@ -324,8 +325,8 @@ To check that the web crate compiles, without a full build:
 
 ```sh
 tools/check.sh web                 # CI's wasm clippy of both modules
-cargo check -j4 --target wasm32-unknown-unknown -p nori-web                        # the player module
-cargo check -j4 --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
+cargo check --target wasm32-unknown-unknown -p nori-web                        # the player module
+cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
 ```
 
 ### Deploy it
@@ -428,7 +429,7 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 | Command | Runs |
 | --- | --- |
 | `tools/check.sh changed` | Tests and Clippy for the crates that changed and their dependents |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads |
+| `tools/check.sh rust --workspace` | `cargo nextest run` with four test threads |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh web` | CI's wasm clippy of both web modules |
@@ -462,7 +463,8 @@ See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 After a queued build, the build wrapper prunes incremental data inside the worktree. It removes older
 sessions, drops entries from builds over 14 days old, and evicts the oldest entries above 8 GiB. Busy
 profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
-The generated Slint UI uses a full compile to keep its incremental data off disk.
+The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
+rebuilds the debug desktop app in about 35 seconds.
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
@@ -669,7 +671,9 @@ The repository exposes a Nix flake at `flake.nix` backed by derivations in `pack
 - `packages.<system>.nori-cli`: builds `nori-cli` from source; supports `.override { withSignInWindow = false; }`
   for headless installs without WebKitGTK/GTK, and `.override { withNeuralBeats = true; }` for the beat model.
 - `overlays.default`: adds `nori-desktop`, `nori-cli`, and `nori` to `pkgs`.
-- `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds.
+- `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds. Its
+  sccache is 0.21, since nixpkgs' 0.19 can't cache the workspace crates, and on Linux it links with lld, as
+  rustup's Rust does, instead of nixpkgs' GNU ld.
 
 ```sh
 nix run github:norifm/nori                       # run the desktop app

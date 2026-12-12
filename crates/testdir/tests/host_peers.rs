@@ -37,8 +37,8 @@ fn a_client_started_or_built_to_run_is_seen() {
     let cases = [
         ("tmux new-session -d -s p \"$here/../target/debug/nori-cli --data d\"", true),
         ("cargo run --release -p nori-desktop", true),
-        ("python3 with-resource.py build cargo build -j4 -p nori-cli >/dev/null", true),
-        ("cargo test -j4 -p nori-cli", false),
+        ("python3 with-resource.py build cargo build -p nori-cli >/dev/null", true),
+        ("cargo test -p nori-cli", false),
         ("nori() { \"${NORI_DESKTOP:-$here/../target/debug/nori-desktop}\" --silent-output \"$@\"; }", false),
         ("find \"$out\" -name 'nori-cli-*'", false),
     ];

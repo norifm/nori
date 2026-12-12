@@ -71,6 +71,23 @@
             vulkan-loader
             wayland
           ];
+          # SCCACHE_ALLOW_INCREMENTAL=cache (.cargo/config.toml) needs 0.20.1 or later; without it every worktree
+          # compiles the workspace crates again. nixpkgs has 0.19.
+          sccache = pkgs.sccache.overrideAttrs (old: rec {
+            version = "0.21.0";
+            src = pkgs.fetchFromGitHub {
+              owner = "mozilla";
+              repo = "sccache";
+              tag = "v${version}";
+              hash = "sha256-WkR7oVSVpr2RAiRULr0EEHZwb4zuZEvNVJthgxThmoI=";
+            };
+            cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+              inherit src;
+              hash = "sha256-sFEYobNmhdfTQt+uXHQQx4RnQmmc0nB2bJToqauV1es=";
+            };
+            # Its aws-lc-sys links the system AWS-LC under nixpkgs' cargo hook.
+            buildInputs = old.buildInputs ++ [ pkgs.aws-lc ];
+          });
         in
         {
           default = pkgs.mkShell {
@@ -114,6 +131,10 @@
             # SQLite's C for the web client: the wrapped clang adds the host's flags, so the plain one.
             CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
             AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
+
+            # Host links with lld, as rustup's Rust does on Linux; nixpkgs' rustc links with GNU ld, three times slower
+            # for nori-desktop.
+            NIX_CFLAGS_LINK = lib.optionalString stdenv.hostPlatform.isLinux "-fuse-ld=lld";
 
             LD_LIBRARY_PATH = lib.optionalString stdenv.hostPlatform.isLinux (
               lib.makeLibraryPath linuxRuntimeLibs

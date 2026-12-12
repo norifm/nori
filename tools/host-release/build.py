@@ -172,7 +172,7 @@ def main():
     parser.add_argument("--workspace", type=Path, default=ROOT, help="source checkout to compile")
     parser.add_argument("--source", help="build a committed revision instead of the working tree")
     parser.add_argument("--output", type=Path, default=ROOT / "build/host-release")
-    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=min(4, int(os.environ.get("CARGO_BUILD_JOBS", "4"))))
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("CARGO_BUILD_JOBS") or os.cpu_count()))
     parser.add_argument("--no-test", action="store_true")
     parser.add_argument("--package-only", action="store_true", help="package already built binaries and verify them")
     parser.add_argument("--docker-macos", action="store_true", help="cross-compile macOS in Docker, including on a Mac")

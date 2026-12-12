@@ -37,7 +37,7 @@ EOF
 fi
 
 bench() {
-    (cd "$1" && cargo test --release -j4 -p nori-engine --test engine perf_report -- --ignored --nocapture --test-threads=1 2>&1) | grep -o 'perf: .*'
+    (cd "$1" && cargo test --release -p nori-engine --test engine perf_report -- --ignored --nocapture --test-threads=1 2>&1) | grep -o 'perf: .*'
 }
 
 report=$(mktemp "${TMPDIR:-/tmp}/nori-perf-report.XXXXXX")

@@ -16,12 +16,12 @@ case=${1:?case, e.g. automix}
 minutes=${2:-4}
 out=${3:-build/flame/$case}
 mkdir -p "$out"
-bin=$(cargo test --profile profiling -j4 -p nori-engine --test engine --no-run --message-format=json 2>/dev/null \
+bin=$(cargo test --profile profiling -p nori-engine --test engine --no-run --message-format=json 2>/dev/null \
     | python3 -c 'import json,sys
 for l in sys.stdin:
     m = json.loads(l)
     if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "engine" and m.get("executable"): print(m["executable"])' | tail -1)
-[ -n "$bin" ] || { cargo test --profile profiling -j4 -p nori-engine --test engine --no-run; exit 1; }
+[ -n "$bin" ] || { cargo test --profile profiling -p nori-engine --test engine --no-run; exit 1; }
 test=engine::perf_report
 [ "$case" = stage ] && test=engine::perf_stage
 run=("$bin" --exact "$test" --ignored --nocapture --test-threads=1)

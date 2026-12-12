@@ -1,5 +1,5 @@
 //! Prints every offered setting as JSON (name, kind, options, range, default), for the website's
-//! settings reference: `cargo run -j4 -q -p nori-settings --example settings_json`.
+//! settings reference: `cargo run -q -p nori-settings --example settings_json`.
 
 use nori_settings::settings_model::{specs, SettingKind};
 use serde_json::json;

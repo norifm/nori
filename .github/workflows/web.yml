@@ -25,6 +25,8 @@ env:
   # The Support page's service, compiled into the client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
+  # Cargo's jobs on the runner; a developer's machine uses all its cores.
+  CARGO_BUILD_JOBS: '4'
 jobs:
   build:
     runs-on: ubuntu-24.04

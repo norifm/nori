@@ -24,10 +24,6 @@ incremental = true
 [profile.dev.package."*"]
 incremental = false
 
-# The generated Slint UI alone takes over 1 GiB of incremental space.
-[profile.dev.package.nori-desktop-ui]
-incremental = false
-
 # Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
 # stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
 # profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.

@@ -63,7 +63,7 @@ class Incremental(unittest.TestCase):
                 shutil.copyfile(Path(__file__).with_name(name), tools / name)
             env = dict(os.environ, CARGO_INCREMENTAL="1", CARGO_TARGET_DIR=str(target), RUSTC_WRAPPER="")
             env.pop("CARGO_BUILD_BUILD_DIR", None)
-            command = [sys.executable, tools / "with-resource.py", "build", "cargo", "build", "--offline", "-j4"]
+            command = [sys.executable, tools / "with-resource.py", "build", "cargo", "build", "--offline"]
             subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
 
             incrementals = target / "debug/incremental"
