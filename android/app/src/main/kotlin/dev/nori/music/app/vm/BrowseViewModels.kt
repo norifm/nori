@@ -17,6 +17,9 @@ import dev.nori.music.ffi.library.artistSortKept
 import dev.nori.music.ffi.library.artistSortSaved
 import dev.nori.music.ffi.library.artistSorts
 import dev.nori.music.ffi.library.libraryFilterEmpty
+import dev.nori.music.ffi.library.librarySortKept
+import dev.nori.music.ffi.library.librarySortSaved
+import dev.nori.music.ffi.library.librarySorts
 import dev.nori.music.ffi.library.playlistSortDirection
 import dev.nori.music.ffi.library.playlistSortKept
 import dev.nori.music.ffi.library.playlistSortSaved
@@ -630,18 +633,35 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
 }
 
 /**
- * The Library's All list: the account's playlists and favorites as one list by last listen (the core's
+ * The Library's All list: the account's playlists and favorites as one list (the core's
  * `library_list`), the pinned on top. Read again on every star, playlist change and pin.
  */
 class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
+    val sorts = librarySorts()
+    private val picked = MutableStateFlow(nori.settings.value.listPrefs.let { prefs ->
+        SortPick(sorts.indexOf(librarySortSaved(prefs)).toUInt(), sortReversedSaved(prefs, SortedList.LIBRARY))
+    })
+    val order: StateFlow<SortPick> = picked
+
+    fun pick(index: Int) {
+        val next = sortPicked(picked.value, index.toUInt(), true)
+        picked.value = next
+        val kept = librarySortKept(sorts[index])
+        val turned = sortReversedKept(SortedList.LIBRARY, next.reversed)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
+    }
+
+    data class Rows(val order: SortPick, val items: List<LibraryRow>)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val list: StateFlow<Load<List<LibraryRow>>> = combine(
+    val list: StateFlow<Load<Rows>> = combine(
         eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u)) },
         combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() }.catch { emit(emptyList()) },
         nori.settings.prefs.map { listOf(it.libraryPinnedPlaylists, it.libraryPinnedAlbums, it.libraryPinnedArtists) }.distinctUntilChanged(),
-    ) { starred, playlists, _ ->
+        order,
+    ) { starred, playlists, _, choice ->
         // Ordered by the core off the main thread: asking it there would open the profile on it.
-        nori.core.libraryList(starred, playlists)
+        Rows(choice, nori.core.libraryList(starred, playlists, sorts[choice.order.toInt()], choice.reversed))
     }.flowOn(Dispatchers.IO).asLoad()
 }
 

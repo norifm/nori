@@ -4,7 +4,7 @@
 
 use std::ffi::c_char;
 
-use nori_core::browse::ProfileRules;
+use nori_core::browse::{library_sections_shown, LibrarySection, ProfileRules};
 use nori_core::remote::{Controls, JamControls, JamError, JamView, Listening, Reach};
 use serde_json::{json, Value};
 
@@ -52,7 +52,10 @@ fn join_failure(error: JamError) -> (i32, i32, Option<String>) {
 /// `r` for the app: `{"asks", "account", "sections": [LibrarySection as numbers, in order], "settings":
 /// [SettingsPart as numbers]}`.
 fn rules_json(r: &ProfileRules) -> Value {
-    let sections: Vec<u8> = r.sections.iter().map(|s| *s as u8).collect();
+    let mut sections: Vec<u8> = r.sections.iter().map(|s| *s as u8).collect();
+    if library_sections_shown(r.sections.clone()).contains(&LibrarySection::All) {
+        sections.insert(0, LibrarySection::All as u8);
+    }
     let settings: Vec<u8> = r.settings.iter().map(|s| *s as u8).collect();
     json!({ "asks": r.asks, "account": r.account, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "sections": sections, "settings": settings })
 }
@@ -193,8 +196,15 @@ mod tests {
     fn a_guest_has_the_hosts_library_and_no_account() {
         let guest = rules_json(&nori_core::browse::profile_rules(true));
         assert_eq!(guest, json!({ "asks": true, "account": false, "downloads": false, "stars": false, "feed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10] }));
-        let account = rules_json(&nori_core::browse::profile_rules(false));
-        assert_eq!((account["asks"].clone(), account["account"].clone(), account["sections"].as_array().map(Vec::len)), (json!(false), json!(true), Some(12)));
+        let mut rules = nori_core::browse::profile_rules(false);
+        let account = rules_json(&rules);
+        assert_eq!(account["asks"], false);
+        assert_eq!(account["account"], true);
+        assert_eq!(account["sections"], json!([12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+        for section in [LibrarySection::Favourites, LibrarySection::Playlists] {
+            rules.sections = vec![section];
+            assert_eq!(rules_json(&rules)["sections"], json!([12, section as u8]));
+        }
     }
 
     #[test]

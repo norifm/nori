@@ -843,6 +843,13 @@ if want paused-card; then section "a paused card closes from the system's contro
   adb shell input keyevent KEYCODE_HOME
   adb shell cmd media_session dispatch pause >/dev/null; silent 10
   check "the paused card offers Close" card_button Close
+  # SystemUI reads custom actions in session order, even when the buttons specify slots.
+  seal_before_close() {
+    local actions
+    actions=$(adb shell dumpsys media_session | grep 'custom actions=' | grep "mName='Close" | grep -o "mName='[^,]*" | head -2)
+    [[ "$actions" == *favorites*"mName='Close"* ]]
+  }
+  check "the seal stays on the left when Close appears" wait_until 5 seal_before_close
   tapnode content-desc Close
   adb shell cmd statusbar collapse
   check "Close takes the notification down" wait_until 10 eval '! media_notified'

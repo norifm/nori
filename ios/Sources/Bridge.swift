@@ -28,6 +28,8 @@ struct Item {
     let external: Bool
     let disabled: Bool
     let starred: Bool
+    /// Only Library > All rows carry a pin.
+    let pinned: Bool?
     let track: Int
     let disc: Int
     let album: String
@@ -66,6 +68,7 @@ struct Item {
         external = d["x"] as? Bool ?? false
         disabled = d["disabled"] as? Bool ?? false
         starred = d["st"] as? Bool ?? false
+        pinned = d["pinned"] as? Bool
         track = d["n"] as? Int ?? 0
         disc = d["disc"] as? Int ?? 0
         album = d["a"] as? String ?? ""
@@ -190,7 +193,7 @@ struct Rules {
     /// Home is the source's own feed.
     var feed = false
     /// The library's sections, as the core's LibrarySection numbers.
-    var sections: Set<Int> = Set(0...11)
+    var sections: Set<Int> = Set(0...12)
     /// The parts of the settings it opens, as the core's SettingsPart numbers (1: the server's own options).
     var settings: Set<Int> = Set(0...10)
 

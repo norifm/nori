@@ -59,6 +59,7 @@ pub enum Action {
     ShuffleAll,
     /// The next order of the list.
     Sort,
+    ReverseSort,
     /// The list's favorites only, or everything.
     Favorites,
     /// Metadata filters on the albums or songs list.
@@ -214,7 +215,8 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "D", Action::Download, "Download", [(Char('D'), S), (Char('D'), N)]),
     b!(List, "f", Action::Star, "Favorite or not", [(Char('f'), N)]),
     b!(List, "i", Action::Jam, "Start a jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),
-    b!(List, "S", Action::Sort, "The albums' or the songs' next order", [(Char('S'), S), (Char('S'), N)]),
+    b!(List, "S", Action::Sort, "Sort", [(Char('S'), S), (Char('S'), N)]),
+    b!(List, "V  ↑↓", Action::ReverseSort, "All", [(Char('V'), S), (Char('V'), N)]),
     b!(List, "*", Action::Favorites, "The albums or songs: only the favorites, or all; the stats: this device or all devices", [(Char('*'), S), (Char('*'), N)]),
     b!(List, "T", Action::Filter, "Filter albums or songs: favorites, genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),

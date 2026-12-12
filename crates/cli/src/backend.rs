@@ -237,8 +237,8 @@ pub enum Req {
     Albums { sort: nori_core::browse::AlbumSort, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
     Playlists,
-    /// The Library's All list, by last listen, the pinned on top.
-    Library,
+    /// The Library's All list with pinned items first.
+    Library { sort: nori_core::browse::LibrarySort, reversed: bool },
     /// The songs in a `browse::song_sorts` order, `starred` only the favorites, narrowed by `filter`.
     Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
@@ -425,7 +425,7 @@ impl Session {
             Req::Albums { sort, favorites, filter, offset } => Some(PageAsk::Albums { sort, offset, favorites, filter }),
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
-            Req::Library => Some(PageAsk::Library),
+            Req::Library { sort, reversed } => Some(PageAsk::Library { sort, reversed }),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
             Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
             Req::DownloadedArtist { id, name, source } => Some(PageAsk::DownloadedArtist { id, name, source }),

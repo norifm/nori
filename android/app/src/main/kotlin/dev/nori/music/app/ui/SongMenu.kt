@@ -644,12 +644,11 @@ fun ShareSheet(actions: ActionsViewModel) {
             SheetHead(item.cover, item.title, item.line)
             HeadLine()
             GroupLabel(say.shareLastsLabel)
-            // The choices span the cards' edges, as the plate and the button under them do.
-            Row(Modifier.fillMaxWidth().padding(horizontal = SHEET_SIDE), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(SHEET_SIDE)) {
-                dev.nori.music.ffi.ShareLasts.entries.forEach { l ->
-                    Chip(say.shareLasts(l), l == lasts, Modifier.weight(1f).testTag("share-" + l.name.lowercase())) { lasts = l }
-                }
-            }
+            val choices = dev.nori.music.ffi.ShareLasts.entries
+            ChipRow(
+                choices.map(say::shareLasts), { choices[it] == lasts }, Modifier.padding(horizontal = SHEET_SIDE),
+                chipModifier = { Modifier.testTag("share-" + choices[it].name.lowercase()) },
+            ) { lasts = choices[it] }
             SheetGroup {
                 GroupRow(
                     say.shareDownloads, { downloads = !downloads }, Modifier.testTag("share-downloads"), divider = false, minHeight = SHEET_ROW,

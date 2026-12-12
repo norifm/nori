@@ -9,7 +9,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use nori_core::browse::{AlbumSort, LibraryFacets, LibraryFilter};
+use nori_core::browse::{AlbumSort, LibraryFacets, LibraryFilter, LibrarySort, SortDirection, SortedList};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
@@ -688,6 +688,8 @@ pub struct App {
     playlist_reversed: bool,
     /// The Library's All list as read.
     library: Vec<nori_core::browse::LibraryRow>,
+    library_sort: LibrarySort,
+    library_reversed: bool,
     /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
     /// currently being chosen (None: the facet list).
     filter_for_albums: bool,
@@ -1271,6 +1273,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             playlist_sort: nori_core::browse::PlaylistSort::ByName,
             playlist_reversed: false,
             library: Default::default(),
+            library_sort: LibrarySort::Recent,
+            library_reversed: false,
             filter_for_albums: true,
             filter_picking: None,
             filter_query: String::new(),
@@ -1922,6 +1926,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
+    on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
     on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
     on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
@@ -2605,7 +2610,13 @@ impl App {
                 self.show_artist_sorts();
                 Some(Req::Page(PageAsk::Artists))
             }
-            View::All => Some(self.library_req()),
+            View::All => {
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                self.library_sort = nori_core::browse::library_sort_saved(lists.clone());
+                self.library_reversed = nori_core::browse::sort_reversed_saved(lists, SortedList::Library);
+                self.show_library_sorts();
+                Some(self.library_req())
+            }
             View::Playlists => {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
                 self.playlist_sort = nori_core::browse::playlist_sort_saved(lists.clone());
@@ -2689,7 +2700,7 @@ impl App {
         if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(true);
             ui.set_artist_sketch(ModelRc::new(VecModel::from(parts)));
-        } else if !parts.is_empty() || matches!(req, Req::Page(PageAsk::Library | PageAsk::Browse)) {
+        } else if !parts.is_empty() || matches!(req, Req::Page(PageAsk::Library { .. } | PageAsk::Browse)) {
             ui.set_loading(true);
             ui.set_sketch(ModelRc::new(VecModel::from(parts)));
         }
@@ -3706,15 +3717,10 @@ impl App {
     /// Order `at` of the menu chosen: another order in its own way, the same one turned around (the core's
     /// `sort_picked`); kept, and the songs read again in it.
     fn sort_songs(&mut self, at: usize) {
-        use nori_core::browse::{song_sort_kept, sort_reversed_kept, SortedList};
+        use nori_core::browse::song_sort_kept;
         let Some((sort, reversed)) = song_order_picked(&self.song_sort, self.song_reversed, at) else { return };
         (self.song_sort, self.song_reversed) = (sort, reversed);
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        for kept in [song_sort_kept(self.song_sort.clone()), sort_reversed_kept(SortedList::Songs, self.song_reversed)] {
-            prefs.list_prefs.insert(kept.key, kept.value);
-        }
-        settings.put(prefs);
+        self.keep_sort(song_sort_kept(self.song_sort.clone()), SortedList::Songs, reversed);
         self.read_songs();
     }
 
@@ -3734,71 +3740,71 @@ impl App {
             .unwrap_or_else(|| self.lists.artists.clone())
     }
 
-    fn show_artist_sorts(&self) {
-        use nori_core::browse::{artist_sort_direction, artist_sorts, sort_way, SortDirection};
-        let ui = self.ui();
-        let sorts = artist_sorts();
-        ui.set_artist_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::artist_sort(s))).collect::<Vec<_>>())));
-        let way = |s, reversed| match sort_way(artist_sort_direction(s), reversed) {
-            SortDirection::Ascending => 1,
-            SortDirection::Descending => -1,
-            SortDirection::Shuffled => 0,
-        };
-        ui.set_artist_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.artist_sort && self.artist_reversed)).collect::<Vec<i32>>())));
-        ui.set_artist_sort(sorts.iter().position(|&s| s == self.artist_sort).unwrap_or(0) as i32);
-    }
-
-    fn sort_artists(&mut self, at: usize) {
-        use nori_core::browse::{artist_sort_direction, artist_sort_kept, artist_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
-        let sorts = artist_sorts();
-        let Some(&sort) = sorts.get(at) else { return };
-        let now = SortPick { order: sorts.iter().position(|&s| s == self.artist_sort).unwrap_or(0) as u32, reversed: self.artist_reversed };
-        let picked = sort_picked(now, at as u32, artist_sort_direction(sort) != SortDirection::Shuffled);
-        (self.artist_sort, self.artist_reversed) = (sort, picked.reversed);
+    fn keep_sort(&self, order: nori_core::browse::ListPref, list: SortedList, reversed: bool) {
         let settings = &self.root.app.settings;
         let mut prefs = settings.current().unwrap_or_default();
-        for kept in [artist_sort_kept(sort), sort_reversed_kept(SortedList::Artists, self.artist_reversed)] {
+        for kept in [order, nori_core::browse::sort_reversed_kept(list, reversed)] {
             prefs.list_prefs.insert(kept.key, kept.value);
         }
         settings.put(prefs);
+    }
+
+    fn show_artist_sorts(&self) {
+        use nori_core::browse::{artist_sort_direction, artist_sorts};
+        let ui = self.ui();
+        let (labels, ways, order) = sort_menu(&artist_sorts(), self.artist_sort, self.artist_reversed, words::artist_sort, artist_sort_direction);
+        ui.set_artist_sorts(labels);
+        ui.set_artist_sort_ways(ways);
+        ui.set_artist_sort(order);
+    }
+
+    fn sort_artists(&mut self, at: usize) {
+        use nori_core::browse::{artist_sort_direction, artist_sort_kept, artist_sorts};
+        let Some((sort, reversed)) = order_picked(&artist_sorts(), self.artist_sort, self.artist_reversed, at, artist_sort_direction) else { return };
+        (self.artist_sort, self.artist_reversed) = (sort, reversed);
+        self.keep_sort(artist_sort_kept(sort), SortedList::Artists, reversed);
         self.show_artist_sorts();
         self.narrowed();
     }
 
     fn show_playlist_sorts(&self) {
-        use nori_core::browse::{playlist_sort_direction, playlist_sorts, sort_way, SortDirection};
+        use nori_core::browse::{playlist_sort_direction, playlist_sorts};
         let ui = self.ui();
-        let sorts = playlist_sorts();
-        ui.set_playlist_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::playlist_sort(s))).collect::<Vec<_>>())));
-        let way = |s, reversed| match sort_way(playlist_sort_direction(s), reversed) {
-            SortDirection::Ascending => 1,
-            SortDirection::Descending => -1,
-            SortDirection::Shuffled => 0,
-        };
-        ui.set_playlist_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s, s == self.playlist_sort && self.playlist_reversed)).collect::<Vec<i32>>())));
-        ui.set_playlist_sort(sorts.iter().position(|&s| s == self.playlist_sort).unwrap_or(0) as i32);
+        let (labels, ways, order) = sort_menu(&playlist_sorts(), self.playlist_sort, self.playlist_reversed, words::playlist_sort, playlist_sort_direction);
+        ui.set_playlist_sorts(labels);
+        ui.set_playlist_sort_ways(ways);
+        ui.set_playlist_sort(order);
     }
 
     fn sort_playlists(&mut self, at: usize) {
-        use nori_core::browse::{playlist_sort_direction, playlist_sort_kept, playlist_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick, SortedList};
-        let sorts = playlist_sorts();
-        let Some(&sort) = sorts.get(at) else { return };
-        let now = SortPick { order: sorts.iter().position(|&s| s == self.playlist_sort).unwrap_or(0) as u32, reversed: self.playlist_reversed };
-        let picked = sort_picked(now, at as u32, playlist_sort_direction(sort) != SortDirection::Shuffled);
-        (self.playlist_sort, self.playlist_reversed) = (sort, picked.reversed);
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        for kept in [playlist_sort_kept(sort), sort_reversed_kept(SortedList::Playlists, self.playlist_reversed)] {
-            prefs.list_prefs.insert(kept.key, kept.value);
-        }
-        settings.put(prefs);
+        use nori_core::browse::{playlist_sort_direction, playlist_sort_kept, playlist_sorts};
+        let Some((sort, reversed)) = order_picked(&playlist_sorts(), self.playlist_sort, self.playlist_reversed, at, playlist_sort_direction) else { return };
+        (self.playlist_sort, self.playlist_reversed) = (sort, reversed);
+        self.keep_sort(playlist_sort_kept(sort), SortedList::Playlists, reversed);
         self.show_playlist_sorts();
         self.narrowed();
     }
 
-    /// What the All list is read with.
+    fn show_library_sorts(&self) {
+        use nori_core::browse::{library_sort_direction, library_sorts};
+        let ui = self.ui();
+        let (labels, ways, order) = sort_menu(&library_sorts(), self.library_sort, self.library_reversed, words::playlist_sort, library_sort_direction);
+        ui.set_library_sorts(labels);
+        ui.set_library_sort_ways(ways);
+        ui.set_library_sort(order);
+    }
+
+    fn sort_library(&mut self, at: usize) {
+        use nori_core::browse::{library_sort_direction, library_sort_kept, library_sorts};
+        let Some((sort, reversed)) = order_picked(&library_sorts(), self.library_sort, self.library_reversed, at, library_sort_direction) else { return };
+        (self.library_sort, self.library_reversed) = (sort, reversed);
+        self.keep_sort(library_sort_kept(sort), SortedList::Library, reversed);
+        self.show_library_sorts();
+        self.load(self.library_req());
+    }
+
     fn library_req(&self) -> Req {
-        Req::Page(PageAsk::Library)
+        Req::Page(PageAsk::Library { sort: self.library_sort, reversed: self.library_reversed })
     }
 
     /// The All list's item card `c` stands for, if the list holds it.
@@ -8780,6 +8786,27 @@ fn top_card(found: &nori_core::SearchResult, t: nori_core::search::SearchItem) -
     }
 }
 
+fn sort_menu<S: Copy + Eq>(
+    sorts: &[S], current: S, reversed: bool, label: fn(S) -> &'static str, direction: fn(S) -> SortDirection,
+) -> (ModelRc<SharedString>, ModelRc<i32>, i32) {
+    let labels = sorts.iter().map(|&s| SharedString::from(label(s))).collect::<Vec<_>>();
+    let ways = sorts.iter().map(|&s| match nori_core::browse::sort_way(direction(s), s == current && reversed) {
+        SortDirection::Ascending => 1,
+        SortDirection::Descending => -1,
+        SortDirection::Shuffled => 0,
+    }).collect::<Vec<i32>>();
+    let order = sorts.iter().position(|&s| s == current).unwrap_or(0) as i32;
+    (ModelRc::new(VecModel::from(labels)), ModelRc::new(VecModel::from(ways)), order)
+}
+
+fn order_picked<S: Copy + Eq>(sorts: &[S], current: S, reversed: bool, at: usize, direction: fn(S) -> SortDirection) -> Option<(S, bool)> {
+    use nori_core::browse::{sort_picked, SortPick};
+    let &sort = sorts.get(at)?;
+    let now = SortPick { order: sorts.iter().position(|&s| s == current).unwrap_or(0) as u32, reversed };
+    let picked = sort_picked(now, at as u32, direction(sort) != SortDirection::Shuffled);
+    Some((sort, picked.reversed))
+}
+
 /// The songs list's order (a `browse::song_sorts` name) and whether it runs turned around, after order `at`
 /// of the menu is chosen while it is in order `now`: another order in its own way, the same one turned
 /// around (the core's `sort_picked`).
@@ -13519,6 +13546,19 @@ pub(crate) mod tests {
         settled(ui);
     }
 
+    fn choose_sort(ui: &AppWindow, label: &str, index: usize) {
+        click(ui, label);
+        // The menu has a 6 px inset and 32 px lines.
+        let (left, top) = {
+            let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+            let popups = inner.active_popups();
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popups[0].location else { panic!("the menu is in the window") };
+            (at.x, at.y)
+        };
+        press(ui.window(), left + 40.0, top + 6.0 + index as f32 * 32.0 + 16.0, slint::platform::PointerEventButton::Left);
+        settled(ui);
+    }
+
     fn strings(list: &[&str]) -> ModelRc<SharedString> {
         ModelRc::new(VecModel::from(list.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
     }
@@ -13562,16 +13602,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
         settled(&ui);
         assert!(middle(&ui, "Glass Harbour").unwrap().1 > middle(&ui, "Title").unwrap().1, "the bar stands over the songs");
-        click(&ui, "Title");
-        // The menu's third line, Album: its 6 px inset, then 32 px lines.
-        let (left, top) = {
-            let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
-            let popups = inner.active_popups();
-            let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popups[0].location else { panic!("the menu is in the window") };
-            (at.x, at.y)
-        };
-        press(ui.window(), left + 40.0, top + 6.0 + 2.0 * 32.0 + 16.0, slint::platform::PointerEventButton::Left);
-        settled(&ui);
+        choose_sort(&ui, "Title", 2);
         click(&ui, "Filter");
         click(&ui, "Favorites");
         click(&ui, "Shuffle");
@@ -13999,14 +14030,24 @@ pub(crate) mod tests {
         keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-playlists-split");
     }
 
-    /// The Library's All list stands with no bar above it; on Albums the Filter holds the favorites, and no
-    /// Favorites pill stands beside it.
     #[test]
-    fn the_all_list_has_no_bar_and_the_filter_holds_the_favorites() {
+    fn the_all_list_offers_only_sorting_and_the_album_filter_holds_favorites() {
         use i_slint_backend_testing::ElementHandle;
+        use nori_core::browse::{library_sort_direction, library_sorts};
         let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        let sorts = library_sorts();
+        let picked = Rc::new(std::cell::Cell::new((LibrarySort::Recent, false)));
+        let seen = picked.clone();
+        let (labels, ways, order) = sort_menu(&sorts, LibrarySort::Recent, false, words::playlist_sort, library_sort_direction);
+        ui.set_library_sorts(labels);
+        ui.set_library_sort_ways(ways);
+        ui.set_library_sort(order);
+        ui.on_library_sort_chosen(move |at| {
+            let (sort, reversed) = seen.get();
+            seen.set(order_picked(&sorts, sort, reversed, at as usize, library_sort_direction).unwrap());
+        });
         ui.set_library_cards(ModelRc::new(VecModel::from(vec![
             card("pl-1", "Road trip", "Playlist · 18 songs", 2, true),
             card("al-1", "Blue Hour", "Album · Nori Sessions", 0, false),
@@ -14016,13 +14057,14 @@ pub(crate) mod tests {
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
-        // The list's bar, under the title's line with Downloads and History.
-        let bar_pills = |ui: &AppWindow| {
-            let mut v: Vec<_> = ElementHandle::find_by_element_type_name(ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).collect();
-            v.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
-            v
-        };
-        assert_eq!(bar_pills(&ui).len(), 0, "no order and no kinds above the All list");
+        let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).count();
+        assert_eq!(bar_pills(), 1, "only the sort menu above the mixed list");
+        choose_sort(&ui, "Played", 1);
+        assert_eq!(picked.get(), (LibrarySort::ByName, false));
+        ui.set_library_sort(1);
+        settled(&ui);
+        choose_sort(&ui, "Name", 1);
+        assert_eq!(picked.get(), (LibrarySort::ByName, true));
         ui.set_album_sorts(strings(&["Title"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));
         ui.set_albums_filter_offered(true);
@@ -14030,7 +14072,7 @@ pub(crate) mod tests {
         ui.set_view(View::Albums);
         let bar = settled(&ui);
         keep_shot(&bar, "albums-bar");
-        assert_eq!(bar_pills(&ui).len(), 2, "the order and the Filter, no Favorites beside them");
+        assert_eq!(bar_pills(), 2, "the order and the Filter, no Favorites beside them");
         ui.set_meta_filter_title("Filter albums".into());
         ui.set_meta_filter_favorites_offered(true);
         ui.set_meta_filter_favorites(true);
@@ -14051,10 +14093,10 @@ pub(crate) mod tests {
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
-        for set in [AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
+        for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
             set(&ui, strings(&["Name"]));
         }
-        for set in [AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways] {
+        for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways] {
             set(&ui, ModelRc::new(VecModel::from(vec![1])));
         }
         ui.set_library_cards(cards(2));

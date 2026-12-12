@@ -4,6 +4,7 @@
   import { ask } from "../rpc";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { choices } from "./choices";
   import Cover from "./Cover.svelte";
 
   const LASTS = ["Day", "Week", "Month", "Year"];
@@ -45,7 +46,7 @@
     </span>
   </header>
   <h3 class="group-label label">{W.shareLasts}</h3>
-  <div class="lasts">
+  <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
     {#each LASTS as l (l)}
       <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}>{W.shareLastsChoice[l]}</button>
     {/each}
@@ -91,13 +92,7 @@
     margin: 0 0 -2px;
   }
   .lasts {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
     margin-bottom: 6px;
-  }
-  .lasts .chip {
-    justify-content: center;
   }
   /* Under a pill the card keeps its full padding, which a row of text actions would make up itself. */
   .end {

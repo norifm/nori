@@ -84,7 +84,12 @@ pub enum Ask {
     History { after: Option<HistoryPlace> },
     Starred,
     /// The Library's All list (`Core::library_list`).
-    Library,
+    Library {
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        reversed: bool,
+    },
 }
 
 /// A place in the history (`browse::HistoryAfter`), as the page keeps it.
@@ -111,7 +116,7 @@ impl Ask {
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres => Read::GenreList,
-            Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library => return Err("read by the core, not the cache".into()),
+            Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -414,7 +419,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::Playlist { id, source, mixed } => return playlist_page(client, id, source, mixed, |_| {}).await,
-        Ask::Library => return library_page(client).await,
+        Ask::Library { sort, reversed } => return library_page(client, sort, reversed).await,
         _ => {}
     }
     let paged = match &ask {
@@ -608,8 +613,8 @@ fn page(client: &Client, p: Page) -> Value {
 /// The All list: the profile's favorites and playlists as one list, each read as its page reads it (one
 /// that fails counts as none, unless both do): `[{ item: "playlist" | "album" | "artist", playlist | album |
 /// artist, pinned }]`.
-async fn library_page(client: &std::sync::Arc<Client>) -> Result<Value, JsValue> {
-    use nori_core::browse::LibraryItem;
+async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, reversed: bool) -> Result<Value, JsValue> {
+    use nori_core::browse::{LibraryItem, LibrarySort};
     use nori_core::settings::LibrarySection;
     let core = client.core();
     let sections = core.rules().sections;
@@ -629,7 +634,8 @@ async fn library_page(client: &std::sync::Arc<Client>) -> Result<Value, JsValue>
     if let (None, None, Some(e)) = (&starred, &playlists, failed) {
         return Err(net_error(e));
     }
-    let list = core.library_list(starred.unwrap_or_default(), playlists.unwrap_or_default()).map_err(|e| error(e.to_string()))?;
+    let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Recent);
+    let list = core.library_list(starred.unwrap_or_default(), playlists.unwrap_or_default(), sort, reversed).map_err(|e| error(e.to_string()))?;
     let rows: Vec<Value> = list
         .iter()
         .map(|r| match &r.item {

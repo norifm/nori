@@ -361,6 +361,8 @@ enum Say {
     // the offline index, the downloads line).
     static var home: String { L("Home") }
     static var library: String { L("Library") }
+    static var pin: String { L("Pin") }
+    static var unpin: String { L("Unpin") }
     static var search: String { L("Search") }
     static var settingsTitle: String { L("Settings") }
     static var playlists: String { L("Playlists") }

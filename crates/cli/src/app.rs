@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
-use nori_core::browse::{AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, ProfileRules};
+use nori_core::browse::{AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, SortedList};
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
@@ -872,6 +872,8 @@ pub struct Library {
     /// The All list.
     pub all: Load<Vec<nori_core::browse::LibraryRow>>,
     pub all_sel: Sel,
+    pub library_sort: LibrarySort,
+    pub library_reversed: bool,
     /// The starred songs.
     pub favorites: Load<Vec<Song>>,
     pub favorites_sel: Sel,
@@ -913,6 +915,8 @@ impl Default for Library {
             playlists_sel: Sel::default(),
             all: Load::Idle,
             all_sel: Sel::default(),
+            library_sort: nori_core::browse::library_sort_saved(Default::default()),
+            library_reversed: false,
             favorites: Load::Idle,
             favorites_sel: Sel::default(),
             history: Load::Idle,
@@ -2473,6 +2477,8 @@ impl App {
             }
             View::All if matches!(l.all, Load::Idle) => {
                 l.all = Load::Loading;
+                l.library_sort = nori_core::browse::library_sort_saved(self.prefs.list_prefs.clone());
+                l.library_reversed = nori_core::browse::sort_reversed_saved(self.prefs.list_prefs.clone(), SortedList::Library);
                 self.read_list(view);
             }
             View::Albums if matches!(l.albums, Load::Idle) => {
@@ -2568,7 +2574,7 @@ impl App {
                 self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
             }
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
-            View::All => self.cmds.push(Cmd::Load(Req::Library)),
+            View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, reversed: l.library_reversed })),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
@@ -3268,11 +3274,12 @@ impl App {
                 self.onto_entries(View::Playlists);
             }
             (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
-            (Req::Library, Ok(Data::Library(v))) => {
+            (Req::Library { sort, reversed }, _) if (sort, reversed) != (self.library.library_sort, self.library.library_reversed) => self.dirty = false,
+            (Req::Library { .. }, Ok(Data::Library(v))) => {
                 self.library.all = Load::Ready(v);
                 self.onto_entries(View::All);
             }
-            (Req::Library, Err(e)) => self.library.all = Load::Failed(e),
+            (Req::Library { .. }, Err(e)) => self.library.all = Load::Failed(e),
             (Req::Genres, Ok(Data::Genres(v))) => {
                 self.library.genres = Load::Ready(v);
                 self.onto_entries(View::Genres);
@@ -4847,7 +4854,7 @@ impl App {
             Action::Panel(p) => self.set_panel(p),
             Action::Noise => self.noise_next(),
             Action::Full => self.toggle_full(),
-            Action::Sort => self.sort_next(),
+            Action::Sort | Action::ReverseSort => self.sort_list(a),
             Action::Favorites if self.view == View::Stats && self.pages.is_empty() && !self.full => {
                 let all = nori_core::browse::StatsSource::ALL;
                 let at = all.iter().position(|s| *s == self.stats.source).unwrap_or(0);
@@ -5571,44 +5578,57 @@ impl App {
         }
     }
 
-    /// The open section's next order, kept for the next time: the albums' (`browse::album_sorts`), or the
-    /// songs' (`browse::song_sorts`).
-    fn sort_next(&mut self) {
+    /// Change the open section's order and keep it for next time.
+    fn sort_list(&mut self, action: Action) {
         if self.page().is_some() || self.full {
             return self.dirty = false;
         }
         let l = &mut self.library;
         match self.view {
+            View::All => {
+                use nori_core::browse::{library_sort_kept, library_sorts, sort_picked, sort_reversed_kept, SortPick};
+                let all = library_sorts();
+                let Some(at) = all.iter().position(|&s| s == l.library_sort) else { return };
+                let picked = if action == Action::ReverseSort { at } else { (at + 1) % all.len() };
+                let now = SortPick { order: at as u32, reversed: l.library_reversed };
+                let next = sort_picked(now, picked as u32, true);
+                if next.order != now.order {
+                    l.library_sort = all[picked];
+                    self.cmds.push(Cmd::Keep(library_sort_kept(l.library_sort)));
+                }
+                if next.reversed != now.reversed {
+                    l.library_reversed = next.reversed;
+                    self.cmds.push(Cmd::Keep(sort_reversed_kept(SortedList::Library, next.reversed)));
+                }
+            }
+            _ if action == Action::ReverseSort => return self.dirty = false,
             View::Albums => {
                 let all = nori_core::browse::album_sorts();
                 let at = all.iter().position(|s| *s == l.album_sort).map_or(0, |i| (i + 1) % all.len());
                 l.album_sort = all[at];
                 self.cmds.push(Cmd::Keep(nori_core::browse::album_sort_kept(l.album_sort)));
-                self.reload_list();
             }
             View::Songs => {
                 let all = nori_core::browse::song_sorts();
                 let at = all.iter().position(|s| s.name == l.song_sort).map_or(0, |i| (i + 1) % all.len());
                 l.song_sort = all[at].name.clone();
                 self.cmds.push(Cmd::Keep(nori_core::browse::song_sort_kept(l.song_sort.clone())));
-                self.reload_list();
             }
             View::Artists => {
                 let all = nori_core::browse::artist_sorts();
                 let at = all.iter().position(|&s| s == l.artist_sort).map_or(0, |i| (i + 1) % all.len());
                 l.artist_sort = all[at];
                 self.cmds.push(Cmd::Keep(nori_core::browse::artist_sort_kept(l.artist_sort)));
-                self.reload_list();
             }
             View::Playlists => {
                 let all = nori_core::browse::playlist_sorts();
                 let at = all.iter().position(|&s| s == l.playlist_sort).map_or(0, |i| (i + 1) % all.len());
                 l.playlist_sort = all[at];
                 self.cmds.push(Cmd::Keep(nori_core::browse::playlist_sort_kept(l.playlist_sort)));
-                self.reload_list();
             }
-            _ => self.dirty = false,
+            _ => return self.dirty = false,
         }
+        self.reload_list();
     }
 
     /// The open section (albums or songs) listing only the favorites, or everything again, in the same order.
@@ -5771,7 +5791,7 @@ impl App {
         self.reload_list();
     }
 
-    /// The open albums or songs read again from the top, in their order and filter.
+    /// Read the open section from the top with its current order and filter.
     pub(crate) fn reload_list(&mut self) {
         let l = &mut self.library;
         match self.view {
@@ -5791,7 +5811,10 @@ impl App {
                 l.playlists.replace_list();
                 l.playlists_sel = Sel::default();
             }
-            View::All => {}
+            View::All => {
+                l.all.replace_list();
+                l.all_sel = Sel::default();
+            }
             _ => return,
         }
         self.read_rows(self.view);

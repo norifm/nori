@@ -788,7 +788,7 @@ private fun Chips(r: PluginRow, modifier: Modifier, divider: Boolean, lit: (Int)
     Column(modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 12.dp)) {
         Text(r.label, style = MaterialTheme.typography.bodyLarge)
         r.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        ChipRow(r.options, lit, onClick)
+        ChipRow(r.options, lit, onClick = onClick)
     }
     if (divider) Hairline(startIndent = GROUP_INSET)
 }

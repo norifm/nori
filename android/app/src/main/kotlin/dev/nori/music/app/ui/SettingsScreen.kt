@@ -149,10 +149,14 @@ private val CHIP_TIGHT_PADDING = 10.dp
  * one to a line.
  */
 @Composable
-internal fun ChipRow(labels: List<String>, lit: (Int) -> Boolean, onClick: (Int) -> Unit) {
+internal fun ChipRow(
+    labels: List<String>, lit: (Int) -> Boolean,
+    modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier },
+    onClick: (Int) -> Unit,
+) {
     androidx.compose.ui.layout.Layout(
-        { labels.forEachIndexed { i, l -> Chip(l, lit(i), sidePadding = CHIP_TIGHT_PADDING) { onClick(i) } } },
-        Modifier.padding(top = 10.dp).fillMaxWidth(),
+        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING) { onClick(i) } } },
+        modifier.fillMaxWidth(),
     ) { measurables, constraints ->
         val gap = 8.dp.roundToPx()
         val ease = 2 * (CHIP_SIDE_PADDING - CHIP_TIGHT_PADDING).roundToPx()

@@ -694,12 +694,15 @@ class PlaybackService : MediaLibraryService() {
         ownShown = own
         repeatShown = repeat
         closeShown = close
-        session.setMediaButtonPreferences(listOfNotNull(closeButton().takeIf { close }) + buttons.map { commandButton(it, own, repeat) })
+        val commands = buttons.mapTo(ArrayList(buttons.size + 1)) { commandButton(it, own, repeat) }
+        // Some system cards use the first two custom actions in order, ignoring Media3's slot hints.
+        if (close) commands.add(minOf(1, commands.size), closeButton())
+        session.setMediaButtonPreferences(commands)
     }
 
     /**
-     * Close, first so it takes the forward secondary slot (shuffle's, which moves to the overflow while it
-     * shows): on Android 13 and older a foreground card can be neither hidden nor swiped away.
+     * Close takes the forward secondary slot while paused. On Android 13 and older a foreground
+     * card can be neither hidden nor swiped away.
      */
     private fun closeButton(): CommandButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED).setCustomIconResId(R.drawable.ic_stat_cancel)
         .setDisplayName(nori.language.words.getString(R.string.session_close)).setSessionCommand(SessionCommand(CMD_CLOSE, Bundle.EMPTY))

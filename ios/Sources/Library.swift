@@ -5,6 +5,7 @@ import UIKit
 final class LibraryPage: UIViewController {
     /// Each chip with the core's LibrarySection it is, and the page it reads.
     private static let all: [(String, Int, Int32)] = [
+        (Say.searchAll, 12, NORI_PAGE_LIBRARY),
         (Say.albumsTitle, 0, NORI_PAGE_ALBUMS),
         (Say.artists, 2, NORI_PAGE_ARTISTS),
         (Say.songsTitle, 3, NORI_PAGE_SONGS),
@@ -192,7 +193,7 @@ final class LibraryPage: UIViewController {
 final class SortBar: UIView {
     private let kind: Int32
     private let all: [String]
-    private let ways: [Int]
+    private var ways: [Int]
     private var now: Int
     private let order = Chip("", chosen: true)
     private var filter: Chip?
@@ -276,9 +277,12 @@ final class SortBar: UIView {
         let sheet = UIAlertController(title: Say.sortBy, message: nil, preferredStyle: .actionSheet)
         for (i, name) in all.enumerated() {
             let action = UIAlertAction(title: Say.sort(name), style: .default) { [weak self] _ in
-                guard let self = self, i != self.now else { return }
+                guard let self = self, i != self.now || self.kind == NORI_PAGE_LIBRARY else { return }
                 self.now = i
                 name.withCString { nori_ios_sort(self.kind, $0) }
+                if self.kind == NORI_PAGE_LIBRARY, let d = takenJSON(nori_ios_sorts(self.kind)) as? [String: Any], let ways = d["ways"] as? [Int] {
+                    self.ways = ways
+                }
                 self.name()
                 self.changed()
             }

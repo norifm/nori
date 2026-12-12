@@ -179,9 +179,9 @@ class PageController: TablePage {
         sketch?.wait(in: tableView, look: look)
     }
 
-    /// Imported playlists synced by themselves: the playlists and a playlist's page read again.
+    /// Imported playlists synced by themselves. Refresh pages that show them.
     @objc private func playlistsSynced() {
-        if kind == NORI_PAGE_PLAYLISTS || kind == NORI_PAGE_PLAYLIST { reload() }
+        if kind == NORI_PAGE_PLAYLISTS || kind == NORI_PAGE_PLAYLIST || kind == NORI_PAGE_LIBRARY { reload() }
     }
 
     @objc func reload() {
@@ -529,7 +529,7 @@ class PageController: TablePage {
     }
 
     @objc private func favoritesChanged() {
-        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME {
+        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY {
             reload()
         } else {
             paintVisibleRows()
@@ -792,6 +792,12 @@ class PageController: TablePage {
                 sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
                 sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
                 sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
+                if let pinned = item.pinned {
+                    sheet.add(pinned ? Say.unpin : Say.pin, glyph: Glyph.draw(Iconoir.pin, 20)) { [weak self] in
+                        item.ref.withCString { nori_ios_library_pin(kind, $0, pinned ? 0 : 1) }
+                        self?.reload()
+                    }
+                }
                 switch menu {
                 case .success(let actions):
                     if offersDownloads, let entries = actions["downloads"] as? [[String: Int]] {

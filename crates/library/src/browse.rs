@@ -423,6 +423,8 @@ const ALBUMS_SORT_KEY: &str = "albums.sort";
 const SONGS_SORT_KEY: &str = "songs.sort";
 const ARTISTS_SORT_KEY: &str = "artists.sort";
 const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
+const LIBRARY_SORT_KEY: &str = "library.sort";
+const LIBRARY_REVERSED_KEY: &str = "library.reversed";
 const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
 const SONGS_REVERSED_KEY: &str = "songs.reversed";
 const ARTISTS_REVERSED_KEY: &str = "artists.reversed";
@@ -436,6 +438,7 @@ pub enum SortedList {
     Songs,
     Artists,
     Playlists,
+    Library,
 }
 
 /// The order a list is in, by its place among the orders offered, and whether it runs against its own way.
@@ -486,6 +489,7 @@ fn reversed_key(list: SortedList) -> &'static str {
         SortedList::Songs => SONGS_REVERSED_KEY,
         SortedList::Artists => ARTISTS_REVERSED_KEY,
         SortedList::Playlists => PLAYLISTS_REVERSED_KEY,
+        SortedList::Library => LIBRARY_REVERSED_KEY,
     }
 }
 
@@ -511,6 +515,25 @@ pub fn playlist_sort_saved(prefs: std::collections::HashMap<String, String>) -> 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_sort_kept(sort: PlaylistSort) -> ListPref {
     ListPref { key: PLAYLISTS_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// All and Playlists share their orders, with separate defaults and saved choices.
+pub use PlaylistSort as LibrarySort;
+pub use playlist_sort_direction as library_sort_direction;
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sorts() -> Vec<LibrarySort> {
+    vec![LibrarySort::Recent, LibrarySort::ByName]
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sort_saved(prefs: std::collections::HashMap<String, String>) -> LibrarySort {
+    prefs.get(LIBRARY_SORT_KEY).and_then(|n| LibrarySort::of_name(n)).unwrap_or(LibrarySort::Recent)
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sort_kept(sort: LibrarySort) -> ListPref {
+    ListPref { key: LIBRARY_SORT_KEY.into(), value: sort.name().into() }
 }
 
 /// The album grid's order as it was left (A–Z the first time), kept by [`AlbumSort::name`]. A plain A–Z
@@ -1077,9 +1100,14 @@ pub fn library_pin_toggled(mut prefs: StoredPrefs, item: &LibraryItem, profile: 
     prefs
 }
 
+/// Last play in epoch milliseconds, zero for never played. Ties always run A to Z.
+pub fn by_last_listen((a, name_a): (i64, &str), (b, name_b): (i64, &str), reversed: bool) -> std::cmp::Ordering {
+    (a == 0).cmp(&(b == 0)).then_with(|| if reversed { a.cmp(&b) } else { b.cmp(&a) }).then_with(|| nori_db::natural_cmp(name_a, name_b))
+}
+
 /// The All list of profile `profile`: the playlists, favorite albums and favorite artists, the pinned first,
-/// each part by last listen (`played`, epoch ms, 0 never) from the newest, the never heard after by name.
-pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, prefs: &StoredPrefs, profile: &str, played: impl Fn(&LibraryItem) -> i64) -> Vec<LibraryRow> {
+/// each part in the chosen order. Unplayed items come last by name in either direction of Played.
+pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, sort: LibrarySort, reversed: bool, prefs: &StoredPrefs, profile: &str, played: impl Fn(&LibraryItem) -> i64) -> Vec<LibraryRow> {
     let items = playlists
         .into_iter()
         .map(|playlist| LibraryItem::Playlist { playlist })
@@ -1087,13 +1115,16 @@ pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, pr
         .chain(starred.artists.into_iter().map(|artist| LibraryItem::Artist { artist }));
     let mut rows: Vec<(LibraryRow, i64)> = items
         .map(|item| {
-            let at = played(&item);
+            let at = if sort == LibrarySort::Recent { played(&item) } else { 0 };
             (LibraryRow { pinned: library_pinned(prefs, &item, profile), item }, at)
         })
         .collect();
     rows.sort_by(|(a, ta), (b, tb)| {
-        let by_time = (*ta == 0).cmp(&(*tb == 0)).then_with(|| tb.cmp(ta));
-        b.pinned.cmp(&a.pinned).then(by_time).then_with(|| nori_db::natural_cmp(a.item.name(), b.item.name()))
+        b.pinned.cmp(&a.pinned).then_with(|| match sort {
+            LibrarySort::Recent => by_last_listen((*ta, a.item.name()), (*tb, b.item.name()), reversed),
+            LibrarySort::ByName if reversed => nori_db::natural_cmp(b.item.name(), a.item.name()),
+            LibrarySort::ByName => nori_db::natural_cmp(a.item.name(), b.item.name()),
+        })
     });
     rows.into_iter().map(|(r, _)| r).collect()
 }
@@ -1147,8 +1178,16 @@ mod tests {
             LibraryItem::Artist { .. } => 100,
             _ => 0,
         };
-        let list = library_list(starred, playlists, &StoredPrefs::default(), "a", played);
-        assert_eq!(names(&list), ["Debut", "Calm", "Bjork", "Asleep", "Gym"], "the favorite songs have no row");
+        let prefs = StoredPrefs::default();
+        for (sort, reversed, want) in [
+            (LibrarySort::Recent, false, ["Debut", "Calm", "Bjork", "Asleep", "Gym"]),
+            (LibrarySort::Recent, true, ["Bjork", "Calm", "Debut", "Asleep", "Gym"]),
+            (LibrarySort::ByName, false, ["Asleep", "Bjork", "Calm", "Debut", "Gym"]),
+            (LibrarySort::ByName, true, ["Gym", "Debut", "Calm", "Bjork", "Asleep"]),
+        ] {
+            let list = library_list(starred.clone(), playlists.clone(), sort, reversed, &prefs, "a", played);
+            assert_eq!(names(&list), want);
+        }
     }
 
     #[test]
@@ -1157,8 +1196,8 @@ mod tests {
         let gym = LibraryItem::Playlist { playlist: playlists[0].clone() };
         let asleep = LibraryItem::Album { album: starred.albums[1].clone() };
         let prefs = library_pin_toggled(library_pin_toggled(StoredPrefs::default(), &gym, "a", true), &asleep, "a", true);
-        let list = library_list(starred.clone(), playlists.clone(), &prefs, "a", |_| 0);
-        assert_eq!(names(&list), ["Asleep", "Gym", "Bjork", "Calm", "Debut"]);
+        let list = library_list(starred, playlists, LibrarySort::ByName, true, &prefs, "a", |_| panic!("name sort read history"));
+        assert_eq!(names(&list), ["Gym", "Asleep", "Debut", "Calm", "Bjork"]);
         assert_eq!(list.iter().filter(|r| r.pinned).count(), 2);
         assert!(!library_pinned(&prefs, &gym, "b"), "another profile's playlist of the same id");
         let let_go = library_pin_toggled(prefs, &gym, "a", false);

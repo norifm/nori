@@ -773,7 +773,7 @@ fn state<T>(load: &Load<Vec<T>>) -> Result<Option<usize>, String> {
     }
 }
 
-/// A library section: how many it holds and its order on one line (All has none), then shuffling it (an
+/// A library section: how many it holds and its order on one line, then shuffling it (an
 /// account's albums or songs), then its entries; in Artist order the albums under a line for each artist.
 fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let view = app.view;
@@ -798,7 +798,17 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Genres => (state(&l.genres), false, "genre", "genres"),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
     };
+    let mut direction = "";
     let (order, favorites, chips) = match view {
+        View::All => {
+            use nori_core::browse::{library_sort_direction, sort_way, SortDirection};
+            direction = match sort_way(library_sort_direction(l.library_sort), l.library_reversed) {
+                SortDirection::Ascending => " ↑",
+                SortDirection::Descending => " ↓",
+                SortDirection::Shuffled => "",
+            };
+            (Some(crate::text::playlist_sort(l.library_sort)), false, Vec::new())
+        }
         View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),
@@ -812,13 +822,9 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     };
     let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
     let only = if favorites { format!("{}   ", crate::text::favorites_only()) } else { String::new() };
-    let sort = order.map_or_else(String::new, |o| format!("{active}{only}{}  {o} ", crate::text::sort_by()));
-    // All has no bar: its list starts under the chips.
-    let mut body = area;
-    if view != View::All {
-        put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
-        body = below(area, 1);
-    }
+    let sort = order.map_or_else(String::new, |o| format!("{active}{only}{}  {o}{direction} ", crate::text::sort_by()));
+    put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
+    let mut body = below(area, 1);
     if l.find.shown() {
         filter_line(f, row_of(body, 0), &l.find, t);
         body = below(body, 2);

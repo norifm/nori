@@ -285,17 +285,33 @@ if (!only || only.includes("lists")) {
   // long playlist offers its filter, which narrows its rows. History reads.
   const titles = () => page.$$eval(".songs li .title", (t) => t.map((x) => x.textContent));
   const artists = () => page.$$eval(".songs li .artist", (t) => t.map((x) => x.textContent));
-  const pickOrder = async (label) => {
+  const pickOrder = async (label, top = "songs") => {
     await page.click(".bar .chip.on");
     await page.waitForSelector(".popover .popover-item, dialog.menu .menu-item");
     const items = await page.$$(".popover .popover-item, dialog.menu .menu-item");
     const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
     await page.evaluate(() => (window.nori.page = undefined));
     await items[words.indexOf(label)].click();
-    await page.waitForFunction(() => window.nori.page === "songs", { timeout: 30000 });
+    await page.waitForFunction((t) => window.nori.page === t, { timeout: 30000 }, top);
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
+  await hash("#/library", "all");
+  const libraryOrders = await pickOrder("Played", "all");
+  expect(libraryOrders.join() === "Played,Name", "All offers Played and Name");
+  await pickOrder("Name", "all");
+  const showsByName = async (reversed) => {
+    const rows = await read({ kind: "library", sort: "name", reversed });
+    const names = await page.$$eval(".grid .card .title", (titles) => titles.map((t) => t.textContent));
+    const arrow = await page.$(`.bar [aria-label="Sort by Name"] use[href="#i-arrow-${reversed ? "down" : "up"}"]`);
+    return arrow && rows.length > 0 && names.length === rows.length && rows.every((r, i) => r[r.item].name === names[i]);
+  };
+  expect(await showsByName(false), "All by name");
+  await pickOrder("Name", "all");
+  await hash("#/playlists", "playlists");
+  await hash("#/library", "all");
+  expect(await showsByName(true), "All remembers Name in reverse after leaving the page");
+  await pickOrder("Played", "all");
   await hash("#/songs", "songs");
   // Another order first: Title picked while in use would turn it around.
   const orders = await pickOrder("Album");

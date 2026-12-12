@@ -59,7 +59,16 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
     val taps = searchFocusKey()
     val opened = remember { taps }
     Column {
-        LargeTitle(say.search)
+        LargeTitle(say.search, Modifier.padding(end = Space.gutter - Space.tight)) {
+            if (ui.libraryOffered) Row(
+                Modifier.testTag("search-library")
+                    .toggleable(ui.libraryOnly, role = Role.Switch, onValueChange = vm::libraryOnly),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(say.library, style = MaterialTheme.typography.labelLarge)
+                NoriSwitch(ui.libraryOnly, null)
+            }
+        }
         SearchField(
             ui.query, vm::setQuery, say.searchHint,
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp), testTag = "search", autofocus = taps != opened,
@@ -70,34 +79,24 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             Text(said, Modifier.padding(horizontal = Space.gutter), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
 
-        if (ui.kinds.isNotEmpty() || ui.libraryOffered) Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search-kinds"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (ui.kinds.isNotEmpty()) {
             val chips = rememberLazyListState()
             // A shelf heading can select a chip outside the visible part of the row.
             LaunchedEffect(ui.kind, ui.kinds) {
                 val index = ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0
                 val info = chips.layoutInfo
                 val visible = info.visibleItemsInfo.any { it.index == index && it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
-                if (!visible && ui.kinds.isNotEmpty()) {
+                if (!visible) {
                     if (AppMotion.reduce) chips.scrollToItem(index) else chips.animateScrollToItem(index)
                 }
             }
             LazyRow(
-                Modifier.weight(1f).remoteRestores(), chips, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.gutter),
+                Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search-kinds").remoteRestores(), chips,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.gutter),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (ui.kinds.isNotEmpty()) item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
+                item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
                 items(ui.kinds, key = { it.name }) { k -> Chip(say.searchKind(k), ui.kind == k, itemMotion()) { vm.pick(k) } }
-            }
-            if (ui.libraryOffered) Row(
-                Modifier.padding(end = Space.gutter).testTag("search-library")
-                    .toggleable(ui.libraryOnly, role = Role.Switch, onValueChange = vm::libraryOnly),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(say.library, style = MaterialTheme.typography.labelLarge)
-                NoriSwitch(ui.libraryOnly, null)
             }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.

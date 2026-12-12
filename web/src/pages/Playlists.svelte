@@ -3,7 +3,8 @@
   import { ui } from "../state/ui.svelte";
   import { ask, read } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { reading } from "../state/library.svelte";
+  import { collections } from "../state/library.svelte";
+  import CollectionOrder from "../ui/CollectionOrder.svelte";
   import { newPlaylist } from "../state/menus";
   import { proxyAnswers } from "../plugins/host.svelte";
   import { importOpen } from "../state/imports.svelte";
@@ -16,22 +17,9 @@
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
 
-  type Sort = { name: string; reversed: boolean; way: string };
-  let sorts = $state<string[]>([]);
-  let sort = $state<Sort>();
-  void Promise.all([ask<string>("playlist_sorts"), ask<string>("playlist_sort")]).then(([all, kept]) => {
-    sorts = JSON.parse(all);
-    sort = JSON.parse(kept);
-  });
-  async function choose(name: string) {
-    sort = JSON.parse(await ask<string>("pick_playlist_sort", name));
-  }
-
-  const page = reading("playlists", () => "playlists", () => {
-    const by = sort;
-    if (!by) return new Promise<Playlist[]>(() => {});
-    return read<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }).then((p) => p.playlists ?? []);
-  });
+  const page = collections("playlists", "playlists", (by) =>
+    read<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }).then((p) => p.playlists ?? []),
+  );
   // Spotify's page is read through this page's server, which a browser needs for another site's page.
   let linkable = $state(false);
   void proxyAnswers().then((p) => (linkable = p));
@@ -83,19 +71,7 @@
     <FindField bind:value={find} label={W.find} />
     <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   {/snippet}
-  {#if sort}
-    <div class="bar">
-      <button
-        class="chip on"
-        aria-label="{W.sortBy} {W.playlistSorts[sort.name] ?? sort.name}"
-        onclick={(e) => ui.drop(e, sorts.map((s) => ({ label: W.playlistSorts[s] ?? s, chosen: s === sort?.name, run: () => void choose(s) })))}
-      >
-        {W.playlistSorts[sort.name] ?? sort.name}
-        {#if sort.way === "up"}<Icon name="arrow-up" />{:else if sort.way === "down"}<Icon name="arrow-down" />{/if}
-        <Icon name="nav-arrow-down" />
-      </button>
-    </div>
-  {/if}
+  <CollectionOrder {page} />
   {#if page.data?.length && !kept.rows.length}
     <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
   {:else if !page.data?.length}
@@ -132,18 +108,5 @@
     overflow-y: auto;
     min-height: 0;
     flex-shrink: 1;
-  }
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 0 0 18px;
-  }
-  .bar .chip {
-    gap: 6px;
-  }
-  .bar .chip :global(svg) {
-    width: 15px;
-    height: 15px;
   }
 </style>

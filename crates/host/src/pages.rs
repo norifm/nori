@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter, LibraryRow, LibrarySection};
+use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter, LibraryRow, LibrarySection, LibrarySort};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -31,9 +31,9 @@ pub enum PageAsk {
     Playlists,
     /// What the account has starred.
     Favorites,
-    /// The Library's All list: the playlists and favorites as one list by last listen, the pinned on top
+    /// The Library's All list: the playlists and favorites as one list in the chosen order, the pinned on top
     /// (`Core::library_list`).
-    Library,
+    Library { sort: LibrarySort, reversed: bool },
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
     /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
     Songs { sort: String, reversed: bool, favorites: bool, offset: u32, filter: LibraryFilter },
@@ -214,7 +214,7 @@ impl Handle {
     /// server: the first answer waits until both came (or could not be read), so the list never shows one
     /// without the other, and every answer lists both as they last came. Only where neither could be read is
     /// there no list.
-    fn library_page(&self, each: &dyn Fn(Result<PageGot, PageFailed>)) {
+    fn library_page(&self, sort: LibrarySort, reversed: bool, each: &dyn Fn(Result<PageGot, PageFailed>)) {
         let sections = self.core.rules().sections;
         let wants = [sections.contains(&LibrarySection::Favourites), sections.contains(&LibrarySection::Playlists)];
         let (mut starred, mut playlists) = (Starred::default(), Vec::new());
@@ -256,13 +256,13 @@ impl Handle {
                 }
                 if settled == [true, true] {
                     sent = true;
-                    each(self.core.library_list(starred.clone(), playlists.clone()).map(PageGot::Library).map_err(PageFailed::Stored));
+                    each(self.core.library_list(starred.clone(), playlists.clone(), sort, reversed).map(PageGot::Library).map_err(PageFailed::Stored));
                 }
             }
         });
         match failed {
             Some(e) if !any => each(Err(PageFailed::Net(e))),
-            _ if !sent => each(self.core.library_list(starred, playlists).map(PageGot::Library).map_err(PageFailed::Stored)),
+            _ if !sent => each(self.core.library_list(starred, playlists, sort, reversed).map(PageGot::Library).map_err(PageFailed::Stored)),
             _ => {}
         }
     }
@@ -312,7 +312,7 @@ impl Handle {
             PageAsk::Artists => pages(Read::ArtistIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Artists(v)) } else { None }),
             PageAsk::Favorites => pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Favorites(Box::new(v))) } else { None }),
             PageAsk::Playlists => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v)) } else { None }),
-            PageAsk::Library => self.library_page(each),
+            PageAsk::Library { sort, reversed } => self.library_page(sort, reversed, each),
             PageAsk::Album(id, source) => pages_in(source, Read::AlbumById { id }, &|p| if let Page::AlbumPage { v } = p { Some(PageGot::Album(Box::new(v))) } else { None }),
             // One artist across the profile's sources.
             PageAsk::Artist(id, source) => reading(

@@ -678,25 +678,23 @@ fn the_library_has_its_places_and_orders() {
     assert!(draw(&mut a, 120, 30).contains("Sort by  Played"));
 }
 
-/// The All list, the page with no chip chosen: the playlists, favorite albums and artists by last listen,
-/// the pinned on top, with no bar over them; S and T leave it as it is.
+/// The All list shows mixed rows with their pin actions.
 #[test]
 fn the_all_list_pins() {
     use crate::menu::{MenuAct, MenuLine};
     use nori_core::browse::{LibraryItem, LibraryRow};
     let mut a = app();
     a.go(View::All);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Library)));
+    let recent = Req::Library { sort: nori_core::browse::LibrarySort::Recent, reversed: false };
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(recent.clone())));
     let mix = nori_core::Playlist { id: "pl-1".into(), name: "Road trip".into(), ..Default::default() };
     let rows = vec![LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true }, LibraryRow { item: LibraryItem::Album { album: album("a1", "Kind") }, pinned: false }];
-    a.handle(Msg::Data(Req::Library, Ok(Data::Library(rows))));
+    a.handle(Msg::Data(recent, Ok(Data::Library(rows))));
     let shown = draw(&mut a, 120, 30);
     dump("all", &shown);
-    assert!(shown.contains("Pinned · Playlist") && shown.contains("Album · Someone") && !shown.contains("Sort by") && !shown.contains("2 items"), "{shown}");
+    assert!(shown.contains("Pinned · Playlist") && shown.contains("Album · Someone") && shown.contains("Sort by  Played ↓") && shown.contains("2 items"), "{shown}");
     a.cmds.clear();
-    for k in ['S', 'T'] {
-        key(&mut a, KeyCode::Char(k));
-    }
+    key(&mut a, KeyCode::Char('T'));
     assert!(a.cmds.is_empty(), "{:?}", a.cmds);
     // The pinned playlist's menu lets it go.
     key(&mut a, KeyCode::Char('m'));
@@ -704,6 +702,41 @@ fn the_all_list_pins() {
     sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::LibraryPin(false))).expect("Unpin offered");
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::LibraryPin(LibraryItem::Playlist { playlist: mix }, false)), "{:?}", a.cmds);
+}
+
+#[test]
+fn the_all_list_keeps_order_and_direction() {
+    use nori_core::browse::{library_sort_kept, sort_reversed_kept, LibrarySort, SortedList};
+    let mut a = app();
+    a.go(View::All);
+    a.cmds.clear();
+    let name = library_sort_kept(LibrarySort::ByName);
+    let reverse = sort_reversed_kept(SortedList::Library, true);
+    let ascending = Req::Library { sort: LibrarySort::ByName, reversed: false };
+    let descending = Req::Library { sort: LibrarySort::ByName, reversed: true };
+    key(&mut a, KeyCode::Char('S'));
+    assert_eq!(a.cmds, [Cmd::Keep(name.clone()), Cmd::Load(ascending.clone())]);
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Name ↑"));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('V'));
+    assert_eq!(a.cmds, [Cmd::Keep(reverse.clone()), Cmd::Load(descending.clone())]);
+    a.handle(Msg::Data(ascending, Ok(Data::Library(Vec::new()))));
+    assert!(a.library.all.ready().is_none(), "late reply in the previous direction");
+    let mut prefs = StoredPrefs::default();
+    for pref in [name, reverse] {
+        prefs.list_prefs.insert(pref.key, pref.value);
+    }
+    let mut reopened = app_over(prefs);
+    reopened.go(View::All);
+    assert_eq!(reopened.cmds.last(), Some(&Cmd::Load(descending)));
+    assert!(draw(&mut reopened, 120, 30).contains("Sort by  Name ↓"));
+    reopened.cmds.clear();
+    key(&mut reopened, KeyCode::Char('S'));
+    assert_eq!(reopened.cmds, [
+        Cmd::Keep(library_sort_kept(LibrarySort::Recent)),
+        Cmd::Keep(sort_reversed_kept(SortedList::Library, false)),
+        Cmd::Load(Req::Library { sort: LibrarySort::Recent, reversed: false }),
+    ]);
 }
 
 /// The library's head: its places, a blank line, the sections' chips (All first), a blank line, then the
@@ -718,7 +751,7 @@ fn the_library_head_keeps_one_gap() {
     for view in views {
         a.go(view);
         match view {
-            View::All => a.handle(Msg::Data(Req::Library, Ok(Data::Library(rows.clone())))),
+            View::All => a.handle(Msg::Data(Req::Library { sort: nori_core::browse::LibrarySort::Recent, reversed: false }, Ok(Data::Library(rows.clone())))),
             View::Albums => a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("a1", "Kind")])))),
             View::Artists => a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![nori_core::Artist { id: "ar1".into(), name: "Ann".into(), ..Default::default() }])))),
             View::Songs => a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![song("s1", "Only Song", 100)], true)))),

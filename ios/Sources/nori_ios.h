@@ -325,6 +325,7 @@ void nori_ios_forget(const char *id);
 #define NORI_PAGE_STATS 21
 #define NORI_PAGE_DOWNLOADED_ARTIST 22
 #define NORI_PAGE_DOWNLOADED_PLAYLIST 23
+#define NORI_PAGE_LIBRARY 24
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 
@@ -393,6 +394,8 @@ void nori_ios_home_row_move(int32_t from, int32_t to);
 
 int32_t nori_ios_playlist_pinned(const char *item);
 void nori_ios_playlist_pin(const char *item, int32_t on);
+/// Pins or unpins an album, artist or playlist in Library > All by its page kind and row ref.
+void nori_ios_library_pin(int32_t kind, const char *item, int32_t on);
 
 /// Whether a song (1), album (2) or artist (3) shows starred (1), its record saying `listed`.
 int32_t nori_ios_starred(int32_t kind, const char *id, int32_t listed);
@@ -470,9 +473,9 @@ typedef struct NoriSeasonNow {
 void nori_ios_season_now(int64_t unix_s, int32_t offset_min, const char *zone, NoriSeasonNow *out);
 
 /// The settings with kinds, options and values, as JSON (free it); set one by name (1 if changed).
-/* A long list's orders, JSON {now, all} to free; NULL for a page without orders. */
+/* A long list's orders, JSON {now, all, ways} to free; NULL for a page without orders. */
 char *nori_ios_sorts(int32_t kind);
-/* Keeps one of nori_ios_sorts' `all` as the list's order. */
+/* Keeps the chosen order. Picking the active order again in Library > All reverses it. */
 void nori_ios_sort(int32_t kind, const char *name);
 /* The built-in equalizer curves by PresetKind code, a JSON array to free. */
 char *nori_ios_presets(void);

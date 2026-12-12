@@ -663,17 +663,17 @@ impl Core {
         self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
     }
 
-    /// The Library's All list of `starred` and `playlists` ([`library_list`]): by this device's and the
-    /// server's plays, the pinned on top.
-    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>) -> Result<Vec<LibraryRow>> {
-        let (albums, artists, lists) = (self.albums_played()?, self.artists_played()?, self.playlists_played()?);
+    /// The Library's All list of `starred` and `playlists` ([`library_list`]): in the chosen order,
+    /// with pinned items first.
+    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>, sort: LibrarySort, reversed: bool) -> Result<Vec<LibraryRow>> {
+        let (albums, artists, lists) = if sort == LibrarySort::Recent { (self.albums_played()?, self.artists_played()?, self.playlists_played()?) } else { Default::default() };
         let key = |source: &Option<String>, id: &str| (source.clone(), id.to_string());
         let played = |item: &LibraryItem| match item {
             LibraryItem::Playlist { playlist } => lists.get(&key(&playlist.source, &playlist.id)).copied().unwrap_or(0),
             LibraryItem::Album { album } => albums.get(&key(&album.source, &album.id)).copied().unwrap_or(0),
             LibraryItem::Artist { artist } => artists.of(artist).0,
         };
-        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, p, &self.id, played)))
+        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, sort, reversed, p, &self.id, played)))
     }
 
     /// Whether `item` is pinned to the top of the Library's All list.
@@ -710,10 +710,7 @@ impl Core {
         albums.sort_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
-            (ta == 0)
-                .cmp(&(tb == 0))
-                .then_with(|| if reversed { ta.cmp(&tb) } else { tb.cmp(&ta) })
-                .then_with(|| db::natural_cmp(&a.name, &b.name))
+            by_last_listen((ta, &a.name), (tb, &b.name), reversed)
         });
         Ok(albums)
     }
@@ -761,10 +758,7 @@ impl Core {
         playlists.sort_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
-            (ta == 0)
-                .cmp(&(tb == 0))
-                .then_with(|| if reversed { ta.cmp(&tb) } else { tb.cmp(&ta) })
-                .then_with(|| db::natural_cmp(&a.name, &b.name))
+            by_last_listen((ta, &a.name), (tb, &b.name), reversed)
         });
         Ok(playlists)
     }
@@ -1346,7 +1340,7 @@ pub(crate) mod tests {
 
         // The All list: the albums, artists and playlists by their last listens, the never heard last.
         let starred = crate::Starred::new(vec![artists[2].clone()], vec![albums[0].clone(), albums[1].clone()], Vec::new());
-        let all = core.library_list(starred, playlists[..2].to_vec()).unwrap();
+        let all = core.library_list(starred, playlists[..2].to_vec(), LibrarySort::Recent, false).unwrap();
         let ids: Vec<&str> = all
             .iter()
             .map(|r| match &r.item {

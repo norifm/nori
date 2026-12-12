@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -436,7 +437,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
         if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
         // The section stands as far under the chips as they stand under the places: a bar or a plate one
         // gap down, a list of rows at once, its rows' own air being that gap.
-        val startsWithRows = shown == LibrarySection.ALL || shown == LibrarySection.GENRES || shown == LibrarySection.RADIO
+        val startsWithRows = shown == LibrarySection.GENRES || shown == LibrarySection.RADIO
         if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
         when (shown) {
             LibrarySection.ALL -> All()
@@ -477,16 +478,24 @@ private fun Places(favorites: Boolean) {
 }
 
 /**
- * The Library's All list: the playlists, favorite albums and artists as one list by last listen, the pinned on
+ * The Library's All list: the playlists, favorite albums and artists as one list, the pinned on
  * top. A long press opens an item's menu, where it is pinned.
  */
 @Composable
 private fun All(vm: LibraryAllViewModel = viewModel()) {
     val load by vm.list.collectAsStateWithLifecycle()
+    val order by vm.order.collectAsStateWithLifecycle()
+    val chosen = order.order.toInt()
+    val names = remember(vm) { vm.sorts.map(say::playlistSort) }
+    ListBar(
+        names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(vm.sorts[chosen]), order.reversed),
+        vm::pick, shuffle = null,
+    )
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) }) { rows ->
-        val scroll = rememberLazyListState()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) }) { (shownOrder, rows) ->
+        // Reset the anchor when the reordered rows arrive, keeping it across refreshes and pins.
+        val scroll = key(shownOrder) { rememberLazyListState() }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
             items(rows, key = { libraryRowKey(it.item) }) { row ->

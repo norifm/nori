@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use nori_core::browse::{
     album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
     next_album_page, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts,
-    AlbumSort, HomeShelf, SortDirection,
+    library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, sort_way,
+    AlbumSort, HomeShelf, LibraryItem, LibraryRow, LibrarySort, SortDirection, SortedList, SortPick,
 };
 use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
@@ -29,7 +30,7 @@ use nori_core::search::SearchShown;
 use nori_covers::loader::Ticket;
 use nori_engine::State;
 use nori_host::session::{read_pages, read_pages_in, Chore};
-use nori_host::pages::{HomePart, ShelfItems};
+use nori_host::pages::{HomePart, PageAsk, PageFailed, PageGot, ShelfItems};
 use nori_host::Fetch;
 use nori_core::settings::HomeRow;
 use nori_core::setup::{setup_answers, setup_covers, setup_settings, SetupAnswer, SetupStep};
@@ -74,6 +75,7 @@ pub const PAGE_HOME_ROW: i32 = 19;
 pub const PAGE_HISTORY: i32 = 20;
 /// The listening stats: `arg` as [`stats`] reads it.
 pub const PAGE_STATS: i32 = 21;
+pub const PAGE_LIBRARY: i32 = 24;
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
 /// `(token, width, height, rgba, len, owner, stand_in)`: the pixels stay valid until `owner` is given to
@@ -436,6 +438,19 @@ fn shared_playlist_json(p: &Playlist) -> Value {
         v["s"] = json!(owner);
     }
     v
+}
+
+fn library_page(rows: &[LibraryRow]) -> Value {
+    let items = rows.iter().map(|row| {
+        let mut item = match &row.item {
+            LibraryItem::Album { album } => album_json(album),
+            LibraryItem::Artist { artist } => artist_json(artist),
+            LibraryItem::Playlist { playlist } => playlist_json(playlist),
+        };
+        item["pinned"] = json!(row.pinned);
+        item
+    }).collect();
+    json!({ "sections": [section("library", false, items)] })
 }
 
 fn playlist_editable(client: &nori_core::client::Client, playlist: &Playlist) -> bool {
@@ -1007,7 +1022,16 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 Err(e) => send(token, &json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() })),
             }
         }
-                PAGE_ALBUMS => album_grid(
+        PAGE_LIBRARY => {
+            let (sort, reversed) = library_order(list_prefs());
+            with_session(|s| s.read_page(PageAsk::Library { sort, reversed }, move |answer| match answer {
+                Ok(PageGot::Library(rows)) => send(token, &library_page(&rows)),
+                Err(PageFailed::Net(e)) => send_error(token, &e),
+                Err(PageFailed::Stored(e)) => send(token, &json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() })),
+                _ => send(token, &json!({ "sections": [] })),
+            }));
+        }
+        PAGE_ALBUMS => album_grid(
             token,
             &client,
             album_sort_saved(list_prefs()),
@@ -1713,7 +1737,7 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_HOME => Reading::Home,
             PAGE_ALBUMS | PAGE_HOME_ROW => Reading::Albums,
             PAGE_ARTISTS => Reading::Artists,
-            PAGE_PLAYLISTS | PAGE_SMARTS => Reading::Playlists,
+            PAGE_PLAYLISTS | PAGE_SMARTS | PAGE_LIBRARY => Reading::Playlists,
             PAGE_SONGS | PAGE_HISTORY | PAGE_QUEUE => Reading::Songs,
             PAGE_GENRES | PAGE_STATS => Reading::Genres,
             PAGE_STARRED | PAGE_DOWNLOADS => Reading::Favorites,
@@ -2244,19 +2268,37 @@ pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_cha
     })
 }
 
+fn library_order(prefs: HashMap<String, String>) -> (LibrarySort, bool) {
+    (library_sort_saved(prefs.clone()), sort_reversed_saved(prefs, SortedList::Library))
+}
+
+fn way(d: SortDirection) -> i32 {
+    match d {
+        SortDirection::Ascending => 1,
+        SortDirection::Descending => -1,
+        SortDirection::Shuffled => 0,
+    }
+}
+
+fn library_orders(prefs: HashMap<String, String>) -> Value {
+    let (now, reversed) = library_order(prefs);
+    let sorts = library_sorts();
+    json!({
+        "now": now.name(),
+        "all": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(),
+        "ways": sorts.iter().map(|&s| way(sort_way(library_sort_direction(s), s == now && reversed))).collect::<Vec<_>>(),
+    })
+}
+
 /// A long list's orders as JSON to free: `now` the one it is in, `all` every one in the menu's order
 /// (albums by [`AlbumSort::name`], songs by [`song_sorts`] name, both for the client to word), and `ways`
 /// which way each runs (1 up, -1 down, 0 shuffled). Null for a page without orders.
 #[no_mangle]
 pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
     nori_core::door::door(|| {
-        let way = |d| match d {
-            SortDirection::Ascending => 1,
-            SortDirection::Descending => -1,
-            SortDirection::Shuffled => 0,
-        };
         let prefs = list_prefs();
         let v = match kind {
+            PAGE_LIBRARY => library_orders(prefs),
             PAGE_ALBUMS => json!({
                 "now": album_sort_saved(prefs).name(),
                 "all": album_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
@@ -2291,30 +2333,34 @@ pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
 pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
     nori_core::door::door(|| {
         let name = c_text(name);
-        let kept = match kind {
-            PAGE_ALBUMS => match album_sorts().into_iter().find(|s| s.name() == name) {
-                Some(s) => album_sort_kept(s),
-                None => return,
-            },
-            PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => song_sort_kept(name),
-            PAGE_ARTISTS => match artist_sorts().into_iter().find(|s| s.name() == name) {
-                Some(s) => artist_sort_kept(s),
-                None => return,
-            },
-            PAGE_PLAYLISTS => match playlist_sorts().into_iter().find(|s| s.name() == name) {
-                Some(s) => playlist_sort_kept(s),
-                None => return,
-            },
-            _ => return,
-        };
         with_session(|s| {
             let settings = &s.core.session.settings;
-            if let Some(mut prefs) = settings.current() {
-                prefs.list_prefs.insert(kept.key, kept.value);
+            let Some(mut prefs) = settings.current() else { return };
+            if keep_order(&mut prefs.list_prefs, kind, name).is_some() {
                 settings.put(prefs);
             }
         });
     })
+}
+
+fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String) -> Option<()> {
+    let kept = match kind {
+        PAGE_LIBRARY => {
+            let sort = LibrarySort::of_name(&name)?;
+            let (now, reversed) = library_order(prefs.clone());
+            let pick = sort_picked(SortPick { order: now as u32, reversed }, sort as u32, library_sort_direction(sort) != SortDirection::Shuffled);
+            let direction = sort_reversed_kept(SortedList::Library, pick.reversed);
+            prefs.insert(direction.key, direction.value);
+            Some(library_sort_kept(sort))
+        }
+        PAGE_ALBUMS => album_sorts().into_iter().find(|s| s.name() == name).map(album_sort_kept),
+        PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => Some(song_sort_kept(name)),
+        PAGE_ARTISTS => artist_sorts().into_iter().find(|s| s.name() == name).map(artist_sort_kept),
+        PAGE_PLAYLISTS => playlist_sorts().into_iter().find(|s| s.name() == name).map(playlist_sort_kept),
+        _ => None,
+    }?;
+    prefs.insert(kept.key, kept.value);
+    Some(())
 }
 
 /// Home's rows as JSON to free: `{shown, hidden}`, each the rows' names, `shown` in their order.
@@ -2385,6 +2431,24 @@ pub unsafe extern "C" fn nori_ios_playlist_pin(item: *const c_char, on: i32) {
     nori_core::door::door(|| {
         let item = ItemRef::taken(&c_text(item));
         with_session(|s| s.core.pin_playlist(item.id.clone(), item.at(), on != 0));
+    })
+}
+
+/// Pins a row in Library > All, or lets it go.
+///
+/// # Safety
+/// `item` is a NUL-terminated UTF-8 row reference.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_library_pin(kind: i32, item: *const c_char, on: i32) {
+    nori_core::door::door(|| {
+        let it = ItemRef::taken(&c_text(item));
+        let row = match kind {
+            PAGE_ALBUM => LibraryItem::Album { album: Album { id: it.id, source: it.source, ..Default::default() } },
+            PAGE_ARTIST => LibraryItem::Artist { artist: Artist { id: it.id, source: it.source, ..Default::default() } },
+            PAGE_PLAYLIST => LibraryItem::Playlist { playlist: it.playlist() },
+            _ => return,
+        };
+        with_session(|s| s.core.pin_to_library(row, on != 0));
     })
 }
 
@@ -2725,6 +2789,43 @@ mod tests {
             title: id.into(),
             ..Song::default()
         }
+    }
+
+    #[test]
+    fn all_keeps_the_core_order_and_collection_refs() {
+        let album = Album { id: "a".into(), name: "Zulu".into(), source: Some("away".into()), ..Default::default() };
+        let artist = Artist { id: "r".into(), name: "Ava".into(), ..Default::default() };
+        let playlist = Playlist { id: "p".into(), mixed: true, name: "Mix".into(), ..Default::default() };
+        let page = library_page(&[
+            LibraryRow { item: LibraryItem::Album { album }, pinned: true },
+            LibraryRow { item: LibraryItem::Artist { artist }, pinned: false },
+            LibraryRow { item: LibraryItem::Playlist { playlist }, pinned: false },
+        ]);
+        let sections = page["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0]["grid"], false);
+        let items = sections[0]["items"].as_array().unwrap();
+        let rows: Vec<_> = items.iter().map(|r| (r["k"].as_str().unwrap(), r["t"].as_str().unwrap(), r["pinned"].as_bool().unwrap())).collect();
+        assert_eq!(rows, [("album", "Zulu", true), ("artist", "Ava", false), ("playlist", "Mix", false)]);
+        assert_eq!(ItemRef::taken(items[0]["ref"].as_str().unwrap()).source.as_deref(), Some("away"));
+        assert!(ItemRef::taken(items[2]["ref"].as_str().unwrap()).mixed);
+    }
+
+    #[test]
+    fn all_remembers_direction_apart_from_playlists() {
+        let mut prefs = HashMap::new();
+        for (name, sort, reversed, ways) in [
+            ("recent", LibrarySort::Recent, true, [1, 1]),
+            ("name", LibrarySort::ByName, false, [-1, 1]),
+            ("name", LibrarySort::ByName, true, [-1, -1]),
+            ("recent", LibrarySort::Recent, false, [-1, 1]),
+        ] {
+            keep_order(&mut prefs, PAGE_LIBRARY, name.into()).unwrap();
+            assert_eq!(library_order(prefs.clone()), (sort, reversed));
+            assert_eq!(library_orders(prefs.clone()), json!({ "now": name, "all": ["recent", "name"], "ways": ways }));
+        }
+        keep_order(&mut prefs, PAGE_PLAYLISTS, "name".into()).unwrap();
+        assert_eq!(library_order(prefs), (LibrarySort::Recent, false));
     }
 
     #[test]

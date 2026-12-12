@@ -3012,9 +3012,7 @@ component Grid inherits Remembered {
     changed content-y => { root.ask-more(); }
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
-    // `lead-at-bar`: a library section with no bar, its cards where the others' bars are.
-    in property <bool> lead-at-bar;
-    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : root.lead-at-bar ? Frame.bar-y : Frame.under-title;
+    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title;
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
         width: root.width;
@@ -9784,8 +9782,12 @@ export component AppWindow inherits Window {
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
     callback songs-filter-removed(string);
-    // The Library's All list as cards, by last listen, the pinned on top.
+    // The Library's All list, with pinned cards first.
     in property <[Card]> library-cards;
+    in property <[string]> library-sorts;
+    in property <[int]> library-sort-ways;
+    in property <int> library-sort;
+    callback library-sort-chosen(int);
     // What the card menu open offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
     in property <int> menu-pin;
     callback pin-card(Card);
@@ -11942,15 +11944,16 @@ export component AppWindow inherits Window {
                         swing: root.slide-swing;
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
-                        lead-at-bar: root.view == View.all;
                         pad: root.page-gutter;
                         card-pad: Frame.gutter(root.width - root.dock-w);
                         was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
-                        orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
-                        ways: root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
-                        order: root.view == View.albums ? root.album-sort : root.playlist-sort;
+                        orders: root.view == View.all ? root.library-sorts : root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
+                        ways: root.view == View.all ? root.library-sort-ways : root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
+                        order: root.view == View.all ? root.library-sort : root.view == View.albums ? root.album-sort : root.playlist-sort;
                         ordered(i) => {
-                            if root.view == View.albums {
+                            if root.view == View.all {
+                                root.library-sort-chosen(i);
+                            } else if root.view == View.albums {
                                 root.album-sort-chosen(i);
                             } else {
                                 root.playlist-sort-chosen(i);

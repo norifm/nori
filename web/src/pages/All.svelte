@@ -1,9 +1,9 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
-  // The Library's All view, the page with no chip chosen, as Android's: the playlists and favorite albums and
-  // artists as one grid by when they were last played (the core's `library_list`), the pinned first.
+  // Playlists and favorite albums and artists share one grid, with pinned items first.
   import { read } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { collections } from "../state/library.svelte";
+  import CollectionOrder from "../ui/CollectionOrder.svelte";
   import { itemHref, itemKey } from "../state/route.svelte";
   import { know } from "../state/known";
   import { sources } from "../state/sources.svelte";
@@ -16,12 +16,13 @@
   import { come, go, settle } from "../ui/motion";
 
   type Row = { item: "playlist"; playlist: Playlist; pinned: boolean } | { item: "album"; album: Album; pinned: boolean } | { item: "artist"; artist: Artist; pinned: boolean };
-  const page = reading("all", () => "all", () => read<Row[]>({ kind: "library" }));
+  const page = collections("all", "library", (by) => read<Row[]>({ kind: "library", sort: by.name, reversed: by.reversed }));
   const key = (r: Row) => (r.item === "playlist" ? `p-${itemKey(r.playlist.id, r.playlist)}` : r.item === "album" ? `al-${itemKey(r.album.id, r.album)}` : `ar-${itemKey(r.artist.id, r.artist)}`);
   const line = (kind: string, sub: string) => (sub ? `${W.libraryItemKinds[kind]} · ${sub}` : W.libraryItemKinds[kind]);
 </script>
 
 <Page section="All" sketch="Playlists" ready={!!page.data} error={page.error}>
+  <CollectionOrder {page} />
   {#if page.data && !page.data.length}
     <p class="empty"><Icon name="album-list" />{W.nothingKept}</p>
   {:else}

@@ -458,7 +458,7 @@ session does all of this. Android calls the same functions from Kotlin.
 | Adding a profile, signing in | `providers::flow`: `AddFlow`, `SignInFlow` | `Account::signed_in` |
 | The first run | `providers::flow::WelcomeFlow`, then `setup::setup_steps`, `setup_answers`, `setup_settings` and `setup_covers` | The client |
 | A favorite | `Client::star` | The same |
-| The library's All list | `Core::library_list` gives a `LibraryList`: its rows in the order picked, `kinds` for the chips; `Core::pin_to_library` | `PageAsk::Library` |
+| **Library › All** | `Core::library_list` sorts by last play or name and keeps `Core::pin_to_library` items first. | `PageAsk::Library { sort, reversed }` |
 | A playlist kept downloaded | `Core::download_playlist`, `Client::kept_playlists_sync` | `Handle::download_playlist` |
 
 These rules hold behind the answers:
