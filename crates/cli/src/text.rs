@@ -1835,15 +1835,16 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Edit(nori_core::menus::PlaylistEdit::MoveUp) => tr("Move up").into(),
         MenuAct::Edit(nori_core::menus::PlaylistEdit::MoveDown) => tr("Move down").into(),
         MenuAct::Edit(nori_core::menus::PlaylistEdit::Remove) => tr("Remove from playlist").into(),
-        MenuAct::RenamePlaylist => tr("Rename").into(),
+        MenuAct::EditPlaylist => edit_playlist().into(),
+        MenuAct::DeletePlaylist => tr("Delete playlist").into(),
         MenuAct::LibraryPin(on) => if *on { pin() } else { unpin() }.into(),
         MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
         MenuAct::Plugin(e, _) => e.label.clone(),
     }
 }
 
-pub fn rename_playlist() -> &'static str {
-    tr("Rename playlist")
+pub fn edit_playlist() -> &'static str {
+    tr("Edit playlist")
 }
 pub fn moved() -> &'static str {
     tr("Moved")
@@ -1852,11 +1853,6 @@ pub fn moved() -> &'static str {
 /// A song taken out of a playlist: "Removed from Road trip".
 pub fn removed_from(name: &str) -> String {
     tr("Removed from {name}").replace("{name}", name)
-}
-
-/// A playlist named anew: "Renamed to Road trip".
-pub fn playlist_renamed(name: &str) -> String {
-    tr("Renamed to {name}").replace("{name}", name)
 }
 
 /// Why a link gave no list to import (`Client::playlist_link_read`).

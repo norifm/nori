@@ -53,8 +53,11 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::ArtistInfo => Page::About { v: r.artist_info2.unwrap_or_default().into() },
         Parser::Songs => Page::Songs { v: r.songs() },
         Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
-        Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist },
-        Parser::Playlist => Page::PlaylistPage { v: listed(r.playlist, "playlist")?.into() },
+        Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist.into_iter().map(|p| p.with_cover(&r.kind).playlist).collect() },
+        Parser::Playlist => {
+            let p = listed(r.playlist, "playlist")?.with_cover(&r.kind);
+            Page::PlaylistPage { v: PlaylistDetail::new(p.playlist, p.entry) }
+        }
         Parser::PlaylistSongs => Page::Songs { v: listed(r.playlist, "playlist")?.entry },
         Parser::Starred => Page::StarredPage { v: r.starred2.unwrap_or_default().into() },
         Parser::Genres => {
@@ -164,6 +167,7 @@ struct ArtistWire {
 struct PlaylistWire {
     #[serde(flatten)]
     playlist: Playlist,
+    changed: serde_json::Value,
     entry: Vec<Song>,
 }
 
@@ -194,7 +198,7 @@ struct Artists {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Playlists {
-    playlist: Vec<Playlist>,
+    playlist: Vec<PlaylistWire>,
 }
 
 #[derive(Deserialize, Default)]
@@ -404,9 +408,21 @@ impl From<ArtistWire> for ArtistDetail {
     }
 }
 
-impl From<PlaylistWire> for PlaylistDetail {
-    fn from(p: PlaylistWire) -> Self {
-        PlaylistDetail::new(p.playlist, p.entry)
+impl PlaylistWire {
+    /// Until Navidrome computes a content hash it sends the same bare artwork ID for successive
+    /// pictures. Its timestamp suffix keeps those pictures apart in every client's cover cache.
+    fn with_cover(mut self, kind: &str) -> Self {
+        if kind.eq_ignore_ascii_case("navidrome") {
+            if let Some(art) = &mut self.playlist.cover_art {
+                if art.strip_prefix("pl-") == Some(&self.playlist.id) {
+                    let ms = self.changed.as_str().map(crate::db::iso_ms).unwrap_or_default();
+                    if ms > 0 {
+                        art.push_str(&format!("_{ms:x}"));
+                    }
+                }
+            }
+        }
+        self
     }
 }
 
@@ -459,6 +475,23 @@ mod tests {
           {"synced":false,"line":[{"value":"plain"}]},{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#.as_bytes()).unwrap().lyrics_list.unwrap_or_default().structured_lyrics);
         assert!(l.synced);
         assert_eq!((l.lines[0].start_ms, l.lines[0].text.as_str(), l.lines[0].words.len()), (1500, "timed", 1));
+    }
+
+    #[test]
+    fn playlist_covers_refresh_while_navidrome_computes_the_hash() {
+        let art = |kind: &str, id: &str, changed: &str| {
+            let item = serde_json::json!({"id":"road", "coverArt":id, "changed":changed});
+            let body = serde_json::json!({"subsonic-response":{"status":"ok", "type":kind, "playlists":{"playlist":[item]}, "playlist":item}}).to_string();
+            let list = playlists(body.as_bytes()).unwrap();
+            let Page::PlaylistPage { v } = page(Parser::Playlist, parse(body.as_bytes()).unwrap()).unwrap() else { panic!("playlist") };
+            assert_eq!(list[0].cover_art, v.playlist.cover_art);
+            list[0].cover_art.clone().unwrap()
+        };
+        let before = "2026-01-01T10:00:00.001Z";
+        let after = "2026-01-01T10:00:00.999Z";
+        assert_ne!(art("navidrome", "pl-road", before), art("navidrome", "pl-road", after));
+        assert_eq!(art("navidrome", "pl-road_945aff", after), "pl-road_945aff");
+        assert_eq!(art("other", "pl-road", after), "pl-road");
     }
 
     /// An answer without the list it was asked for (a proxy's status-only answer) is no list: what reads it

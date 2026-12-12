@@ -614,6 +614,7 @@ int32_t nori_ios_tap_song(uint64_t list, int32_t index);
 #define NORI_SWIPE_UNFAVORITE 3
 #define NORI_SWIPE_DOWNLOAD 4
 int32_t nori_ios_row_swipe(int32_t left, int32_t starred);
+char *nori_ios_playlist_save(const char *playlist, const char *old, const char *name, const uint8_t *image, size_t len);
 char *nori_ios_playlist_delete(const char *playlist);
 /// The sleep timer (the core's): its choices as JSON to free [{minutes, end, songs}], and one set (all
 /// zeros: off).

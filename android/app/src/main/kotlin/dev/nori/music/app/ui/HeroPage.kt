@@ -131,7 +131,7 @@ fun HeroPage(
     val prefs by settings.effective.collectAsStateWithLifecycle()
     // Pages wear their cover's colours except in Midnight (the core's rule).
     val tinted = LocalPapers.current.coversTint
-    val held = if (onLongPress != null) Modifier.pointerInput(onLongPress) { detectTapGestures(onLongPress = { onLongPress() }) } else Modifier
+    val held = if (onLongPress != null) Modifier.secondaryClick(onLongPress).pointerInput(onLongPress) { detectTapGestures(onLongPress = { onLongPress() }) } else Modifier
     // The picture that stands at the top of the page: the cover, or the mosaic of a page of several records.
     val lead = coverUrl ?: mosaic.firstOrNull()
     val picture: (@Composable (Modifier) -> Unit)? = when {

@@ -2881,6 +2881,23 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     }.focusable(interactionSource = keyFocus),
                 )
                 .pointerInput(seekable, pace) {
+                    if (seekable) awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type != androidx.compose.ui.input.pointer.PointerEventType.Scroll || dragging.value || length <= 0) continue
+                            val change = event.changes.firstOrNull() ?: continue
+                            val delta = change.scrollDelta.y
+                            if (delta == 0f || change.isConsumed) continue
+                            change.consume()
+                            val target = dev.nori.music.ffi.wheelSeek(held.value ?: vm.positionMs, if (delta < 0) 1 else -1, length)
+                            pace.hold(target / d, target, length)
+                            publish()
+                            held.value = target
+                            vm.seekTo(target)
+                        }
+                    }
+                }
+                .pointerInput(seekable, pace) {
                     if (!seekable) return@pointerInput
                     // Written out rather than assembled from the drag and tap detectors, because both
                     // let the gesture go: the pointer is claimed on touch-down and every move is

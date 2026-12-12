@@ -351,6 +351,21 @@ impl Nori {
         Ok(js_sys::Array::of2(&JsValue::from_str(&name), &js_sys::Uint8Array::from(png.as_slice())))
     }
 
+    pub fn playlist_cover_allowed(&self, playlist: String) -> Result<bool, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        Ok(client.playlist_cover_allowed(serde_json::from_str(&playlist).map_err(error)?))
+    }
+
+    pub fn playlist_picture(&self, bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+        nori_covers::picture::playlist_picture(bytes).map_err(|e| error_value(json!({ "kind": "picture", "failureKind": format!("{e:?}") })))
+    }
+
+    pub async fn save_playlist(&self, playlist: String, name: String, cover: Option<Vec<u8>>) -> Result<(), JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let playlist = serde_json::from_str(&playlist).map_err(error)?;
+        client.playlist_change(playlist, nori_core::sources::PlaylistChange::Details { name, cover }).await.map(drop).map_err(net_error)
+    }
+
     /// How far the page reads a picked picture file (nori-covers' `picture_read_most`).
     pub fn picture_read_most(&self) -> u32 {
         nori_covers::picture_read_most()

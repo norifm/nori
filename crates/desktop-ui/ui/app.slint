@@ -121,6 +121,9 @@ export struct Card {
     year: int,
     count: int,
     seconds: int,
+    owner: string,
+    readonly: bool,
+    writable: bool,
     // A playlist of nori's own, kept on this device, its songs from any source.
     mixed: bool,
     // On a shelf's newer answer: how many places it moved (it slides there from the old one), or that it
@@ -1152,6 +1155,26 @@ component Glass inherits Rectangle {
 
 
 // A borderless button: a glyph that is quiet unless lit, and a faint round plate under the pointer.
+// Accumulate short trackpad movements before sending a step to the player.
+component WheelArea inherits TouchArea {
+    in property <bool> wheel-enabled;
+    callback wheel(int);
+    property <length> pending;
+    scroll-event(e) => {
+        if !root.wheel-enabled || e.delta-y == 0px || abs(e.delta-x) > abs(e.delta-y) || e.modifiers.control || e.modifiers.shift {
+            return reject;
+        }
+        if (root.pending < 0px) != (e.delta-y < 0px) { root.pending = 0px; }
+        root.pending += e.delta-y;
+        if abs(root.pending) >= 60px {
+            root.wheel(root.pending > 0px ? 1 : -1);
+            root.pending = 0px;
+        }
+        return accept;
+    }
+    changed has-hover => { root.pending = 0px; }
+}
+
 component IconButton inherits Rectangle {
     in property <Glyph> glyph;
     in property <bool> lit;
@@ -1163,6 +1186,8 @@ component IconButton inherits Rectangle {
     in property <color> ink: Theme.text;
     in property <color> base: transparent;
     out property <bool> hovered: touch.has-hover;
+    in property <bool> wheel-enabled;
+    callback wheel(int);
     callback clicked;
     width: root.size;
     height: root.size;
@@ -1174,7 +1199,9 @@ component IconButton inherits Rectangle {
         width: root.icon;
         height: root.icon;
     }
-    touch := TouchArea {
+    touch := WheelArea {
+        wheel-enabled: root.wheel-enabled && !self.pressed;
+        wheel(n) => { root.wheel(n); }
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -1671,6 +1698,7 @@ component PageSketch inherits VerticalLayout {
 
 // The button a page is built around (Play): a full pill in the page's colour.
 component Capsule inherits Rectangle {
+    in property <bool> enabled: true;
     in property <string> text;
     in property <Glyph> icon;
     in property <color> ink: Theme.pill;
@@ -1682,7 +1710,7 @@ component Capsule inherits Rectangle {
     width: max(root.size * 3.6, row.preferred-width + root.size * 1.2);
     border-radius: self.height / 2;
     background: root.ink;
-    opacity: touch.pressed ? 0.75 : 1;
+    opacity: !root.enabled ? 0.38 : touch.pressed ? 0.75 : 1;
     row := HorizontalLayout {
         alignment: center;
         spacing: 7px;
@@ -1703,6 +1731,7 @@ component Capsule inherits Rectangle {
         }
     }
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 }
@@ -1719,6 +1748,8 @@ component MixMark inherits Rectangle {
 }
 
 component Bar inherits Rectangle {
+    in property <bool> wheel-enabled;
+    callback wheel(int);
     in property <float> value;
     in property <duration> settling: 180ms;
     in property <bool> progress;
@@ -1801,7 +1832,9 @@ component Bar inherits Rectangle {
         border-width: 1px;
         border-color: Theme.outline;
     }
-    touch := TouchArea {
+    touch := WheelArea {
+        wheel-enabled: root.wheel-enabled && !self.pressed;
+        wheel(n) => { root.wheel(n); }
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
                 root.held = max(0, min(1, self.mouse-x / root.width));
@@ -2430,6 +2463,9 @@ component CollectionMenu inherits PopupWindow {
     callback play;
     callback queue(bool);
     callback jam;
+    in property <bool> editable;
+    callback edit;
+    callback remove;
     // Pin (1) or Unpin (2) on the Library's All list, or neither (0).
     in property <int> pin;
     callback pinned;
@@ -2496,6 +2532,19 @@ component CollectionMenu inherits PopupWindow {
                             root.close();
                         }
                     }
+                }
+            }
+            if root.editable: MenuGroup {
+                MenuLine {
+                    icon: Icons.edit-pencil;
+                    text: L10n.t("Edit playlist");
+                    clicked => { root.close(); root.edit(); }
+                }
+                MenuLine {
+                    icon: Icons.trash;
+                    text: L10n.t("Delete playlist");
+                    divider: false;
+                    clicked => { root.close(); root.remove(); }
                 }
             }
         }
@@ -4598,6 +4647,8 @@ component PlayerControls inherits Rectangle {
     callback previous();
     callback seek(float);
     callback set-volume(float);
+    callback wheel-volume(int);
+    callback wheel-seek(int);
     callback toggle-shuffle();
     callback cycle-repeat();
     callback set-inspector(Panel);
@@ -4806,6 +4857,8 @@ component PlayerControls inherits Rectangle {
                 Bar {
                     horizontal-stretch: 1;
                     y: (parent.height - self.height) / 2;
+                    wheel-enabled: root.can-seek && root.duration-ms > 0;
+                    wheel(n) => { root.wheel-seek(n); }
                     init => { root.seek-width = self.width; }
                     changed width => { root.seek-width = self.width; }
                     value: root.duration-ms > 0 ? root.shown-ms / root.duration-ms : 0;
@@ -4909,6 +4962,8 @@ component PlayerControls inherits Rectangle {
                 IconButton {
                     x: 0;
                     y: (parent.height - self.height) / 2;
+                    wheel-enabled: true;
+                    wheel(n) => { root.wheel-volume(n); }
                     glyph: root.volume <= 0 ? Icons.sound-off : (root.volume < 0.5 ? Icons.sound-low : Icons.sound-high);
                     quiet: true;
                     size: 34px;
@@ -4918,6 +4973,8 @@ component PlayerControls inherits Rectangle {
                     x: 36px;
                     y: (parent.height - self.height) / 2;
                     width: 84px;
+                    wheel-enabled: true;
+                    wheel(n) => { root.wheel-volume(n); }
                     value: root.volume;
                     fill: Theme.text;
                     track: Theme.chosen;
@@ -10437,7 +10494,7 @@ export component AppWindow inherits Window {
         card-pop.show();
     }
     // The page shown as a card, for its head's menu.
-    property <Card> page-card: { id: root.page-id, title: root.page-title, sub: root.page-sub, art: root.page-art, kind: root.page-kind == PageLayout.album ? 0 : root.page-kind == PageLayout.artist ? 1 : root.page-mix ? 4 : 2 };
+    property <Card> page-card: { id: root.page-id, source: root.page-source, mixed: root.page-mixed, readonly: !root.page-editable, writable: root.page-editable, title: root.page-title, sub: root.page-sub, art: root.page-art, kind: root.page-kind == PageLayout.album ? 0 : root.page-kind == PageLayout.artist ? 1 : root.page-mix ? 4 : 2 };
     // The sleep timer's choices, "Off" first while one runs, and one chosen.
     in property <[string]> sleep-choices;
     callback sleep(int);
@@ -10517,9 +10574,35 @@ export component AppWindow inherits Window {
     in-out property <bool> rename-open;
     in-out property <string> rename-name;
     // The playlist the rename or delete dialog was opened for: its id and name.
-    in-out property <string> asked-playlist-id;
-    in-out property <string> asked-playlist-name;
-    callback rename-playlist(/* id */ string, /* name */ string);
+    property <Card> asked-playlist;
+    in-out property <bool> picking-cover;
+    property <bool> can-save-playlist: !root.picking-cover && root.rename-name != "" && (root.rename-name != root.asked-playlist.title || root.picked-cover.width > 0);
+    callback editor-closed();
+    changed rename-open => {
+        if !root.rename-open {
+            root.picked-cover = @image-url("");
+            root.editor-closed();
+        }
+    }
+    in property <bool> menu-editable;
+    in property <bool> page-mixed;
+    in property <bool> cover-allowed;
+    in-out property <image> picked-cover;
+    callback editing-playlist(Card);
+    callback choose-cover();
+    callback save-playlist(Card, string);
+    function edit-playlist(c: Card) {
+        root.asked-playlist = c;
+        root.rename-name = c.title;
+        root.picking-cover = false;
+        root.picked-cover = @image-url("");
+        root.editing-playlist(c);
+        root.rename-open = true;
+    }
+    function confirm-delete(c: Card) {
+        root.asked-playlist = c;
+        root.delete-open = true;
+    }
     // The profile being renamed (its id; empty while none is), its name as typed, and the name it has when
     // left blank (its provider's).
     in-out property <string> profile-renaming;
@@ -10563,7 +10646,7 @@ export component AppWindow inherits Window {
     in property <[ProfileItem]> move-places;
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
-    callback delete-playlist(/* id */ string, /* name */ string);
+    callback delete-playlist(Card);
     // "Import playlist": where from, a Spotify link or a file.
     in-out property <bool> import-open;
     // "From a Spotify link": the sheet open and its link.
@@ -10872,6 +10955,8 @@ export component AppWindow inherits Window {
     callback seek(float);
     callback seek-by(int);
     callback set-volume(float);
+    callback wheel-volume(int);
+    callback wheel-seek(int);
     callback toggle-shuffle();
     callback cycle-repeat();
     callback jump(int);
@@ -13275,10 +13360,7 @@ export component AppWindow inherits Window {
                                                     size: 44px;
                                                     icon: 24px;
                                                     clicked => {
-                                                        root.asked-playlist-id = root.page-id;
-                                                        root.asked-playlist-name = root.page-title;
-                                                        root.rename-name = root.page-title;
-                                                        root.rename-open = true;
+                                                        root.edit-playlist(root.page-card);
                                                     }
                                                 }
                                                 if root.page-editable: IconButton {
@@ -13288,9 +13370,7 @@ export component AppWindow inherits Window {
                                                     size: 44px;
                                                     icon: 24px;
                                                     clicked => {
-                                                        root.asked-playlist-id = root.page-id;
-                                                        root.asked-playlist-name = root.page-title;
-                                                        root.delete-open = true;
+                                                        root.confirm-delete(root.page-card);
                                                     }
                                                 }
                                             }
@@ -14292,6 +14372,9 @@ export component AppWindow inherits Window {
             title: root.menu-card.title;
             line: root.menu-card.sub;
             pin: root.menu-pin;
+            editable: root.menu-editable;
+            edit => { root.search-preview-open = false; root.edit-playlist(root.menu-card); }
+            remove => { root.search-preview-open = false; root.confirm-delete(root.menu-card); }
             pinned => { root.pin-card(root.menu-card); }
             play => {
                 root.search-preview-open = false;
@@ -14583,6 +14666,8 @@ export component AppWindow inherits Window {
                     property <int> dragged: -1;
                     Bar {
                         width: 100%;
+                        wheel-enabled: Jam.can-seek && root.duration-ms > 0;
+                        wheel(n) => { root.wheel-seek(n); }
                         init => { root.full-seek-width = self.width; }
                         changed width => { root.full-seek-width = self.width; }
                         thin: 5px;
@@ -14695,6 +14780,8 @@ export component AppWindow inherits Window {
                         thick: 7px;
                         fill: Theme.text;
                         track: Theme.chosen;
+                        wheel-enabled: true;
+                        wheel(n) => { root.wheel-volume(n); }
                         value: root.volume;
                         moved(v) => { root.set-volume(v); }
                         done(v) => { root.set-volume(v); }
@@ -15808,8 +15895,38 @@ export component AppWindow inherits Window {
         }
 
         if root.rename-open: Dialog {
-            title: L10n.t("Rename playlist");
+            title: L10n.t("Edit playlist");
             dismissed => { root.rename-open = false; }
+            if root.cover-allowed: HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 72px;
+                    height: self.width;
+                    border-radius: 8px;
+                    background: Theme.chosen;
+                    clip: true;
+                    if root.picked-cover.width == 0 && root.asked-playlist.art == "": Icon {
+                        glyph: Icons.music-note;
+                        colour: Theme.text;
+                        width: 24px;
+                        height: 24px;
+                    }
+                    Image {
+                        source: root.picked-cover.width > 0 ? root.picked-cover : root.art(root.asked-playlist.art, 0, root.covers-rev);
+                        image-fit: cover;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.choose-cover(); }
+                    }
+                }
+                TextButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Choose picture");
+                    clicked => { root.choose-cover(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
             Field {
                 height: 34px;
                 border-radius: 8px;
@@ -15818,7 +15935,7 @@ export component AppWindow inherits Window {
                 placeholder: L10n.t("Name");
                 text <=> root.rename-name;
                 init => { self.take-focus(); }
-                accepted => { root.rename-playlist(root.asked-playlist-id, root.rename-name); }
+                accepted => { if root.can-save-playlist { root.save-playlist(root.asked-playlist, root.rename-name); } }
             }
             HorizontalLayout {
                 alignment: end;
@@ -15829,8 +15946,9 @@ export component AppWindow inherits Window {
                     clicked => { root.rename-open = false; }
                 }
                 Capsule {
-                    text: L10n.t("Rename");
-                    clicked => { root.rename-playlist(root.asked-playlist-id, root.rename-name); }
+                    text: L10n.t("Save");
+                    enabled: root.can-save-playlist;
+                    clicked => { root.save-playlist(root.asked-playlist, root.rename-name); }
                 }
             }
         }
@@ -16430,7 +16548,7 @@ export component AppWindow inherits Window {
         }
 
         if root.delete-open: Dialog {
-            title: L10n.f("Delete “%1$s”?", root.asked-playlist-name);
+            title: L10n.f("Delete “%1$s”?", root.asked-playlist.title);
             dismissed => { root.delete-open = false; }
             Text {
                 text: L10n.t("This can’t be undone.");
@@ -16451,7 +16569,7 @@ export component AppWindow inherits Window {
                     icon: Icons.trash;
                     ink: Theme.danger;
                     label: Theme.ground;
-                    clicked => { root.delete-playlist(root.asked-playlist-id, root.asked-playlist-name); }
+                    clicked => { root.delete-playlist(root.asked-playlist); }
                 }
             }
         }
@@ -17289,6 +17407,8 @@ export component PlayerBar inherits Window {
     callback previous();
     callback seek(float);
     callback set-volume(float);
+    callback wheel-volume(int);
+    callback wheel-seek(int);
     callback toggle-shuffle();
     callback cycle-repeat();
     callback set-inspector(Panel);
@@ -17347,6 +17467,8 @@ export component PlayerBar inherits Window {
         previous => { root.previous(); }
         seek(v) => { root.seek(v); }
         set-volume(v) => { root.set-volume(v); }
+        wheel-volume(n) => { root.wheel-volume(n); }
+        wheel-seek(n) => { root.wheel-seek(n); }
         toggle-shuffle => { root.toggle-shuffle(); }
         cycle-repeat => { root.cycle-repeat(); }
         set-inspector(i) => { root.set-inspector(i); }

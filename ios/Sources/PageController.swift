@@ -265,6 +265,7 @@ class PageController: TablePage {
         }
         let header = HeroHeader(head: head, title: heroTitle(head), subtitle: head["k"] as? String == "artist" ? nil : (head["s"] as? String),
                                 line: heroLine(head), look: look, own: ownGlyphs(head), actions: actionGlyphs(head))
+        header.held = { [weak self] in self?.menu(for: Item(head)) }
         header.play = { [weak self] in self?.heroPressed(shuffle: false) }
         header.shuffle = { [weak self] in self?.heroPressed(shuffle: true) }
         let artist = head["artistId"] as? String ?? ""
@@ -806,6 +807,10 @@ class PageController: TablePage {
                         }
                     }
                     if actions["editable"] as? Bool == true {
+                        sheet.add(Say.editPlaylist, glyph: Glyph.draw(Iconoir.editPencil, 20)) { [weak self] in
+                            let editor = PlaylistEditor(item, picture: actions["picture"] as? Bool == true) { [weak self] in self?.reload() }
+                            self?.present(editor, animated: false)
+                        }
                         sheet.add(Say.deleteNamed(item.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in self?.delete(playlist: item) }
                     }
                 case .failure(let error):
@@ -868,4 +873,135 @@ private final class Action: NSObject {
     private let run: () -> Void
     init(_ run: @escaping () -> Void) { self.run = run }
     @objc func fire() { run() }
+}
+
+private final class PlaylistEditor: UIViewController, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private let item: Item
+    private let picture: Bool
+    private let saved: () -> Void
+    private let name = UITextField()
+    private let preview = UIImageView()
+    private let card = UIView()
+    private lazy var center = card.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+    private lazy var save = TextAction(Say.save) { [weak self] in self?.submit() }
+
+    init(_ item: Item, picture: Bool, saved: @escaping () -> Void) {
+        self.item = item
+        self.picture = picture
+        self.saved = saved
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        let pad: CGFloat = 16
+        card.backgroundColor = Theme.background
+        card.layer.cornerRadius = Radius.cover + pad
+        let heading = label(Fonts.font(18, .semibold), Theme.label)
+        heading.text = Say.editPlaylist
+        name.text = item.title
+        name.textColor = Theme.label
+        name.font = Fonts.font(16)
+        name.clearButtonMode = .whileEditing
+        name.returnKeyType = .done
+        name.addTarget(self, action: #selector(update), for: .editingChanged)
+        name.addTarget(self, action: #selector(submit), for: .editingDidEndOnExit)
+        let parts = UIStackView(arrangedSubviews: [heading])
+        parts.axis = .vertical
+        parts.spacing = Space.row
+        if picture {
+            let art = CoverView()
+            art.show(item.cover, points: 64)
+            art.layer.cornerRadius = Radius.cover
+            art.clipsToBounds = true
+            art.isUserInteractionEnabled = true
+            art.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pick)))
+            preview.contentMode = .scaleAspectFill
+            preview.translatesAutoresizingMaskIntoConstraints = false
+            art.addSubview(preview)
+            NSLayoutConstraint.activate([
+                art.widthAnchor.constraint(equalToConstant: 64), art.heightAnchor.constraint(equalTo: art.widthAnchor),
+                preview.widthAnchor.constraint(equalTo: art.widthAnchor), preview.heightAnchor.constraint(equalTo: art.heightAnchor),
+                preview.centerXAnchor.constraint(equalTo: art.centerXAnchor), preview.centerYAnchor.constraint(equalTo: art.centerYAnchor)
+            ])
+            let choose = TextAction(Say.choosePicture) { [weak self] in self?.pick() }
+            let row = UIStackView(arrangedSubviews: [art, choose, UIView()])
+            row.alignment = .center
+            parts.addArrangedSubview(row)
+        }
+        parts.addArrangedSubview(name)
+        parts.addArrangedSubview(hairlineView(Theme.hairline))
+        let cancel = TextAction(Say.cancel) { [weak self] in self?.dismiss(animated: false) }
+        parts.addArrangedSubview(UIStackView(arrangedSubviews: [UIView(), cancel, save]))
+        view.addSubview(card)
+        card.addSubview(parts)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        parts.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor), center,
+            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -2 * Space.gutter),
+            parts.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: pad), parts.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -pad),
+            parts.topAnchor.constraint(equalTo: card.topAnchor, constant: pad), parts.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -Space.tight),
+            name.heightAnchor.constraint(equalToConstant: 36)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        update()
+    }
+
+    @objc private func keyboard(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let room = min(view.bounds.height, view.convert(frame, from: nil).minY)
+        center.constant = max(card.bounds.height / 2, room / 2) - view.bounds.height / 2
+    }
+
+    @objc private func update() {
+        let text = (name.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        save.isEnabled = !text.isEmpty && (text != item.title || preview.image != nil)
+        save.alpha = save.isEnabled ? 1 : 0.4
+    }
+
+    @objc private func pick() {
+        guard UIImagePickerController.isSourceTypeAvailable(.photoLibrary) else { return Toast.show(Say.pictureError(2)) }
+        let picker = UIImagePickerController()
+        picker.delegate = self
+        picker.sourceType = .photoLibrary
+        picker.allowsEditing = true
+        present(picker, animated: true)
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picker.dismiss(animated: true) }
+
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        picker.dismiss(animated: true)
+        guard let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage else { return Toast.show(Say.pictureError(2)) }
+        preview.image = image
+        update()
+    }
+
+    @objc private func submit() {
+        guard save.isEnabled, let text = name.text else { return }
+        let image = preview.image
+        let playlist = item
+        view.isUserInteractionEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = image?.jpegData(compressionQuality: 0.95) ?? Data()
+            let result: Result<Bool, BridgeFailure> = image != nil && data.isEmpty ? .success(false) : data.withUnsafeBytes { bytes in
+                takeAction(nori_ios_playlist_save(playlist.ref, playlist.title, text, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count))
+            }
+            DispatchQueue.main.async {
+                self.view.isUserInteractionEnabled = true
+                switch result {
+                case .success(true):
+                    self.dismiss(animated: false, completion: self.saved)
+                    Toast.show(Say.playlistSaved)
+                case .success(false): Toast.show(Say.pictureError(2))
+                case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotEditPlaylist))
+                }
+            }
+        }
+    }
 }

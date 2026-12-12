@@ -2,6 +2,7 @@
 //! page (reads.rs, wire.rs), kept raw and read again; the server's addresses, signing, writes and their
 //! offline queue, and the library walk (server.rs); its stream and cover URLs.
 
+mod native;
 mod reads;
 mod server;
 pub(crate) mod wire;

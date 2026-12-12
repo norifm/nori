@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -796,7 +797,7 @@ fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
     fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true,
 ) {
-    Column((if (fill) modifier else modifier.width(size)).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
+    Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
         if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
         else Cover(coverUrl, size, radius = Radius.card, mark = mark)
         Text(
@@ -1011,5 +1012,18 @@ fun <I> androidx.activity.result.ActivityResultLauncher<I>.launchPicker(input: I
         launch(input)
     } catch (e: android.content.ActivityNotFoundException) {
         dev.nori.music.NoriLog.w("no file picker", e)
+    }
+}
+
+/** A mouse's secondary button opens the same menu as holding the item. */
+internal fun Modifier.secondaryClick(menu: (() -> Unit)?): Modifier = if (menu == null) this else pointerInput(menu) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                event.changes.forEach { it.consume() }
+                menu()
+            }
+        }
     }
 }

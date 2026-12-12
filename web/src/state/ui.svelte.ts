@@ -1,6 +1,6 @@
 // What the shell shows over the pages: a line of news, a menu, a question and the full player.
 
-import type { PlaylistChoice, ProfileIcon, SongAt } from "./types";
+import type { PlaylistAt, PlaylistChoice, ProfileIcon, SongAt } from "./types";
 import { failure } from "../errors";
 import { W } from "../words";
 
@@ -82,6 +82,7 @@ class Ui {
   confirming = $state.raw<{ title: string; line: string; action: string; done: (yes: boolean) => void } | null>(null);
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
+  editingPlaylist = $state.raw<{ playlist: PlaylistAt; head: Head } | null>(null);
   /** Adding `songs` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
   picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null } | null>(null);
   /** The share sheet: what it makes a link to (`kind` the core's `ShareKind`), as its head shows it. */
@@ -245,6 +246,7 @@ class Ui {
     this.confirming?.done(false);
     this.joining = false;
     this.picking = null;
+    this.editingPlaylist = null;
     this.sharing = null;
   }
 

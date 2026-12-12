@@ -153,6 +153,8 @@
     <string name="similar_artists">Podobni wykonawcy</string>
     <string name="sleep_timer">Wyłącznik czasowy</string>
     <string name="add_to_playlist">Dodaj do playlisty</string>
+    <string name="edit_playlist">Edytuj playlistę</string>
+    <string name="playlist_saved">Zapisano playlistę</string>
     <string name="playlist_name">Nazwa playlisty</string>
     <plurals name="playlist_has_all">
         <item quantity="one">Zawiera utwór</item>

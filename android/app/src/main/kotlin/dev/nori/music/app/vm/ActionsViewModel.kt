@@ -537,9 +537,23 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     fun deletePlaylist(p: Playlist) = attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Delete) }
 
-    fun renamePlaylist(p: Playlist, name: String) {
-        val named = name.trim()
-        if (named.isNotEmpty()) attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Rename(named)) }
+    suspend fun coverAllowed(p: Playlist): Boolean = withContext(Dispatchers.IO) {
+        logged("playlist cover") { nori.clientNow?.playlistCoverAllowed(p) } ?: false
+    }
+
+    suspend fun playlistPicture(uri: android.net.Uri): Pair<ByteArray, android.graphics.Bitmap> = withContext(Dispatchers.IO) {
+        val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, dev.nori.music.ffi.covers.pictureReadMost().toInt()) }
+            ?: throw dev.nori.music.ffi.covers.PictureException.Unreadable()
+        val png = dev.nori.music.ffi.covers.playlistPicture(bytes)
+        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+        val bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size, options)
+            ?: throw dev.nori.music.ffi.covers.PictureException.Unreadable()
+        png to bitmap
+    }
+
+    fun editPlaylist(p: Playlist, name: String, cover: ByteArray?, saved: () -> Unit) = attempt(say.playlistSaved) {
+        nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Details(name, cover))
+        saved()
     }
 
     /** What row [at] of [playlist], which holds [songs], offers to change (the core's `playlist_edits`); null for nothing. */

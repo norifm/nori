@@ -294,6 +294,8 @@ class Say(private val r: Resources) {
     val similarArtists: String = r.getString(R.string.similar_artists)
     val sleepTimer: String = r.getString(R.string.sleep_timer)
     val addToPlaylist: String = r.getString(R.string.add_to_playlist)
+    val editPlaylist: String = r.getString(R.string.edit_playlist)
+    val playlistSaved: String = r.getString(R.string.playlist_saved)
     val playlistName: String = r.getString(R.string.playlist_name)
     val lyricsOffset: String = r.getString(R.string.lyrics_offset)
     val lyricsEarlier: String = r.getString(R.string.lyrics_earlier)

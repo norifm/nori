@@ -7,7 +7,7 @@
   import { facts, read } from "../rpc";
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
-  import { songMenu } from "../state/menus";
+  import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
   import { forgetSearches, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
@@ -76,7 +76,9 @@
       }
       case "playlists": {
         const p = view.playlists[t.at];
-        return { name: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false, mark: sources.mark(p) };
+        const line = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "");
+        const menu = itemMark("playlist", p.id, { title: p.name, line, cover: p.cover }, p, !!p.editable);
+        return { name: p.name, line, cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false, mark: sources.mark(p), menu };
       }
     }
   }
@@ -147,7 +149,7 @@
                   <section class="top-col">
                     <SectionTitle title={W.topResult} />
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                    <div class="top" inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
+                    <div class="top" {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
                       <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>

@@ -340,6 +340,8 @@ export const W = localized({
   playlistHolds: (holds: number, asked: number, songs: number) =>
     holds === 0 ? tp("songs", songs, "%d song", "%d songs") : holds === asked ? tp("playlist_has_all", asked, "Has it", "Has all %d") : tf("Has %1$d of %2$d", holds, asked),
   rename: "Rename",
+  editPlaylist: "Edit playlist",
+  playlistSaved: "Playlist saved",
   deletePlaylist: "Delete playlist",
   deleteConfirm: (name: string) => tf("Delete “%1$s”?", name),
   deleteLine: "This can’t be undone.",

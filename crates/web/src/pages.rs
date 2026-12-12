@@ -164,7 +164,6 @@ pub enum Change {
     /// Row `from` dragged to `to`.
     #[serde(rename_all = "camelCase")]
     MovePlaylistSong { playlist: nori_core::Playlist, song_ids: Vec<String>, from: u32, to: u32 },
-    RenamePlaylist { playlist: nori_core::Playlist, name: String },
     DeletePlaylist { playlist: nori_core::Playlist },
     /// A heart on a song, album or artist (`what`), or off.
     Star {
@@ -221,7 +220,6 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
         Change::AddToPlaylist { playlist, songs } => (playlist, PlaylistChange::Add { songs }),
         Change::EditPlaylist { playlist, song_ids, index, edit } => (playlist, PlaylistChange::Edit { songs: song_ids, index, edit }),
         Change::MovePlaylistSong { playlist, song_ids, from, to } => (playlist, PlaylistChange::Move { songs: song_ids, from, to }),
-        Change::RenamePlaylist { playlist, name } => (playlist, PlaylistChange::Rename { name }),
         Change::DeletePlaylist { playlist } => (playlist, PlaylistChange::Delete),
         Change::Star { what, id, source, on } => return client.clone().star_in(source, starrable(&what)?, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error),
     };

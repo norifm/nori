@@ -162,7 +162,7 @@ EOF
   if [ -n "$NAVIDROME_URL" ]; then
     cat <<EOF
 
-	@subsonic path /rest/* /nori/*
+	@subsonic path /rest/* /nori/* /auth/login /api/playlist/*/image
 	handle @subsonic {
 		reverse_proxy ${NAVIDROME_URL} {
 			flush_interval -1
@@ -213,7 +213,7 @@ if [ -n "$NAVIDROME_URL" ]; then
   if [ "$PROXY_ALL" = "true" ]; then
     echo "nori-web: listening on :$PORT (proxying Subsonic/nori APIs and Navidrome UI at /navi -> $NAVIDROME_URL)" >&2
   else
-    echo "nori-web: listening on :$PORT (proxying /rest/* and /nori/* -> $NAVIDROME_URL)" >&2
+    echo "nori-web: listening on :$PORT (proxying Subsonic and playlist uploads -> $NAVIDROME_URL)" >&2
   fi
 else
   echo "nori-web: listening on :$PORT (standalone web player)" >&2

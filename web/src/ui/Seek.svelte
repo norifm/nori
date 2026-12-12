@@ -10,6 +10,7 @@
   // The seek bar. The bar runs on by itself while the song plays (an animation the browser draws, from
   // where the song is to its end at its pace); the times move each second while the page is seen.
   // Nothing runs while the song holds or the page is hidden.
+  import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
   import { W } from "../words";
   import { come } from "./motion";
@@ -78,7 +79,7 @@
 
 <div class="seek" class:inline>
   {#if times && inline}<span class="time">{W.time(shownMs)}</span>{/if}
-  <div class="bar">
+  <div class="bar" use:wheel={(steps) => !dragging && length > 0 && void player.control("wheel_seek", steps)}>
     <div class="track">
       <!-- It fades in where it comes, slides where a new plan moves it, and fades out where it was. -->
       {#if mix}<div class="mix" in:come style:left="{mix[0] * 100}%" style:width="{(mix[1] - mix[0]) * 100}%"></div>{/if}

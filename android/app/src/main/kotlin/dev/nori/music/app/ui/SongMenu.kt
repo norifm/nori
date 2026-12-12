@@ -37,6 +37,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -223,16 +226,70 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
     if (albumLine.isNotEmpty()) Text(albumLine, style = style, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }
 
+@Composable
+private fun PlaylistEditor(p: Playlist, actions: ActionsViewModel, close: () -> Unit) {
+    var name by remember { mutableStateOf(p.name) }
+    var allowed by remember { mutableStateOf(false) }
+    var picture by remember { mutableStateOf<Pair<ByteArray, android.graphics.Bitmap>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(p) { allowed = actions.coverAllowed(p) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            problem = null
+            try {
+                picture = actions.playlistPicture(uri)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = say.pictureError(e as? dev.nori.music.ffi.covers.PictureException ?: dev.nori.music.ffi.covers.PictureException.Unreadable())
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val ready = !busy && name.isNotBlank() && (name.trim() != p.name || picture != null)
+    val save: () -> Unit = {
+        if (ready) {
+            busy = true
+            scope.launch {
+                actions.editPlaylist(p, name, picture?.first, close).join()
+                busy = false
+            }
+        }
+    }
+    AlertCard(
+        title = { Text(say.editPlaylist) },
+        text = {
+            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().clickable(enabled = allowed && !busy) { picker.launchPicker("image/*") },
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    val preview = picture?.second
+                    if (preview == null) Cover(actions.cover(p.coverArt, CoverSize.CARD), 72.dp)
+                    else androidx.compose.foundation.Image(preview.asImageBitmap(), null, Modifier.size(72.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)))
+                    if (allowed) Text(say.choosePicture, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+                }
+                FormField(name, { name = it }, Modifier.fillMaxWidth().testTag("rename"), placeholder = { Text(say.playlistName) }, singleLine = true, autofocus = true, onDone = save)
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextAction(say.save, save, enabled = ready) },
+        dismissButton = { TextAction(say.cancel, close, enabled = !busy) },
+    )
+}
+
 /**
- * An album's, playlist's, artist's or mix's card menu: play it, play it next, add it to the queue, and rename or
+ * An album's, playlist's, artist's or mix's card menu: play it, play it next, add it to the queue, and edit or
  * delete a playlist of the account's own. A jam guest only asks.
  */
 @Composable
 fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) {
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.Playlist?>(null) }
-    var renaming by remember { mutableStateOf<dev.nori.music.ffi.model.Playlist?>(null) }
+    var editing by remember { mutableStateOf<Playlist?>(null) }
     DeleteQuestion(deleting, { it.name }, { actions.deletePlaylist(it) }, { deleting = null })
-    NoriDialog(renaming, { renaming = null }) { p -> RenameDialog(p.name, p.name, { renaming = null }) { name -> actions.renamePlaylist(p, name); renaming = null } }
+    NoriDialog(editing, { editing = null }) { p -> PlaylistEditor(p, actions) { editing = null } }
     NoriSheet(card, onDismiss) { card ->
         val (title, line, art) = when (card) {
             is CardItem.OfAlbum -> Triple(card.album.name, card.album.subtitle, card.album.coverArt)
@@ -249,7 +306,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
             }
             LibraryPinItem(card, actions, onDismiss)
             if (card is CardItem.OfPlaylist && actions.editable(card.playlist)) SheetGroup {
-                Item(say.rename, Iconoir.EditPencil) { renaming = card.playlist; onDismiss() }
+                Item(say.editPlaylist, Iconoir.EditPencil) { editing = card.playlist; onDismiss() }
                 Item(say.delete, Iconoir.Trash, divider = false) { deleting = card.playlist; onDismiss() }
             }
             when (card) {

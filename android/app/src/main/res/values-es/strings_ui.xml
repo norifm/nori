@@ -149,6 +149,8 @@
     <string name="similar_artists">Artistas similares</string>
     <string name="sleep_timer">Temporizador de apagado</string>
     <string name="add_to_playlist">Añadir a una lista</string>
+    <string name="edit_playlist">Editar lista</string>
+    <string name="playlist_saved">Lista guardada</string>
     <string name="playlist_name">Nombre de la lista</string>
     <plurals name="playlist_has_all">
         <item quantity="one">Ya está incluida</item>

@@ -1380,10 +1380,6 @@ pub fn removed_from_playlist(name: &str) -> String {
     tr("Removed from {name}").replace("{name}", name)
 }
 
-pub fn playlist_renamed(name: &str) -> String {
-    tr("Renamed to {name}").replace("{name}", name)
-}
-
 pub fn playlist_deleted(name: &str) -> String {
     tr("Deleted {name}").replace("{name}", name)
 }

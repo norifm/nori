@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -100,7 +101,8 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
             }
         }
         viewModelScope.launch {
-            query.debounce { if (it.isBlank()) 0L else dev.nori.music.ffi.library.liveSearchDelayMs() }.collectLatest { q ->
+            query.combine(nori.library.playlistsVersion) { q, _ -> q }
+                .debounce { if (it.isBlank()) 0L else dev.nori.music.ffi.library.liveSearchDelayMs() }.collectLatest { q ->
                 if (q.isBlank()) return@collectLatest
                 try {
                     nori.library.searchInto(session, q).collect { v -> _ui.update { it.with(v) } }

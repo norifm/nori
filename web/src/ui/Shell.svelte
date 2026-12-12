@@ -23,6 +23,7 @@
   import Prompt from "./Prompt.svelte";
   import Confirm from "./Confirm.svelte";
   import JoinJam from "./JoinJam.svelte";
+  import PlaylistEditor from "./PlaylistEditor.svelte";
   import PlaylistPicker from "./PlaylistPicker.svelte";
   import Home from "../pages/Home.svelte";
 
@@ -84,7 +85,7 @@
   };
   // Escape closes the side sheet, unless a menu, a dialog or a field is there to take it first.
   const escaped = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.lyricsInfo || ui.sharing) return;
+    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.editingPlaylist || ui.lyricsInfo || ui.sharing) return;
     if ((e.target as HTMLElement).closest?.("dialog, input, textarea, select, [contenteditable]")) return;
     ui.side = null;
   };
@@ -136,6 +137,7 @@
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
 {#if ui.joining}<JoinJam close={() => (ui.joining = false)} />{/if}
+{#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
 {#if ui.toast}<div class="toast" role="status">
     {ui.toast}{#if ui.toastAction}<button onclick={ui.toastAction.run}>{ui.toastAction.label}</button>{/if}

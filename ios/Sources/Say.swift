@@ -248,6 +248,8 @@ enum Say {
     static var couldNotDownload: String { L("Could not download") }
     static var couldNotAddToPlaylist: String { L("Could not add to the playlist") }
     static var couldNotCreatePlaylist: String { L("Could not create the playlist") }
+    static var editPlaylist: String { L("Edit playlist") }
+    static var playlistSaved: String { L("Playlist saved") }
     static var couldNotEditPlaylist: String { L("Could not edit the playlist") }
     static var couldNotDeletePlaylist: String { L("Could not delete the playlist") }
     static var couldNotFetchCurve: String { L("Could not fetch the sound curve") }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A playlist: its head ("8 songs · 36:28", what the core offers for its songs, its menu: rename, delete),
+  // A playlist: its head ("8 songs · 36:28", what the core offers for its songs, its menu: edit, delete),
   // and its songs, each movable and removable; the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
@@ -9,7 +9,7 @@
   import { reading } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
   import { library } from "../state/library.svelte";
-  import { changePlaylist, deletePlaylist, itemMark } from "../state/menus";
+  import { changePlaylist, playlistActions, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { go } from "../state/route.svelte";
@@ -119,22 +119,7 @@
     }
   }
   const more = (e: MouseEvent) => {
-    const b = shown();
-    ui.drop(e, [
-      {
-        label: W.rename,
-        run: async () => {
-          const name = await ui.ask(W.playlistName, b.name);
-          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: b.at, name });
-        },
-      },
-      {
-        label: W.deletePlaylist,
-        run: async () => {
-          if (await deletePlaylist(b.at, b.name)) go("playlists");
-        },
-      },
-    ]);
+    if (pl) ui.drop(e, playlistActions(at, { title: pl.name, cover: pl.cover }));
   };
 </script>
 

@@ -180,6 +180,7 @@
 "Duration" = "Duración";
 "EPs" = "EPs";
 "Edit" = "Editar";
+"Edit playlist" = "Editar lista";
 "End of track" = "Fin de la pista";
 "Ends %@" = "Finales %@";
 "Equalizer" = "Ecualizador";
@@ -392,6 +393,7 @@
 "Playing now" = "Sonando ahora";
 "Playing on %@" = "Sonando en %@";
 "Playlist or album link" = "Enlace de la lista o del álbum";
+"Playlist saved" = "Lista guardada";
 "Playlists" = "Listas";
 "Playlists in this file" = "Listas en este archivo";
 "Plays (server)" = "Reproducciones (servidor)";

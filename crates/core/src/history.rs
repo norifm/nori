@@ -1,8 +1,6 @@
 //! Play history and taste model reads over the core's database, and the server account's play history
 //! fetched from Navidrome's own API. The model is nori-library's.
 
-use std::collections::HashMap;
-
 use rusqlite::params;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -16,11 +14,6 @@ pub use nori_library::history::*;
 
 /// Server plays asked for per request.
 const SERVER_PAGE: usize = if cfg!(test) { 2 } else { 1000 };
-
-#[derive(Deserialize)]
-struct Login {
-    token: String,
-}
 
 /// One entry of Navidrome's `/api/scrobble`; `submissionTime` is in seconds.
 #[derive(Deserialize)]
@@ -55,13 +48,7 @@ impl Client {
     /// history newest first; ids, not play times, so plays submitted late are not missed. Kept only once
     /// all arrived, so an interrupted walk leaves no gap. False when the server has no history to give.
     async fn fetch_server_plays(&self) -> NetResult<bool> {
-        let login = self.core.account.read().as_ref().and_then(crate::Account::login);
-        let Some((user, password)) = login else { return Ok(false) };
-        let base = self.core.server.read().base.clone();
-        let json = serde_json::json!({ "username": user, "password": password }).to_string();
-        let r = self.transport.send(Exchange { url: format!("{base}/auth/login"), json: Some(json), ..Default::default() }).await?;
-        let Some(Login { token }) = answer(&r) else { return Ok(false) };
-        let headers = HashMap::from([("x-nd-authorization".to_string(), format!("Bearer {token}"))]);
+        let Some((base, headers)) = self.navidrome_login().await? else { return Ok(false) };
         let mut newest = server_plays_newest(&self.core.db.lock())?;
         let mut replace = false;
         let mut fresh = Vec::new();
