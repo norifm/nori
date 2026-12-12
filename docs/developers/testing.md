@@ -470,19 +470,21 @@ DISPLAY=:0 cargo test -j4 -p nori-desktop layers_resize_without_losing_pixels_or
 
 On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
 
-The window and the tray icon are the system's glue, so they are checked against real display servers:
-X11 in Xvfb and Wayland in a headless sway. Each run gets its own session bus and data folder, and plays
-on the silent output:
+Run the desktop window checks on Linux with Xvfb, xdotool, Sway, swaymsg, swaybar with tray
+support, busctl, dbus-run-session and Python 3 installed.
 
 ```sh
-cargo build -j4 -p nori-desktop
-tools/desktop-window-check.sh                # or: x11, wayland
+tools/with-resource.py build cargo build -j4 -p nori-desktop --features test-control
+tools/desktop-window-check.sh                # or pass x11 or wayland
 ```
 
-It closes the window while nori keeps playing, and brings it back with a later launch and with MPRIS's
-Raise. It clicks the tray icon and its menu, restarts the panel's watcher, and checks that a launch's
-activation token brings the window forward on Wayland. It needs Xvfb, xdotool, sway, busctl and
-dbus-run-session.
+Each check starts its own display, session bus and local music server. It plays a test track through
+the silent output and checks that the playback position advances while the window is hidden. It also
+pauses and resumes from the tray, then reopens the window by launching nori again and by calling
+MPRIS Raise.
+
+On Wayland, the check closes a window on an inactive workspace and restarts its own tray watcher.
+It also verifies that a launch with an activation token moves focus back to the original window.
 
 ### Drive the running desktop app
 
@@ -515,6 +517,7 @@ python3 tools/desktop-app.py do pause
 | `setup_answer` | The index of an answer to the first-run question shown, and picks it |
 | `setup_back` | Nothing, and goes to the first-run question before |
 | `appearance` | 0 System, 1 Day, 2 Night or 3 Midnight |
+| `language` | 0 System, 1 English, 2 Spanish or 3 Polish |
 | `click` | An x and y in the window's logical pixels, and presses and releases the left button there |
 | `state` | Nothing, and prints the UI's state |
 

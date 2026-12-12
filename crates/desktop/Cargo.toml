@@ -55,8 +55,7 @@ x11rb = { version = "0.13", default-features = false }
 glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
 smithay-clipboard = "0.7"
-# Touchpad holds on Wayland (compositor/hold.rs), and the window taken off screen, put back and brought
-# forward (compositor/mapping.rs): winit's own versions, which it passes no holds on and hides no window.
+# Touchpad holds, window activation and unmapping on winit's Wayland connection.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable", "staging"] }
 

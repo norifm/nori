@@ -53,6 +53,8 @@ enum Command {
     SetupBack,
     /// Picks the appearance at this index (System, Day, Night, Midnight), as its tile or chip does.
     Appearance(i32),
+    /// Picks an entry in the Language menu.
+    Language(i32),
     /// Presses and releases the left button at this point of the window, in logical pixels.
     Click(f32, f32),
 }
@@ -147,6 +149,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         Command::SetupAnswer(i) => ui.invoke_setup_answer(i),
         Command::SetupBack => ui.invoke_setup_back(),
         Command::Appearance(i) => ui.invoke_setting_chosen(crate::settings::APPEARANCE.into(), i),
+        Command::Language(i) => ui.invoke_setting_chosen("language".into(), i),
         Command::Click(x, y) => {
             use slint::platform::{PointerEventButton, WindowEvent};
             let position = slint::LogicalPosition::new(x, y);

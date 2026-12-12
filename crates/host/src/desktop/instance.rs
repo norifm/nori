@@ -6,14 +6,11 @@
 //! (and to open the server its command line names) over a loopback port and ends. The launch's
 //! activation token, which the system gave it to bring a window forward, goes along.
 //!
-//! On the port: the launch sends `show <ask token>`; the holder answers its answer token, which no other
-//! program on the port has seen; the launch then sends the server it names, or `none`, then its
-//! activation token if it has one; the holder answers `shown` or `ending`. No app runs on the directory without its lock: a launch not told `shown`
-//! by a holder that proved itself (the holder ending, its port closed or taken by another program) waits
-//! for the lock to come free. An ending app lets go within seconds (`watch::ending` ends one that does
-//! not); one that holds on past [`LET_GO_WAIT`] is stuck, and the launch says so ([`Claim::Stuck`]) rather
-//! than wait unseen. Only a file system that locks nothing lets the app run without it; any other error
-//! taking the lock ends the launch.
+//! The launch sends `show <ask token>` and waits for the holder's answer token before sending the
+//! server and activation token. The holder replies `shown`, `busy` if it cannot show the window, or
+//! `ending` if it is shutting down. Only an ending or missing holder should release its lock. A launch
+//! that waits longer than [`LET_GO_WAIT`] for that lock reports [`Claim::Stuck`]. Only a file system
+//! that locks nothing lets the app run without a lock.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
@@ -55,7 +52,7 @@ const LOCK_TRY: Duration = Duration::from_millis(50);
 const SHOWN: &[u8] = b"shown\n";
 /// The running app's answer that it is ending and shows no window.
 const ENDING: &[u8] = b"ending\n";
-/// The running app's answer, in place of its proof, that it reads as many asks as it may.
+/// The app is still running but cannot take the request or show its window.
 const BUSY: &[u8] = b"busy\n";
 /// The longest line a server's fields make, hex coded: longer is no server.
 const GIVEN_MOST: u64 = 16 << 10;
@@ -233,23 +230,27 @@ fn ask(said: &str, given: &Given, wait: Duration) -> Asked {
     // A nightly before 1.3.0 wrote no answer token: it is asked, but its answer proves nothing.
     let proof = parts.next().map(|proof| format!("{proof}\n"));
     allow_foreground(pid);
-    let answer = || -> io::Result<bool> {
+    let answer = || -> io::Result<Asked> {
         let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), wait)?;
         stream.set_read_timeout(Some(wait))?;
         stream.write_all(format!("show {ask}\n").as_bytes())?;
         let mut heard = BufReader::new(stream.try_clone()?);
         let said = line(&mut heard, proof.as_ref().map_or(1, String::len))?;
         if said == BUSY {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Ok(Asked::Silent);
         }
         if proof.as_ref().is_none_or(|proof| said != proof.as_bytes()) {
-            return Ok(false);
+            return Ok(Asked::Gone);
         }
         stream.write_all(&given_line(given))?;
-        Ok(line(&mut heard, ENDING.len())? == SHOWN)
+        Ok(match line(&mut heard, ENDING.len())?.as_slice() {
+            SHOWN => Asked::Shown,
+            BUSY => Asked::Silent,
+            _ => Asked::Gone,
+        })
     };
     match answer() {
-        Ok(true) => Asked::Shown,
+        Ok(reply) => reply,
         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) => Asked::Silent,
         _ => Asked::Gone,
     }
@@ -466,6 +467,11 @@ impl Ask {
     /// Tells the launch that asked that the window shows, so it ends.
     pub fn answer(mut self) {
         self.tell(SHOWN);
+    }
+
+    /// The window could not be shown. The app still holds the directory.
+    pub fn decline(mut self) {
+        self.tell(BUSY);
     }
 
     fn tell(&mut self, answer: &[u8]) {
@@ -727,6 +733,23 @@ mod tests {
         let asks = answering(&first);
         assert_eq!(outcome(launch(&data)), "shown");
         assert_eq!(asks.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_show_leaves_the_running_app_available() {
+        let data = nori_testdir::TempDir::new("instance");
+        let first = held(&data);
+        let fail = std::cell::Cell::new(true);
+        first.serve(move |ask| {
+            if fail.replace(false) {
+                ask.decline();
+            } else {
+                ask.answer();
+            }
+        });
+        let ask = || claim_waiting(&data, Client::Desktop, &Given::default(), nori_testdir::STUCK, Duration::ZERO);
+        assert_eq!(outcome(ask()), "unanswered");
+        assert_eq!(outcome(ask()), "shown");
     }
 
     #[test]

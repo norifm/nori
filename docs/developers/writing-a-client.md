@@ -326,15 +326,21 @@ The media controls are `nori-mpris` on Linux, macOS and Windows, the media sessi
 `Handle::media_key`, and a toggle or a skip goes to the core's `media_button`, where a plugin can
 decide.
 
-The desktop app is the only client with a window it can close while it plays on. With Settings,
-then Appearance, then Keep playing when closed, its close button hides the window. A later launch,
-MPRIS's Raise or the tray icon shows it again. Ctrl+Q quits on Linux and Windows, as ⌘Q does on macOS. On macOS the app is hidden, so the Dock shows it too.
-Wayland hides no window, so there the window's surface is unmapped and mapped again
-(`compositor/mapping.rs`). The surface stays, because the GL context and every texture belong to it.
-Show in the tray adds `nori-mpris`'s tray icon: a StatusNotifierItem on Linux, an icon in the
-notification area on Windows, an item in the macOS menu bar. Its menu shows the window, plays,
-skips and quits. Off, it costs nothing. On Linux the icon has a session bus connection of its own,
-and closing that connection removes the icon.
+On desktop, **Settings → Appearance → Keep playing when closed** makes the close button hide
+the window. Launching nori again, calling MPRIS Raise or clicking the tray icon brings it back.
+On macOS, nori hides the app so you can also reopen it from the Dock. Ctrl+Q quits on Linux and
+Windows. On macOS, use ⌘Q.
+
+On Wayland, nori detaches the window's buffer immediately. A hidden workspace may never get another
+frame callback. When you reopen the window, winit creates a new surface and waits for the compositor
+to configure it. The renderer attaches the existing OpenGL context to that surface, keeping the
+textures for the interface and covers.
+
+**Show in the tray** adds a StatusNotifierItem on Linux or an icon in the Windows notification area.
+On macOS, **Show in the menu bar** adds a status item. The menu lets you show the window, play or
+pause, skip tracks and quit.
+Changing the language rebuilds the menu. On Linux, turning the icon off closes its session bus
+connection, which removes the icon.
 
 While another device plays, MPRIS, Now Playing and the iPod's lock screen show nothing
 (`Playback::shown_to_system`). The system takes them for sound that comes out of this device, and it

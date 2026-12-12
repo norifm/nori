@@ -1417,7 +1417,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 }
             })
         });
-        a.tray_shown(false);
+        a.window_settings();
         let prefs = a.root.app.settings.current().unwrap_or_default();
         match prefs.active_server().cloned() {
             Some(p) => a.open(p, None),
@@ -2033,9 +2033,25 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
 }
 
 impl App {
-    /// The tray icon there while the settings show it; `reworded`: made again in the language set.
-    fn tray_shown(&mut self, reworded: bool) {
-        let shown = self.root.app.settings.prefs(|p| p.tray_icon);
+    /// Build the tray menu after switching languages. Its labels are fixed at creation.
+    fn window_settings(&mut self) {
+        let (shown, language) = self.root.app.settings.in_effect(|p| (p.tray_icon, p.language));
+        let language = language.resolve(&nori_core::settings::system_locale_from_env());
+        let reworded = language != crate::i18n_gen::language();
+        if reworded {
+            crate::i18n_gen::set_language(language);
+            let ui = self.ui();
+            ui.set_greeting(crate::words::listen_now().into());
+            ui.set_show_all_text(crate::words::show_all().into());
+            ui.set_mixing_label(crate::words::mixing().into());
+            ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
+            ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+            ui.set_first_run_words(words::first_run());
+            let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global()), self.caption.as_ref().map(|b| b.global())];
+            for l10n in windows.into_iter().flatten() {
+                l10n.set_rev(l10n.get_rev().wrapping_add(1));
+            }
+        }
         if !shown || reworded {
             self.tray = None;
         }
@@ -2048,7 +2064,7 @@ impl App {
 
     /// The window's close button: the window hidden while closing keeps nori playing, else nori quits.
     fn close_window(&self) {
-        if self.root.app.settings.prefs(|p| p.close_keeps_playing) {
+        if self.root.app.settings.in_effect(|p| p.close_keeps_playing) {
             self.compositor.hide_window();
         } else {
             let _ = slint::quit_event_loop();
@@ -6443,7 +6459,10 @@ impl App {
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
-            Msg::Overridden => self.repaint(),
+            Msg::Overridden => {
+                self.window_settings();
+                self.repaint();
+            }
             Msg::Rules => self.account_changed(),
             Msg::Pictured => {
                 self.profiles_shown();
@@ -6628,6 +6647,9 @@ impl App {
                 }
             }
             Msg::PluginsChanged => {
+                if self.session.is_none() {
+                    self.window_settings();
+                }
                 self.plugins_read();
                 self.output_shown();
                 self.devices_shown();
@@ -6639,6 +6661,7 @@ impl App {
             },
             Msg::Restored(Ok(r)) => {
                 self.on_session(|s| s.backup_restored(&r.settings));
+                self.window_settings();
                 self.settings_shown();
                 self.jam_shown();
                 self.plugins_read();
@@ -7276,22 +7299,8 @@ impl App {
         if changed.is_none() {
             self.say(&format!("{name}: not a setting"), true);
         }
-        self.tray_shown(name == "language");
-        if name == "language" {
-            if let Some(p) = self.root.app.settings.current() {
-                crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
-                let ui = self.ui();
-                ui.set_greeting(crate::words::listen_now().into());
-                ui.set_show_all_text(crate::words::show_all().into());
-                ui.set_mixing_label(crate::words::mixing().into());
-                ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
-                ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
-                ui.set_first_run_words(words::first_run());
-                let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global()), self.caption.as_ref().map(|b| b.global())];
-                for l10n in windows.into_iter().flatten() {
-                    l10n.set_rev(l10n.get_rev().wrapping_add(1));
-                }
-            }
+        if matches!(name, "language" | "trayIcon" | "pluginsOff") {
+            self.window_settings();
         }
         self.settings_shown();
         self.jam_shown();

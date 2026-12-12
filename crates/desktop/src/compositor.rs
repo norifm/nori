@@ -14,9 +14,7 @@ use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gl;
 #[cfg(target_os = "linux")]
-mod hold;
-#[cfg(target_os = "linux")]
-mod mapping;
+mod wayland;
 #[cfg(not(target_os = "linux"))]
 mod wgpu_draw;
 #[cfg(target_os = "windows")]
@@ -531,7 +529,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] holds: None, #[cfg(target_os = "linux")] mapping: None, focused: false };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -1031,12 +1029,8 @@ struct Runner {
     /// The window edge under the pointer, which a press resizes from (where nori draws the title bar).
     edge: Option<winit::window::ResizeDirection>,
     modifiers: winit::keyboard::ModifiersState,
-    /// Touchpad holds, on Wayland where the compositor offers them.
     #[cfg(target_os = "linux")]
-    holds: Option<hold::Holds>,
-    /// The window's surface taken off screen and put back, on Wayland, which hides no window.
-    #[cfg(target_os = "linux")]
-    mapping: Option<mapping::Mapping>,
+    wayland: Option<wayland::Wayland>,
     /// The window has the keyboard.
     focused: bool,
 }
@@ -1276,10 +1270,28 @@ impl ApplicationHandler<Wake> for Contained<'_> {
 
 /// The window made, shown and hidden.
 impl Runner {
+    fn attributes(&self, size: winit::dpi::LogicalSize<f64>) -> WindowAttributes {
+        let attrs = WindowAttributes::default().with_title(TITLE).with_inner_size(size)
+            .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1));
+        #[cfg(target_os = "linux")]
+        // X11's class and Wayland's app id use the same name.
+        let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, crate::APP_ID, "nori");
+        #[cfg(not(target_os = "macos"))]
+        let attrs = attrs.with_decorations(!self.shared.own_title_bar.get());
+        #[cfg(target_os = "windows")]
+        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attrs, true);
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
+        };
+        attrs
+    }
+
     fn open_window(&mut self, el: &ActiveEventLoop) {
         let screen = el.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()));
         let (width, height) = first_size(screen.map(|s| (s.width, s.height)));
-        let attrs = WindowAttributes::default().with_title(TITLE).with_inner_size(winit::dpi::LogicalSize::new(width, height)).with_min_inner_size(winit::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
+        let attrs = self.attributes(winit::dpi::LogicalSize::new(width, height))
             .with_window_icon(crate::icon::rgba().and_then(|px| winit::window::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()));
         #[cfg(all(feature = "test-control", target_os = "linux"))]
         let attrs = if std::env::var_os("NORI_TEST_OFFSCREEN").is_some() {
@@ -1289,21 +1301,9 @@ impl Runner {
             attrs
         };
         #[cfg(target_os = "linux")]
-        // X11's class and Wayland's app id alike (winit keeps one name for both).
-        let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, crate::APP_ID, "nori");
-        #[cfg(target_os = "linux")]
         let attrs = match gl::window_attributes(el, attrs) {
             Ok(attrs) => attrs,
             Err(e) => { nori_core::alog::info(&format!("no window visual: {e}")); el.exit(); return; }
-        };
-        #[cfg(not(target_os = "macos"))]
-        let attrs = attrs.with_decorations(!self.shared.own_title_bar.get());
-        #[cfg(target_os = "windows")]
-        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attrs, true);
-        #[cfg(target_os = "macos")]
-        let attrs = {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
         };
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1335,7 +1335,6 @@ impl Runner {
                 }
             }
         }
-        self.shared.clock.set_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -1346,46 +1345,60 @@ impl Runner {
             let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
             self.shared.frames.borrow_mut().interval = frame_interval(wayland.is_some(), refresh);
             *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
-            // SAFETY: winit's connection, open while the event loop runs; `exiting` drops the holds first.
-            self.holds = wayland.and_then(|d| unsafe { hold::Holds::new(d.as_ptr()) });
-            use winit::platform::wayland::WindowExtWayland;
-            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let surface = match window.window_handle().map(|h| h.as_raw()) {
-                Ok(RawWindowHandle::Wayland(w)) => Some(w.surface),
-                _ => None,
-            };
-            let told = mapping::Told { title: TITLE.into(), app_id: crate::APP_ID.into(), least: (MIN_SIZE.0 as i32, MIN_SIZE.1 as i32) };
-            // SAFETY: the connection as above, and the window's surface and toplevel, which live as long as
-            // the window: `exiting` drops the mapping first, and the window is never let go before.
-            self.mapping = match (wayland, surface, window.xdg_toplevel()) {
-                (Some(d), Some(s), Some(t)) => unsafe { mapping::Mapping::new(d.as_ptr(), s.as_ptr(), t.as_ptr(), told) },
-                _ => None,
-            };
+            // SAFETY: winit owns the display until the event loop ends. We release it in exiting.
+            self.wayland = wayland.and_then(|d| unsafe { wayland::Wayland::new(d.as_ptr()) });
         }
+        self.install_window(window);
+        self.shared.menu.install();
+        wake(&self.shared);
+    }
+
+    fn install_window(&self, window: Arc<WinitWindow>) {
+        self.shared.clock.set_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         let size = window.inner_size();
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
         self.shared.maximized.set(window.is_maximized());
         *self.shared.window.borrow_mut() = Some(window);
         relayout(&self.shared);
-        self.shared.menu.install();
-        wake(&self.shared);
     }
 
-    /// Shows the window: un-hidden, un-minimized, raised and focused, on Wayland with `activation`.
-    fn show_window(&mut self, activation: Option<String>) {
-        let hidden = self.shared.hidden.replace(false);
+    /// winit waits for the new surface's initial configure and owns its frame callbacks.
+    /// The old window stays alive until EGL has switched drawables.
+    #[cfg(target_os = "linux")]
+    fn reopen(&self, el: &ActiveEventLoop) -> Result<(), String> {
+        let size = self.shared.window.borrow().as_ref()
+            .map(|w| w.inner_size().to_logical(w.scale_factor())).ok_or("no window")?;
+        let attrs = self.attributes(size).with_maximized(self.shared.maximized.get());
+        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        self.draw.as_ref().ok_or("no renderer")?.replace_window(window.clone())?;
+        self.install_window(window);
+        Ok(())
+    }
+
+    fn show_window(&mut self, el: &ActiveEventLoop, ask: Option<Ask>, activation: Option<String>) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = (el, activation);
         #[cfg(target_os = "linux")]
-        if let Some(m) = &mut self.mapping {
-            let maximized = self.shared.maximized.get();
-            let at_once = m.map(maximized, activation.clone());
-            if !at_once {
-                // [`Runner::about_to_wait`] draws it once the surface is mapped again.
+        if self.wayland.is_some() && self.shared.hidden.get() {
+            if let Err(e) = self.reopen(el) {
+                nori_core::alog::info(&format!("cannot reopen the window: {e}"));
+                if let Some(ask) = ask { ask.decline(); }
                 return;
             }
         }
-        // Out of the cell: restoring a window may hand events back to this runner before it returns.
+        // Restoring a window may deliver events before this call returns.
         let window = self.shared.window.borrow().clone();
         let Some(w) = window else { return };
+        #[cfg(target_os = "linux")]
+        if let Some(wayland) = &mut self.wayland {
+            wayland.show(&w, ask, activation);
+            if self.shared.hidden.replace(false) {
+                set_occluded(&self.shared, false);
+                redraw(&self.shared);
+            }
+            return;
+        }
+        let hidden = self.shared.hidden.replace(false);
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             objc2_app_kit::NSApplication::sharedApplication(mtm).unhide(None);
@@ -1393,14 +1406,12 @@ impl Runner {
         w.set_visible(true);
         w.set_minimized(false);
         w.focus_window();
-        // Wayland lets a window come forward only with a token from the system; without one it is marked
-        // as asking for attention.
-        if wayland(&w) && activation.is_none() {
-            w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
-        }
         if hidden {
             set_occluded(&self.shared, false);
             redraw(&self.shared);
+        }
+        if let Some(ask) = ask {
+            ask.answer();
         }
     }
 
@@ -1415,14 +1426,12 @@ impl Runner {
         self.over = None;
         self.held = None;
         self.edge = None;
+        set_occluded(&self.shared, true);
         #[cfg(target_os = "linux")]
-        if let Some(m) = &mut self.mapping {
-            // Drawn until the frame the surface is unmapped after.
-            m.unmap();
-            redraw(&self.shared);
+        if let Some(wayland) = &mut self.wayland {
+            wayland.unmap(&w);
             return;
         }
-        set_occluded(&self.shared, true);
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
@@ -1430,12 +1439,6 @@ impl Runner {
         }
         w.set_visible(false);
     }
-}
-
-/// Whether `window` is a Wayland surface.
-fn wayland(window: &WinitWindow) -> bool {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    matches!(window.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Wayland(_)))
 }
 
 impl ApplicationHandler<Wake> for Runner {
@@ -1454,10 +1457,7 @@ impl ApplicationHandler<Wake> for Runner {
         nori_host::desktop::watch::ending();
         self.shared.clipboard.borrow_mut().take();
         #[cfg(target_os = "linux")]
-        {
-            self.holds.take();
-            self.mapping.take();
-        }
+        self.wayland.take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();
@@ -1474,25 +1474,24 @@ impl ApplicationHandler<Wake> for Runner {
                     redraw(&self.shared);
                 }
             }
-            Wake::Show { ask, activation } => {
-                self.show_window(activation);
-                if let Some(ask) = ask {
-                    ask.answer();
-                }
-            }
+            Wake::Show { ask, activation } => self.show_window(el, ask, activation),
             Wake::Hide => self.hide_window(),
             Wake::Toggle(activation) => {
                 if self.focused && !self.shared.hidden.get() {
                     self.hide_window();
                 } else {
-                    self.show_window(activation);
+                    self.show_window(el, None, activation);
                 }
             }
         }
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: winit::event::WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: winit::event::WindowEvent) {
         use winit::event::WindowEvent as E;
+        // Events for the previous Wayland window can still be queued.
+        if self.shared.window.borrow().as_ref().is_some_and(|window| window.id() != id) {
+            return;
+        }
         match event {
             E::CloseRequested => close(&self.shared),
             E::Occluded(o) => {
@@ -1599,10 +1598,6 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::RedrawRequested => {
-                #[cfg(target_os = "linux")]
-                if let Some(m) = &mut self.mapping {
-                    m.redrawn();
-                }
                 let now = Instant::now();
                 if !self.shared.frames.borrow_mut().begin(now, self.shared.clock.at(now)) { return; }
                 slint::platform::update_timers_and_animations();
@@ -1621,11 +1616,15 @@ impl ApplicationHandler<Wake> for Runner {
                 // surface already has while the layers were last laid out for the size in between.
                 layout_layers(&self.shared);
                 let win = self.logical_window();
-                #[cfg(target_os = "linux")]
-                let last = self.mapping.as_mut().is_some_and(|m| m.last_frame());
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
                     match d.frame(&self.shared, win) {
-                        Ok(true) => self.first_frame = None,
+                        Ok(true) => {
+                            self.first_frame = None;
+                            #[cfg(target_os = "linux")]
+                            if let (Some(wayland), Some(window)) = (&mut self.wayland, self.shared.window.borrow().as_ref()) {
+                                wayland.presented(window);
+                            }
+                        }
                         // Drawn again soon: the first frame is still coming, not hung.
                         Ok(false) => self.first_frame.iter().for_each(nori_core::recovery::Running::renew),
                         Err(e) => {
@@ -1633,18 +1632,11 @@ impl ApplicationHandler<Wake> for Runner {
                             if self.first_frame.is_some() {
                                 nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the first frame was not drawn", error: &e });
                             }
+                            #[cfg(target_os = "linux")]
+                            if self.wayland.as_ref().is_some_and(|w| w.awaiting_show()) {
+                                self.hide_window();
+                            }
                         }
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(m) = &mut self.mapping {
-                    m.drawn();
-                }
-                #[cfg(target_os = "linux")]
-                if last {
-                    set_occluded(&self.shared, true);
-                    if let Some(w) = self.shared.window.borrow().as_ref() {
-                        w.request_redraw();
                     }
                 }
             }
@@ -1654,14 +1646,9 @@ impl ApplicationHandler<Wake> for Runner {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_os = "linux")]
-        if self.holds.as_mut().is_some_and(|h| h.began()) {
+        if self.wayland.as_mut().is_some_and(|h| h.began()) {
             // Fingers on the pad: a scroll still gliding stops where it is.
             self.pointer(|position| wheel_event(position, 0.0, 0.0, winit::event::TouchPhase::Started));
-        }
-        #[cfg(target_os = "linux")]
-        if self.mapping.as_mut().is_some_and(|m| m.poll()) {
-            set_occluded(&self.shared, false);
-            redraw(&self.shared);
         }
         slint::platform::update_timers_and_animations();
         self.shared.menu.poll();
@@ -1984,7 +1971,7 @@ mod tests {
         let gliding = ui.get_scroll_y();
         tick(50);
         assert!(ui.get_scroll_y() < gliding, "a fling glides on (shelves: {shelves})");
-        // A hold (hold.rs) is a gesture's start with no motion.
+        // A hold (wayland.rs) is a gesture's start with no motion.
         touchpad(&ui, 0.0, 0.0, Started);
         let held = ui.get_scroll_y();
         tick(500);

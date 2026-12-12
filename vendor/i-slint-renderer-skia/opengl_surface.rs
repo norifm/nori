@@ -55,7 +55,7 @@ pub struct OpenGLSurface {
     surface: RefCell<skia_safe::Surface>,
     gr_context: RefCell<skia_safe::gpu::DirectContext>,
     glutin_context: GlutinContext,
-    glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
+    glutin_surface: RefCell<glutin::surface::Surface<WindowSurface>>,
 }
 
 impl super::Surface for OpenGLSurface {
@@ -136,7 +136,7 @@ impl super::Surface for OpenGLSurface {
         let result = callback(
             skia_canvas,
             Some(gr_context),
-            u8::try_from(self.glutin_surface.buffer_age()).unwrap_or_default(),
+            u8::try_from(self.glutin_surface.borrow().buffer_age()).unwrap_or_default(),
         );
         skia_canvas.restore();
         result?;
@@ -145,7 +145,7 @@ impl super::Surface for OpenGLSurface {
             pre_present_callback();
         }
 
-        self.glutin_surface.swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
+        self.glutin_surface.borrow().swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
             |glutin_error| {
                 format!("Skia OpenGL Renderer: Error swapping buffers: {glutin_error}").into()
             },
@@ -156,7 +156,7 @@ impl super::Surface for OpenGLSurface {
         self.ensure_context_current()?;
 
         if let Some((width, height)) = size.width.try_into().ok().zip(size.height.try_into().ok()) {
-            self.glutin_surface.resize(&self.glutin_context, width, height);
+            self.glutin_surface.borrow().resize(&self.glutin_context, width, height);
         }
 
         Ok(())
@@ -235,13 +235,38 @@ impl OpenGLSurface {
     pub fn present(&self, callback: &mut dyn FnMut(&mut skia_safe::gpu::DirectContext) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
         self.ensure_context_current()?;
         callback(&mut self.gr_context.borrow_mut())?;
-        self.glutin_surface.swap_buffers(&self.glutin_context)
+        self.glutin_surface.borrow().swap_buffers(&self.glutin_context)
             .map_err(|e| format!("Skia OpenGL Renderer: swapping buffers: {e}").into())
+    }
+
+    /// NORI: Reuse the context and its textures with a newly configured Wayland window.
+    ///
+    /// # Safety
+    /// The window must belong to this display and outlive the new drawable.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn replace_window(
+        &self,
+        window: raw_window_handle::WindowHandle<'_>,
+        size: PhysicalWindowSize,
+    ) -> Result<(), PlatformError> {
+        let config = self.glutin_context.config();
+        let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+            window.as_raw(),
+            NonZeroU32::new(size.width).unwrap_or(NonZeroU32::MIN),
+            NonZeroU32::new(size.height).unwrap_or(NonZeroU32::MIN),
+        );
+        // SAFETY: the caller keeps the window alive until the drawable is released.
+        let surface = unsafe { config.display().create_window_surface(&config, &attrs) }
+            .map_err(|e| format!("Error creating OpenGL window surface: {e}"))?;
+        self.glutin_context.make_current(&surface)
+            .map_err(|e| format!("Error binding OpenGL window surface: {e}"))?;
+        self.glutin_surface.replace(surface);
+        Ok(())
     }
 
     /// NORI: The desktop compositor controls pacing when an X11 compositor supplies vsync.
     pub fn set_swap_interval(&self, wait: bool) -> Result<(), PlatformError> {
-        self.glutin_surface.set_swap_interval(
+        self.glutin_surface.borrow().set_swap_interval(
             &self.glutin_context,
             if wait { glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()) }
             else { glutin::surface::SwapInterval::DontWait },
@@ -342,7 +367,7 @@ impl OpenGLSurface {
             surface,
             gr_context: RefCell::new(gr_context),
             glutin_context: GlutinContext::new(current_glutin_context),
-            glutin_surface,
+            glutin_surface: RefCell::new(glutin_surface),
         })
     }
 
@@ -545,7 +570,7 @@ impl OpenGLSurface {
 
     fn ensure_context_current(&self) -> Result<(), PlatformError> {
         if !self.glutin_context.is_current() {
-            self.glutin_context.make_current(&self.glutin_surface).map_err(
+            self.glutin_context.make_current(&self.glutin_surface.borrow()).map_err(
                 |glutin_error| -> PlatformError {
                     format!("Skia Renderer: Error making context current: {glutin_error}").into()
                 },
