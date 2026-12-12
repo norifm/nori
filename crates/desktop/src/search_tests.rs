@@ -214,15 +214,13 @@ fn search_library_keeps_cloud_results_but_blocks_their_actions() {
     r.ui.on_search_top_open(move || record.borrow_mut().push("top"));
     let record = actions.clone();
     r.ui.on_song(move |_, _, _, _| record.borrow_mut().push("song"));
-    let record = actions.clone();
-    r.ui.on_search_library_changed(move |_| record.borrow_mut().push("switch"));
     let click = |x, y| super::tests::press(r.ui.window(), x, y, slint::platform::PointerEventButton::Left);
     show(&r, session.view());
     r.shot("desktop-mixed");
     click(230.0, 240.0);
     click(630.0, 215.0);
-    click(1140.0, 101.0);
-    assert_eq!(*actions.borrow(), ["top", "song", "switch"]);
+    assert_eq!(*actions.borrow(), ["top", "song"]);
+    assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&r.ui, "ToggleLine").next().is_none());
     actions.borrow_mut().clear();
     session.library_only = true;
     show(&r, session.view());

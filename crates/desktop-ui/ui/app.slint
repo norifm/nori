@@ -9899,7 +9899,6 @@ export component AppWindow inherits Window {
     // 1 albums, 2 artists, 3 playlists, -1 All.
     in property <[string]> search-chips;
     in property <int> search-chip;
-    in property <bool> search-library-offered;
     in property <bool> search-library-only;
     // The chip each section title opens, in SEARCH_KINDS order.
     in property <[int]> search-links;
@@ -9909,7 +9908,6 @@ export component AppWindow inherits Window {
     // The top result's kind as its card names it.
     in property <string> search-top-kind;
     callback search-chip-picked(int);
-    callback search-library-changed(bool);
     callback search-top-open();
     callback search-top-play();
     in property <[Card]> search-artists;
@@ -11652,12 +11650,6 @@ export component AppWindow inherits Window {
                                         clicked => { root.search-chip-picked(i); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
-                                    if root.search-library-offered: ToggleLine {
-                                        title: L10n.t("Library");
-                                        horizontal-stretch: 0;
-                                        on: root.search-library-only;
-                                        toggled(on) => { root.search-library-changed(on); }
-                                    }
                                 }
                                 if root.search-note != "": HorizontalLayout {
                                     padding-bottom: 16px;

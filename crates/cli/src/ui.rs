@@ -1142,10 +1142,6 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             line.push(Span::raw(" "));
             x += width + 1;
         };
-        if v.library_offered {
-            let mark = if v.library_only { "●" } else { "○" };
-            chip(&format!("T {mark} {}", tr("Library")), v.library_only, Hit::SearchLibrary);
-        }
         chip(crate::text::search_all(), v.kind.is_none(), Hit::SearchKind(None));
         for &k in &v.kinds {
             chip(crate::text::search_title(crate::app::SearchTitle::Kind(k)), v.kind == Some(k), Hit::SearchKind(Some(k)));

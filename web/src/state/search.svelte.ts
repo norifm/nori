@@ -1,5 +1,5 @@
 // The search, one for the top bar's field and the search page: the core's search session in the worker
-// (`search_typed`, `search_showing`, `search_pick`, `search_library_only`). Every key is answered from the offline
+// (`search_typed`, `search_showing`, `search_pick`). Every key is answered from the offline
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { failure, type Failure } from "../errors";
@@ -22,7 +22,6 @@ export type View = {
   kinds: Kind[];
   kind: Kind | null;
   libraryOnly: boolean;
-  libraryOffered: boolean;
   fallback: string | null;
 };
 
@@ -91,10 +90,6 @@ export async function typed(text: string) {
 /** Kind chip `kind` picked, null for All. */
 export async function pick(kind: Kind | null) {
   await show(() => ask<string>("search_pick", kind));
-}
-
-export async function libraryOnly(on: boolean) {
-  await show(() => ask<string>("search_library_only", on));
 }
 
 /** The query in the field is worth keeping in the recent searches: it was sent, or acted on. */

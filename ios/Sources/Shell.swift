@@ -633,8 +633,6 @@ final class SearchPage: PageController, UITextFieldDelegate {
     private let search = UITextField()
     private let chips = ChipStrip(spacing: 6)
     private let filters = UIStackView()
-    private let libraryOnly = UISwitch()
-    private let libraryRow = UIStackView()
     /// The kinds the chips after All stand for, as the page names them.
     private var kinds: [String] = []
     private var pending: DispatchWorkItem?
@@ -691,20 +689,6 @@ final class SearchPage: PageController, UITextFieldDelegate {
             guard let self else { return }
             self.pick(self.kinds[safe: i - 1] ?? "")
         }
-        libraryOnly.onTintColor = Theme.switchOn
-        libraryOnly.accessibilityLabel = Say.library
-        libraryOnly.addTarget(self, action: #selector(libraryChanged), for: .valueChanged)
-        let title = label(Fonts.font(14, .medium, .subheadline), Theme.label)
-        title.text = Say.library
-        title.isAccessibilityElement = false
-        libraryRow.addArrangedSubview(title)
-        libraryRow.addArrangedSubview(libraryOnly)
-        libraryRow.spacing = Space.tight
-        libraryRow.alignment = .center
-        libraryRow.isLayoutMarginsRelativeArrangement = true
-        libraryRow.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: Space.gutter - Space.tight)
-        libraryRow.isHidden = true
-        nameEnd = [libraryRow]
         underName = filters
     }
 
@@ -719,11 +703,6 @@ final class SearchPage: PageController, UITextFieldDelegate {
         return { [weak self] in self?.pick(key) }
     }
 
-    @objc private func libraryChanged() {
-        nori_ios_search_library_only(libraryOnly.isOn ? 1 : 0)
-        reload()
-    }
-
     private func showChips(_ a: PageAnswer?) {
         let found = a?.raw["kinds"] as? [String] ?? []
         let chosen = (a?.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
@@ -734,8 +713,6 @@ final class SearchPage: PageController, UITextFieldDelegate {
             for chip in chips.chips { chip.chosen = chip.tag == chosen }
         }
         let show = !found.isEmpty && !arg.isEmpty
-        libraryOnly.setOn(a?.raw["libraryOnly"] as? Bool == true, animated: false)
-        libraryRow.isHidden = !show || a?.raw["libraryOffered"] as? Bool != true
         let bottom: CGFloat = chosen == 0 ? 0 : Space.row
         if show != (chips.superview != nil) || filters.layoutMargins.bottom != bottom {
             if show && chips.superview == nil { filters.addArrangedSubview(chips) }

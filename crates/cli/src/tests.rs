@@ -2011,17 +2011,14 @@ fn search_library_keeps_cloud_rows_and_skips_them() {
     let mut a = app();
     a.view = View::Search;
     a.focus = Focus::Main;
-    a.mouse = true;
     a.search.text = "Blue".into();
     let mut outside = song("ext-blue", "Blue", 30);
     outside.is_external = true;
     let found = nori_core::SearchResult { songs: vec![outside, song("inside", "Blue sky", 20)], ..Default::default() };
     let mut view = answered("Blue", found, None);
     a.search.view = Some(view.clone());
-    draw(&mut a, 120, 32);
-    let r = hit_rect(&a, Hit::SearchLibrary);
-    click(&mut a, r.x, r.y);
-    assert_eq!(a.cmds.last(), Some(&Cmd::SearchLibrary(true)));
+    let mixed = draw(&mut a, 120, 32);
+    assert!(!mixed.contains("○ Library") && mixed.contains("Blue"), "{mixed}");
     view.library_only = true;
     a.search.view = Some(view);
     a.search.sel.at = 1;
@@ -2029,10 +2026,8 @@ fn search_library_keeps_cloud_rows_and_skips_them() {
     a.search.settle(true);
     assert!(matches!(a.selected(), Some(Item::Song(s, 0)) if s[0].id == "inside"));
     let shown = draw(&mut a, 120, 32);
-    assert!(shown.contains("● Library") && shown.contains("Blue sky") && shown.contains("Top result"), "{shown}");
+    assert!(shown.contains("Blue sky") && shown.contains("Top result"), "{shown}");
     dump("search-library", &shown);
-    key(&mut a, KeyCode::Char('T'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::SearchLibrary(false)));
 }
 
 /// The search's view of `found` for `query`, as the core gives it, with `kind` picked.

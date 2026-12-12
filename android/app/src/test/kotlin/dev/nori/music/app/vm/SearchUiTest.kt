@@ -24,11 +24,9 @@ class SearchUiTest {
         assertEquals(listOf(SearchKind.SONGS, SearchKind.ARTISTS), ui.kinds)
         assertEquals(SearchKind.SONGS, ui.kind)
         assertEquals(layout, ui.layout)
-        assertEquals(true, ui.libraryOffered)
         assertEquals(false, ui.libraryOnly)
         val on = ui.with(answer.copy(libraryOnly = true))
         assertEquals(true, on.libraryOnly)
         assertEquals(layout, on.layout)
-        assertEquals(false, on.with(answer.copy(libraryOffered = false)).libraryOffered)
     }
 }

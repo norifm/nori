@@ -1,7 +1,7 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
-  // found) and, where providers' results are mixed in, the Library switch; on All the top result with the best
+  // found). All shows the top result with the best
   // songs beside it (under it on a phone), then a row of albums, artists and playlists; with a kind picked,
   // all of it in place. A click on a song plays that song alone (a search's results are not an album).
   import { facts, read } from "../rpc";
@@ -10,7 +10,7 @@
   import { songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, libraryOnly, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearches, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
@@ -128,14 +128,9 @@
     {@const t = v.layout.top}
     {@const c = t && top(v, t)}
     {#if v.kinds.length}
-      <div class="filters">
-        <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
+      <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
         {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}</button>{/each}
-        </div>
-        {#if v.libraryOffered}
-          <label>{W.library}<input class="switch" type="checkbox" role="switch" checked={v.libraryOnly} onchange={(e) => void libraryOnly(e.currentTarget.checked)} /></label>
-        {/if}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
@@ -245,18 +240,9 @@
   .chips .chip:not(.on):hover {
     color: var(--ink);
   }
-  .filters, .filters label {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .filters .chips {
-    margin: 0 auto 0 0;
+  #search-kinds {
+    margin: 0;
     padding-inline: 0;
-  }
-  .filters label {
-    font-size: 14px;
-    cursor: pointer;
   }
   .results {
     display: grid;

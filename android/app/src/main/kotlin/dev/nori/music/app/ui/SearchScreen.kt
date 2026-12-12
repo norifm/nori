@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,7 +32,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,16 +57,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
     val taps = searchFocusKey()
     val opened = remember { taps }
     Column {
-        LargeTitle(say.search, Modifier.padding(end = Space.gutter - Space.tight)) {
-            if (ui.libraryOffered) Row(
-                Modifier.testTag("search-library")
-                    .toggleable(ui.libraryOnly, role = Role.Switch, onValueChange = vm::libraryOnly),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(say.library, style = MaterialTheme.typography.labelLarge)
-                NoriSwitch(ui.libraryOnly, null)
-            }
-        }
+        LargeTitle(say.search)
         SearchField(
             ui.query, vm::setQuery, say.searchHint,
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp), testTag = "search", autofocus = taps != opened,
@@ -138,7 +127,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             return@LoadBox
         }
         if (shown.answer is SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
-        // A kind fades out with its own layout and answer. The Library switch keeps the same lists and scroll positions.
+        // A kind fades out with its own layout and answer.
         AnimatedContent(
             targetState = shown, contentKey = { it.kind }, label = "search kind",
             transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },

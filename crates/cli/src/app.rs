@@ -240,7 +240,6 @@ pub enum Cmd {
     SearchUsed,
     /// A kind chip picked (None: All).
     SearchPick(Option<nori_core::search::SearchKind>),
-    SearchLibrary(bool),
     /// Forgets what this device played (`Core::history_clear`); the history is read again after it.
     ClearHistory,
     /// The song heard's lyrics looked up again.
@@ -1898,7 +1897,6 @@ pub enum Hit {
     Volume,
     Button(Button),
     SearchField,
-    SearchLibrary,
     SearchKind(Option<nori_core::search::SearchKind>),
     LoginLine(LoginLine),
     /// Index into `settings_view::groups()`.
@@ -4861,11 +4859,6 @@ impl App {
                 self.stats_choose(self.stats.period, all[(at + 1) % all.len()]);
             }
             Action::Favorites => self.favorites_toggle(),
-            Action::Filter if self.view == View::Search && self.pages.is_empty() && !self.full => {
-                if let Some(v) = self.search.view.as_ref().filter(|v| v.library_offered) {
-                    self.cmds.push(Cmd::SearchLibrary(!v.library_only));
-                }
-            }
             Action::Filter => self.open_filter(),
             Action::Radio => {
                 if let Some(s) = self.song.as_ref().filter(|_| self.rules.radio) {
@@ -6659,7 +6652,6 @@ impl App {
                 self.drag = Some(Drag::Volume);
                 self.set_volume(share(self.volume_rect, col));
             }
-            Hit::SearchLibrary => self.do_action(Action::Filter),
             Hit::SearchKind(kind) => {
                 self.cmds.push(Cmd::SearchPick(kind));
                 self.search.sel = Sel::default();

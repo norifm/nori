@@ -1698,11 +1698,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_search_escaped, h, |a| a.search_escaped());
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
-    on!(ui.on_search_library_changed, h, |a, on| {
-        if let Some(s) = &a.session {
-            a.show_search(s.search_library_only(on));
-        }
-    });
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
@@ -8706,7 +8701,6 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::all()).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
-    ui.set_search_library_offered(v.library_offered);
     ui.set_search_library_only(v.library_only);
     let mut links = vec![0; nori_core::search::SEARCH_KINDS.len()];
     for section in v.layout.sections.iter().filter(|s| s.more) {

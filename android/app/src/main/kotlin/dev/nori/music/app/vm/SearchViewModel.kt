@@ -26,7 +26,6 @@ data class SearchUi(
     val query: String = "",
     val answer: SearchShown = SearchShown.Blank,
     val libraryOnly: Boolean = false,
-    val libraryOffered: Boolean = false,
     /** The kind chips after All, and the one lit (null: All). */
     val kinds: List<SearchKind> = emptyList(),
     val kind: SearchKind? = null,
@@ -36,7 +35,7 @@ data class SearchUi(
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
     // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, libraryOffered = v.libraryOffered, kinds = v.kinds, kind = v.kind, layout = v.layout)
+    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */
@@ -136,13 +135,9 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         _ui.update { it.copy(history = history) }
     }
 
-    fun libraryOnly(on: Boolean) = change { session.libraryOnly(on) }
-
-    fun pick(kind: SearchKind?) = change { session.pick(kind) }
-
-    private fun change(select: () -> SearchView) {
+    fun pick(kind: SearchKind?) {
         viewModelScope.launch {
-            val view = logged("search selection") { withContext(Dispatchers.Default) { select() } } ?: return@launch
+            val view = logged("search selection") { withContext(Dispatchers.Default) { session.pick(kind) } } ?: return@launch
             _ui.update { it.with(view) }
         }
     }
