@@ -12034,6 +12034,7 @@ pub(crate) mod tests {
             let mut preview_w = None;
             for (focused, previewing) in [(false, false), (true, false), (true, true), (false, true)] {
                 let bar = TopBar::new().unwrap();
+                dressed().paint(&bar);
                 bar.window().set_size(slint::LogicalSize::new(room, 48.0));
                 bar.set_room(room);
                 bar.set_tabs(all.clone());
@@ -12060,9 +12061,23 @@ pub(crate) mod tests {
                 }
                 let span = |e: &ElementHandle| (e.absolute_position().x, e.absolute_position().x + e.size().width);
                 let last_tab = ElementHandle::find_by_element_type_name(&bar, "TabButton").map(|e| span(&e).1).fold(0.0, f32::max);
-                // The field: its words start 35 px in from its left edge, and it is as wide as the bar says.
-                let input_left = span(&ElementHandle::find_by_element_type_name(&bar, "TextInput").next().unwrap()).0;
-                let field = (input_left - 35.0, input_left - 35.0 + bar.get_search_width());
+                let search = ElementHandle::find_by_element_id(&bar, "TopContent::field").next().unwrap();
+                let field = span(&search);
+                if room < 880.0 && !focused && !previewing {
+                    keep_shot(&bar.window().take_snapshot().unwrap(), &format!("compact-{room}"));
+                    let centered = |button: &ElementHandle| {
+                        let icon = button.query_descendants().match_inherits("Icon").find_first().unwrap();
+                        let (left, right) = span(button);
+                        let (start, end) = span(&icon);
+                        assert!(((start - left) - (right - end)).abs() < 0.5, "{case}: icon {start}..{end} in {left}..{right}");
+                    };
+                    centered(&search);
+                    if room < 560.0 {
+                        for tab in ElementHandle::find_by_element_type_name(&bar, "TabButton") {
+                            centered(&tab);
+                        }
+                    }
+                }
                 if (room - field.1 - bar.get_search_end()).abs() > 0.5 {
                     off.push(format!("{case}: the field ends at {}, the bar says {}", field.1, room - bar.get_search_end()));
                 }
@@ -14548,7 +14563,16 @@ pub(crate) mod tests {
             for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists] {
                 ui.set_view(view);
                 settled(&ui);
-                let pills = ["Favorites", "Downloads", "History"].map(|l| ElementHandle::find_by_accessible_label(&ui, l).next().map(|e| rect(&e)).unwrap_or_else(|| panic!("{l} on {view:?}")));
+                let pills = ["Favorites", "Downloads", "History"].map(|l| {
+                    let pill = ElementHandle::find_by_accessible_label(&ui, l).next().unwrap_or_else(|| panic!("{l} on {view:?}"));
+                    let bounds = rect(&pill);
+                    let icon = pill.query_descendants().match_inherits("Icon").find_first().unwrap();
+                    let label = pill.query_descendants().match_inherits("Text").find_first();
+                    let left = rect(&icon).0 - bounds.0;
+                    let right = bounds.2 - rect(label.as_ref().unwrap_or(&icon)).2;
+                    assert!((left - right).abs() < 0.5, "{l} at {width}: insets {left} and {right}");
+                    bounds
+                });
                 let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
                 assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
