@@ -80,7 +80,7 @@ impl SongLyrics {
             Some(l) if sweeping && self.faces.is_none() => split(&l.text, step.frame.sung),
             _ => Default::default(),
         };
-        Now { active: step.frame.active, sweeping, sung, now, mix, rest, wait, at: step.frame.sung, backing_at: self.clock.backing_sung(), ms: self.clock.shown_ms() }
+        Now { active: step.frame.active, glide_ms: step.frame.glide_ms, sweeping, sung, now, mix, rest, wait, at: step.frame.sung, backing_at: self.clock.backing_sung(), ms: self.clock.shown_ms() }
     }
 
     /// The pieces of the active line's `part` for `view` (0 side panel, 1 Now Playing), the line drawn at
@@ -131,6 +131,7 @@ impl SongLyrics {
 /// Lyrics state at one moment ([`SongLyrics::advance`]).
 pub struct Now {
     pub active: i32,
+    pub glide_ms: i32,
     /// Word-by-word fill: the active line is `sung` + `now` (the current character, `mix` filled) + `rest`.
     pub sweeping: bool,
     pub sung: String,

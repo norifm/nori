@@ -742,6 +742,7 @@ component Reveal inherits Rectangle {
 global Curves {
     out property <easing> move: cubic-bezier(0.25, 1, 0.5, 1);
     out property <easing> page: cubic-bezier(0.4, 0, 0.2, 1);
+    out property <easing> lyric: cubic-bezier(0.25, 0.1, 0.25, 1);
     out property <easing> fade-in: cubic-bezier(0, 0, 0.2, 1);
 }
 
@@ -762,11 +763,10 @@ export global Sketch {
     out property <float> at: mod(animation-tick() / 1ms, root.pass / 1ms) / (root.pass / 1ms);
 }
 
-// Whether the music is moving now (playing, not waiting for bytes): the playing bars move only then. Their
-// clock, in seconds, moves on with each seek bar step, so they move in the frames the seek bar draws.
+// A visible playing glyph reads the display clock while the music moves.
 export global Playing {
     in property <bool> advancing;
-    in property <float> clock;
+    out property <float> clock: animation-tick() / 1s;
 }
 
 // The song playing's glyph, as Android's: four bars at speeds that never fall into step, moving with the
@@ -6063,7 +6063,7 @@ component QueueView inherits Rectangle {
                                 mark-source: s.source;
                             }
                             // The song playing: its cover darkened under the playing glyph.
-                            if s.playing: Rectangle {
+                            if s.playing && qrow.top + qrow.height > 0px && qrow.top < queue-scroll.height: Rectangle {
                                 border-radius: 8px;
                                 background: #00000066;
                                 PlayingBars {
@@ -10070,12 +10070,12 @@ export component AppWindow inherits Window {
     // What Now Playing shows beside the artwork: 1 the queue, 2 the lyrics, 3 the other devices; and how tall the line
     // sung is (the compositor keeps it sharp).
     in-out property <Panel> full-panel: Panel.lyrics;
+    in property <duration> lyric-glide;
     out property <length> full-lyric-h: 60px;
-    // Where the line sung is on the window now, as the lyrics scroll to it: the compositor's sharp band
-    // follows it. Scrolled by hand, every line is sharp until the next one is sung.
-    out property <length> full-lyric-top: full-lyrics.y + full-lyrics.content-y + root.full-lyric-at;
+    animate full-lyric-h { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
+    // Lines pass through the sharp band. Scrolled by hand, every line is sharp.
+    out property <length> full-lyric-top: root.height * 0.36;
     out property <bool> full-lyrics-browsed;
-    property <length> full-lyric-at;
     // The page's area moved (the window was resized), or what the player window mirrors changed.
     callback page-moved();
     callback player-changed();
@@ -13983,7 +13983,7 @@ export component AppWindow inherits Window {
                             self.content-y = 0;
                         }
                     }
-                    animate content-y { duration: Motion.reduced ? 0ms : 560ms; enabled: !Motion.reduced; easing: cubic-bezier(0.25, 0.8, 0.3, 1); }
+                    animate content-y { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
                     // The line being sung rests a third of the way down, as on Android: the words start there and can
                     // run on until the last line is there too, clear of the fades at either edge.
                     sung := VerticalLayout {
@@ -14012,7 +14012,7 @@ export component AppWindow inherits Window {
                             // How lit the line is, fading as it changes: set when it changes (a change handler
                             // runs whether or not the line is drawn just then), so a line sung fades from white.
                             property <float> level;
-                            animate level { duration: Motion.reduced ? 0ms : 420ms; enabled: !Motion.reduced; easing: ease-out; }
+                            animate level { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
                             // Scrolled to when lit, and when the lyrics come in with this line already sung.
                             changed lit => {
                                 self.level = self.lit ? 1 : 0;
@@ -14047,7 +14047,7 @@ export component AppWindow inherits Window {
                                 opacity: side-line.shown;
                                 color: !root.lyric-sweeping ? (!root.lyrics-synced || side-line.lit ? Theme.text : Theme.text.with-alpha(0.36))
                                     : side-line.lit ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * side-line.level);
-                                animate color { duration: root.lyric-sweeping || Motion.reduced ? 0ms : 420ms; enabled: !(root.lyric-sweeping || Motion.reduced); easing: ease-out; }
+                                animate color { duration: root.lyric-glide; enabled: !(root.lyric-sweeping || Motion.reduced); easing: Curves.lyric; }
                                 // The lit line filling without pieces to draw it (no face to measure in).
                                 if root.lyric-sweeping && side-line.lit && root.lyric-pieces-side.length == 0: StyledText {
                                     width: 100%;
@@ -14738,10 +14738,10 @@ export component AppWindow inherits Window {
                 height: root.height - 48px - 56px;
                 content-width: self.width;
                 content-height: full-sung.preferred-height;
-                animate content-y { duration: Motion.reduced ? 0ms : 640ms; enabled: !Motion.reduced; easing: cubic-bezier(0.25, 0.8, 0.3, 1); }
+                animate content-y { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
                 full-sung := VerticalLayout {
                     width: parent.width;
-                    padding-top: root.height * 0.36 - 48px;
+                    padding-top: root.full-lyric-top - full-lyrics.y;
                     padding-bottom: root.height;
                     spacing: 36px;
                     for line[i] in full-lyrics.visible ? root.lyrics-lines : []: full-line := VerticalLayout {
@@ -14754,11 +14754,10 @@ export component AppWindow inherits Window {
                         property <bool> aimed: i == clamp(root.lyrics-active, 0, root.lyrics-lines.length - 1);
                         // As the panel's: how lit, fading as it changes, whether or not the line is drawn just then.
                         property <float> level;
-                        animate level { duration: Motion.reduced ? 0ms : 500ms; enabled: !Motion.reduced; easing: ease-out; }
+                        animate level { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
                         function aim() {
-                            full-lyrics.content-y = -(self.y - (root.height * 0.36 - 48px));
+                            full-lyrics.content-y = -(self.y - full-sung.padding-top);
                             root.full-lyric-h = self.height;
-                            root.full-lyric-at = self.y;
                         }
                         // A line sung or aimed at takes the lyrics back from a hand's scroll; the first line,
                         // aimed at all through the intro, does so when it is sung.
@@ -14801,7 +14800,7 @@ export component AppWindow inherits Window {
                             // Unsung lines are the ink at 36 %, as the swept line's are, so the cover's colours show through.
                             color: !root.lyric-sweeping ? (!root.lyrics-synced || full-line.lit ? Theme.text : Theme.text.with-alpha(0.36))
                                 : full-line.lit ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * full-line.level);
-                            animate color { duration: root.lyric-sweeping || Motion.reduced ? 0ms : 500ms; enabled: !(root.lyric-sweeping || Motion.reduced); easing: ease-out; }
+                            animate color { duration: root.lyric-glide; enabled: !(root.lyric-sweeping || Motion.reduced); easing: Curves.lyric; }
                             // The lit line filling without pieces to draw it (no face to measure in).
                             if root.lyric-sweeping && full-line.lit && root.lyric-pieces-full.length == 0: StyledText {
                                 width: 100%;

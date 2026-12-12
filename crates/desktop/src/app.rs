@@ -730,8 +730,6 @@ pub struct App {
     tick: Timer,
     /// The pace the song plays at, for the seek bar's steps.
     pace: f32,
-    /// When the app started: the playing bars' clock counts from it.
-    started: std::time::Instant,
     /// The window is off screen (minimized, covered): the seek bar, lyrics and playing bars stand still.
     hidden: bool,
     /// Motion is E-ink: the playing bars stand still.
@@ -1299,7 +1297,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             fade: Fade::default(),
             tick: Timer::default(),
             pace: 1.0,
-            started: std::time::Instant::now(),
             hidden: false,
             still: false,
             support: Default::default(),
@@ -1472,8 +1469,7 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let x = size.width / 2.0;
     // Clear of the volume pill above and the lyrics/queue pill below.
-    // The band where the line sung is now, moving with it as the lyrics scroll; a step a line of 44 px
-    // text and its 36 px gap.
+    // The sharp band sits where each line comes to rest.
     Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
@@ -5231,7 +5227,6 @@ impl App {
         let ui = self.ui();
         let at = self.position_now();
         position_shown(&ui, self.player.as_ref(), at as i32);
-        ui.global::<crate::Playing>().set_clock(self.started.elapsed().as_secs_f32());
         let width = match self.player.as_ref().filter(|_| !ui.get_full_player()) {
             Some(p) => p.get_seek_width() * p.window().scale_factor(),
             None => ui.get_full_seek_width() * ui.window().scale_factor(),
@@ -7181,6 +7176,7 @@ impl App {
         let full = ui.get_full_player() && ui.get_full_panel() == Panel::Lyrics;
         let side = ui.get_inspector() == Panel::Lyrics;
         let now = l.advance(at, full || side, force);
+        ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
         ui.set_lyric_sweeping(now.sweeping);
         let width = ui.window().size().to_logical(ui.window().scale_factor()).width;
@@ -9995,6 +9991,76 @@ pub(crate) mod tests {
         keep_shown_mosaics(&mut art, &[tile("a"), tile("c")]);
         assert!(art.mosaics.contains_key(&covers("a")));
         assert!(!art.mosaics.contains_key(&covers("b")));
+    }
+
+    #[test]
+    fn playing_bars_move_between_seek_steps() {
+        let ui = testing_window();
+        ui.set_has_song(true);
+        ui.set_inspector(Panel::Queue);
+        let queue = (0..32).map(|i| SongRow { title: format!("Track {i}").into(), index: i, playing: i == 0, ..Default::default() });
+        ui.set_queue(ModelRc::new(VecModel::from(queue.collect::<Vec<_>>())));
+        ui.show().unwrap();
+        settled(&ui);
+        settled(&ui);
+        let frame = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(17));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        let playing = ui.global::<crate::Playing>();
+        playing.set_advancing(true);
+        let mut last = frame();
+        for _ in 0..6 {
+            let next = frame();
+            assert!(next.as_slice() != last.as_slice(), "the bars move on each refresh");
+            last = next;
+        }
+        playing.set_advancing(false);
+        let paused = frame();
+        assert!(frame().as_slice() == paused.as_slice() && !ui.window().has_active_animations());
+        playing.set_advancing(true);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1100.0, 360.0), delta_x: 0.0, delta_y: -500.0,
+        });
+        settled(&ui);
+        settled(&ui);
+        assert!(middle(&ui, "Track 0").is_none_or(|(_, y)| y < 0.0), "the playing row scrolled away");
+        assert!(!ui.window().has_active_animations(), "a playing row outside the viewport needs no frames");
+    }
+
+    #[test]
+    fn lyrics_glide_to_the_next_line() {
+        let ui = testing_window();
+        ui.set_lyrics_synced(true);
+        ui.set_lyric_glide(nori_look::lyrics::GLIDE_MS.into());
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((0..8).map(|i| crate::SungLine { text: format!("Line {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        for (view, inspector, full) in [("side", Panel::Lyrics, false), ("full", Panel::None, true)] {
+            ui.set_inspector(inspector);
+            ui.set_full_player(full);
+            ui.set_lyrics_active(0);
+            settled(&ui);
+            settled(&ui);
+            let line = |name| middle(&ui, name).unwrap().1;
+            let target = line("Line 0");
+            let mut heights = vec![line("Line 1")];
+            let focus = ui.get_full_lyric_top();
+            ui.set_lyrics_active(1);
+            for _ in 0..12 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                ui.window().take_snapshot().unwrap();
+                heights.push(line("Line 1"));
+                assert_eq!(ui.get_full_lyric_top(), focus, "the sharp band stays in place");
+            }
+            // The line accelerates into the move. A fast first step looks like a cut.
+            assert!(heights[1] - heights[5] < heights[5] - heights[9], "{view} {heights:?} to {target}");
+            assert!(heights[1..].windows(2).all(|pair| pair[0] > pair[1] && pair[1] > target), "{view} {heights:?} to {target}");
+            settled(&ui);
+            assert!((line("Line 1") - target).abs() < 1.0, "{view}");
+        }
     }
 
     #[test]
