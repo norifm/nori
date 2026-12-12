@@ -128,7 +128,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         Command::Find(text) => {
             ui.set_full_player(false);
             ui.invoke_go(crate::View::Search);
-            ui.invoke_search_edited(text.into());
+            ui.invoke_search_again(text.into());
         }
         Command::Tab(t) => {
             ui.set_full_player(false);
@@ -276,5 +276,10 @@ mod tests {
         assert!(!dispatch(&ui, Command::Do(Action::Pause)).playing);
         assert!(!dispatch(&ui, Command::Do(Action::CloseFullscreen)).fullscreen);
         assert_eq!(dispatch(&ui, Command::State).title, "Silence");
+        let query = Rc::new(Cell::new(String::new()));
+        let shown = query.clone();
+        ui.on_search_again(move |text| shown.set(text.to_string()));
+        assert_eq!(dispatch(&ui, Command::Find("Long Track".into())).view, "Search");
+        assert_eq!(query.take(), "Long Track");
     }
 }
