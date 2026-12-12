@@ -87,14 +87,16 @@ class Out extends AudioWorkletProcessor {
   /** The listener's volume, and where it was set. */
   private volume = 1;
   private volumeTo = 1;
+  private readonly measureSamples: boolean;
   private diag = noDiagnostics();
   private worker?: MessagePort;
   private stages: Stage[] = [];
   /** Both channels of a block, one after the other, as a stage takes them. */
   private planar = new Float32Array(2048);
 
-  constructor() {
+  constructor(options?: AudioWorkletNodeOptions) {
     super();
+    this.measureSamples = options?.processorOptions?.diagnostics === true;
     // The page hands over the port the worker writes to, and plugins' sound stages.
     this.port.onmessage = (e: MessageEvent) => {
       const page = e.data as PageMessage;
@@ -147,7 +149,6 @@ class Out extends AudioWorkletProcessor {
 
   /** The block's `made` frames through the stages; one that fails is taken out. */
   private stage(out: Float32Array[], made: number) {
-    const d = this.diag;
     const both = this.planar.subarray(0, made * 2);
     both.set(out[0].subarray(0, made));
     both.set(out[1].subarray(0, made), made);
@@ -161,15 +162,21 @@ class Out extends AudioWorkletProcessor {
       }
     }
     if (sound === both) return;
-    for (let f = 0; f < made; f++) {
-      const [l, r] = [sound[f] ?? 0, sound[made + f] ?? 0];
-      d.moved += Math.abs(l - out[0][f]) + Math.abs(r - out[1][f]);
-      if (Math.abs(l) > d.stagedPeak[0]) d.stagedPeak[0] = Math.abs(l);
-      if (Math.abs(r) > d.stagedPeak[1]) d.stagedPeak[1] = Math.abs(r);
-      out[0][f] = l;
-      out[1][f] = r;
+    if (this.measureSamples) {
+      const d = this.diag;
+      for (let f = 0; f < made; f++) {
+        const l = sound[f] ?? 0;
+        const r = sound[made + f] ?? 0;
+        d.moved += Math.abs(l - out[0][f]) + Math.abs(r - out[1][f]);
+        if (Math.abs(l) > d.stagedPeak[0]) d.stagedPeak[0] = Math.abs(l);
+        if (Math.abs(r) > d.stagedPeak[1]) d.stagedPeak[1] = Math.abs(r);
+      }
+      d.staged += made;
     }
-    d.staged += made;
+    for (let f = 0; f < made; f++) {
+      out[0][f] = sound[f] ?? 0;
+      out[1][f] = sound[made + f] ?? 0;
+    }
   }
 
   private take(m: Message) {
@@ -186,6 +193,36 @@ class Out extends AudioWorkletProcessor {
       if (m.from !== null) this.level = m.from;
       this.levelTo = m.to;
       this.levelStep = (m.to - this.level) / Math.max(1, (m.ms * sampleRate) / 1000);
+    }
+  }
+
+  /** The headless check measures only the frames rendered, before plugins change them. */
+  private measure(out: Float32Array[], made: number) {
+    const d = this.diag;
+    if (d.fresh) {
+      d.fresh = false;
+      d.freshAt = currentTime;
+    }
+    for (let f = 0; f < made; f++) {
+      let loud = false;
+      for (let c = 0; c < out.length; c++) {
+        const v = out[c][f];
+        if (v > d.peak) d.peak = v;
+        if (v > 1e-4 || v < -1e-4) loud = true;
+      }
+      if (!loud) {
+        d.quiet++;
+        continue;
+      }
+      const t = currentTime + f / sampleRate;
+      if (t - d.lastLoud > 0.01) d.soundAt = t;
+      d.lastLoud = t;
+      if (d.quiet > sampleRate / 50) {
+        const at = this.played + f - d.quiet;
+        d.silences.push([Math.round((at / sampleRate) * 1000) / 1000, Math.round((d.quiet / sampleRate) * 1000)]);
+        if (d.silences.length > 32) d.silences.shift();
+      }
+      d.quiet = 0;
     }
   }
 
@@ -209,30 +246,8 @@ class Out extends AudioWorkletProcessor {
         }
         if (this.volume !== this.volumeTo) this.volume += Math.max(-VOLUME_STEP, Math.min(VOLUME_STEP, this.volumeTo - this.volume));
         const gain = this.level * this.edge * this.volume;
-        const t = currentTime + (made + f) / sampleRate;
-        if (d.fresh) {
-          d.fresh = false;
-          d.freshAt = t;
-        }
-        let loud = false;
         for (let c = 0; c < out.length; c++) {
-          const v = pcm[(this.at + f) * channels + Math.min(c, channels - 1)] * gain;
-          out[c][made + f] = v;
-          if (v > d.peak) d.peak = v;
-          if (v > 1e-4 || v < -1e-4) loud = true;
-        }
-        if (loud) {
-          if (t - d.lastLoud > 0.01) d.soundAt = t;
-          d.lastLoud = t;
-        }
-        if (!loud) d.quiet++;
-        else if (d.quiet > 0) {
-          if (d.quiet > sampleRate / 50) {
-            const at = this.played + made + f - d.quiet;
-            d.silences.push([Math.round((at / sampleRate) * 1000) / 1000, Math.round((d.quiet / sampleRate) * 1000)]);
-            if (d.silences.length > 32) d.silences.shift();
-          }
-          d.quiet = 0;
+          out[c][made + f] = pcm[(this.at + f) * channels + Math.min(c, channels - 1)] * gain;
         }
       }
       made += f;
@@ -242,7 +257,10 @@ class Out extends AudioWorkletProcessor {
         this.at = 0;
       }
     }
-    if (this.stages.length > 0 && made > 0) this.stage(out, made);
+    if (made > 0) {
+      if (this.measureSamples) this.measure(out, made);
+      if (this.stages.length > 0) this.stage(out, made);
+    }
     this.queued -= made;
     this.played += made;
     if (this.running && made < frames && !closing) {
@@ -260,7 +278,7 @@ class Out extends AudioWorkletProcessor {
       this.at = 0;
       this.running = false;
       this.edge = 0;
-      d.fresh = true;
+      d.fresh = this.measureSamples;
       this.flushes = 0;
       this.report({ dropped, flushes });
     } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported)) this.report();

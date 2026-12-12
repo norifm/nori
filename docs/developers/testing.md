@@ -536,6 +536,10 @@ To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-
 
 ## Test the web client
 
+Run `node --experimental-strip-types --test web/check/*.test.mjs` with Node 22.13 or later.
+These tests check how the page reuses queue rows and what the worklet plays with sample
+measurements on and off. Automated browsers enable the measurements when the sound card opens.
+
 Rust tests what the web client plays (`pushed.rs`, `driven.rs` and `later.rs` in the engine's tests).
 The browser checks cover only what Rust cannot reach: the worker, the AudioWorklet, the browser's
 decoders, OPFS, streaming `fetch` and the pages.

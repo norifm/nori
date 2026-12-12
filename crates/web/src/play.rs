@@ -14,6 +14,7 @@ use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::{LyricsTiming, OriginKind, PageOrigin, Song};
 use nori_engine::{AudioOutput, Body, ByteSource, Event, Feed, Filling, OpenError, OutputFormat, State};
+use nori_host::player::QueueShown;
 use nori_host::session::{Driven, Note, Open, Said, Session};
 use nori_look::lyrics::LyricClock;
 use nori_player::queue::PlaybackError;
@@ -164,6 +165,50 @@ impl ByteSource for Fetch<Js> {
 struct Opened {
     host: Session,
     driven: RefCell<Driven>,
+    queue: RefCell<Option<DisplayedQueue>>,
+}
+
+struct DisplayedQueue {
+    shown: QueueShown,
+    /// The first page request sent these rows. Overlapping reads can receive the same rows.
+    since: Option<u32>,
+}
+
+impl DisplayedQueue {
+    fn read(h: &Session, before: Option<&Self>) -> Self {
+        // A mirror's list revision belongs to another device.
+        let shown = h.queue_shown(before.map(|q| &q.shown).filter(|q| !q.mirrored));
+        let since = before
+            .filter(|q| {
+                let old = &q.shown;
+                let same_songs = Arc::ptr_eq(&old.songs, &shown.songs) || (old.mirrored && shown.mirrored && old.songs == shown.songs);
+                same_songs && old.rows.order == shown.rows.order && old.by == shown.by
+            })
+            .and_then(|q| q.since);
+        Self { shown, since }
+    }
+
+    fn rows(&self, core: &nori_core::Core) -> Value {
+        let shown = &self.shown;
+        Value::Array(
+            shown
+                .rows
+                .order
+                .iter()
+                .map(|&i| {
+                    let mut v = match shown.songs.get(i as usize).filter(|s| !s.id.is_empty()) {
+                        Some(s) => crate::pages::song(core, s),
+                        None => json!({}),
+                    };
+                    v["index"] = json!(i);
+                    if let Some(by) = v["id"].as_str().and_then(|id| shown.by.get(id)) {
+                        v["by"] = json!(by);
+                    }
+                    v
+                })
+                .collect(),
+        )
+    }
 }
 
 /// The player's state in the worker.
@@ -229,7 +274,7 @@ impl Nori {
         if live.hidden.get() {
             host.in_sight(false);
         }
-        *live.open.borrow_mut() = Some(Opened { host, driven: RefCell::new(driven) });
+        *live.open.borrow_mut() = Some(Opened { host, driven: RefCell::new(driven), queue: RefCell::default() });
         Ok(())
     }
 
@@ -298,7 +343,13 @@ impl Nori {
     /// Saved profile `id` handed to the session open, which takes it in place where it reaches it
     /// (`Handle::profile_saved`); false with none open.
     pub(crate) fn saved_in_session(&self, id: &str) -> bool {
-        self.with(|h| h.profile_saved(id)).is_some()
+        let open = self.live.open.borrow();
+        let Some(o) = open.as_ref() else { return false };
+        if o.host.profile_saved(id) {
+            // A source's covers and favorites now come from the saved account.
+            o.queue.replace(None);
+        }
+        true
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&Session) -> R) -> Option<R> {
@@ -312,6 +363,18 @@ impl Nori {
             if let Said::Lyrics(now) = s {
                 self.show_lyrics(now);
                 continue;
+            }
+            // A jam can end without changing the host's queue.
+            if matches!(s, Said::Remote) {
+                if let Some(o) = self.live.open.borrow().as_ref() {
+                    if let Some(q) = o.queue.borrow_mut().as_mut().filter(|q| !q.shown.mirrored) {
+                        let by = o.host.remote().map(|r| r.jam_added()).unwrap_or_default();
+                        if q.shown.by != by {
+                            q.shown.by = by;
+                            q.since = None;
+                        }
+                    }
+                }
             }
             if let Some(v) = told(&s) {
                 self.live.tell.say(&v);
@@ -600,30 +663,19 @@ impl Nori {
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
-    pub fn now(&self) -> String {
-        self.with(|h| {
+    /// The page numbers its requests in order. `queue` is null when `held` received those same rows.
+    pub fn now(&self, request: Option<u32>, held: Option<u32>) -> String {
+        self.live.open.borrow().as_ref().map(|o| {
+            let h = &o.host;
             let n = h.now();
-            let shown = h.queue_shown(None);
+            let mut queue = o.queue.borrow_mut();
+            let before = queue.take_if(|q| request.is_none() || h.queue_stale(Some(&q.shown)));
+            let queue = queue.get_or_insert_with(move || DisplayedQueue::read(h, before.as_ref()));
+            let shown = &queue.shown;
             let core = h.core.as_ref();
-            let queue: Vec<Value> = shown
-                .rows
-                .order
-                .iter()
-                .map(|&i| {
-                    let mut v = match shown.songs.get(i as usize).filter(|s| !s.id.is_empty()) {
-                        Some(s) => crate::pages::song(core, s),
-                        None => json!({}),
-                    };
-                    v["index"] = json!(i);
-                    if let Some(by) = v["id"].as_str().and_then(|id| shown.by.get(id)) {
-                        v["by"] = json!(by);
-                    }
-                    v
-                })
-                .collect();
             let here = !shown.mirrored;
             let status = here.then(|| h.engine.status());
-            json!({
+            let mut report = json!({
                 "state": format!("{:?}", n.state),
                 "playing": n.playing,
                 "index": n.index,
@@ -635,7 +687,6 @@ impl Nori {
                 "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
                 "buffering": n.buffering,
                 "song": n.song.as_ref().map(|s| crate::pages::song(core, s)),
-                "queue": queue,
                 "current": shown.rows.now,
                 "from": shown.rows.from,
                 "nextSongs": shown.rows.next_songs,
@@ -651,8 +702,15 @@ impl Nori {
                 "asks": h.rules().asks,
                 "underruns": status.as_ref().map_or(0, |s| s.underruns),
                 "transition": status.as_ref().and_then(|s| s.id.as_ref()).and_then(|id| h.core.session.planner.transition_note(id)).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
-            })
-            .to_string()
+            });
+            report["queue"] = match (held, queue.since) {
+                (Some(held), Some(since)) if held >= since => Value::Null,
+                _ => {
+                    queue.since = queue.since.or(request);
+                    queue.rows(core)
+                }
+            };
+            report.to_string()
         })
         .unwrap_or_else(|| "null".into())
     }

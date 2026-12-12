@@ -263,6 +263,7 @@ jobs:
           CARGO_PROFILE_WEB_OPT_LEVEL: '0'
           CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
         run: web/build.sh --check
+      - run: node --experimental-strip-types --test web/check/*.test.mjs
       - name: Clippy, both web modules
         run: |
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings

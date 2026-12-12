@@ -758,6 +758,16 @@ if (!only || only.includes("queue")) {
   await playAlbum(album("Second Wind", "Alpha Waves"));
   await pane("queue");
   await page.waitForSelector("#queue .row.current");
+  // The page already holds the rows. A status read can acknowledge them, while
+  // a caller without a snapshot always receives a complete queue.
+  const snapshot = await page.evaluate(async () => {
+    // Give the test requests their own range above the page's sequence.
+    const request = 1_000_000;
+    const full = JSON.parse(await window.ask("now", request));
+    const status = JSON.parse(await window.ask("now", request + 1, request));
+    return { rows: full.queue.length, unchanged: status.queue === null };
+  });
+  expect(snapshot.rows > 1 && snapshot.unchanged, "status leaves the queue on the page");
   // Over the rows, the album what plays next comes from; the song heard's cover under the playing bars;
   // each row's second line its artist, then its album.
   const from = await page.$eval(".from", (e) => e.textContent.trim());

@@ -12,6 +12,7 @@
   /** `full`: the full player's, beside the cover; `side`: the side sheet's; `phone`: in the cover's place. */
   let { look = "phone" }: { look?: "full" | "side" | "phone" } = $props();
 
+  let visibility = $state<DocumentVisibilityState>();
   let box = $state<HTMLDivElement>();
   let height = $state(0);
   const shown = $derived(player.shown && player.shown.song === player.song?.key ? player.shown : null);
@@ -34,32 +35,26 @@
 
   $effect(() => {
     const a = player.anchor;
-    if (!shown || !synced) return;
+    if (visibility !== "visible" || !shown || !synced) return;
     let gone = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
     const step = async () => {
-      timer = frame = undefined;
       let wait: number;
       try {
         wait = await player.lyricsStep(16);
       } catch (e) {
         return unlessElsewhere(e);
       }
-      if (gone || a.pace === 0 || performance.now() >= a.until || wait <= 0 || document.hidden) return;
+      if (gone || a.pace === 0 || performance.now() >= a.until || wait <= 0) return;
       if (wait <= 20) frame = requestAnimationFrame(() => void step());
       else timer = setTimeout(() => void step(), wait / a.pace);
     };
-    const seen = () => {
-      if (!document.hidden && timer === undefined && frame === undefined) void step();
-    };
     void step();
-    document.addEventListener("visibilitychange", seen);
     return () => {
       gone = true;
       clearTimeout(timer);
       if (frame !== undefined) cancelAnimationFrame(frame);
-      document.removeEventListener("visibilitychange", seen);
     };
   });
 
@@ -113,6 +108,8 @@
   /** How much of a word from `from` to `to` is sung, 0 to 1, with `cut` units of its line sung. */
   const part = (from: number, to: number, cut: number) => Math.min(1, Math.max(0, (cut - from) / Math.max(1, to - from)));
 </script>
+
+<svelte:document bind:visibilityState={visibility} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div

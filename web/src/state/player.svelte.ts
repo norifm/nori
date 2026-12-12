@@ -6,7 +6,8 @@ import * as rpc from "../rpc";
 import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
-import { bound } from "./library.svelte";
+import { bound, library, seals } from "./library.svelte";
+import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
 import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
@@ -44,6 +45,7 @@ class Player {
   private sound?: { ctx: AudioContext; made: Promise<void>; node?: AudioWorkletNode };
   /** Told when there is a sound card: plugins' sound stages go in it. */
   onCard: () => void = () => {};
+  private reads = new PlaybackReads();
   /** `now` as last drawn, without its position: drawn again only when the rest changes. */
   private key = "";
 
@@ -87,7 +89,10 @@ class Player {
   /** Adds the worklet to `ctx` and joins it to the player worker. */
   private async attach(ctx: AudioContext) {
     await ctx.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(ctx, "nori-out", { outputChannelCount: [2] });
+    const node = new AudioWorkletNode(ctx, "nori-out", {
+      outputChannelCount: [2],
+      processorOptions: { diagnostics: navigator.webdriver },
+    });
     node.connect(ctx.destination);
     facts.rate = ctx.sampleRate;
     // The sound card's clock, which the worklet's times are on.
@@ -212,9 +217,9 @@ class Player {
    * opened, it is no one's, and the next read draws. */
   async refresh() {
     if (!rpc.player) return;
-    const got = await bound(() => ask<string>("now"));
+    const got = await this.reads.read(library.rev + seals.rev, (request, held) => bound(() => ask<string>("now", request, held)));
     if (!got) return;
-    const n = JSON.parse(got.value) as Now | null;
+    const { now: n, key } = got;
     const t = performance.now();
     const running = n?.state === "Playing" && !n.buffering;
     const fading = !running && (n?.fadingMs ?? 0) > 0;
@@ -223,7 +228,6 @@ class Player {
     // The position as it runs on is kept unless it is off by more than a frame or two.
     const was = this.anchor;
     if (a.pace !== was.pace || a.until !== was.until || a.length !== was.length || Math.abs(this.position(t) - a.ms) > 40) this.anchor = a;
-    const key = JSON.stringify(n && { ...n, positionMs: 0 });
     if (key === this.key) return;
     this.key = key;
     const [before, shown] = [this.now?.id, this.now?.system];
