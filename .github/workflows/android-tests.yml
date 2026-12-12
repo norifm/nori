@@ -5,6 +5,9 @@ on:
       source:
         required: true
         type: string
+      playback:
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -19,6 +22,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
+          persist-credentials: false
       - uses: ./.github/actions/apt
         with:
           packages: ffmpeg
@@ -61,6 +65,7 @@ jobs:
             adb install android/app/build/outputs/apk/debug/app-debug.apk
             tools/android-startup.sh
             tools/feature-e2e.sh --only search
+            ${{ inputs.playback && 'tools/smoke.sh --only launch,play,controls,queue,crashes' || 'true' }}
       # A device check that fails leaves the build's cache worth keeping.
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: ./.github/actions/cargo-cache-save

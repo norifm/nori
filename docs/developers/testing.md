@@ -63,20 +63,28 @@ show how the original case remains covered.
 
 ### What CI runs
 
-The [Checks workflow](../../.github/workflows/checks.yml) runs on pushes and manual dispatch.
-Opening a PR from a fork does not trigger it here. On a branch push, CI compares the previous
-and current tips. Earlier changes on the branch may fall outside that comparison.
+The [Checks workflow](../../.github/workflows/checks.yml) tests the proposed merge for every
+PR into `master`, including PRs from forks. It compares that merge with its first parent.
+A later docs edit keeps the checks for code changed earlier in the PR.
 
-For Rust, `tools/affected.py` selects changed crates and their dependents. Changes to `Cargo.*`,
-`vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/` select all Rust tests.
-A removed or renamed file triggers the check for paths in `AGENTS.md`.
+Pushes to `master` and `candidate/*` compare the previous and current tips. To run all jobs,
+use **Actions › Checks › Run workflow**. CI also runs all jobs if it cannot read the previous tip.
 
-Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
-check replaces one visible result set with another. It exercises Compose's list rendering while
-the results change.
+The `changes` job checks translations, issue forms, Nix source pins and job selection. On PRs it also checks
+changed lines for whitespace errors. A docs or template edit can check the crate map and paths
+in `AGENTS.md` without building the workspace. The final `CI` check requires every selected job
+to pass. A skipped job counts only when the change did not require it.
 
-Rust test files can change without rebuilding the Android or iPod app. CI still runs the affected
-Rust tests.
+For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
+workflow edits and changes to the selector run all client checks. Changes to the flake or
+Nix packaging also build both Nix packages. A rename counts at both paths.
+Edits confined to Rust integration tests do not rebuild the Android or iPod app.
+
+- Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
+  scrolling on Wayland.
+- Web checks sign in to a local Navidrome server and browse the library in headless Chrome.
+- Android checks run Kotlin unit tests, start the debug APK on an API 36 emulator and
+  exercise search, playback controls and queue edits.
 
 The Full release workflow runs the search check against the selected commit. It also opens the
 signed x86_64 APK on API 26, 32, and 36 emulators before it assembles a release.
