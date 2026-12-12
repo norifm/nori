@@ -461,6 +461,11 @@ The desktop UI tests run on Slint's testing backend, with virtual time:
 cargo test -j4 -p nori-desktop
 ```
 
+The compositor tests cover clicks on nested shelves, mouse wheels and touchpad
+gestures. On Linux they also replay `crates/desktop/src/compositor/swipes.txt`
+and check the distance and speed after lift-off. The Wayland tests deliver
+several pointer frames at once to check that a slow redraw preserves their timing.
+
 The rendering tests need a GPU:
 
 ```sh
