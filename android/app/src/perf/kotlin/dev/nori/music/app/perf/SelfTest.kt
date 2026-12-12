@@ -754,7 +754,7 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
                 ?: return@withContext skip(s, "nothing is downloaded")
             val sources = nori.sources
             val key = sources.downloadKey(id) ?: return@withContext skip(s, "no profile is open")
-            if (!MediaSources.isWhole(sources.downloadCache, key)) return@withContext fail(s, "the download of $id is not whole on the phone")
+            if (!sources.isDownloadWhole(key)) return@withContext fail(s, "the download of $id is not whole on the phone")
             val t = SystemClock.elapsedRealtime()
             val (source, length) = sources.openResolved(sources.downloadUrl(id) ?: return@withContext fail(s, "no address for $id"), key, 0)
             val buf = ByteArray(64 * 1024)

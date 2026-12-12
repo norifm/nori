@@ -280,6 +280,8 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
 
     internal fun downloadCache(key: String): Cache = downloadTarget(key, null) ?: local
 
+    fun isDownloadWhole(key: String): Boolean = isWhole(downloadCache(key), key)
+
     internal fun downloadKeys(): Set<String> = caches().flatMapTo(mutableSetOf()) { it.keys }
 
     /** Also removes songs whose Media3 request was lost. Keep absent cards' keys until they return. */
