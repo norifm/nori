@@ -2963,6 +2963,17 @@ fn qr_lines(code: &nori_core::remote::QrCode) -> Vec<Line<'static>> {
 }
 
 fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
+    if let Some(work) = app.download_location_work {
+        let title = tr("Download location");
+        let said = match work {
+            crate::app::DownloadLocationWork::Applying { move_existing: true } => tr("Moving downloads…"),
+            _ => tr("Loading…"),
+        };
+        let r = centred(area, title.width().max(said.width()) as u16 + 4, 3);
+        let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
+        text(f, inner, &format!(" {said}"), t.dim());
+        return;
+    }
     let missing = app.page_missing();
     let App { overlay, hits, devices, settings, login, view, note, .. } = app;
     let kinds = &*settings.own.kinds;
@@ -2987,16 +2998,23 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         }
         Overlay::Picker { title, options, sel, target } => {
             let visible = crate::app::picker_visible_options(options, target);
+            let note = matches!(target, Target::MoveDownloads(_)).then(|| {
+                tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")
+            });
             let search_bar = match target {
                 crate::app::Target::FilterValue { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
                     Some((query.as_str(), *searching))
                 }
                 _ => None,
             };
-            let extra = if search_bar.is_some() { 2 } else { 0 };
-            let rows = visible.len().max(1);
-            let h = (rows as u16 + 2 + extra).min(area.height.saturating_sub(4));
             let w = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::filter_values().width() + 4) as u16 + 8;
+            let w = if note.is_some() { w.max(64) } else { w }.min(area.width);
+            let rows = visible.len().max(1) as u16;
+            let max_h = area.height.saturating_sub(4);
+            let note_rows = note.map(|note| wrap(note, w.saturating_sub(4) as usize)).unwrap_or_default();
+            let shown_rows = (note_rows.len() as u16).min(max_h.saturating_sub(rows + 3));
+            let extra = if search_bar.is_some() { 2 } else { shown_rows + u16::from(shown_rows > 0) };
+            let h = (rows + 2 + extra).min(max_h);
             let r = centred(area, w, h);
             let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
             let list_area = if let Some((query, searching)) = search_bar {
@@ -3009,6 +3027,11 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 };
                 put(f, Paragraph::new(line), row_of(inner, 0));
                 below(inner, 2)
+            } else if shown_rows > 0 {
+                for (i, line) in note_rows.iter().take(shown_rows as usize).enumerate() {
+                    text(f, row_of(inner, i as u16), &format!(" {line}"), t.dim());
+                }
+                below(inner, extra)
             } else {
                 inner
             };

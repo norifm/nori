@@ -1391,14 +1391,16 @@ pub fn download_owner(name: &str) -> Option<String> {
     ItemKey::from_text(name).source
 }
 
-/// Forgets removed profile `server`'s rows in the database at `db_path`, its downloads with them, and says
-/// the names their files are saved under: the client deletes those files ([`profile_files`]).
+/// Files to remove or mark for deletion before forgetting this profile's rows.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_forget(db_path: String, server: String) -> nori_model::Result<Vec<String>> {
-    let c = nori_db::open(&db_path, &server)?;
-    let names = profile_files(&c, &server)?;
-    nori_db::forget_server(&c, &server)?;
-    Ok(names)
+pub fn profile_download_names(db_path: &str, server: &str) -> nori_model::Result<Vec<String>> {
+    Ok(profile_files(&nori_db::open(db_path, server)?, server)?)
+}
+
+/// Forget the removed profile once its files have been accounted for.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_forget(db_path: &str, server: &str) -> nori_model::Result<()> {
+    Ok(nori_db::forget_server(&nori_db::open(db_path, server)?, server)?)
 }
 
 /// The names of profile `server`'s downloads that no other profile's row names. A row from before 1.3 whose

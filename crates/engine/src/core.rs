@@ -758,7 +758,8 @@ impl Downloader {
         if core.download_finished(id).map_err(|e| (Failure::Storage, e.to_string()))? {
             return Ok(writing);
         }
-        let part = self.store.download_part(&name, &format!("{}{}", quality.bit_rate, quality.format));
+        let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
+        let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref()).map_err(storage)?;
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = || match std::fs::metadata(&part) {
@@ -775,7 +776,7 @@ impl Downloader {
             let body = match self.bytes.open(&url, have) {
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(&name)).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part, &name).map(|()| writing).map_err(storage),
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) => Failure::Authentication,
@@ -818,7 +819,7 @@ impl Downloader {
                 file.flush().map_err(storage)?;
                 #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
                 drop(file);
-                let kept = std::fs::rename(&part, self.store.download_path(&name)).map_err(storage);
+                let kept = Store::finish_download(&part, &name).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }

@@ -217,6 +217,22 @@ the core's queue (`CoreQueue`, `CoreLibrary`, `CoreApp` in `crates/engine/src/co
 mixes AutoMix transitions, and keeps the queue's list and order. It does no I/O, so `pipeline.rs` and
 `sim.rs` run it end to end on a simulated output. `nori-stretch` is its time stretch and pitch shift.
 
+### Download locations
+
+`DownloadFolders` keeps the destination for new downloads and the earlier locations on this device.
+The app also checks its original folder. Backups omit these paths. The stream cache stays in its own folder.
+
+When the location changes, you can leave completed downloads in place or move them across all profiles.
+The core records the folder of an unfinished transfer in `downloads.partial_folder` so it can resume
+on the same drive. The app saves both locations before it moves any files.
+It checks each copy before it deletes the original, so a failed move leaves the songs playable.
+
+On Android, `MediaSources` opens a Media3 cache in the app folder on each volume you choose.
+The desktop and terminal apps keep separate caches under `.nori-downloads` in the chosen folder.
+When you remove a download while a drive is away, `Settings` records the removal for that drive in `app_kv`.
+Android checks for removals when the card mounts. The desktop and terminal apps check when they open,
+measure storage or start a download.
+
 ### Platform pieces in Rust
 
 Some crates exist only for one platform:

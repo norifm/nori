@@ -366,7 +366,7 @@ pub fn main(argv: Vec<String>) {
         (None, None) => Box::new(CpalOutput::new()),
     };
     let (tx, events): (_, Receiver<Event>) = channel();
-    let store = Store::open(nori_host::music_dir(&a.data), prefs.cache_mb.max(0) as u64 * 1024 * 1024).unwrap_or_else(|e| panic!("the music directory: {e}"));
+    let store = Store::open_for(nori_host::music_dir(&a.data), root.app.settings.clone()).unwrap_or_else(|e| panic!("the music directory: {e}"));
     let audio = Arc::new(Audio::new(http.clone(), a.offline));
     let bytes = resolving(&client, audio.clone());
     let analyses = Analyses::of(client.clone());

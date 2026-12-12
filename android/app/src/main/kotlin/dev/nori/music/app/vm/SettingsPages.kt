@@ -59,7 +59,7 @@ sealed interface SettingRow {
     sealed interface Placed : SettingRow { val id: String }
     data class Toggle(val key: String, val name: String, val title: String, val detail: String, val on: Boolean, val enabled: Boolean) : SettingRow
     /** [shown] is the chosen option's label (or the value itself when no option is it). */
-    data class Choice(val key: String, val name: String, val title: String, val options: List<SettingOption>, val shown: String, val enabled: Boolean) : SettingRow
+    data class Choice(val key: String, val name: String, val title: String, val options: List<SettingOption>, val selected: String, val shown: String?, val enabled: Boolean) : SettingRow
     /** A line of explanation among the rows. */
     data class Note(val text: String) : SettingRow
     /** A row that opens something ([action]), with a status at its end; [dimmed]: it is not reaching the sound now. */
@@ -301,6 +301,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
     }
     is RowItem.Action -> when (item.action) {
         SettingsAction.SYNC_LIBRARY -> R.string.settings_offline_search to R.string.settings_hint_offline_search
+        SettingsAction.DOWNLOAD_FOLDER -> R.string.settings_download_folder to R.string.settings_hint_download_folder
         SettingsAction.DOWNLOAD_LIBRARY -> R.string.settings_download_library to 0
         SettingsAction.CLEAR_STREAM -> R.string.settings_streamed to R.string.settings_hint_streamed
         SettingsAction.CLEAR_COVERS -> R.string.settings_covers to R.string.settings_hint_covers
@@ -389,7 +390,7 @@ fun queueSettings(res: Resources, p: StoredPrefs, elsewhere: Boolean): List<Queu
         val title = SETTING_WORDS[name]?.first?.let(res::getString) ?: name
         val labels = NAMED[name]
         val options = q.spec.options.mapIndexed { i, v -> SettingOption(labels?.getOrNull(i)?.let(res::getString) ?: v, v) }
-        QueueSettingUi(SettingRow.Choice(settingKey(title), name, title, options, options.firstOrNull { it.value == q.value }?.label ?: q.value, true), q.on)
+        QueueSettingUi(SettingRow.Choice(settingKey(title), name, title, options, q.value, options.firstOrNull { it.value == q.value }?.label ?: q.value, true), q.on)
     }
 
 /** One of a DAC's modes, or what is playing: "44.1 kHz / 24 bit" (the rate in the phone's number style). */
@@ -654,7 +655,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val options = spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }
                 if (name == "season") seasons(key, title, options, value)
                 else if (chips) SettingRow.ChipChoice(key, name, title, detail(name), options, value, enabled)
-                else SettingRow.Choice(key, name, title, options, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, spec.options), enabled)
+                else SettingRow.Choice(key, name, title, options, value, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, spec.options), enabled)
             }
             SettingKind.FLAGS -> SettingRow.Flags(key, name, title, detail(name), spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }, value, enabled)
             SettingKind.LEVEL -> {
@@ -701,6 +702,17 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 ) + if (indexed.picturesFailed > 0u) "\n" + say.coversFailed(indexed.picturesFailed.toInt()) else ""
                 val t = str(R.string.settings_offline_search)
                 SettingRow.Action(settingKey(t), t, sync.error ?: counts, str(if (sync.running) R.string.settings_updating else R.string.settings_update), enabled, sync.error != null, "sync-library")
+            }
+            SettingsAction.DOWNLOAD_FOLDER -> {
+                val title = str(R.string.settings_download_folder)
+                val volumes = f.storage.downloadVolumes
+                val options = listOf(SettingOption(str(R.string.settings_internal_storage), "")) +
+                    volumes.orEmpty().map { (path, label) -> SettingOption(label, path) }
+                val selected = p.downloadFolders.selected.orEmpty()
+                val shown = options.firstOrNull { it.value == selected }?.label
+                    ?: volumes?.let { str(R.string.settings_storage_unavailable) }
+                val canChoose = enabled && volumes != null && (options.size > 1 || selected.isNotEmpty())
+                SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose)
             }
             SettingsAction.DOWNLOAD_LIBRARY -> actionRow(R.string.settings_download_library, str(R.string.settings_download_library_detail), str(R.string.settings_download), enabled, "download-library")
             SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")

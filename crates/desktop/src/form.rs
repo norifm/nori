@@ -4,12 +4,12 @@
 //! user and a password the form shows plainly), every other option a line of a group, those the kind
 //! folds away under Advanced settings in the core's parts (`form_sections`), each under its group's name.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use nori_core::providers::{FieldSpec, FirstStep, FormField, Platform, ProviderInfo};
 use nori_core::settings::SavedServer;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 
 use crate::{words, AppWindow, FolderLine, FormLine, FormPart};
 
@@ -295,19 +295,15 @@ fn folder_place(folder: &str) -> String {
     Path::new(folder).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Asks the system's folder picker for a folder, off the window's thread, and hands it to the window's
-/// `folder-picked`; nothing when the picker is closed.
-pub fn pick_folder(ui: &AppWindow) {
-    let ui = ui.as_weak();
+/// Reports the chosen folder or cancellation on the picker's thread.
+pub fn pick_folder(picked: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let start = nori_core::local::music_folder();
     std::thread::spawn(move || {
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(dir) = start {
             dialog = dialog.set_directory(dir);
         }
-        let Some(picked) = pollster::block_on(dialog.pick_folder()) else { return };
-        let folder = picked.path().to_string_lossy().into_owned();
-        let _ = ui.upgrade_in_event_loop(move |ui| ui.invoke_folder_picked(folder.into()));
+        picked(pollster::block_on(dialog.pick_folder()).map(|folder| folder.path().to_path_buf()));
     });
 }
 

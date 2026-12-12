@@ -194,6 +194,8 @@ pub enum Cmd {
     /// Pins an item to the top of the Library's All list, or lets it go.
     LibraryPin(nori_core::browse::LibraryItem, bool),
     Setting(String, String),
+    CheckDownloadLocation(Option<String>),
+    SetDownloadLocation { parent: Option<String>, move_existing: bool },
     Level(EqLevel, f32),
     Band(u32, SoundBand),
     /// A graphic equalizer band's gain in dB.
@@ -1671,6 +1673,8 @@ fn import_from() -> Overlay {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Setting(String),
+    DownloadLocation,
+    MoveDownloads(Option<String>),
     /// A new group's name.
     GroupName,
     /// A Spotify playlist's or album's link, to import.
@@ -1778,6 +1782,7 @@ impl Target {
     pub fn cmd(self, value: String) -> Option<Cmd> {
         match self {
             Target::Setting(name) => Some(Cmd::Setting(name, value)),
+            Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
             Target::Playlist { choices, .. } => {
@@ -1853,6 +1858,12 @@ impl Target {
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DownloadLocationWork {
+    Checking,
+    Applying { move_existing: bool },
 }
 
 /// A clickable area's meaning.
@@ -2078,6 +2089,7 @@ pub struct App {
     pub lyrics_sel: Option<usize>,
     pub lyrics_wake: Option<Instant>,
     pub overlay: Option<Overlay>,
+    pub(crate) download_location_work: Option<DownloadLocationWork>,
     pub now: Now,
     /// The audible song (during a mix, the louder one).
     pub song: Option<Song>,
@@ -2188,6 +2200,11 @@ impl App {
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
         self.note = Some((text.into(), error, Instant::now() + NOTE_FOR));
         self.dirty = true;
+    }
+
+    fn set_download_location(&mut self, parent: Option<String>, move_existing: bool) {
+        self.download_location_work = Some(DownloadLocationWork::Applying { move_existing });
+        self.cmds.push(Cmd::SetDownloadLocation { parent, move_existing });
     }
 
     /// Takes the repair notice down; the runner marks it said.
@@ -2956,6 +2973,29 @@ impl App {
                 let (title, note) = crate::text::download_ask(&ask);
                 self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
             }
+            Msg::DownloadLocationChecked(result) => {
+                self.download_location_work = None;
+                match result {
+                    Ok((parent, 0)) => self.set_download_location(parent, false),
+                    Ok((parent, _)) => self.overlay = Some(Overlay::Picker {
+                        title: tr("Move existing downloads?").into(),
+                        options: vec![(tr("Keep in place").into(), "keep".into()), (tr("Move downloads").into(), "move".into())],
+                        sel: Sel::default(),
+                        target: Target::MoveDownloads(parent),
+                    }),
+                    Err(_) => self.say(tr("Choose a folder nori can write to"), true),
+                }
+            }
+            Msg::DownloadLocationSet(result) => {
+                let work = self.download_location_work.take();
+                if result.is_err() {
+                    let said = match work {
+                        Some(DownloadLocationWork::Applying { move_existing: true }) => tr("Could not move all downloads. Check the storage and free space."),
+                        _ => tr("Choose a folder nori can write to"),
+                    };
+                    self.say(said, true);
+                }
+            }
             Msg::Shared(link) => match (link, &mut self.overlay) {
                 (Some(link), Some(Overlay::Share(_))) => self.overlay = Some(Overlay::ShareLink { link }),
                 (None, Some(Overlay::Share(d))) => {
@@ -3483,6 +3523,10 @@ impl App {
             self.do_action(Action::Quit);
             return;
         }
+        if self.download_location_work.is_some() {
+            self.dirty = false;
+            return;
+        }
         if self.overlay.is_some() {
             self.overlay_key(k);
             return;
@@ -3524,6 +3568,10 @@ impl App {
     }
 
     fn paste(&mut self, text: &str) {
+        if self.download_location_work.is_some() || matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. })) {
+            self.dirty = false;
+            return;
+        }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
             t.push_str(&text);
@@ -4342,6 +4390,10 @@ impl App {
                                     self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
                                     None
                                 }
+                                Target::MoveDownloads(parent) => {
+                                    self.set_download_location(parent, value == "move");
+                                    None
+                                }
                                 Target::FilterMenu { albums } => self.filter_menu_picked(albums, &value),
                                 Target::FilterValue { albums, field, .. } => {
                                     self.filter_value_picked(albums, field, &value);
@@ -4622,6 +4674,13 @@ impl App {
                             self.overlay = Some(crate::text::scrobbler_field(profile, Box::new(form), step + 1));
                         }
                         Target::SupportOther => self.support.typed(typed),
+                        Target::DownloadLocation => {
+                            let parent = (!typed.is_empty()).then_some(typed);
+                            if parent != self.prefs.download_folders.selected {
+                                self.download_location_work = Some(DownloadLocationWork::Checking);
+                                self.cmds.push(Cmd::CheckDownloadLocation(parent));
+                            }
+                        }
                         // Made from the provider choice, the group is shown where profiles are dragged into it.
                         Target::GroupName => {
                             if let Some(made) = Target::GroupName.cmd(typed) {
@@ -6428,12 +6487,15 @@ impl App {
 
     fn hit(&self, col: u16, row: u16) -> Option<Hit> {
         // Last drawn wins: overlays are drawn last.
-        self.hits.iter().rev().find(|(r, _)| r.contains(Position { x: col, y: row })).map(|(_, h)| *h)
+        let move_downloads = matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. }));
+        self.hits.iter().rev().find(|(r, h)| {
+            r.contains(Position { x: col, y: row }) && (!move_downloads || matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)))
+        }).map(|(_, h)| *h)
     }
 
     /// Takes mouse event `m`, read at `at`.
     fn mouse_event(&mut self, m: MouseEvent, at: Instant) {
-        if !self.mouse {
+        if !self.mouse || self.download_location_work.is_some() {
             self.dirty = false;
             return;
         }

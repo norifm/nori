@@ -241,7 +241,7 @@ pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[S
     };
     // Forgotten only once the move is written.
     let Some(after) = nori_host::profile_placed(&settings, id, to, agreed).map_err(|e| e.to_string())? else { return Ok(false) };
-    agreed.iter().for_each(|g| forget(dir, g));
+    agreed.iter().for_each(|g| forget(dir, g, settings.clone()));
     Ok(match after {
         InUseAfter::Same => false,
         InUseAfter::Joined => crate::session::with_session(|s| s.profile_saved(id)) != Some(true),
@@ -272,16 +272,16 @@ pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
     let settings = live_settings(dir)?;
     // Forgotten only once the removal is written.
     let Some(changed) = settings.profile_remove(id.to_string()).map_err(|e| e.to_string())? else { return Ok(false) };
-    forget(dir, id);
+    forget(dir, id, settings);
     let prefs = changed.change.prefs;
     Ok(in_use_remade(changed.before, ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id }))
 }
 
 /// Removed profile `id`'s rows and downloads forgotten, off this thread.
-fn forget(dir: &Path, id: &str) {
+fn forget(dir: &Path, id: &str, settings: std::sync::Arc<Settings>) {
     let (data, server) = (dir.to_path_buf(), id.to_string());
     nori_host::spawn("nori-forget", move || {
-        if let Err(e) = nori_host::forget_profile(&data, &server) {
+        if let Err(e) = nori_host::forget_profile(&data, &server, &settings) {
             nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
         }
     });

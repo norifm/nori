@@ -516,7 +516,12 @@ class Nori private constructor(private val context: Context) {
      */
     private fun forgetServer(id: String) {
         val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
-        Thread({ logged("forgetting a removed profile") { downloads.forget(dev.nori.music.ffi.transfers.profileForget(db, id)) } }, "nori-forget").start()
+        Thread({
+            logged("forgetting a removed profile") {
+                val names = dev.nori.music.ffi.transfers.profileDownloadNames(db, id)
+                if (downloads.forget(names)) dev.nori.music.ffi.transfers.profileForget(db, id)
+            }
+        }, "nori-forget").start()
     }
 
     /** The account looked at for a profile other than the one in use: its id and a client of its own. */

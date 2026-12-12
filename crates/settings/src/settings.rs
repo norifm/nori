@@ -818,6 +818,39 @@ pub struct SavedQuality {
 /// The stream qualities offered, the original file first.
 const QUALITIES: &[&str] = &["0:", "320:mp3", "320:opus", "256:opus", "192:opus", "128:opus", "96:opus", "64:opus"];
 
+/// New downloads go to the selected folder. Previous folders stay readable across launches.
+/// None selects the app's original folder, which is always searched.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct DownloadFolders {
+    pub selected: Option<String>,
+    pub previous: Vec<String>,
+}
+
+impl DownloadFolders {
+    fn select(&mut self, path: &str) -> Option<()> {
+        if !path.is_empty() && !std::path::Path::new(path).is_absolute() {
+            return None;
+        }
+        let selected = (!path.is_empty()).then(|| path.to_string());
+        self.previous.extend(self.selected.take());
+        self.previous.retain(|p| Some(p) != selected.as_ref());
+        self.selected = selected;
+        Some(())
+    }
+}
+
+const DOWNLOAD_FOLDERS: Custom<DownloadFolders> = Custom {
+    load: |t, d| {
+        let Some((selected, previous)) = t.and_then(|s| serde_json::from_str::<(Option<String>, Vec<String>)>(s).ok()) else { return d };
+        let valid = |path: &String| std::path::Path::new(path).has_root();
+        DownloadFolders { selected: selected.filter(valid), previous: previous.into_iter().filter(valid).collect() }
+    },
+    save: |f| serde_json::json!([f.selected, f.previous]).to_string(),
+    set: None,
+    show: None,
+};
+
 /// Every setting. Each field's `#[setting(...)]` line declares its key, codec, default, name, client
 /// spec and effect bits (see nori-settings-derive).
 #[derive(Debug, Clone, PartialEq, nori_settings_derive::Settings)]
@@ -1027,6 +1060,8 @@ pub struct StoredPrefs {
     #[setting("support", SUPPORT, default = Supporter::default())]
     pub support: Supporter,
     // Downloads and storage.
+    #[setting("downloadFolders", DOWNLOAD_FOLDERS, default = DownloadFolders::default(), hidden)]
+    pub download_folders: DownloadFolders,
     #[setting("wifi", Quality, default = SavedQuality::default(), show = K::Choice(QUALITIES))]
     pub wifi: SavedQuality,
     #[setting("mobile", Quality, default = SavedQuality::default(), show = K::Choice(QUALITIES))]
@@ -1945,6 +1980,7 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
         Some((LyricsService::named(service)?, at.trim().to_string()))
     };
     Some(match name {
+        "downloadFolder" => n.download_folders.select(value),
         // Test bridge: "raw" or "<format>:<kbps>" (e.g. "opus:128").
         "wifiQuality" => match value.split_once(':') {
             Some((format, kbps)) => kbps.parse().ok().map(|bit_rate| n.wifi = SavedQuality { bit_rate, format: format.to_string() }),

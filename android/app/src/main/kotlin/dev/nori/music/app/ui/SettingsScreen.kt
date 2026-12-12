@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +67,8 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.nori.music.app.vm.SettingsViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
+import dev.nori.music.app.vm.DownloadLocationChange
+import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsSection
 import androidx.compose.ui.platform.LocalConfiguration
@@ -242,8 +246,61 @@ private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) 
     GroupRow(
         row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled) 1f else DIMMED),
         value = row.shown, chevron = true, divider = divider,
-        trailing = { NoriPopover(open, { open = false }) { row.options.forEach { o -> PopoverItem(o.label, chosen = o.label == row.shown) { onChange(o.value); open = false } } } },
+        trailing = { NoriPopover(open, { open = false }) { row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o.value); open = false } } } },
     )
+}
+
+@Composable
+private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice, divider: Boolean) {
+    val move by vm.downloadMove.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    var checking by remember { mutableStateOf(false) }
+    var change by remember { mutableStateOf<DownloadLocationChange?>(null) }
+    val status = move
+    val canChoose = row.enabled && !checking && status !is DownloadMove.Running
+    Choice(row.copy(enabled = canChoose), divider = divider && status == null) { path ->
+        if (path != row.selected && !checking) {
+            checking = true
+            scope.launch {
+                try {
+                    change = vm.prepareDownloadLocation(path)
+                } finally {
+                    checking = false
+                }
+            }
+        }
+    }
+    NoriDialog(change, { change = null }) { (path, files) ->
+        AlertCard(
+            title = { Text(stringResource(R.string.settings_move_downloads_title)) },
+            text = { Text(stringResource(R.string.settings_move_downloads_detail)) },
+            dismissButton = {
+                TextAction(stringResource(R.string.settings_keep_downloads_in_place), { vm.changeDownloadLocation(path); change = null })
+            },
+            confirmButton = {
+                TextAction(stringResource(R.string.settings_move_downloads), { vm.changeDownloadLocation(path, files); change = null })
+            },
+        )
+    }
+    if (status != null) {
+        val scheme = MaterialTheme.colorScheme
+        Column(Modifier.padding(horizontal = GROUP_INSET, vertical = Space.tight), verticalArrangement = Arrangement.spacedBy(Space.tight)) {
+            when (status) {
+                is DownloadMove.Running -> {
+                    Text(stringResource(R.string.settings_moving_downloads), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    LinearProgressIndicator(
+                        progress = { status.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = scheme.onSurface,
+                        trackColor = scheme.outlineVariant,
+                    )
+                }
+                DownloadMove.Failed -> Text(stringResource(R.string.settings_move_downloads_failed), style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                DownloadMove.LocationFailed -> Text(stringResource(R.string.settings_download_location_failed), style = MaterialTheme.typography.bodySmall, color = scheme.error)
+            }
+        }
+        if (divider) Hairline(startIndent = GROUP_INSET)
+    }
 }
 
 /** Each group's icon; the groups themselves, their order and their words are SettingsPages.kt's. */
@@ -384,7 +441,10 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
     val facts by vm.settingsFacts.collectAsStateWithLifecycle()
     // The page's facts, fetched while it is open: the songs AutoMix measured, what is stored on the
     // phone, the server's music folders.
-    LaunchedEffect(id) { if (id == "data") vm.refreshStorage() }
+    if (id == "data" && LocalPageOnTop.current) LifecycleStartEffect(vm) {
+        val storage = vm.watchStorage()
+        onStopOrDispose { storage.cancel() }
+    }
     if (id == "sound") LifecycleStartEffect(vm) { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.SOUND, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.SOUND, false) } }
     LaunchedEffect(id, p.activeServerId) { if (id == "servers") vm.loadMusicFolders() }
     val res = androidx.compose.ui.platform.LocalResources.current
@@ -701,7 +761,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.Toggle -> Toggle(row.title, row.detail, row.on && (row.name != "playOnBluetooth" || bluetoothAllowed()), enabled = row.enabled, key = row.key) { on ->
                     if (on && row.name == "playOnBluetooth" && !bluetoothAllowed()) askBluetooth.launch(android.Manifest.permission.BLUETOOTH_CONNECT) else vm.set(row.name, on.toString())
                 }
-                is SettingRow.Choice -> Choice(row, divider) { v -> vm.set(row.name, v) }
+                is SettingRow.Choice -> if (row.name == "downloadFolder") DownloadLocationChoice(vm, row, divider)
+                    else Choice(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.ChipChoice -> ChipChoice(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.Flags -> Flags(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.Note -> Text(row.text, Modifier.padding(horizontal = GROUP_INSET, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

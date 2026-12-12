@@ -194,8 +194,7 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
-    add_download_names(&c)?;
-    add_download_probed(&c)?;
+    add_download_columns(&c)?;
     c.execute_batch(SCHEMA)?;
     add_kept_columns(&c)?;
     if !has_table(&c, "local_sealed")? {
@@ -238,22 +237,17 @@ pub(crate) fn set_up(mut c: Connection) -> rusqlite::Result<Connection> {
     Ok(c)
 }
 
-/// Adds the `named` column to a `downloads` table from before 1.3: its rows' files keep the names they
-/// have, found as each profile opens.
-fn add_download_names(c: &Connection) -> rusqlite::Result<()> {
+/// Keep existing names and probe results. Unfinished downloads may already have bytes on disk.
+fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     let have: Vec<String> = c.prepare("PRAGMA table_info(downloads)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
     if !have.iter().any(|h| h == "named") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN named INTEGER;")?;
     }
-    Ok(())
-}
-
-/// Adds the `probed` column to a `downloads` table created before saved files were probed for their
-/// actual quality: existing rows stay 0 until probed on demand or on playback.
-fn add_download_probed(c: &Connection) -> rusqlite::Result<()> {
-    let have: Vec<String> = c.prepare("PRAGMA table_info(downloads)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
     if !have.iter().any(|h| h == "probed") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN probed INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !have.iter().any(|h| h == "partial_folder") {
+        c.execute_batch("ALTER TABLE downloads ADD COLUMN partial_folder TEXT;")?;
     }
     Ok(())
 }

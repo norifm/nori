@@ -140,6 +140,7 @@ pub enum Act {
     AllowAnyHost { plugin: String, name: String, package: nori_plugins::PackageId },
     /// Turns on a plugin safe mode stopped.
     Restart(String),
+    DownloadFolder(Option<String>),
     /// Asks where to save a backup, or which one to restore.
     Backup { restore: bool },
     CheckUpdate,
@@ -1188,6 +1189,12 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
             Act::AllowAnyHost { plugin, name, package } => Opened::Overlay(crate::app::any_host_sheet(&name, Cmd::Plugin(PluginCmd::AllowAnyHost(plugin, package)))),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
+            Act::DownloadFolder(path) => Opened::Overlay(Overlay::Input {
+                title: tr("Folder for new downloads (empty for app storage)").into(),
+                text: path.unwrap_or_default(),
+                secret: false,
+                target: Target::DownloadLocation,
+            }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
         },
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
@@ -1657,6 +1664,13 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     let counts = text::message(tr("{value1} · {value2} · {value3} on this device"), &[("value1", (counted(indexed_songs, "song", "songs")).to_string()), ("value2", (counted(albums, "album", "albums")).to_string()), ("value3", (counted(artists, "artist", "artists")).to_string())]);
                     chore(tr("Offline search"), counts, tr("Update"), Chore::SyncLibrary)
                 }
+                SettingsAction::DownloadFolder => Row::Action {
+                    title: tr("Download location").into(),
+                    detail: p.download_folders.selected.clone().unwrap_or_else(|| tr("App storage").into()),
+                    button: tr("Choose").into(),
+                    enabled,
+                    action: Act::DownloadFolder(p.download_folders.selected.clone()),
+                },
                 SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), Chore::DownloadLibrary),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),

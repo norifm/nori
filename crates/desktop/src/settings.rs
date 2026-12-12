@@ -140,6 +140,7 @@ pub struct Facts {
 
 /// Row name of the output device choice (a desktop setting, not the core's).
 const DEVICE: &str = "!device";
+pub const DOWNLOAD_FOLDER: &str = "downloadFolder";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
@@ -646,6 +647,14 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
                     action(tr("Offline search"), counts, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
+                }
+                SettingsAction::DownloadFolder => {
+                    let mut options = vec![(tr("App storage").into(), String::new())];
+                    if let Some(path) = &p.download_folders.selected {
+                        options.push((path.clone(), path.clone()));
+                    }
+                    options.push((tr("Choose folder…").into(), String::new()));
+                    Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
                 SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
@@ -2540,7 +2549,7 @@ mod tests {
         let specs: Vec<String> = settings_model::specs().into_iter().map(|s| s.name).collect();
         for tab in 0..7 {
             for (_, rows) in groups(&Default::default(), &p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
-                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE) {
+                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE && r.name != DOWNLOAD_FOLDER) {
                     let name = toggled(&r.name, r.on).0;
                     assert!(specs.iter().any(|s| s == name), "{name} is not a core setting");
                     assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default(), &Default::default())).0.eq(name), "{name} has no words");
