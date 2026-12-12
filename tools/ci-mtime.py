@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save and restore tracked source file mtimes keyed by git blob SHA, so Cargo treats unchanged
+"""Save and restore source mtimes keyed by Git blob and tree IDs, so Cargo treats unchanged
 workspace and vendor crates from a CI cache as fresh while rebuilding any file whose content changed.
 
 Usage:
@@ -21,19 +21,24 @@ def git(root, *args):
 
 
 def clean_tracked(root):
-    """Map of tracked path -> git blob hex for every clean working-tree file (skipping submodules)."""
-    blobs = {}
-    for entry in git(root, "ls-files", "-s", "-z").split(b"\0"):
+    """Include directories because Cargo watches their own mtimes for rerun-if-changed."""
+    entries = {}
+    for entry in git(root, "ls-tree", "-rtz", "HEAD").split(b"\0"):
         if not entry:
             continue
         meta, path = entry.split(b"\t", 1)
-        mode, blob, _ = meta.split(b" ")
-        if mode != b"160000":
-            blobs[os.fsdecode(path)] = blob.decode()
-    for path in git(root, "diff", "--name-only", "-z").split(b"\0"):
-        if path:
-            blobs.pop(os.fsdecode(path), None)
-    return blobs
+        _, kind, oid = meta.split(b" ")
+        if kind != b"commit":
+            entries[os.fsdecode(path)] = oid.decode()
+    # A Git tree describes the directory only if no local changes or generated files are present.
+    changed = git(root, "diff", "--no-renames", "--name-only", "-z", "HEAD")
+    others = git(root, "ls-files", "--others", "--directory", "-z")
+    for path in (changed + others).split(b"\0"):
+        rel = os.fsdecode(path).rstrip("/")
+        while rel:
+            entries.pop(rel, None)
+            rel = rel.rpartition("/")[0]
+    return entries
 
 
 def set_mtime(path, mtime_ns):
@@ -43,18 +48,18 @@ def set_mtime(path, mtime_ns):
 
 def save(root, state_path):
     entries = {}
-    for rel, blob in clean_tracked(root).items():
+    for rel, oid in clean_tracked(root).items():
         p = root / rel
         try:
             st = os.stat(p, follow_symlinks=False)
         except OSError:
             continue
-        entries[rel] = [blob, st.st_mtime_ns]
+        entries[rel] = [oid, st.st_mtime_ns]
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(entries, separators=(",", ":")))
     tmp.replace(state_path)
-    print(f"ci-mtime: saved {len(entries)} file mtimes to {state_path}", file=sys.stderr)
+    print(f"ci-mtime: saved {len(entries)} mtimes to {state_path}", file=sys.stderr)
 
 
 def newest_fingerprint_ns(root):
@@ -85,10 +90,10 @@ def restore(root, state_path):
     changed = 0
     # Changed files must be newer than every cached artifact, whichever runner's clock dated it.
     newer_ns = max(time.time_ns(), state_path.stat().st_mtime_ns, newest_fingerprint_ns(root)) + 1_000_000_000
-    for rel, blob in clean_tracked(root).items():
+    for rel, oid in clean_tracked(root).items():
         p = root / rel
         prev = saved.get(rel)
-        if prev is not None and prev[0] == blob:
+        if prev is not None and prev[0] == oid:
             try:
                 set_mtime(p, int(prev[1]))
                 restored += 1
@@ -100,7 +105,7 @@ def restore(root, state_path):
             except OSError:
                 pass
             changed += 1
-    print(f"ci-mtime: restored {restored} file mtimes ({changed} changed or new)", file=sys.stderr)
+    print(f"ci-mtime: restored {restored} mtimes ({changed} changed or new)", file=sys.stderr)
 
 
 def main():

@@ -730,8 +730,8 @@ The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo
 job takes the latest available cache for its platform and Rust version. When the job compiles anything,
 `cargo-cache-save` saves the result under the commit SHA. The release test job reads the same cache.
 
-`tools/ci-mtime.py` records the Git blob IDs and timestamps of tracked files alongside the cache.
-It restores timestamps for unchanged files so Cargo can reuse their build outputs.
+`tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
+unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
 
 The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for tools/ci-mtime.py with real Cargo freshness checks."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -60,6 +61,49 @@ class CiMtime(unittest.TestCase):
 
         self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
         self.assertEqual(self.compiled(self.repo), ["b"])
+
+    def test_watched_directory_rebuilds_only_when_its_contents_change(self):
+        src = self.repo / "a/src"
+        (self.repo / "a/build.rs").write_text('fn main() { println!("cargo:rerun-if-changed=src"); }')
+        nested = src / "inputs"
+        nested.mkdir()
+        (nested / "first").write_text("one")
+        self.run_in(self.repo, "git", "add", "a")
+        self.run_in(self.repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "watch src")
+        state = self.repo / "target/state.json"
+        self.compiled(self.repo)
+        self.run_in(self.repo, sys.executable, SCRIPT, "save", str(state))
+
+        # A fresh checkout gives even unchanged directories a new timestamp.
+        for directory in (src, nested):
+            os.utime(directory, None)
+        self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
+        self.assertEqual(self.compiled(self.repo), [])
+
+        extra = nested / "second"
+        for change in ("add", "edit", "delete"):
+            with self.subTest(change=change):
+                if change == "delete":
+                    extra.unlink()
+                else:
+                    extra.write_text(change)
+                self.run_in(self.repo, "git", "add", "-A")
+                self.run_in(self.repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", change)
+                for directory in (src, nested):
+                    os.utime(directory, (1, 1))
+                self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
+                self.assertEqual(self.compiled(self.repo), ["a"])
+                self.run_in(self.repo, sys.executable, SCRIPT, "save", str(state))
+
+    def test_local_changes_exclude_their_ancestors_from_saved_timestamps(self):
+        (self.repo / "a/src/local.rs").write_text("generated")
+        (self.repo / "b/src/lib.rs").write_text("changed")
+        state = self.repo / "target/state.json"
+        self.run_in(self.repo, sys.executable, SCRIPT, "save", str(state))
+        entries = json.loads(state.read_text())
+        self.assertIn("a/src/lib.rs", entries)
+        for path in ("a", "a/src", "b", "b/src", "b/src/lib.rs"):
+            self.assertNotIn(path, entries)
 
     def test_older_commit_change_still_rebuilds(self):
         # Even if a branch edit has a timestamp OLDER than the saved cache, blob mismatch forces rebuild.
