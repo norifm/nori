@@ -224,7 +224,7 @@ async function makeGroup(name, ids) {
 }
 
 await page.goto(url, { waitUntil: "load" });
-await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
+await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page);
 const start = await facts();
 report.start = { coreMs: start.coreMs, loginMs: start.loginMs, homeAlbums: start.albums };
@@ -236,7 +236,7 @@ const album = (name, artist) => fixture(albums, name, artist).id;
 if (!only || only.includes("browse")) {
   const counts = {};
   const firstArtist = (await read({ kind: "artists" })).artists[0]?.id;
-  for (const [h, top, sel] of [["#/library", "library", ".sections a"], ["#/albums/alphabeticalByName", "albums", ".grid .card"], ["#/artists", "artists", ".names .name, .grid .card"], ["#/genres", "genres", ".lines li"], ["#/songs", "songs", ".songs li"], [`#/artist/${firstArtist}`, "artist", ".card, .songs li"], ["#/settings", "settings", "[data-page]"], ["#/settings/Playing", "settings", "[data-setting]"]]) {
+  for (const [h, top, sel] of [["#/library", "all", ".grid .card"], ["#/albums/alphabeticalByName", "albums", ".grid .card"], ["#/artists", "artists", ".names .name, .grid .card"], ["#/genres", "genres", ".lines li"], ["#/songs", "songs", ".songs li"], [`#/artist/${firstArtist}`, "artist", ".card, .songs li"], ["#/settings", "settings", "[data-page]"], ["#/settings/Playing", "settings", "[data-setting]"]]) {
     await hash(h, top);
     counts[h] = await page.$$eval(sel, (e) => e.length);
     expect(counts[h] > 0 && !(await facts()).pageError, `${h} lists something`);
@@ -495,7 +495,7 @@ async function early(at) {
   await p.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await p.setCacheEnabled(false);
   await p.goto(at, { waitUntil: "load" });
-  await p.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 120000 });
+  await p.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 120000 });
   await signIn(p, 120000);
   const shown = await p.evaluate(() => performance.now());
   const id = album("Second Wind", "Alpha Waves");
@@ -558,7 +558,7 @@ if (!only || only.includes("recolor")) {
   /** Opens `view` in a page loaded fresh in the appearance worn now, once it has its colors. */
   async function fresh(view) {
     await page.reload({ waitUntil: "load" });
-    await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000 });
+    await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
     await views[view].open();
     await page.waitForFunction((sels) => sels.every((s) => document.querySelector(s)), { timeout: 30000 }, Object.values(views[view].layers));
   }
@@ -634,7 +634,7 @@ if (!only || only.includes("recolor")) {
   await page.emulateMediaFeatures([]);
   await ask("setting", "theme", "SYSTEM");
   await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000 });
+  await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
 }
 
 /** Opens pane `name` (lyrics, queue, devices, jam) in the side sheet, from the player bar. */
@@ -1612,7 +1612,7 @@ if (!only || only.includes("reopen")) {
   await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > 23000, { timeout: 30000, polling: 100 });
   const was = await now();
   await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(async () => window.nori.playerReadyAt !== undefined && JSON.parse(await window.ask("now"))?.song, { timeout: 60000, polling: 250 });
+  await page.waitForFunction(async () => window.nori?.playerReadyAt !== undefined && JSON.parse(await window.ask("now"))?.song, { timeout: 60000, polling: 250 });
   const back = await now();
   report.reopen = { song: [was.song?.title, back.song?.title], ms: [was.positionMs, back.positionMs], state: back.state, queue: [was.queue.length, back.queue.length] };
   expect(back.song?.id === was.song?.id && back.state === "Idle" && Math.abs(back.positionMs - was.positionMs) < 1500 && back.queue.length === was.queue.length, "a page closed while it plays comes back paused at the song and place it left, with its queue");
@@ -1622,7 +1622,7 @@ if (!only || only.includes("tabs")) {
   // One tab owns the databases: a second shows that nori is open elsewhere, and takes it over on asking.
   const second = await browser.newPage();
   await second.goto(url, { waitUntil: "load" });
-  await second.waitForFunction(() => window.nori.elsewhere, { timeout: 30000 });
+  await second.waitForFunction(() => window.nori?.elsewhere, { timeout: 30000 });
   await second.click("#use-here");
   // A tab in the background draws no frames: polled by time.
   await page.waitForFunction(() => window.nori.movedAway, { timeout: 30000, polling: 250 });
@@ -1638,7 +1638,7 @@ if (!only || only.includes("tabs")) {
   // The closed tab lets the databases go a moment later.
   await page.evaluate(() => navigator.locks.request("nori-databases", () => {}));
   await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000 });
+  await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
 }
 
 if (!only || only.includes("offline")) {
@@ -1647,11 +1647,11 @@ if (!only || only.includes("offline")) {
   await page.waitForFunction(() => window.nori.serviceWorker, { timeout: 30000, polling: 250 });
   await page.evaluate(() => (location.hash = "#/"));
   await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null && window.nori.page === "home", { timeout: 60000, polling: 250 });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null && window.nori?.page === "home", { timeout: 60000, polling: 250 });
   const reload = async () => {
     const t0 = Date.now();
     await page.reload({ waitUntil: "load" });
-    await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000, polling: 50 });
+    await page.waitForFunction(() => window.nori?.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000, polling: 50 });
     return Date.now() - t0;
   };
   const cachedMs = await reload();
@@ -1686,7 +1686,7 @@ if (!only || only.includes("offline")) {
       await page.waitForFunction(async () => !!(await navigator.serviceWorker.getRegistration()).waiting, { timeout: 30000, polling: 250 });
       const before = await page.evaluate(() => caches.keys());
       await page.reload({ waitUntil: "load" });
-      await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000, polling: 250 });
+      await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000, polling: 250 });
       const after = await page.evaluate(() => caches.keys());
       report.update = { before, after };
       expect(after.length === 1 && after[0] === `nori-${build}0`, "a new build takes over at the next load, the old one's files gone");
@@ -1713,7 +1713,7 @@ async function slowStart(at) {
   const p = await browser.newPage();
   await p.setViewport({ width: 1280, height: 800 });
   await p.goto(at, { waitUntil: "load" });
-  await p.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
+  await p.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 60000 });
   await signIn(p, 60000);
   const id = album("Second Wind", "Alpha Waves");
   await p.evaluate((x) => (location.hash = `#/album/${x}`), id);

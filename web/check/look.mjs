@@ -15,7 +15,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
 const shot = (n) => page.screenshot({ path: `${out}/${n}.png` });
 await page.goto(url, { waitUntil: "load" });
-await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
+await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page, 60000);
 await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
 await wait(1500);

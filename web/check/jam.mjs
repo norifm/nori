@@ -45,7 +45,7 @@ async function open(name, rate) {
   page.on("pageerror", (e) => logs.push(`${name} pageerror: ${e}`));
   page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && logs.push(`${name} console: ${m.text()}`));
   await page.goto(url, { waitUntil: "load" });
-  await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
+  await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 60000 });
   await signIn(page, 60000);
   await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
   return page;

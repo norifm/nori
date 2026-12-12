@@ -39,7 +39,7 @@ async function go(h, top) {
 }
 
 await page.goto(url, { waitUntil: "load" });
-await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
+await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page, 60000);
 await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
 const albums = await albumList(page);
@@ -66,11 +66,11 @@ for (const [theme, season] of [["LIGHT", "AUTUMN"], ["DARK", "AUTUMN"], ["LIGHT"
     await page.setViewport({ width, height, deviceScaleFactor: scale, isMobile: size === "phone", hasTouch: size === "phone" });
     // The page wears the theme it reads as it starts.
     await page.reload({ waitUntil: "load" });
-    await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000 });
+    await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
     const name = (what) => `${what}-${size}-${look}`;
     await go("#/home", "home");
     await shot(name("home"));
-    await go("#/library", "library");
+    await go("#/library", "all");
     await shot(name("library"));
     await go(`#/album/${sung.id}`, "album");
     await shot(name("album"));

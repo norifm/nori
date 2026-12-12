@@ -3,7 +3,7 @@
 
 /** Signs `page` in unless it opened a profile, and waits for Home. */
 export async function signIn(page, timeout = 30000) {
-  await page.waitForFunction(() => window.nori.page === "home" || document.querySelector("#welcome, #login"), { timeout });
+  await page.waitForFunction(() => window.nori?.page === "home" || document.querySelector("#welcome, #login"), { timeout });
   if (await page.$("#welcome")) {
     await page.click("#welcome [data-kind=subsonic]");
     await page.click("#welcome-continue");

@@ -22,7 +22,7 @@ await page.setViewport({ width: 1280, height: 800 });
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 await page.goto(url, { waitUntil: "load" });
-await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
+await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page, 60000);
 
 /** Types `q` into the search field on show and sends it, as a person would. */
@@ -58,7 +58,7 @@ for (const theme of ["LIGHT", "DARK"]) {
   for (const [w, h, scale, size] of [[1600, 1000, 1, "1600x1000"], [1280, 800, 1, "1280x800"], [390, 844, 2, "phone"]]) {
     await page.setViewport({ width: w, height: h, deviceScaleFactor: scale, isMobile: size === "phone", hasTouch: size === "phone" });
     await page.reload({ waitUntil: "load" });
-    await page.waitForFunction(() => window.nori.page !== undefined, { timeout: 60000 });
+    await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
     for (const q of ["alpha", "first", "track", "zzzz"]) {
       await search(q);
       await page.screenshot({ path: `${out}/${prefix}web-${size}-${look}-${q}.png` });

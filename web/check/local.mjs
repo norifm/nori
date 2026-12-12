@@ -141,7 +141,7 @@ await page.keyboard.press("Escape");
 
 // Another visit: the folder kept is read again at once.
 await page.goto(url, { waitUntil: "load" });
-await until(() => window.nori.page === "home", 60000);
+await until(() => window.nori?.page === "home", 60000);
 await until(async () => (await window.ask("local_waits")) == null, 15000).catch(() => {});
 expect((await ask("local_waits")) == null && !(await page.$("#folder-again")), "the folder is read again without asking");
 const before = (await page.evaluate(async () => (await window.nori.heard?.()) ?? null))?.seconds ?? 0;
