@@ -141,12 +141,11 @@
     <string name="settings_language">Idioma</string>
     <string name="settings_language_system">Sistema</string>
     <string name="settings_season">Estación</string>
-    <string name="settings_season_follow">Siga el calendario</string>
+    <string name="settings_season_follow">Seguir las estaciones</string>
     <string name="settings_season_spring">Primavera</string>
     <string name="settings_season_summer">Verano</string>
     <string name="settings_season_autumn">Otoño</string>
     <string name="settings_season_winter">Invierno</string>
-    <string name="settings_season_next">%1$s viene en %2$s</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_section_sources">Fuentes</string>
     <string name="settings_lyrics_sweep">Resalta las palabras al cantarse</string>

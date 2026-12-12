@@ -13276,7 +13276,7 @@ pub(crate) mod tests {
         ui.set_settings_tabs(ModelRc::new(VecModel::from(["Profiles", "Playback", "Sound"].map(SharedString::from).to_vec())));
         ui.set_settings(ModelRc::new(VecModel::from(vec![
             crate::SettingRow { kind: 0, title: "SEASON".into(), ..Default::default() },
-            crate::SettingRow { kind: 3, name: "x".into(), title: "Follow the calendar".into(), first: true, last: true, enabled: true, ..Default::default() },
+            crate::SettingRow { kind: 1, name: "x".into(), title: "Follow the seasons".into(), first: true, last: true, enabled: true, ..Default::default() },
         ])));
         ui.set_view(View::Settings);
         let chosen = Rc::new(std::cell::Cell::new(-1));

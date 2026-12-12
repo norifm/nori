@@ -1,7 +1,7 @@
 <script lang="ts">
   // The look, as Android's Appearance has it: the four season tiles (each its season's paper with its kanji in
   // its accent and its name under it, the one worn ringed in that accent; picking one stops following the
-  // calendar), Follow the calendar, then System, Day, Night or Midnight. The core keeps the settings and hands
+  // calendar), Follow the seasons, then System, Day, Night or Midnight. The core keeps the settings and hands
   // out the colors.
   import { ask } from "../rpc";
   import { refreshLanguage } from "../state/i18n.svelte";
@@ -56,7 +56,7 @@
   </div>
   <div class="group">
     <label class="group-row" data-setting="season">
-      <span class="words"><span>{W.seasonFollow}</span>{#if following}<span class="sub">{W.seasonNext(named(worn.next), worn.nextMonth, worn.nextDay)}</span>{/if}</span>
+      <span class="words">{W.seasonFollow}</span>
       <input type="checkbox" class="switch" checked={following} onchange={(e) => void set("season", e.currentTarget.checked ? "FOLLOW" : worn.season)} />
     </label>
   </div>

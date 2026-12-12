@@ -5,7 +5,6 @@
 "%1$@ Some of it was lost: %2$@." = "%1$@ Część przepadła: %2$@.";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@ Potrwa to %@ i zużyje sporo baterii, więc najlepiej podłączyć ładowarkę. W przeciwnym razie utwory będą analizowane podczas odtwarzania.";
-"%@ comes in on %u %@" = "%@: od %u (%@)";
 "%@ didn't answer in time." = "%@ nie odpowiedział na czas.";
 "%@ ended the jam" = "%@ kończy wspólne słuchanie";
 "%@ is on %@, so it takes only songs from there" = "%@ korzysta z %@ i przyjmuje utwory tylko z tego źródła";
@@ -74,13 +73,11 @@
 "Appearance" = "Wygląd";
 "Applied %@. The equalizer screen now holds that curve." = "Zastosowano %@. Krzywą widać teraz na ekranie korektora.";
 "Apply" = "Zastosuj";
-"April" = "Kwiecień";
 "Artist" = "Wykonawca";
 "Artists" = "Wykonawcy";
 "Asked" = "Poproszono";
 "At least %@" = "Co najmniej %@";
 "At most %@" = "Co najwyżej %@";
-"August" = "Sierpień";
 "Australian Dollar" = "Dolar australijski";
 "AutoEQ curves" = "Krzywe AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "Brak krzywej AutoEQ dla tego modelu. Zniknie z listy.";
@@ -160,7 +157,6 @@
 "Danish Krone" = "Korona duńska";
 "Database error. %@" = "Błąd bazy danych. %@";
 "Day" = "Dzień";
-"December" = "Grudzień";
 "Delete %@" = "Usuń %@";
 "Details" = "Szczegóły";
 "Detecting beats for %@…" = "Wykrywanie rytmu w %@…";
@@ -197,14 +193,13 @@
 "Favorite albums" = "Ulubione albumy";
 "Favorite playlists" = "Ulubione playlisty";
 "Favorites" = "Ulubione";
-"February" = "Luty";
 "Filling the offline index…" = "Tworzenie indeksu offline…";
 "Find missing lyrics online" = "Szukaj brakujących tekstów w sieci";
 "Finding lyrics for %@…" = "Szukanie tekstu do %@…";
 "Finding songs: %lld of %lld" = "Szukanie utworów: %lld z %lld";
 "Finish in Safari, or scan to pay on your phone" = "Dokończ w Safari lub zeskanuj kod, aby zapłacić telefonem";
 "Flat" = "Płasko";
-"Follow the calendar" = "Zgodnie z kalendarzem";
+"Follow the seasons" = "Zgodnie z porami roku";
 "Fonts and data" = "Czcionki i dane";
 "For you" = "Dla Ciebie";
 "Forget" = "Zapomnij";
@@ -258,13 +253,10 @@
 "Its songs are files on one device and play only there." = "Utwory są zapisane na jednym urządzeniu i tylko na nim można ich słuchać.";
 "Jam" = "Wspólne słuchanie";
 "Jam · %@ · %@" = "Wspólne słuchanie · %@ · %@";
-"January" = "Styczeń";
 "Japanese Yen" = "Yen japoński";
 "Join" = "Dołącz";
 "Join a Jam" = "Dołącz do wspólnego słuchania";
 "Joining…" = "Dołączanie…";
-"July" = "Lipiec";
-"June" = "Czerwiec";
 "Keep" = "Zachowaj";
 "Keep albums gapless" = "Odtwarzaj albumy bez przerw";
 "Keep going" = "Kontynuuj";
@@ -305,8 +297,6 @@
 "Low shelf (slope)" = "Półkowy dolny (nachylenie)";
 "Lyrics" = "Tekst";
 "Make it yours" = "Dostosuj do siebie";
-"March" = "Marzec";
-"May" = "Maj";
 "Midnight" = "Północ";
 "Mixing" = "Miksowanie";
 "Mondays" = "poniedziałki";
@@ -362,9 +352,7 @@
 "Nothing switches and nothing is offered" = "Bez przełączania i bez propozycji";
 "Nothing to play" = "Brak utworów do odtworzenia";
 "Nothing to put back" = "Brak utworów do przywrócenia";
-"November" = "Listopad";
 "OK" = "OK";
-"October" = "Październik";
 "Off" = "Wyłączone";
 "Offers a matching AutoEQ curve when one is known" = "Proponuje krzywą AutoEQ, jeśli istnieje dla tego modelu";
 "Offline index: %@" = "Indeks offline: %@";
@@ -461,7 +449,6 @@
 "Security" = "Bezpieczeństwo";
 "Self-signed certificate" = "Certyfikat samopodpisany";
 "Sends the password instead of a token. Set automatically when the server requires it." = "Wysyła hasło zamiast tokenu. Włączane samo, gdy serwer tego wymaga.";
-"September" = "Wrzesień";
 "Server" = "Serwer";
 "Server URL" = "URL serwera";
 "Server not found. Check the address." = "Nie znaleziono serwera. Sprawdź adres.";

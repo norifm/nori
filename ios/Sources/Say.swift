@@ -665,7 +665,7 @@ enum Say {
         default: return L("Favorite albums")
         }
     }
-    static var followSeasons: String { L("Follow the calendar") }
+    static var followSeasons: String { L("Follow the seasons") }
     /// A mode of the `theme` setting.
     static func mode(_ value: String) -> String {
         switch value {
@@ -686,11 +686,6 @@ enum Say {
     static var groupAboutSummary: String { L("Version, updates, licenses") }
     /// A season by the core's number (0 spring to 3 winter).
     static var seasons: [(String, String)] { [(L("Spring"), "春"), (L("Summer"), "夏"), (L("Autumn"), "秋"), (L("Winter"), "冬")] }
-    private static var months: [String] { [L("January"), L("February"), L("March"), L("April"), L("May"), L("June"), L("July"), L("August"), L("September"), L("October"), L("November"), L("December")] }
-    /// "Winter comes in on 7 November".
-    static func seasonNow(_ now: NoriSeasonNow) -> String {
-        LF("%@ comes in on %u %@", seasons[Int(now.next)].0, now.next_day, months[Int(now.next_month) - 1])
-    }
 
     // What controls drawn as glyphs say to VoiceOver, from Android's strings.xml.
     static var pause: String { L("Pause") }

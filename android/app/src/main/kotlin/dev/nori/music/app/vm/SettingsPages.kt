@@ -75,11 +75,11 @@ sealed interface SettingRow {
     /**
      * The four seasons' themes as tiles, each with its paper, accent and on dots, and following the calendar
      * as a switch under them: [chosen] is the core's value, [following] the value that follows, [now] the
-     * season the calendar is in (as [tiles] index), and [follow] the next change while following.
+     * season the calendar is in (as [tiles] index).
      */
     data class Seasons(
         val key: String, val name: String, val title: String, val tiles: List<SeasonTile>, val chosen: String,
-        val following: String, val now: Int, val followTitle: String, val follow: String,
+        val following: String, val now: Int, val followTitle: String,
     ) : SettingRow
     /** A saved server; the one in use carries its [libraries] when it has more than one, under [note]. */
     /**
@@ -636,13 +636,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SeasonTile(season, o.value, o.label, c.page.toInt(), c.accent.toInt())
         }
         val now = dev.nori.music.ffi.look.seasonNow(today.monthValue.toUInt(), today.dayOfMonth.toUInt(), southern)
-        val following = value == options.first().value
-        val follow = if (!following) "" else {
-            val next = java.time.MonthDay.of(now.nextMonth.toInt(), now.nextDay.toInt())
-            val date = java.time.format.DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), "dMMMM"))
-            str(R.string.settings_season_next, tiles.first { it.season == now.next }.label, next.atYear(today.year).format(date))
-        }
-        return SettingRow.Seasons(key, "season", title, tiles, value, options.first().value, tiles.indexOfFirst { it.season == now.season }, options.first().label, follow)
+        return SettingRow.Seasons(key, "season", title, tiles, value, options.first().value, tiles.indexOfFirst { it.season == now.season }, options.first().label)
     }
 
     fun setting(spec: SettingSpec, value: String, chips: Boolean, enabled: Boolean): SettingRow? {

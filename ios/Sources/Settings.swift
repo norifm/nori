@@ -248,7 +248,7 @@ final class AppearancePage: CardsPage {
         follow.onTintColor = Theme.switchOn
         // Off keeps the season the calendar has now.
         follow.addAction { picked(Theme.mode, follow.isOn ? "FOLLOW" : Theme.seasons[Int(now.season)]) }
-        let followCard = GroupCard([GroupRow(Say.followSeasons, subtitle: Say.seasonNow(now), trailing: follow)])
+        let followCard = GroupCard([GroupRow(Say.followSeasons, trailing: follow)])
         let gap = UIView()
         gap.heightAnchor.constraint(equalToConstant: 10).isActive = true
         return [GroupLabel(Say.appearance), modeRow(modes), GroupLabel(Say.season), tiles, gap, followCard]

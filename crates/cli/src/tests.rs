@@ -5097,7 +5097,7 @@ fn the_look_is_taken_as_it_is_picked() {
         key(&mut a, KeyCode::Char('s'));
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-look-{name}"), &s);
-        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the calendar", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_start(), "‹ Back"] {
+        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the seasons", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_start(), "‹ Back"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("Skip"), "none on the last:\n{s}");

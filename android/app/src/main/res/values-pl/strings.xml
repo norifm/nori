@@ -141,12 +141,11 @@
     <string name="settings_language">Język</string>
     <string name="settings_language_system">System</string>
     <string name="settings_season">Pora roku</string>
-    <string name="settings_season_follow">Zgodnie z kalendarzem</string>
+    <string name="settings_season_follow">Zgodnie z porami roku</string>
     <string name="settings_season_spring">Wiosna</string>
     <string name="settings_season_summer">Lato</string>
     <string name="settings_season_autumn">Jesień</string>
     <string name="settings_season_winter">Zima</string>
-    <string name="settings_season_next">%1$s zaczyna się %2$s</string>
     <string name="settings_section_display">Ekran</string>
     <string name="settings_section_sources">Źródła</string>
     <string name="settings_lyrics_sweep">Podświetla słowa w rytmie śpiewu</string>

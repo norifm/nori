@@ -1053,7 +1053,7 @@ impl Nori {
     }
 
     /// The colors the page wears on a date in the browser's zone, from the season and appearance
-    /// settings: `{ season (the calendar's now), next, nextMonth, nextDay (the season after and its first day),
+    /// settings: `{ season (the calendar's now),
     /// dark, page, surface, ink, ink2, idle, hair, outline, accent, on, onAccent, still, tiles }`, the colors each a
     /// `#rrggbb`; `still` when the Motion setting asks for less than full motion; `tiles` the four seasons'
     /// `{ season, page, accent }` in the appearance worn (Night's, not black, in Midnight).
@@ -1074,7 +1074,7 @@ impl Nori {
             })
             .collect();
         json!({
-            "season": name(now.season), "next": name(now.next), "nextMonth": now.next_month, "nextDay": now.next_day, "dark": dark, "page": hex(palette.page), "surface": hex(palette.surface), "ink": hex(palette.ink),
+            "season": name(now.season), "dark": dark, "page": hex(palette.page), "surface": hex(palette.surface), "ink": hex(palette.ink),
             "ink2": hex(r.on_surface_variant), "idle": hex(nori_look::theme::idle_icon(palette.ink, palette.page)), "hair": hex(r.outline_variant), "outline": hex(r.outline),
             "accent": hex(palette.accent), "on": hex(palette.on), "onAccent": hex(r.on_primary),
             "still": prefs.motion != nori_core::settings::Motion::Full, "tiles": tiles,

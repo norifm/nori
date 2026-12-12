@@ -1486,7 +1486,7 @@ fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
         ("crossfadeSec", v) => off_or(v, &|v| format!("{v} s")),
-        ("season", "FOLLOW") => tr("Follow the calendar").into(),
+        ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", v) => season_tiles().iter().find(|t| t.2 == v).map_or(v, |t| t.0).into(),
         ("theme", "SYSTEM") => tr("System").into(),
         ("theme", "LIGHT") => tr("Day").into(),
@@ -1547,7 +1547,7 @@ fn season_tiles() -> [(&'static str, &'static str, &'static str, ThemeSeason); 4
 }
 
 /// The season setting as the four seasons, the one worn marked, each with its theme's accent in the mode
-/// the interface is in (`dark`), then the switch that follows the calendar, saying when the next comes in.
+/// the interface is in (`dark`), then the switch to follow the seasons.
 fn season_rows(r: &settings_pages::SettingsRow, p: &StoredPrefs, dark: bool, today: Day) -> Option<Vec<Row>> {
     let RowItem::Setting { spec, .. } = &r.item else { return None };
     if spec.name != "season" {
@@ -1565,19 +1565,8 @@ fn season_rows(r: &settings_pages::SettingsRow, p: &StoredPrefs, dark: bool, tod
             Row::Season { value: value.into(), name, kanji, accent, worn: is, picked: p.season == season, enabled: r.enabled }
         })
         .collect();
-    let next = tiles[now.next as usize].0;
-    let months = [tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"), tr("August"), tr("September"), tr("October"), tr("November"), tr("December")];
-    let detail = if following {
-        text::message(tr("{season} comes in on {month} {day}"), &[
-            ("season", next.into()),
-            ("month", months[now.next_month as usize - 1].into()),
-            ("day", now.next_day.to_string()),
-        ])
-    } else {
-        String::new()
-    };
     let to = season_follow_value(!following, today.month, today.day, today.southern);
-    rows.push(Row::Toggle { switch: Switch::Stores(spec.name.clone(), to.into()), title: option_words("season", "FOLLOW"), detail, on: following, enabled: r.enabled });
+    rows.push(Row::Toggle { switch: Switch::Stores(spec.name.clone(), to.into()), title: option_words("season", "FOLLOW"), detail: String::new(), on: following, enabled: r.enabled });
     Some(rows)
 }
 
@@ -2131,13 +2120,13 @@ mod tests {
             }).collect()
         };
         let follow = |sections: &[Section]| match sections[0].rows.last() {
-            Some(Row::Toggle { switch: Switch::Stores(name, value), title, on, detail, .. }) if name == "season" && title == "Follow the calendar" => (value.clone(), *on, detail.clone()),
+            Some(Row::Toggle { switch: Switch::Stores(name, value), title, on, detail, .. }) if name == "season" && title == "Follow the seasons" => (value.clone(), *on, detail.clone()),
             other => panic!("{other:?}"),
         };
         let following = look(ThemeSeason::Follow, nori_core::settings::ThemeMode::Dark);
         let s = |v: &str, worn, picked| (v.to_string(), worn, picked);
         assert_eq!(seasons(&following), [s("SPRING", false, false), s("SUMMER", false, false), s("AUTUMN", true, false), s("WINTER", false, false)], "the calendar's worn, none picked");
-        assert_eq!(follow(&following), ("AUTUMN".into(), true, "Winter comes in on November 7".into()), "off keeps the calendar's");
+        assert_eq!(follow(&following), ("AUTUMN".into(), true, String::new()), "off keeps the calendar's");
         let winter = look(ThemeSeason::Winter, nori_core::settings::ThemeMode::Dark);
         assert_eq!(seasons(&winter)[3], s("WINTER", true, true));
         let (value, on, detail) = follow(&winter);

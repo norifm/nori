@@ -76,8 +76,6 @@ struct Seasons {
     following: bool,
     /// The switch's row name: the setting and the value flipping it sets ([`toggled`]).
     switch: String,
-    /// "Winter comes in on November 7" while following.
-    detail: String,
 }
 
 fn season_names() -> [&'static str; 4] {
@@ -88,18 +86,8 @@ fn seasons(p: &StoredPrefs, today: Today) -> Seasons {
     let now = theme::season_now(today.month, today.day, today.southern);
     let following = p.season == ThemeSeason::Follow;
     let worn = season_of(p.season).unwrap_or(now.season) as i32;
-    let months = [tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"), tr("August"), tr("September"), tr("October"), tr("November"), tr("December")];
-    let detail = if following {
-        words::message(tr("{season} comes in on {month} {day}"), &[
-            ("season", season_names()[now.next as usize].into()),
-            ("month", months[now.next_month as usize - 1].into()),
-            ("day", now.next_day.to_string()),
-        ])
-    } else {
-        String::new()
-    };
     let switch = format!("season={}", season_follow_value(!following, today.month, today.day, today.southern));
-    Seasons { worn, following, switch, detail }
+    Seasons { worn, following, switch }
 }
 
 /// Which appearance the settings stand for ([`appearance_theme`]'s pick).
@@ -898,7 +886,7 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
             // the theme has no row on the desktop's page of the core, and it stands for it.
             let s = seasons(p, today);
             let tiles = Row { options: season_names().into_iter().zip(["Spring", "Summer", "Autumn", "Winter"]).map(|(label, value)| (label.into(), value.into())).collect(), ..r };
-            let follow = Row { kind: TOGGLE, name: s.switch, title: tr("Follow the calendar").into(), detail: s.detail, on: s.following, enabled: true, ..Default::default() };
+            let follow = Row { kind: TOGGLE, name: s.switch, title: option_words("season", "FOLLOW"), on: s.following, enabled: true, ..Default::default() };
             let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
             vec![tiles, follow, appearance]
         }).collect();
@@ -2500,12 +2488,12 @@ mod tests {
         let tiles = rows.row_data(at).unwrap();
         assert_eq!((tiles.options.row_count(), tiles.chosen), (4, 2), "the four seasons, autumn worn while following");
         let follow = rows.row_data(at + 1).unwrap();
-        assert_eq!((follow.on, follow.detail.as_str()), (true, "Winter comes in on November 7"));
+        assert!(follow.on && follow.detail.is_empty());
         // Turned off, it keeps the calendar's season.
         assert_eq!(toggled(&follow.name, false), ("season", "AUTUMN".to_string()));
         let fixed = StoredPrefs { season: ThemeSeason::Spring, ..StoredPrefs::default() };
         let s = seasons(&fixed, OCTOBER);
-        assert_eq!((s.worn, s.following, s.detail.as_str(), toggled(&s.switch, true).1.as_str()), (0, false, "", "FOLLOW"));
+        assert_eq!((s.worn, s.following, toggled(&s.switch, true).1.as_str()), (0, false, "FOLLOW"));
     }
 
     #[test]

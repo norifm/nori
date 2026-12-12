@@ -2,7 +2,7 @@
 // what happened; the words are the client's.
 
 import { failure } from "./errors";
-import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
+import { localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
@@ -798,10 +798,7 @@ export const W = localized({
   },
   // The season.
   season: "Season",
-  seasonFollow: "Follow the calendar",
-  /** Following the calendar: "Winter comes in on November 7". */
-  seasonNext: (next: string, month: number, day: number) =>
-    tf("%1$s comes in on %2$s", next, new Date(2001, month - 1, day).toLocaleDateString(i18n.lang === "en" ? "en-US" : i18n.lang, { month: "long", day: "numeric" })),
+  seasonFollow: "Follow the seasons",
   seasons: { SPRING: "Spring", SUMMER: "Summer", AUTUMN: "Autumn", WINTER: "Winter" } as Record<string, string>,
   volume: "Volume",
   moreResults: "All results",

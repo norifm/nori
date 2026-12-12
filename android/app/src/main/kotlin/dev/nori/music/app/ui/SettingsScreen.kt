@@ -232,7 +232,7 @@ private fun SeasonPicker(row: SettingRow.Seasons, onChange: (String) -> Unit) {
             }
         }
         GroupCard(Modifier.padding(top = 10.dp)) {
-            Toggle(row.followTitle, row.follow, following, divider = false) { on -> onChange(if (on) row.following else row.tiles[row.now].value) }
+            Toggle(row.followTitle, "", following, divider = false) { on -> onChange(if (on) row.following else row.tiles[row.now].value) }
         }
     }
 }
