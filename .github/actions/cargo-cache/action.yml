@@ -19,7 +19,7 @@ runs:
         echo "NORI_CARGO_CACHE_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
         {
           echo 'NORI_CARGO_CACHE_PATHS<<EOF'
-          printf '%s\n' target '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db' '~/.cache/nori-ci-mtimes'
+          printf '%s\n' target '!target/plugin-fixture/out' '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db' '~/.cache/nori-ci-mtimes'
           echo EOF
         } >> "$GITHUB_ENV"
     - uses: actions/cache/restore@v4

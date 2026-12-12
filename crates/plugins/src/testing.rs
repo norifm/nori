@@ -173,8 +173,11 @@ pub fn fixture(features: &str) -> PathBuf {
             std::fs::rename(&part, &cached).unwrap();
         }
     }
-    // One folder per call, in the checkout's target/: tests side by side don't overwrite each other's files.
+    // A previous run with the same PID may have left extra package files here.
     let folder = checkout().join("target/plugin-fixture/out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     std::fs::create_dir_all(folder.join("strings")).unwrap();
     std::fs::copy(&cached, folder.join("plugin.wasm")).unwrap();
     std::fs::copy(here.join("strings/en.toml"), folder.join("strings/en.toml")).unwrap();
