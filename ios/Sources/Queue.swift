@@ -240,6 +240,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     private func took(_ a: PageAnswer) {
         let part = { (key: String) in a.sections.first { $0.key == key }?.items ?? [] }
+        let previousPosition = history.count
         history = part("history")
         now = part("now")
         upcoming = part("next")
@@ -257,8 +258,11 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         if !opened, !now.isEmpty {
             opened = true
             table.scrollToRow(at: playing, at: .top, animated: false)
-        } else if !now.isEmpty, following, now.first?.key != followed, !table.hasActiveDrag {
-            table.scrollToRow(at: playing, at: .top, animated: !Motion.plain)
+        } else if !now.isEmpty, following, !table.hasActiveDrag {
+            let advanced = now.first?.key != followed
+            if advanced || previousPosition != history.count {
+                table.scrollToRow(at: playing, at: .top, animated: advanced && !Motion.plain)
+            }
         }
         followed = now.first?.key
         sketch?.finish()

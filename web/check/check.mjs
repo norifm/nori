@@ -804,11 +804,6 @@ if (!only || only.includes("queue")) {
   // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
   // glyph's ring ends where the pills do.
   const pills = await page.$$eval(".modes .mode", (b) => b.map((x) => x.dataset.setting ?? x.getAttribute("aria-label")));
-  const shuffled = (await now()).shuffle;
-  await page.click(".modes .mode[aria-label='Shuffle']");
-  await page.waitForFunction(async (was) => JSON.parse(await window.ask("now")).shuffle !== was, { timeout: 5000, polling: 100 }, shuffled).catch(() => {});
-  const shuffles = (await now()).shuffle !== shuffled;
-  await page.click(".modes .mode[aria-label='Shuffle']");
   const edges = await page.evaluate(() => {
     const box = (q) => document.querySelector(q).getBoundingClientRect();
     const ring = box(".keep .icon");
@@ -821,15 +816,10 @@ if (!only || only.includes("queue")) {
       buttons: box("#queue .row:not(.current) .tool:last-of-type").right,
     };
   });
-  // A lit setting pill's choices drop from its left edge, as Android's, and stay inside the pills' row;
-  // Automix, lit for this and put out again, the one nearer the row's end.
-  const mixOff = !!(await page.$(".modes .mode[data-setting=autoMix][aria-pressed='false']"));
-  if (mixOff) {
-    await page.click(".modes .mode[data-setting=autoMix]");
-    await page.waitForSelector(".modes .mode[data-setting=autoMix][aria-pressed='true']", { timeout: 5000 }).catch(() => {});
-  }
+  // Opening either picker and dismissing it leaves its mode alone, including Off.
   const drops = [];
-  for (const q of await page.$$(".modes .mode.wide[aria-pressed='true']")) {
+  for (const q of await page.$$(".modes .mode.wide")) {
+    const label = await q.evaluate((b) => b.getAttribute("aria-label"));
     const pill = await q.evaluate((b) => b.getBoundingClientRect().left);
     await q.click();
     await page.waitForSelector(".popover.drop .popover-item");
@@ -843,28 +833,55 @@ if (!only || only.includes("queue")) {
     drops.push({ pill, ...at });
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector(".popover.drop"), { timeout: 5000 }).catch(() => {});
+    expect(await q.evaluate((b) => b.getAttribute("aria-label")) === label, "dismissing the picker keeps " + label);
   }
-  if (mixOff) {
-    await page.click(".modes .mode[data-setting=autoMix]");
-    await page.waitForSelector(".popover.drop .popover-item");
-    await (await page.$$(".popover.drop .popover-item"))[0].click();
-    await page.waitForSelector(".modes .mode[data-setting=autoMix][aria-pressed='false']", { timeout: 5000 }).catch(() => {});
+  for (const name of ["autoMix", "autoFill"]) {
+    const pill = `.modes .mode[data-setting=${name}]`;
+    const on = await page.$eval(pill, (b) => b.getAttribute("aria-pressed") === "true");
+    for (const enabled of [!on, on]) {
+      await page.click(pill);
+      await page.waitForSelector(".popover.drop .popover-item");
+      await (await page.$$(".popover.drop .popover-item"))[enabled ? 1 : 0].click();
+      await page.waitForSelector(pill + `[aria-pressed='${enabled}']`, { timeout: 5000 });
+    }
   }
   await noPane();
-  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length, pills, shuffles, edges, drops };
+  report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length, pills, edges, drops };
   expect(from === "From Second Wind", "the queue says the album what plays next comes from");
   expect(bars.length === 1 && bars[0], "the playing bars are over the song heard's cover alone");
   expect(line === `${before[0].artist} — Second Wind`, "a row's second line is its artist, then its album");
   expect(heardHasNone, "the song heard has no Remove button");
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
   expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, Automix, shuffle and repeat");
-  expect(shuffles, "the queue's shuffle pill shuffles");
   expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
   expect(Math.abs(edges.ring - edges.pillsRight) < 1, "the + glyph's ring ends where the pills do");
-  expect(drops.length > 0 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");
+  expect(drops.length === 2 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");
   expect(drops.some((d) => Math.abs(d.left - d.pill) < 1), "a setting pill's choices drop from its left edge where they fit");
   expect(drops.every((d) => Math.abs(d.left - d.pill) < 1 || Math.abs(d.right - d.rowRight) < 1), "elsewhere they end where the row does");
   expect(after.length === before.length - 1 && after.filter((s) => s.title === title).length === before.filter((s) => s.title === title).length - 1, "a row's Remove button takes its song out");
+
+  // The pane can still be sliding out when its button turns off.
+  await page.waitForSelector("#queue", { hidden: true });
+  // Shuffle puts the playing song first. Follow it only while resting on it.
+  await playAlbum(album("Long Album", "Nori E2E"), 4);
+  await pane("queue");
+  const shuffle = ".modes .mode[aria-label='Shuffle']";
+  const playingTop = () => page.$eval("#queue .current", (row) => row.getBoundingClientRect().top);
+  const top = await playingTop();
+  for (const following of [true, false]) {
+    if (!following) await page.$eval("#queue", (list) => new Promise((resolve) => {
+      if (!list.scrollTop) throw new Error("expected History above the playing row");
+      list.addEventListener("scrollend", () => resolve(), { once: true });
+      list.scrollTop = 0;
+    }));
+    for (const on of [true, false]) {
+      await page.click(shuffle);
+      await page.waitForSelector(shuffle + `[aria-pressed='${on}']`, { timeout: 5000 });
+      if (following) expect(Math.abs(await playingTop() - top) < 1, "Shuffle keeps the playing row in place");
+      else expect(await page.$eval("#queue", (list) => list.scrollTop === 0), "Shuffle keeps the start of the list in view");
+    }
+  }
+  await noPane();
 }
 
 if (!only || only.includes("menus")) {

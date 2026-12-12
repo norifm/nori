@@ -11495,6 +11495,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn queue_modes_wait_for_a_choice_even_when_off() {
+        let ui = testing_window();
+        ui.set_has_song(true);
+        ui.set_inspector(Panel::Queue);
+        let prefs = nori_core::settings::StoredPrefs { auto_fill: None, ..Default::default() };
+        let modes = crate::settings::queue_settings(prefs, false);
+        ui.set_queue_settings(modes.clone());
+        let choices = Rc::new(RefCell::new(Vec::new()));
+        let seen = choices.clone();
+        ui.on_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
+        ui.show().unwrap();
+        settled(&ui);
+        for mode in modes.iter() {
+            let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
+            choose_option(&ui, &label, 2);
+        }
+        assert_eq!(&*choices.borrow(), &[("autoMix".into(), 2), ("autoFill".into(), 2)]);
+    }
+
+    #[test]
     fn the_queue_head_shows_what_the_queue_offers() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -13546,7 +13566,7 @@ pub(crate) mod tests {
         settled(ui);
     }
 
-    fn choose_sort(ui: &AppWindow, label: &str, index: usize) {
+    fn choose_option(ui: &AppWindow, label: &str, index: usize) {
         click(ui, label);
         // The menu has a 6 px inset and 32 px lines.
         let (left, top) = {
@@ -13602,7 +13622,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
         settled(&ui);
         assert!(middle(&ui, "Glass Harbour").unwrap().1 > middle(&ui, "Title").unwrap().1, "the bar stands over the songs");
-        choose_sort(&ui, "Title", 2);
+        choose_option(&ui, "Title", 2);
         click(&ui, "Filter");
         click(&ui, "Favorites");
         click(&ui, "Shuffle");
@@ -14059,11 +14079,11 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "all");
         let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).count();
         assert_eq!(bar_pills(), 1, "only the sort menu above the mixed list");
-        choose_sort(&ui, "Played", 1);
+        choose_option(&ui, "Played", 1);
         assert_eq!(picked.get(), (LibrarySort::ByName, false));
         ui.set_library_sort(1);
         settled(&ui);
-        choose_sort(&ui, "Name", 1);
+        choose_option(&ui, "Name", 1);
         assert_eq!(picked.get(), (LibrarySort::ByName, true));
         ui.set_album_sorts(strings(&["Title"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));

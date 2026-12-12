@@ -44,9 +44,7 @@
   /** Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first). */
   const modes = $derived([...settings].sort((a, b) => Number(a.name === "autoMix") - Number(b.name === "autoMix")));
   const set = (q: QueueSetting, o: string) => void ask("setting", q.name, o).then(() => ui.settingsRev++);
-  /** A setting's pill: off, a tap turns it on at its first choice; on, its choices drop under it. */
   const choose = (e: MouseEvent, q: QueueSetting) => {
-    if (!q.on && q.options.length > 1) return set(q, q.options[1]);
     ui.drop(e, q.options.map((o) => ({ label: W.choice(q.name, o), chosen: o === q.value, run: () => set(q, o) })));
   };
   const guest = $derived(!!remote.jam?.guest);
@@ -55,8 +53,6 @@
   const GLIDE_MS = 240;
   const CUBIC_OUT = "cubic-bezier(0.33, 1, 0.68, 1)";
   const still = () => document.documentElement.classList.contains("still");
-  /** The list's top padding, px, which rows scrolled up fade out across; a row resting below it is whole. */
-  const FADE_TOP = 20;
   /** The rows and their captions, each kept by what it is (a song by its id and which copy of it), so a
    * song moved is the same row moved. "Playing next" is kept by the song it follows: a new song brings a
    * new caption rather than gliding one through the rows. */
@@ -81,19 +77,23 @@
   // song takes over while the list rests on the one before. Scrolled somewhere else, it stays where it
   // was put; a song clicked in it is followed wherever the list was.
   let pinned = true;
-  /** Opened at the song heard at once; after that it glides to the next. */
-  let placed = false;
+  const shuffled = $derived(!!n?.shuffle);
+  let shownShuffle: boolean | undefined;
   const playing = () => list?.querySelector<HTMLElement>(".current");
+  // Only narrow layouts leave room for a fade above the first row.
+  const rowTop = (list: HTMLElement, row: HTMLElement) => row.offsetTop - parseFloat(getComputedStyle(list).paddingTop);
   $effect(() => {
     void current;
+    const sameOrder = shownShuffle === shuffled;
+    shownShuffle = shuffled;
     const el = playing();
     if (!list || !el || !pinned) return;
     // Where it is laid out, not where a glide draws it just now. Followed to the next song, the rows in
     // sight glide up from where they were drawn rather than the list jumping.
-    const by = el.offsetTop - FADE_TOP - list.scrollTop;
-    list.scrollTop = el.offsetTop - FADE_TOP;
-    if (placed && by && !still()) glide(list, by);
-    placed = true;
+    const top = rowTop(list, el);
+    const by = top - list.scrollTop;
+    list.scrollTop = top;
+    if (sameOrder && by && !still()) glide(list, by);
   });
   /** The rows in sight drawn `by` px lower than they are, gliding home; the captions fade back in. */
   function glide(list: HTMLElement, by: number) {
@@ -110,7 +110,7 @@
   function rested() {
     const el = playing();
     if (!list || !el) return;
-    pinned = Math.abs(el.offsetTop - FADE_TOP - list.scrollTop) < el.offsetHeight / 2;
+    pinned = Math.abs(rowTop(list, el) - list.scrollTop) < el.offsetHeight / 2;
   }
   /** Plays song `q` where the queue holds it now (a menu's song, wherever the queue moved it). */
   const jump = (q: QueueSong) => {
@@ -142,48 +142,51 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" style:--fade-top="{FADE_TOP}px" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
-  {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
-    {@const q = item.q}
-    {@const at = item.at}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li
-      class={q ? "row" : "head"}
-      animate:moved
-      transition:slide={{ duration: still() ? 0 : 180 }}
-      oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
-      class:current={q && at === current}
-      class:past={q && at < current}
-      data-row={q && n?.reorderable && at > current ? "" : undefined}
-      data-at={q ? at : undefined}
-    >
-      {#if q}
-        <span class="art">
-          <Cover src={q.cover} mark={sources.mark(q)} />
-          <!-- The song playing: its cover darkened under the playing bars, as the desktop's. -->
-          {#if at === current}<span class="now"><PlayingBars moving={player.advancing} /></span>{/if}
-        </span>
-        <span class="text">
-          <button class="play title clip" onclick={() => jump(q)}>{q.title ?? q.id ?? ""}</button>
-          <!-- The artists, then the album, which is cut first; each opens its page. -->
-          <span class="sub">
-            {#if q.artistId}<a class="artist clip" data-still href={itemHref("artist", q.artistId, { source: q.source })}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
-            {#if q.album}<span class="dash">&nbsp;—&nbsp;</span>{#if q.albumId}<a class="album clip" data-still href={itemHref("album", q.albumId, { source: q.source })}>{q.album}</a>{:else}<span class="album clip">{q.album}</span>{/if}{/if}
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
+  <!-- A new play order replaces the rows in place, without a move animation for every song. -->
+  {#key shuffled}
+    {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
+      {@const q = item.q}
+      {@const at = item.at}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <li
+        class={q ? "row" : "head"}
+        animate:moved
+        transition:slide={{ duration: still() ? 0 : 180 }}
+        oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
+        class:current={q && at === current}
+        class:past={q && at < current}
+        data-row={q && n?.reorderable && at > current ? "" : undefined}
+        data-at={q ? at : undefined}
+      >
+        {#if q}
+          <span class="art">
+            <Cover src={q.cover} mark={sources.mark(q)} />
+            <!-- The song playing: its cover darkened under the playing bars, as the desktop's. -->
+            {#if at === current}<span class="now"><PlayingBars moving={player.advancing} /></span>{/if}
           </span>
-        </span>
-        <!-- Who asked for it in the jam. -->
-        {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>{/if}
-        {#if q.id}
-          <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q) })}><Icon name="more-horiz" /></button>
-        {/if}
-        {#if at !== current}
-          <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
-        {/if}
-      {:else}{item.head}{/if}
-    </li>
-  {:else}
-    <li class="none">{W.nothingPlaying}</li>
-  {/each}
+          <span class="text">
+            <button class="play title clip" onclick={() => jump(q)}>{q.title ?? q.id ?? ""}</button>
+            <!-- The artists, then the album, which is cut first; each opens its page. -->
+            <span class="sub">
+              {#if q.artistId}<a class="artist clip" data-still href={itemHref("artist", q.artistId, { source: q.source })}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
+              {#if q.album}<span class="dash">&nbsp;—&nbsp;</span>{#if q.albumId}<a class="album clip" data-still href={itemHref("album", q.albumId, { source: q.source })}>{q.album}</a>{:else}<span class="album clip">{q.album}</span>{/if}{/if}
+            </span>
+          </span>
+          <!-- Who asked for it in the jam. -->
+          {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>{/if}
+          {#if q.id}
+            <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q) })}><Icon name="more-horiz" /></button>
+          {/if}
+          {#if at !== current}
+            <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
+          {/if}
+        {:else}{item.head}{/if}
+      </li>
+    {:else}
+      <li class="none">{W.nothingPlaying}</li>
+    {/each}
+  {/key}
 </ol>
 {#if ui.undo}
   <!-- What was just taken out, while the core still puts it back. -->
@@ -313,11 +316,13 @@
   /* Rows go soft at both ends, as the lyrics do: a mask, since a colour laid over the cover's wash meets it
      in a line. */
   .queue {
+    --fade-top: 20px;
     position: relative;
     list-style: none;
     margin: 0;
     padding: var(--fade-top) 0 0;
     overflow-y: auto;
+    overflow-anchor: none;
     flex: 1;
     min-height: 0;
     mask-image: linear-gradient(transparent, #000 var(--fade-top), #000 calc(100% - 64px), transparent);

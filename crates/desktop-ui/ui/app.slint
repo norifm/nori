@@ -5757,18 +5757,14 @@ component QueuePill inherits Rectangle {
     }
 }
 
-// Automix or autoplay (a setting `queue_settings` offers) as a [QueuePill]: off, a click puts it on (its first
-// kind); on, a click opens its kinds under it, Off among them: from its left edge, as Android's, or at the end of
-// the pills' row (`row-end`, in the window) where that runs out of it, as the sidebar's edge would cut it.
+// Keep the menu inside the row even when the sidebar is narrow.
 component QueueModePill inherits QueuePill {
     in property <SettingRow> item;
     in property <length> row-end;
     callback picked(int);
     on: root.item.on;
     accessible-label: root.item.title + ": " + (root.item.chosen >= 0 ? root.item.options[root.item.chosen] : "");
-    clicked => {
-        if root.item.on || root.item.options.length < 2 { menu.show(); } else { root.picked(1); }
-    }
+    clicked => { menu.show(); }
     menu := ChoiceMenu {
         x: root.absolute-position.x + self.width > root.row-end ? root.row-end - self.width - root.absolute-position.x : 0;
         y: root.height + 4px;

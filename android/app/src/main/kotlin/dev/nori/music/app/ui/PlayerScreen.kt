@@ -3077,10 +3077,6 @@ private fun QueuePill(
     }
 }
 
-/**
- * AutoMix or autoplay as a [QueuePill]: off, a tap puts it on (its first kind); on, a tap opens its kinds, as a
- * long press always does, Off among them. [pick] takes the value chosen.
- */
 @Composable
 private fun QueueModePill(
     q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
@@ -3088,12 +3084,10 @@ private fun QueueModePill(
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier.testTag("queue-${q.row.name}")) {
-        QueuePill(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = { open = true }) {
-            val first = q.row.options.getOrNull(1)
-            if (!q.on && first != null) pick(first.value) else open = true
-        }
+        val show = { open = true }
+        QueuePill(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = show, tap = show)
         NoriPopover(open, { open = false }) {
-            q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.label == q.row.shown) { pick(o.value); open = false } }
+            q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == q.row.selected) { pick(o.value); open = false } }
         }
     }
 }
@@ -3233,6 +3227,15 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     var followed by remember { mutableStateOf(nowKey) }
     // Opened at the song playing, so resting on it until a scroll says otherwise.
     val pinned = remember { booleanArrayOf(true) }
+    // Shuffle replaces the play order. Keep the viewport at the same slot instead of following
+    // whichever song used to occupy it. A queue following playback stays on the playing row.
+    val shownShuffle = remember { booleanArrayOf(state.shuffle) }
+    val reshuffled = shownShuffle[0] != state.shuffle
+    if (reshuffled) SideEffect {
+        shownShuffle[0] = state.shuffle
+        if (pinned[0] && nowKey != null) list.requestScrollToItem(nowEntry)
+        else list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+    }
     // Whether the user has dragged the list since its last rest. Only their scrolls say where they left
     // it: one of the list's own, cut short by the next song (skips in quick succession), stops half way.
     val dragged = remember { booleanArrayOf(false) }
@@ -3262,7 +3265,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         if (!asked && !pinned[0]) return@LaunchedEffect
         if (list.firstVisibleItemIndex == nowEntry && list.firstVisibleItemScrollOffset == 0) return@LaunchedEffect
         pinned[0] = true
-        if (plain) list.scrollToItem(nowEntry) else list.animateScrollToItem(nowEntry)
+        if (plain || reshuffled) list.scrollToItem(nowEntry) else list.animateScrollToItem(nowEntry)
     }
     // A drop has landed when the queue is no longer the one it was sent against, or the player has
     // answered the move with the queue as it was. On that frame the rows are laid out where they were
@@ -3324,7 +3327,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
             if (at < 0) {
                 Caption(
                     say.history,
-                    Modifier.animateItem(fadeInSpec = null, placementSpec = AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold), fadeOutSpec = null)
+                    Modifier.animateItem(fadeInSpec = null, placementSpec = if (reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold), fadeOutSpec = null)
                         .padding(top = 4.dp, bottom = 6.dp),
                 )
                 return@keyedItems
@@ -3370,7 +3373,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 Modifier.fillMaxWidth()
                     .animateItem(
                         fadeInSpec = if (back != null) null else AppMotion.fadeIn(),
-                        placementSpec = if (landed) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
+                        placementSpec = if (landed || reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
                         // A song that left the queue goes at once. Faded out, it stayed behind where it
                         // was when the fade never finished (a queue replaced or refilled under the panel):
                         // a whole old list drawn still over the real one, which scrolled under it.

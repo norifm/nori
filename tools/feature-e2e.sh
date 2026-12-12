@@ -1847,6 +1847,7 @@ if want queue-panel; then section "the song playing, tapped in the queue"
   # Autofill (on by default) fills the queue as it starts; off, Clear below takes the one song enqueued.
   remember_settings autoFill
   "$app" set autoFill off >/dev/null
+  "$app" set autoMix off >/dev/null
   "$app" play "$PLAIN" >/dev/null; "$app" do "enqueue $SONG" >/dev/null
   check "the song plays a few seconds" wait_for positionMs '>3000' 15
   "$app" do pause >/dev/null; check "paused" wait_for playing False 5
@@ -1856,6 +1857,17 @@ if want queue-panel; then section "the song playing, tapped in the queue"
   "$app" open queue >/dev/null
   check "the queue opens" wait_until 10 on_screen 'content-desc="Shuffle"'
   check "it says Playing next once" test "$(ui | grep -oi 'text="Playing next"' | wc -l | tr -d ' ')" = 1
+  queue_choices() {
+    local pill=$1 choice="text=\"$2\"" setting=$3 value=$4
+    tapnode text "$pill"
+    if check "$pill offers its choices while off" wait_until 5 on_screen "$choice"; then
+      adb shell input keyevent 4
+      check "Back closes the $pill picker" wait_until 5 off_screen "$choice"
+    fi
+    check "$pill stays off without a choice" test "$(field "$setting")" = "$value"
+  }
+  queue_choices Automix DJ autoMix OFF
+  queue_choices Autoplay "Add albums" autoFill off
   tapnode text "$(field title)"
   check "goes back to the player" wait_until 10 off_screen 'content-desc="Shuffle"'
   check "and stays where it was" test "$(field positionMs)" = "$at"
@@ -1957,6 +1969,26 @@ else:
     "$app" do next >/dev/null
     check "the next song starts" wait_until 10 moved_on
     check "the rows under the caption stay where they were" wait_until 5 stays
+    # Scroll back into History. Shuffle removes it, then puts it back above the playing song.
+    # Following that song's key on the second tap would hide History again.
+    adb shell input swipe "$x" "$y" "$x" "$((y + 3 * step))" 150
+    history_first() { queue_panel rows | head -1 | grep -q '^Long Track 01 '; }
+    check "scrolled back to the start of History" wait_until 5 history_first
+    tapnode content-desc Shuffle
+    check "shuffle turns on" wait_for shuffle True 5
+    current_first() { queue_panel rows | head -1 | grep -q "^$(field title) "; }
+    check "the order starts with the current song" wait_until 5 current_first
+    tapnode content-desc Shuffle
+    check "shuffle turns off again" wait_for shuffle False 5
+    check "the queue still shows the start of History" wait_until 5 history_first
+    tapnode text "Long Track 03"
+    check "a song picked in the queue plays" wait_for title "Long Track 03" 5
+    check "the song picked comes to the top" wait_until 5 current_first
+    for mode in True False; do
+      tapnode content-desc Shuffle
+      check "shuffle changes to $mode" wait_for shuffle "$mode" 5
+      check "the playing song stays at the top" wait_until 5 current_first
+    done
   else
     echo "  NOTE  the caption at the list's top needs the local server's long album"
   fi
