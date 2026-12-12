@@ -70,9 +70,10 @@ If you fix your own work before it reaches `master`, fold the fix into the commi
 
 ## Pull requests
 
-A pull request lands on `master` as one squashed commit, after the owner approves the merge. The
-commit's subject is the pull request's title and number, `feat: <what> (#81)`, so write the title in
-the commit form above.
+A pull request lands on `master` through a rebase merge, after the owner approves the merge. Its
+commits go onto `master` as they are and keep their authors, so before the merge, rebase the branch onto
+`master` and make sure every commit on it follows the rules above. Write the title in the commit form
+too, naming the work as a whole.
 
 The description names every issue the pull request settles, one per line: `Closes #12` or `Fixes #34`,
 and `Refs #56` for an issue it only helps. GitHub then links and closes them.

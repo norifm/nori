@@ -267,7 +267,8 @@ screenshots of each client it reaches, Android's as the reference. They go on an
 since GitHub caches images by URL, and that branch goes once the PR is merged. A client nobody could run
 gets no screenshots, not another client's in its place.
 
-A PR, a contributor's too, lands as one commit through GitHub's squash merge (`gh pr merge <n>
---squash`), which keeps the contributor as author: its subject is the title and number,
-`feat: <what> (#81)`, its body the issue lines alone. Fixes and rebases go onto the PR's branch first; a
-fork's PR takes pushes from maintainers. Remove the branch once merged.
+A PR, a contributor's too, lands through GitHub's rebase merge (`gh pr merge <n> --rebase`): its
+commits go onto master as they are, each keeping its author, so before the merge the branch is rebased
+onto master and every commit on it follows the rules above. Its title names the work as a whole, in the
+commit form. Fixes and rebases go onto the PR's branch first; a fork's PR takes pushes from maintainers.
+Remove the branch once merged.

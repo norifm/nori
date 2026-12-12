@@ -1,7 +1,7 @@
 <!--
-The title is the squashed commit's subject: `<type>: <what is different now>`, lowercase, no full stop,
-under 72 characters. feat, fix and perf titles go in the changelog, so write them for the people who use nori.
-See docs/developers/contributing.md.
+The title names the work as a whole: `<type>: <what is different now>`, lowercase, no full stop, under
+72 characters. The pull request lands by rebase merge, so its commits reach master as they are: each one
+a logical step, written as docs/developers/contributing.md says.
 -->
 
 ## What changes
