@@ -52,6 +52,8 @@ pub trait RemoteRoom: Send + Sync {
     fn in_room(&self, now: InRoom);
     /// [`Syncing::lan_secret`] changed for the profile.
     fn keyed(&self);
+    /// The group clock became available or a faster exchange improved it.
+    fn clock_changed(&self);
     /// The profiles changed here: the group's devices reached directly hear of it
     /// ([`Syncing::direct_hello`]).
     fn changed(&self);
@@ -98,6 +100,7 @@ struct Attached {
 enum ToRemote {
     InRoom(InRoom),
     Keyed,
+    Clock,
     Changed,
     Heard { device: String, message: serde_json::Value },
     Left { device: String },
@@ -778,6 +781,9 @@ impl Syncing {
                     if let Heard::Time { room, ms, rtt_us } = &h {
                         if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
                             *clock = Some((*rtt_us, ms * 1000 - now));
+                            if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
+                                tells.push(Tell::Remote(a.room.clone(), ToRemote::Clock));
+                            }
                         }
                         continue;
                     }
@@ -1635,6 +1641,7 @@ impl Syncing {
                 }
                 Tell::Remote(room, ToRemote::InRoom(now)) => room.in_room(now),
                 Tell::Remote(room, ToRemote::Keyed) => room.keyed(),
+                Tell::Remote(room, ToRemote::Clock) => room.clock_changed(),
                 Tell::Remote(room, ToRemote::Changed) => room.changed(),
                 Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),

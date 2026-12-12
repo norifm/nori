@@ -72,6 +72,9 @@ pub struct Event {
 pub struct Answer {
     /// The newest sequence; the next poll asks for what comes after it.
     pub seq: u64,
+    /// When the door received and answered this poll, on its own clock. A held poll can take seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing_us: Option<(i64, i64)>,
     /// The caller's member id, as events from it are stamped.
     pub you: String,
     pub rooms: Vec<Room>,

@@ -494,7 +494,8 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
                 };
                 ("lan-jam", std::iter::once(host).chain(jam.members.iter().map(|(_, m)| m.clone())).collect())
             } else { (ROOM, vec![i.me.clone()]) };
-            let a = Answer { seq: i.seq, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
+            let timing_us = guest.is_none().then(|| (received_us, s.tasks.now_us()));
+            let a = Answer { seq: i.seq, timing_us, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
             Some(("200 OK", serde_json::to_string(&a).unwrap_or_default()))
         }
         "/rest/noriRemote.leave" if guest.is_some() => {

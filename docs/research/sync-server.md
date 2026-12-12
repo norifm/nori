@@ -350,6 +350,14 @@ Only standard servers, nothing fork-only. For each song a guest takes the first 
 | 4 | The address the host sends, or the song's id looked up with the guest's plugin | A plugin's song, as the plugin declares (table below) |
 | 5 | Nothing: requests only, with the reason | Always |
 
+A guest can reach the sync server and still have no route to the music server. For example, if
+the host uses a Tailscale address, the guest needs access to that address to use a Navidrome
+share. The share lets the guest play without an account. It cannot give the guest a VPN route.
+
+Keep the direct connection to the host on the local network. It lets a visitor listen even when
+only the host has VPN access. Away from the host, a guest who cannot reach a stream can still
+join the jam and request songs. The same rules apply to a self-hosted sync server.
+
 - The first guest who cannot play tells the host's device, and the host sees "Guests can't reach your
   server" with the likely cause (a home-only address, sharing off).
 - When the host's server address is a home-only one, the start sheet says so.
@@ -378,8 +386,9 @@ that. It could start to without warning. Another country is untested.
 
 1. The host's app makes a playlist named `nori-jam-<hash>` and one share of it. nori hides playlists
    with that name.
-2. Each queued song is added to the playlist. The share follows the playlist.
-3. The host sends each song's public address and cover address to the guests.
+2. The host keeps the current song and the next song on the playlist. The share follows the playlist.
+3. The host matches each link by the song ID that Navidrome puts in it.
+   It sends the address and cover to guests with the queue index. The same song can appear twice.
 4. The share expires 30 minutes ahead. The host extends it while the jam runs, only on the wake-ups the
    audio already causes. A host that crashed leaves it open for at most those 30 minutes. A removed
    guest keeps what it already loaded, as with any link.
@@ -502,8 +511,6 @@ On the `sync-server` branch (PR #175), rebased onto `master` on 2026-12-09:
 ## Open points
 
 - Which of a plugin's own settings belong to a profile and sync with it.
-- The share's refresh matches the playlist and its public list by position across two reads; it should
-  check each song's identity before sending guests an address (second review).
 - Two changes to offer the original octo-fiesta, neither required. One answers requests for part of a
   file correctly on forwarded addresses. The other resolves `ext-` ids in `createShare`.
 

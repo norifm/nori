@@ -353,6 +353,7 @@ impl RemoteRoom for RoomLog {
         self.0.lock().unwrap().push(match now { InRoom::Entered => "in", InRoom::Renamed => "renamed", InRoom::Left => "out" }.into());
     }
     fn keyed(&self) {}
+    fn clock_changed(&self) {}
     fn changed(&self) {
         self.0.lock().unwrap().push("changed".into());
     }

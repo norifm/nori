@@ -52,9 +52,11 @@ struct Relay {
     /// A door's poll answers come back 250 ms late.
     door_late: std::sync::atomic::AtomicBool,
     /// Requests to doors are refused, as by a device gone from the network; those under way still answer.
-    doors_refuse: std::sync::atomic::AtomicBool,
+    doors_refuse: Mutex<Option<Duration>>,
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
+    /// A slow share's public playlist reaches the host after playback starts.
+    share_delay: Mutex<Duration>,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
     /// LRCLIB's answer for any song.
@@ -85,7 +87,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), navidrome: Default::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), navidrome: Default::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -95,6 +97,14 @@ impl Relay {
     /// How many times `endpoint` was asked.
     fn asked_for(&self, endpoint: &str) -> usize {
         self.asked.lock().iter().filter(|a| a.split(' ').next() == Some(endpoint)).count()
+    }
+
+    fn offline(&self, devices: &[&Device]) {
+        self.sync.wall(true);
+        for d in devices {
+            d.group.as_ref().unwrap().1.drop_all();
+        }
+        self.sim.settle();
     }
 
     fn close(&self) {
@@ -114,7 +124,12 @@ impl Transport for Relay {
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
         if door_port(&request.url).is_some() {
             self.asked.lock().push(format!("lan {}", request.url));
-            if self.doors_refuse.load(Ordering::Relaxed) {
+            let refusal = *self.doors_refuse.lock();
+            if let Some(wait) = refusal {
+                // A guest's loader calls the door synchronously on the test thread.
+                if !wait.is_zero() {
+                    self.sim.pass(wait);
+                }
                 return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("refused".into()) });
             }
             let late = self.door_late.load(Ordering::Relaxed) && request.url.contains("noriRemote.poll");
@@ -131,6 +146,10 @@ impl Transport for Relay {
         // A Navidrome's share holds s1.
         if let Some(path) = request.url.strip_prefix(&format!("{SERVER}/share/")).filter(|_| self.navidrome.load(Ordering::Relaxed)) {
             self.asked.lock().push(format!("share {path}"));
+            let delay = *self.share_delay.lock();
+            if path == "sh1/m3u" && !delay.is_zero() {
+                self.sim.sleep(delay).await;
+            }
             return Ok(match path {
                 "sh1/m3u" => TransportResponse { status: 200, body: b"/share/s/h.eyJpZCI6InMxIn0.sh1-0\n".to_vec(), headers: Vec::new() },
                 _ => song_bytes("s1", request.headers.get("Range")),
@@ -387,6 +406,7 @@ struct PuppetRoom(Arc<Mutex<Vec<GroupSaid>>>);
 impl RemoteRoom for PuppetRoom {
     fn in_room(&self, _: nori_core::sync::InRoom) {}
     fn keyed(&self) {}
+    fn clock_changed(&self) {}
     fn changed(&self) {}
     fn heard(&self, _: String, message: serde_json::Value) {
         self.0.lock().push(serde_json::from_value(message).unwrap());
@@ -962,10 +982,16 @@ fn active_discovery_uses_lan_without_a_relay() {
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(browsing.clone()));
     // Announced as the group's devices sign now, with the phone in it.
     let door = announced.0.lock().clone().unwrap();
+    relay.offline(&[&desk, &phone]);
+    let said = relay.sim.now_us();
+    desk.remote.clone().played(Playing { playing: true, position_ms: 10_000, rate: 1.25, ..Default::default() });
+    relay.sim.pass(Duration::from_secs(40));
     phone.remote.clone().discover_active(true);
     assert!(browsing.1.load(Ordering::Relaxed));
     phone.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
     let mirror = phone.until("the playing LAN device", |r| r.active());
+    let now = relay.sim.now_us();
+    assert_eq!(mirror.position_at(now), 10_000 + (now - said) / 800, "the song started before discovery");
     assert_eq!((mirror.id, mirror.at), (desk.remote.id(), Some(1)));
     assert!(!browsing.1.load(Ordering::Relaxed), "after discovery only the active device is followed");
     relay.close();
@@ -1508,23 +1534,55 @@ fn a_mirrored_door_whose_announcement_went_stays_while_it_answers() {
     relay.close();
 }
 
+#[test]
+fn closing_and_reopening_the_picker_discards_the_first_poll() {
+    let relay = Relay::new();
+    let announced = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    phone.playing(&["s1"], 0);
+    phone.remote.clone().serve(true);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let door = announced.0.lock().clone().unwrap();
+    relay.offline(&[&desk, &phone]);
+    relay.door_late.store(true, Ordering::Relaxed);
+    desk.remote.clone().watch(true);
+    desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    relay.sim.settle();
+    desk.remote.clone().watch(false);
+    relay.door_late.store(false, Ordering::Relaxed);
+    phone.remote.clone().played(Playing { playing: false, position_ms: 9_000, ..Default::default() });
+    desk.remote.clone().watch(true);
+    let state = |r: &Remote| r.devices().into_iter().find(|d| d.nearby)?.state;
+    desk.until("the newer poll", |r| state(r).filter(|s| !s.playing));
+    relay.sim.pass(Duration::from_millis(300));
+    assert!(!state(&desk.remote).unwrap().playing, "the first poll undid a pause");
+    relay.close();
+}
+
 /// A door whose announcement went that nothing follows leaves the devices at once.
 #[test]
 fn a_door_whose_announcement_went_leaves_the_picker_once_closed() {
     let relay = Relay::new();
     let announced = Arc::new(Announced::default());
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    phone.playing(&["s1"], 0);
     phone.remote.clone().serve(true);
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.until("playing through the group", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| s.playing)));
     let door = announced.0.lock().clone().expect("the door announced");
     desk.remote.clone().watch(true);
     desk.remote.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], door.port, door.txt.clone());
     desk.until("the phone nearby", |r| r.devices().into_iter().find(|d| d.state.is_some()));
 
+    phone.remote.clone().played(Playing { playing: false, position_ms: 9_000, ..Default::default() });
+    desk.until("the pause through the door", |r| r.devices().into_iter().find(|d| d.nearby && d.state.as_ref().is_some_and(|s| !s.playing)));
     desk.remote.clone().lan_lost(door.name.clone());
     assert!(desk.remote.devices().iter().all(|d| d.nearby), "nearby while the open picker follows it");
     desk.remote.clone().watch(false);
     assert!(desk.remote.devices().iter().all(|d| !d.nearby), "no longer nearby once nothing follows it, listed through the group");
+    desk.remote.clone().discover_active(true);
+    assert!(!desk.remote.mirroring(), "losing the door undid a pause");
+    assert!(!desk.remote.devices().into_iter().find(|d| d.id == phone.remote.id()).unwrap().state.unwrap().playing);
     relay.close();
 }
 
@@ -1980,6 +2038,62 @@ fn heard_at(position_ms: i64, said_us: i64, now_us: i64) -> i64 {
 }
 
 #[test]
+fn an_old_playing_state_cannot_undo_a_pause_on_discovery() {
+    let relay = Relay::new();
+    let phone = Puppet::new(&relay, "phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.remote.clone().discover_active(true);
+    let paused = DeviceState { seq: 2, index: Some(0), ..Default::default() };
+    phone.here(paused.clone());
+    desk.until("the paused phone", |r| r.devices().into_iter().find(|d| d.id == phone.id));
+    phone.here(DeviceState { seq: 1, playing: true, ..paused });
+    relay.sim.settle();
+    assert!(!desk.remote.mirroring(), "a late update started following a paused phone");
+    assert_eq!(desk.remote.devices().into_iter().find(|d| d.id == phone.id).unwrap().state.unwrap().seq, 2);
+    relay.close();
+}
+
+#[test]
+fn a_controller_returning_mid_song_shows_the_audible_position() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let said = relay.sim.now_us();
+    phone.playing(&["s1"], 0);
+    phone.remote.clone().serve(true);
+    desk.remote.clone().discover_active(true);
+    desk.until("the phone playing", |r| r.active());
+    // The phone publishes on entering the room, before it knows the server's clock.
+    phone.group.as_ref().unwrap().1.drop_all();
+    desk.until("the phone gone", |r| r.active().is_none().then_some(()));
+    desk.until("the phone back", |r| r.active());
+    relay.sim.pass(Duration::from_secs(45));
+    desk.group.as_ref().unwrap().1.drop_all();
+    desk.until("disconnected", |r| r.active().is_none().then_some(()));
+    let m = desk.until("following again", |r| r.active());
+    let now = relay.sim.now_us();
+    let off = m.position_at(now) - heard_at(5_000, said, now);
+    assert!(off.abs() <= 5, "the controller is {off} ms off after reconnecting");
+    relay.close();
+}
+
+#[test]
+fn a_handoff_keeps_the_place_held_while_buffering() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    phone.playing(&["s1"], 0);
+    phone.remote.clone().played(Playing { playing: true, buffering: true, position_ms: 12_000, index: Some(0), ..Default::default() });
+    phone.remote.clone().serve(true);
+    desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
+    relay.sim.pass(Duration::from_secs(8));
+    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true });
+    let Op::Replace { position_ms, play: true, .. } = desk.told() else { panic!("no playback transferred") };
+    assert_eq!(position_ms, 12_000);
+    relay.close();
+}
+
+#[test]
 fn a_mirrored_playhead_is_where_the_device_is_heard() {
     let relay = Relay::new();
     let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
@@ -2416,6 +2530,14 @@ fn jam_guests_listen_along_by_the_sync_servers_clock() {
     let now = relay.sim.now_us();
     let off = l.ms + (now - l.at_us) as f64 / 1000.0 * l.rate - (30_000.0 + (now - said) as f64 / 1000.0 * 1.25);
     assert!(off.abs() <= 5.0, "the guest plays {off:.1} ms off the host: {l:?}, said {said}, now {now}");
+
+    // The guest's queue and player should agree even after a delayed seek.
+    host.group.as_ref().unwrap().1.lag(|_, _| Duration::from_millis(320));
+    host.remote.clone().played(Playing { playing: true, position_ms: 60_000, rate: 1.25, index: Some(0), ..Default::default() });
+    let view = gus.until("the seek", |r| r.jam_view().filter(|v| v.queue.as_ref().is_some_and(|s| s.position_ms >= 60_000)));
+    let queue = nori_remote::position_now(&view.queue.unwrap(), view.age_ms);
+    let player = gus.remote.jam_playing().unwrap().position_at(relay.sim.now_us());
+    assert!((queue - player).abs() <= 2, "queue {queue} ms, player {player} ms");
     relay.close();
 }
 
@@ -2438,6 +2560,28 @@ fn a_jam_host_let_in_late_times_its_guests() {
     guest.remote.follow_with(Some(leads.clone()));
     guest.remote.clone().listen(true);
     guest.until("a playback lead", |_| leads.0.lock().iter().flatten().next().cloned());
+    relay.close();
+}
+
+#[test]
+fn a_guest_reconnecting_during_clock_sync_starts_within_seconds() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Desktop, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    relay.sim.pass(Duration::from_secs(3));
+    let guest = Device::guest(&relay, link, "Phone");
+    let leads = Arc::new(Leads::default());
+    guest.remote.follow_with(Some(leads.clone()));
+    let net = &guest.group.as_ref().unwrap().1;
+    net.lag(|_, time| if time { Duration::from_millis(100) } else { Duration::ZERO });
+    guest.remote.clone().listen(true);
+    // Disconnect with the last time request still in flight.
+    relay.sim.pass(Duration::from_millis(1_800));
+    net.drop_all();
+    net.lag(|_, _| Duration::ZERO);
+    relay.sim.pass(Duration::from_secs(10));
+    assert!(leads.last().flatten().is_some_and(|l| l.playing), "the guest is still silent after reconnecting");
     relay.close();
 }
 
@@ -2535,7 +2679,7 @@ fn jam_guests_listen_along_where_the_host_is_heard() {
     // Away from the host's network, with no account of Gus's own on the host's server, and no share
     // (this server shares nothing): the song is skipped here while it plays there, the jam itself
     // still there, and the host is told why.
-    relay.doors_refuse.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let resolver = gus.client.stream_resolver().expect("a guest resolves its streams");
     assert!(matches!(resolver.resolve("jam-song:0/s1"), Some(Err(_))));
     let view = gus.until("the song skipped here", |r| r.jam_view().filter(|v| v.unplayable == ["s1"] && gus_leads.last() == Some(None)));
@@ -3090,7 +3234,7 @@ fn a_command_the_door_does_not_take_goes_through_the_group() {
     desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
     let phone_id = phone.remote.id();
     desk.until("the phone nearby", |r| r.devices().into_iter().find(|d| d.id == phone_id && d.nearby && d.state.is_some()));
-    relay.doors_refuse.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let said = desk.billed();
     desk.remote.clone().send(phone_id, Op::Pause);
     assert_eq!(phone.told(), Op::Pause);
@@ -3166,10 +3310,7 @@ fn profiles_sync_through_the_door_when_the_server_refuses() {
     phone.remote.clone().serve(true);
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     let door = announced.0.lock().clone().expect("the door announced");
-    relay.sync.wall(true);
-    for d in [&phone, &desk] {
-        d.group.as_ref().unwrap().1.drop_all();
-    }
+    relay.offline(&[&phone, &desk]);
     desk.remote.clone().watch(true);
     desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
     desk.until("the phone nearby", |r| r.devices().into_iter().find(|d| d.nearby));
@@ -3347,7 +3488,7 @@ fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
     let link = opened(&host);
     let gus = Device::guest(&relay, link, "Gus");
     // Away from the host's network: its door does not answer.
-    relay.doors_refuse.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
     gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
     gus.until("the host's queue", |r| r.jam_view()?.queue);
@@ -3720,6 +3861,58 @@ fn a_large_jam_state_reaches_the_guests_its_far_songs_left_out_past_a_message() 
     relay.close();
 }
 
+#[test]
+fn a_guest_uses_a_share_that_arrives_while_the_door_times_out() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.share_delay.lock() = Duration::from_secs(4);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    *relay.doors_refuse.lock() = Some(Duration::from_secs(3));
+    let guest = Device::guest(&relay, link, "Gus");
+    let leads = Arc::new(Leads::default());
+    guest.remote.follow_with(Some(leads.clone()));
+    guest.remote.clone().listen(true);
+    guest.until("the song", |_| leads.last().flatten());
+    let resolver = guest.client.stream_resolver().unwrap();
+    let result = resolver.resolve("jam-song:0/s1").unwrap();
+    assert!(relay.asked().iter().any(|a| a.contains("noriRemote.join")));
+    assert!(result.is_ok_and(|url| url.contains("/share/")), "the share became ready during the LAN request");
+    assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
+    relay.close();
+}
+
+#[test]
+fn a_guest_can_listen_when_the_share_arrives_mid_song() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.share_delay.lock() = Duration::from_secs(8);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2", "s1"], 2);
+    let link = opened(&host);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let guest = Device::guest(&relay, link, "Gus");
+    let leads = Arc::new(Leads::default());
+    guest.remote.follow_with(Some(leads.clone()));
+    guest.remote.clone().listen(true);
+    guest.until("the repeated song", |_| leads.last().flatten().filter(|l| l.index == 2));
+    let resolver = guest.client.stream_resolver().unwrap();
+    let song = "jam-song:0/s1";
+    assert!(resolver.resolve(song).unwrap().is_err(), "nothing to stream yet");
+    assert_eq!(leads.last(), Some(None));
+    relay.sim.pass(Duration::from_secs(10));
+    assert!(leads.last().flatten().is_some_and(|l| l.playing && l.index == 2), "the guest can play the current entry now");
+    let url = resolver.resolve(song).unwrap().unwrap();
+    assert!(url.contains("/share/"), "the share of the current entry");
+    assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
+    assert!(!resolver.refused(song), "no alternative after a real refusal");
+    host.remote.clone().volume_changed(Some(60));
+    relay.sim.pass(Duration::from_secs(1));
+    assert_eq!(leads.last(), Some(None), "a volume change cannot revive a refused address");
+    relay.close();
+}
+
 /// A guest whose own account on the host's server is refused streams from the jam's share next.
 #[test]
 fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
@@ -3729,7 +3922,7 @@ fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
     host.playing(&["s1"], 0);
     let link = opened(&host);
     let gus = Device::guest(&relay, link, "Gus");
-    relay.doors_refuse.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let own = profile_of(&ServerConfig { user: "gus".into(), password: "old".into(), ..ann() });
     gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
     let resolver = gus.client.stream_resolver().unwrap();

@@ -360,6 +360,7 @@ then tells it, through `RemoteRoom`:
 | `heard` | A device with the same sync identity open said something |
 | `left` | That device's connection left the room |
 | `keyed` | `lan_secret` changed |
+| `clock_changed` | The first time reply arrived or a faster reply improved the estimate |
 
 Entered, the remote says who it is (`GroupSaid::Here`) and asks the others. Renamed, it says so again
 and keeps the devices it heard: they hear it once their own identity changed too. Left, every device
@@ -397,6 +398,14 @@ The sync server bills each message it is sent. Nothing is sent on a timer:
   states carry it (`DeviceState::sync_us`).
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
 
+A controller can reconnect halfway through a song and get a position from the start of the song.
+It uses the player's timestamp (`at_us`) and both clock offsets to show what the listener hears now.
+If the clock arrives later, the player publishes its offset and the controller corrects the position
+without waiting for another song. A pause or buffering holds the position, even during a handoff.
+
+The player queues updates in sequence order. A controller ignores an older update from the same
+player, even while looking for a device to follow.
+
 A state goes through the server only to the devices with the profile open that the device does not
 reach on the network. With none open, it costs nothing.
 
@@ -420,7 +429,13 @@ profile open, neither reaches the door nor lists it.
   handles the messages as from a member of the room, so the group's devices on one network sync while the
   server refuses them. With the server up, they hear the same changes twice, which merging makes harmless.
 
-The web client has no door: it always goes through the server.
+When the devices lack a shared clock, the controller uses the times the door received and answered each poll.
+These timestamps (`Answer::timing_us`) let it subtract the time the door held the poll.
+This takes no extra requests. If the picker closes and opens again, the controller ignores replies
+from the old poll. If the door goes away, the controller keeps the last position and playback
+status while the player stays in the group.
+
+The web client has no door. It always goes through the server.
 
 Android 17 asks the user before an app reaches the local network. The app asks once the phone is paired
 (`sync/LocalNetwork.kt`), and a pairing screen asks when it opens. Refused, mDNS finds nothing and doors
@@ -499,6 +514,10 @@ wakes, as a paired device does. Paused with the app out of sight, the host sends
 about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
 its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
 
+The host and listening guests measure the room clock on entry. Reconnecting starts those measurements
+again. A guest that lost a reply during startup can begin listening as soon as its clock settles.
+The guest's queue and player use the same timestamp, even when a seek arrives late.
+
 ### How a guest gets the music
 
 The host's songs reach each guest the first way that works:
@@ -529,6 +548,10 @@ another way is left, `OpenError::Moved`), and with none left the song is skipped
 song's bytes came from the refused way, the next is not spliced on at that byte (an account's
 transcode and a share's original file differ): the engine opens the song again from scratch where the
 ear is (`Loader::moved`), its bytes, cache entry and decoder new.
+
+A share can arrive after the host starts a song. When its address arrives, a guest that had no
+stream joins at the host's current position. Only a new address lets the guest try a refused share
+again. The queue index distinguishes a repeated song from an earlier copy still on screen.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.
