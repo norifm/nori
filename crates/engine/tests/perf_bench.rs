@@ -1,5 +1,5 @@
 // Host perf report, included into tests/engine.rs for its rig: per minute of music, the engine's wakes,
-// CPU time and allocations, and the heap's peak (the test thread's own work left out), and a digest of what
+// CPU time and allocations, peak heap growth across all threads, and a digest of what
 // the card heard, equal when the sound is the same bit for bit. Not a check; compare revisions with
 // tools/perf-host.sh. `NORI_PERF=name,name` runs only those cases, `NORI_PERF_MINUTES` plays each that
 // long (for a profiler), `NORI_HEAP_STACKS=dir` writes where each case allocated to dir/<case>.folded
@@ -36,23 +36,24 @@ fn perf_wanted(name: &str) -> bool {
 /// Prints one "perf:" line for `rig`, playing, measured over `minutes`; `during` runs every 15 s of it.
 fn perf_measure(name: &str, rig: &Rig, minutes: u64, mut during: impl FnMut(&Rig, u64)) {
     let minutes = std::env::var("NORI_PERF_MINUTES").ok().and_then(|m| m.parse().ok()).unwrap_or(minutes);
-    rig.heard.lock().reserve((minutes + 1) as usize * 60 * RATE as usize * 2);
     rig.engine.set_repeat(nori_player::playlist::REPEAT_ALL);
     rig.engine.play_at(0, 0);
     assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 2), "{name}: the music started");
+    // Reserve the recording before the baseline at the card's rate (48 kHz for Opus).
+    let rate = rig.card.lock().feed.as_ref().map_or(RATE, |f| f.format().rate);
+    rig.heard.lock().reserve((minutes + 1) as usize * 60 * rate as usize * 2);
     let (wakes, cpu, (allocs, bytes), heard) = (rig.time.clock.sleeps(), cpu_ms(), crate::perf_alloc::counts(), rig.heard.lock().len());
     let naps = rig.time.clock.naps().len();
-    crate::perf_alloc::restart_peak();
     let stacks = std::env::var_os("NORI_HEAP_STACKS").map(std::path::PathBuf::from);
     if stacks.is_some() {
         crate::perf_alloc::sample_stacks();
     }
+    let baseline = crate::perf_alloc::restart_peak();
     for k in 0..minutes * 4 {
         during(rig, k);
         rig.run(15_000);
     }
-    // The card plays a song at its own rate (an Opus song at 48 kHz).
-    let rate = rig.card.lock().feed.as_ref().map_or(RATE, |f| f.format().rate);
+    let peak_growth = crate::perf_alloc::peak() - baseline;
     let played = (rig.heard.lock().len() - heard) as f64 / 2.0 / rate as f64 / 60.0;
     let sound = sound_digest(&rig.heard.lock(), minutes, rate);
     if let Some(dir) = stacks {
@@ -61,12 +62,12 @@ fn perf_measure(name: &str, rig: &Rig, minutes: u64, mut during: impl FnMut(&Rig
     let (allocs2, bytes2) = crate::perf_alloc::counts();
     let per = |v: f64| v / played.max(1e-9);
     println!(
-        "perf: {name:<10} music {played:5.2} min | wakes/min {:7.1} | cpu ms/min {:8.1} | allocs/min {:9.0} | alloc KB/min {:9.0} | peak MB {:6.1} | sound {sound:016x}",
+        "perf: {name:<10} music {played:5.2} min | wakes/min {:7.1} | cpu ms/min {:8.1} | allocs/min {:9.0} | alloc KB/min {:9.0} | peak MB {:6.1} (growth across all threads) | sound {sound:016x}",
         per((rig.time.clock.sleeps() - wakes) as f64),
         per(cpu_ms() - cpu),
         per((allocs2 - allocs) as f64),
         per((bytes2 - bytes) as f64 / 1024.0),
-        crate::perf_alloc::peak() as f64 / 1e6,
+        peak_growth as f64 / 1e6,
     );
     if std::env::var_os("NORI_WAKES").is_some() {
         print!("{}", wake_report(name, &rig.time.clock.naps()[naps..]));
@@ -146,7 +147,7 @@ fn perf_app(prefs: TransitionPrefs) -> sim::App {
 #[test]
 #[ignore]
 fn perf_report() {
-    // The test thread's own buffers (what the card heard, the songs) are not the engine's heap.
+    // Keep the test thread's work out of allocation counts and stack samples.
     crate::perf_alloc::exclude_this_thread();
     let long = music(300.0, 91);
     let one = [("a", &long[..])];

@@ -12,7 +12,7 @@ struct Counted;
 
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
-/// Bytes held now and at most since [`restart_peak`], by threads not excluded.
+/// Live bytes span all threads because a buffer can be freed on another thread.
 static LIVE: AtomicI64 = AtomicI64::new(0);
 static PEAK: AtomicI64 = AtomicI64::new(0);
 
@@ -79,37 +79,35 @@ fn folded(trace: &str) -> String {
     frames[asked..].iter().rev().map(name).collect::<Vec<_>>().join(";")
 }
 
-/// Counts `delta` bytes held, unless this thread is excluded.
-fn hold(delta: i64) {
-    if !counted() {
-        return;
+/// A failed realloc leaves the original allocation live.
+fn allocated(ptr: *mut u8, size: usize, previous: usize) -> *mut u8 {
+    if !ptr.is_null() {
+        let delta = size as i64 - previous as i64;
+        let live = LIVE.fetch_add(delta, Ordering::Relaxed) + delta;
+        if delta > 0 {
+            PEAK.fetch_max(live, Ordering::Relaxed);
+        }
+        count(size);
     }
-    let live = LIVE.fetch_add(delta, Ordering::Relaxed) + delta;
-    PEAK.fetch_max(live, Ordering::Relaxed);
+    ptr
 }
 
 // SAFETY: every call is the system allocator's own; only counts are kept beside it.
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        count(l.size());
-        hold(l.size() as i64);
-        unsafe { System.alloc(l) }
+        allocated(unsafe { System.alloc(l) }, l.size(), 0)
     }
 
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        count(l.size());
-        hold(l.size() as i64);
-        unsafe { System.alloc_zeroed(l) }
+        allocated(unsafe { System.alloc_zeroed(l) }, l.size(), 0)
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-        count(size);
-        hold(size as i64 - l.size() as i64);
-        unsafe { System.realloc(p, l, size) }
+        allocated(unsafe { System.realloc(p, l, size) }, size, l.size())
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        hold(-(l.size() as i64));
+        LIVE.fetch_sub(l.size() as i64, Ordering::Relaxed);
         unsafe { System.dealloc(p, l) }
     }
 }
@@ -122,17 +120,20 @@ pub fn counts() -> (u64, u64) {
     (ALLOCATIONS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed))
 }
 
-/// This thread's allocations stay out of [`counts`] and [`peak`] (a test's own buffers).
+/// This thread's allocations stay out of [`counts`] and stack samples.
 pub fn exclude_this_thread() {
     EXCLUDED.with(|e| e.set(true));
 }
 
-/// The peak counts from what is held now.
-pub fn restart_peak() {
-    PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+/// Starts a new peak and returns the live bytes at its baseline.
+pub fn restart_peak() -> i64 {
+    PEAK.store(0, Ordering::Relaxed);
+    let baseline = LIVE.load(Ordering::Relaxed);
+    PEAK.fetch_max(baseline, Ordering::Relaxed);
+    baseline
 }
 
-/// Most bytes held at once since [`restart_peak`], by threads not excluded.
+/// Most bytes held at once across all threads since [`restart_peak`].
 pub fn peak() -> i64 {
     PEAK.load(Ordering::Relaxed)
 }
@@ -149,4 +150,44 @@ pub fn write_stacks(path: &std::path::Path, root: &str) {
     let stacks = STACKS.lock().unwrap().take().unwrap_or_default();
     let lines: String = stacks.iter().map(|(s, b)| format!("{root};{s} {b}\n")).collect();
     std::fs::write(path, lines).unwrap();
+}
+
+#[test]
+fn heap_balances_across_threads() {
+    // The engine's other tests allocate in parallel in the same binary.
+    if std::env::var_os("NORI_HEAP_TEST_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["heap_balances_across_threads", "--test-threads=1"])
+            .env("NORI_HEAP_TEST_CHILD", "1")
+            .output().unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+
+    const SIZE: usize = 1024 * 1024;
+    let allocate = |fill: u8| {
+        let before = restart_peak();
+        let buffer = std::hint::black_box(vec![fill; SIZE]);
+        assert_eq!(peak() - before, SIZE as i64);
+        buffer
+    };
+    let release = |buffer: Vec<u8>| {
+        let before = restart_peak();
+        drop(buffer);
+        assert_eq!(peak(), before);
+        assert_eq!(before - restart_peak(), SIZE as i64);
+    };
+
+    exclude_this_thread();
+    let before = counts();
+    let outgoing = allocate(0);
+    assert_eq!(counts(), before);
+    let incoming = std::thread::spawn(move || {
+        release(outgoing);
+        let (allocs, bytes) = counts();
+        let incoming = allocate(1);
+        assert_eq!(counts(), (allocs + 1, bytes + SIZE as u64));
+        incoming
+    }).join().unwrap();
+    release(incoming);
 }
