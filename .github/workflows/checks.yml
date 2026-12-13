@@ -307,8 +307,8 @@ jobs:
           persist-credentials: false
       # Build directly in the host daemon: buildx's docker-container driver spent ~100-140 s exporting
       # the 2 GB Swift image tarball and stored 1.5 GB in GitHub's cache.
-      - name: Build iPod toolchain image
-        run: docker build -t nori-ios-build tools/ios-build
+      - name: Build the iPod toolchain while restoring the SDK and Cargo cache
+        run: .github/actions/background.sh start ipod docker build -t nori-ios-build tools/ios-build
       - id: ipod-cache
         uses: actions/cache/restore@v4
         with:
@@ -326,7 +326,8 @@ jobs:
           NORI_SWIFT_FLAGS: -Onone
         run: |
           mkdir -p "$HOME/nori-ios-cache"
-          python3 tools/ci-mtime.py restore "$HOME/nori-ios-cache/ci-mtimes.json"
+          CARGO_TARGET_DIR="$HOME/nori-ios-cache/target" python3 tools/ci-mtime.py restore "$HOME/nori-ios-cache/ci-mtimes.json"
+          .github/actions/background.sh wait ipod
           NORI_IOS_CACHE_DIR="$HOME/nori-ios-cache" tools/with-resource.py build tools/ipod.sh build
           python3 tools/ci-mtime.py save "$HOME/nori-ios-cache/ci-mtimes.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.ipod-cache.outputs.cache-hit != 'true'
