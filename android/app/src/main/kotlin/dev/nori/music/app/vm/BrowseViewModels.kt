@@ -691,7 +691,24 @@ abstract class DetailViewModel<T>(app: Application) : NoriViewModel(app) {
     val ui: StateFlow<Load<T>> by lazy { id.flatMapLatest { if (it == null) flow { } else load(it.first, it.second) }.asLoad() }
 }
 
+data class AlbumPlayingRow(val stream: Song, val row: dev.nori.music.ffi.model.ItemKey)
+
 open class AlbumViewModel(app: Application) : DetailViewModel<AlbumDetail>(app) {
+    // A refreshed album can list the downloaded file while the queue still holds the provider stream.
+    private val playing = nori.player.state.distinctUntilChanged { old, new ->
+        old.origin == new.origin && old.current == new.current
+    }
+    val changedRow = combine(ui, playing) { load, state ->
+        val detail = (load as? Load.Ready)?.data ?: return@combine null
+        val current = state.current ?: return@combine null
+        val songs = detail.songs
+        if (current.albumId == null || songs.any { it.id == current.id && it.source == current.source }) return@combine null
+        val fromAlbum = nori.session.playlistFrom(detail.queue)
+        if (!fromAlbum && songs.none { it.albumId == current.albumId && it.source == current.source }) return@combine null
+        val index = dev.nori.music.ffi.library.albumPlayingRow(songs, current, fromAlbum) ?: return@combine null
+        AlbumPlayingRow(current, songs[index.toInt()].key)
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
+
     /**
      * Read again when a provider's song (octo-fiesta) starts sounding and when it stops: playing it made
      * the server download it into the library, and its row's cloud goes only once the server is asked
