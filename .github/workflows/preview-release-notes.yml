@@ -1,0 +1,28 @@
+name: Preview release notes
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Collect changes since the last stable release
+        run: python3 tools/changelog.py > "$RUNNER_TEMP/changes.md"
+      - name: Generate the listener preview
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python3 -I tools/release_highlights.py < "$RUNNER_TEMP/changes.md" > "$RUNNER_TEMP/highlights.md"
+          if [[ ! -s "$RUNNER_TEMP/highlights.md" ]]; then
+            echo "::error::No highlights generated. A release would use the original notes."
+            exit 1
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/highlights.md"
