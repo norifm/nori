@@ -243,11 +243,19 @@ app_up() {
   # A fresh install would ask first, and the prompt covers the app.
   adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   "$app" wake >/dev/null
-  "$app" launch >/dev/null
-  wait_until 20 bash -c "'$app' state 2>/dev/null | grep -q '\"route\"'" || return 1
-  if [ "$(field server)" != "$APP_URL" ] || { [ "$NORI_E2E_SERVER" = local ] && [ "$fixture_logged_in" = 0 ]; }; then
+  local need_login=0
+  if [ "$NORI_E2E_SERVER" = local ] && [ "$fixture_logged_in" = 0 ]; then
+    # TestLogin accepts the fixture account before the signed-in UI can answer launch.
+    "$app" start || return 1
+    need_login=1
+  else
+    "$app" launch >/dev/null
+    wait_until 20 bash -c "'$app' state 2>/dev/null | grep -q '\"route\"'" || return 1
+    [ "$(field server)" = "$APP_URL" ] || need_login=1
+  fi
+  if [ "$need_login" = 1 ]; then
     echo "     logging in to $([ "$NORI_E2E_SERVER" = local ] && echo "$APP_URL" || echo "the real server")"
-    wait_until 10 logged_in_asked || return 1
+    wait_until 30 logged_in_asked || return 1
     wait_for server "$APP_URL" 30 >/dev/null || return 1
     fixture_logged_in=1
   fi

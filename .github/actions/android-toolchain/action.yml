@@ -27,29 +27,33 @@ runs:
       with:
         packages: platform-tools
         log-accepted-android-sdk-licenses: false
-    - shell: bash
-      run: |
-        # The pinned NDK; the shipping builds use the same one. Reused when the runner already has it.
-        ndk="$ANDROID_HOME/ndk/28.2.13676358"
-        if [ ! -f "$ndk/source.properties" ]; then
-          (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
-          sdkmanager 'ndk;28.2.13676358'
-        fi
-        echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-        echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
-    - name: Start the emulator while preparing Gradle and Rust
+    - name: Start the emulator while preparing the build tools
       if: inputs.emulator == 'true'
       shell: bash
       run: |
         .github/actions/background.sh start emulator bash -e -c '
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
-            sdkmanager --install emulator >/dev/null
-          fi
-          tools/test-avd.sh
+          time tools/test-avd.sh
           sudo chmod a+rw /dev/kvm
-          tools/emulator.sh nori-test
+          time tools/emulator.sh nori-test
         '
+    - name: Locate or install the pinned NDK
+      shell: bash
+      env:
+        EMULATOR: ${{ inputs.emulator }}
+      run: |
+        version=28.2.13676358
+        root="$ANDROID_HOME"
+        if [[ ! -f "$root/ndk/$version/source.properties" ]]; then
+          # Keep concurrent sdkmanager installations in separate roots.
+          if [[ "$EMULATOR" == true ]]; then
+            root="$RUNNER_TEMP/ndk-sdk"
+            mkdir -p "$root"
+          fi
+          (set +o pipefail; yes 2>/dev/null | sdkmanager --sdk_root="$root" "ndk;$version" >/dev/null)
+        fi
+        echo "ANDROID_NDK_HOME=$root/ndk/$version" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$root/ndk/$version" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
     - uses: taiki-e/install-action@v2
       with:

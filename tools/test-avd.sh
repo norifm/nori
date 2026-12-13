@@ -9,9 +9,11 @@ sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$(sed -n 's/^sdk\.dir=//p' "$here/../lo
 case "$(uname -m)" in arm64|aarch64) abi=arm64-v8a ;; *) abi=x86_64 ;; esac
 image="system-images;android-36;default;$abi"
 tools="$sdk/cmdline-tools/latest/bin"
+packages=("$image")
+if [[ ! -x "$sdk/emulator/emulator" ]]; then packages+=(emulator); fi
 # `yes` accepts the image's license; it ends on a closed pipe, so its status is not the install's.
-(set +o pipefail; yes 2>/dev/null | "$tools/sdkmanager" "$image" >/dev/null) ||
-  { echo "sdkmanager could not install $image" >&2; exit 1; }
+(set +o pipefail; yes 2>/dev/null | "$tools/sdkmanager" "${packages[@]}" >/dev/null) ||
+  { echo "sdkmanager could not install ${packages[*]}" >&2; exit 1; }
 # Use the same path for creation and configuration even when the SDK has a different default.
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
