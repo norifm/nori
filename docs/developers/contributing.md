@@ -78,9 +78,10 @@ Include before and after screenshots for each client with a visible change. Use 
 reference when it applies. For motion or timing, add a short recording. Identify test fixtures
 and say which clients you could not run.
 
-Keep media outside the code diff. Attach it to the PR or use a separate `<branch>-screenshots`
-branch with its own history. For branch images, link to the commit SHA so GitHub displays the
-correct revision. Remove the screenshots branch after the merge.
+Check the captures for private details, then drag them into the PR description on GitHub.
+With [GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli),
+use `--attach` once per file. If you reference the same paths in your Markdown, GitHub CLI
+replaces them with the uploaded URLs. Never commit media made for PR review on any branch.
 
 ## Review and merge
 
