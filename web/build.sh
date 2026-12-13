@@ -73,8 +73,7 @@ bind_module() {
   # The check runs the shipping wasm-opt command at -O0, so a broken invocation fails here too.
   local level=-Oz
   if $check_only; then level=-O0; fi
-  wasm-opt "$level" --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
-    "$dist/pkg/${name}_bg.wasm" -o "$dist/pkg/$name.wasm"
+  python3 "$here/optimize.py" "$name" "$level" "$previous"
   rm "$dist/pkg/${name}_bg.wasm"
   sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js"
   rm "$dist/pkg/$name.js.bak"
@@ -83,26 +82,26 @@ bind_module() {
 
 typecheck() (
   cd "$here"
-  if $check_only || $shell_only; then set -- --incremental; fi
-  ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human "$@"
+  # The Svelte transform cache uses timestamps and file sizes. Keep only the TypeScript cache.
+  rm -rf .svelte-check/svelte .svelte-check/manifest.json
+  ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human --incremental
+)
+
+prepare_shell() (
+  cd "$here"
+  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
+  # Inter and Literata are the Android app's files, cut into WOFF2 for the shell to bundle (not kept in git here).
+  node fonts.mjs --reuse
 )
 
 build_shell() (
   cd "$here"
-  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
-  # Inter and Literata are the Android app's files, cut into WOFF2 for the shell to bundle (not kept in git here).
-  if $check_only || $shell_only; then node fonts.mjs --reuse; else node fonts.mjs; fi
   # The decoder writes only decoder.js. Both Vite builds keep the other files in dist.
   trap 'wait' EXIT
-  if $shell_only; then
-    typecheck &
-    checker=$!
-  fi
   ./node_modules/.bin/vite build --mode decoder --logLevel warn &
   decoder=$!
   ./node_modules/.bin/vite build --logLevel warn
   wait "$decoder"
-  if $shell_only; then wait "$checker"; fi
 )
 
 if $check_only; then
@@ -112,17 +111,21 @@ if $check_only; then
 fi
 
 if $shell_only; then
+  prepare_shell
+  typecheck &
+  checker=$!
   build_shell
 else
   # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
-  build_shell &
+  (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
   module player-codecs --features rust-codecs
   module player
   module core --no-default-features
   for job in "${jobs[@]}"; do wait "$job"; done
-  typecheck
+  typecheck &
+  checker=$!
 fi
 
 # The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under
@@ -133,8 +136,9 @@ kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-compo
 build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
+if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi
+wait "$checker"
 echo "build $build"
 if ! $check_only; then
-  "$here/compress.sh" "$dist" "$previous"
   python3 "$here/sizes.py" "$dist" "$files"
 fi

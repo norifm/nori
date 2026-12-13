@@ -339,12 +339,14 @@ If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or
 
 Use `--check` when editing the Rust modules. It skips release link-time optimization, runs
 `wasm-opt` at `-O0` and leaves the files uncompressed. For a Svelte edit, `--shell` reuses
-the modules already in `web/dist/pkg`. Both commands keep Svelte's type-checking cache in
-`web/.svelte-check` and reuse font subsets while their inputs and outputs match.
+the modules already in `web/dist/pkg`. All builds regenerate the Svelte components for type
+checking, keep TypeScript's cache in `web/.svelte-check` and reuse matching font subsets.
 
 Run `web/build.sh` without flags to measure download sizes. It starts with the largest module
-so the optimizer and compressors can run while Cargo builds the others. Both full and shell
-builds keep a Brotli or gzip file only if it decodes to the current bytes.
+so the optimizer and compressors can run while Cargo builds the others. A local rebuild
+reuses an optimized module when the input, output, optimizer and flags match the last build.
+CI and `--check` always run the optimizer. Both full and shell builds keep a Brotli or gzip
+file only if it decodes to the current bytes.
 
 `web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for
 `/rest/`), `--log`, and `--kbps N` and `--files-kbps N` to slow the API or the client's own files.
