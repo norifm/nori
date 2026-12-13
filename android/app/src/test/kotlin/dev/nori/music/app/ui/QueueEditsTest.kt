@@ -109,6 +109,20 @@ class QueueEditsTest {
         assertNull(u.returning)
     }
 
+    @Test fun `a late arrival cannot take the slide from the next swipe undo`() {
+        val u = QueueUndo<String>()
+        val first = u.took("song", 1, "song#1", -1f)
+        u.undo()
+        val second = u.took("song", 4, "song#2", -1f)
+        assertNull(u.returning)
+        u.undo()
+        u.arrived(first.key!!)
+        assertSame(second, u.returning)
+        assertEquals(-1f, u.returning!!.side, 0f)
+        u.arrived(second.key!!)
+        assertNull(u.returning)
+    }
+
     @Test fun `a clear's undo brings no row back sliding`() {
         val u = QueueUndo<String>()
         u.took("cleared", -1, null, 0f)

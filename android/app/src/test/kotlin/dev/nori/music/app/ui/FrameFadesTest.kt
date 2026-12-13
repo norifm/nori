@@ -53,6 +53,21 @@ class FrameFadesTest {
         assertFalse(f.moving)
     }
 
+    @Test fun `rapid mix cover changes keep a solid layer until the last cover arrives`() {
+        val f = FrameFades("a", { it }, FadeTimes(inMs = 200f, outMs = 200f, under = true))
+        for (cover in listOf("b", "c", "b")) {
+            f.show(cover)
+            repeat(4) {
+                f.step(16f)
+                assertTrue(f.pieces.any { it.level == 1f })
+                assertEquals(1, f.pieces.count { it.key == cover })
+            }
+        }
+        repeat(15) { f.step(16f) }
+        assertEquals(listOf("b" to 1f), f.levels())
+        assertFalse(f.moving)
+    }
+
     @Test fun `a piece asked for again while leaving turns round where it is`() {
         val f = FrameFades("a", { it }, times)
         f.show("loading")

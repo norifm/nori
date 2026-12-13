@@ -10166,6 +10166,12 @@ pub(crate) mod tests {
             // The line accelerates into the move. A fast first step looks like a cut.
             assert!(heights[1] - heights[5] < heights[5] - heights[9], "{view} {heights:?} to {target}");
             assert!(heights[1..].windows(2).all(|pair| pair[0] > pair[1] && pair[1] > target), "{view} {heights:?} to {target}");
+            // Seeking back during a glide should turn around from the visible line, in both players.
+            let frames = nori_look::lyrics::GLIDE_MS as usize / 16 + 2;
+            let back = slide(&ui, || line("Line 0"), || ui.set_lyrics_active(0), frames);
+            assert!((back.last().unwrap() - target).abs() < 1.0, "{view} {back:?}");
+            let forward = slide(&ui, || line("Line 1"), || ui.set_lyrics_active(1), frames);
+            assert!((forward.last().unwrap() - target).abs() < 1.0, "{view} {forward:?}");
             settled(&ui);
             assert!((line("Line 1") - target).abs() < 1.0, "{view}");
         }
@@ -11292,30 +11298,78 @@ pub(crate) mod tests {
         assert_eq!(*played.borrow(), ["a1"]);
     }
 
-    /// The sidebar takes the window's right edge, the page's column narrowing for it; Escape closes it.
+    // Follow the laid-out element through a change, including the first frame after a reversal.
+    // A correct endpoint alone misses a one-frame reset when the target changes mid-slide.
+    #[track_caller]
+    fn slide(ui: &AppWindow, position: impl Fn() -> f32, change: impl FnOnce(), frames: usize) -> Vec<f32> {
+        let mut path = vec![position()];
+        change();
+        for i in 0..=frames {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(if i == 0 { 0 } else { 16 }));
+            slint::platform::update_timers_and_animations();
+            if i == 0 || i == frames { ui.window().take_snapshot().unwrap(); }
+            path.push(position());
+        }
+        // Measure each step as a fraction of this leg, including a partial slide before reversal.
+        let distance = path.last().unwrap() - path[0];
+        assert!(distance.abs() > 1.0 && (path[1] - path[0]).abs() < 0.1, "{path:?}");
+        assert!(path.windows(2).all(|p| (-0.001..0.45).contains(&((p[1] - p[0]) / distance))), "{path:?}");
+        path
+    }
+
     #[test]
     fn the_sidebar_narrows_the_page_and_escape_closes_it() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
+        let ui = testing_window();
         ui.window().set_size(slint::PhysicalSize::new(1000, 820));
         ui.set_has_song(true);
+        ui.set_devices_on(true);
         ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
+        settled(&ui);
         ui.set_inspector(Panel::Queue);
-        settle();
-        assert_eq!(ui.get_dock_w(), 352.0, "the page narrows");
-        let key: SharedString = slint::platform::Key::Escape.into();
-        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
-        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
-        settle();
-        assert_eq!((ui.get_inspector(), ui.get_dock_w()), (Panel::None, 0.0));
+        settled(&ui);
+        let sheet = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::sheet").next().unwrap();
+        let x = || sheet.absolute_position().x;
+        let escape = || {
+            let key: SharedString = slint::platform::Key::Escape.into();
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        };
+        slide(&ui, x, escape, 17);
+        slide(&ui, x, || ui.set_inspector(Panel::Queue), 17);
+        assert_eq!((x(), ui.get_dock_w()), (648.0, 352.0), "the page narrows");
+        // Close partway and open a different panel before the first slide has finished.
+        slide(&ui, x, escape, 6);
+        assert!((648.0..1000.0).contains(&x()));
+        slide(&ui, x, || ui.set_inspector(Panel::Lyrics), 17);
+        assert_eq!(x(), 648.0);
+        slide(&ui, x, escape, 17);
+        assert_eq!((x(), ui.get_inspector(), ui.get_dock_w()), (1000.0, Panel::None, 0.0));
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_inspector(Panel::Devices);
+        ui.window().take_snapshot().unwrap();
+        assert_eq!(x(), 648.0, "reduced motion opens on the first frame");
+    }
+
+    #[test]
+    fn a_new_notice_catches_the_old_one_on_its_way_out() {
+        let ui = testing_window();
+        ui.show().unwrap();
+        settled(&ui);
+        ui.set_note("Saved".into());
+        settled(&ui);
+        let toast = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::toast").next().unwrap();
+        let y = || toast.absolute_position().y;
+        slide(&ui, y, || ui.set_note("".into()), 18);
+        let hidden = y();
+        slide(&ui, y, || ui.set_note("Saved".into()), 18);
+        let shown = y();
+        assert!(hidden < 0.0 && shown >= 0.0);
+        slide(&ui, y, || ui.set_note("".into()), 6);
+        assert!(y() > hidden && y() < shown);
+        slide(&ui, y, || ui.set_note("Removed".into()), 18);
+        assert_eq!(y(), shown);
+        slide(&ui, y, || ui.set_note("".into()), 18);
+        assert_eq!(y(), hidden);
     }
 
     #[test]
@@ -11441,6 +11495,14 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         settle();
+        // Dismiss and refocus while the results are still leaving. They must stay under the field.
+        let hits = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::hits").next().unwrap();
+        let top = || hits.absolute_position().y;
+        let shown = top();
+        slide(&ui, top, || ui.set_search_preview_open(false), 4);
+        assert!(top() < shown);
+        slide(&ui, top, || ui.set_search_preview_open(true), 12);
+        assert_eq!(top(), shown);
         use slint::platform::PointerEventButton::{Left, Right};
         // The preview's lines under its 6 px inset, 64 px down at the top pill's right: the 24 px head,
         // then 48 px lines.
@@ -12717,6 +12779,40 @@ pub(crate) mod tests {
             let done = step(half);
             assert!(midway.as_slice() != done.as_slice(), "{view:?}: it moves");
             assert!(step(500).as_slice() == done.as_slice(), "{view:?}: and stands once the time is up");
+        }
+    }
+
+    #[test]
+    fn pushed_pages_slide_in_without_reversing_or_jumping() {
+        let ui = testing_window();
+        let stage = nori_core::stage::stage();
+        ui.global::<Motion>().set_page(stage.page_ms.into());
+        ui.set_picks_loaded(true);
+        ui.show().unwrap();
+        for view in [
+            View::Albums, View::Shelf, View::ForYou, View::Favorites, View::Genres, View::Decades,
+            View::History, View::Stats, View::Import, View::Downloads, View::Page,
+        ] {
+            ui.set_view(View::Home);
+            settled(&ui);
+            ui.set_view(view);
+            ui.window().take_snapshot().unwrap();
+            let page = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Fade").next().unwrap();
+            let mut path = vec![page.absolute_position().x];
+            let duration = stage.page_ms as u64;
+            for step in 1..=10 {
+                let elapsed = duration * step / 10 - duration * (step - 1) / 10;
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(elapsed));
+                slint::platform::update_timers_and_animations();
+                path.push(page.absolute_position().x);
+            }
+            if view == View::Albums {
+                assert!(path.iter().all(|&x| x == 0.0), "a tab fades in place: {path:?}");
+            } else {
+                assert_eq!(path[0], stage.page_shift, "{view:?}");
+                assert!(path.windows(2).all(|p| (0.0..stage.page_shift / 3.0).contains(&(p[0] - p[1]))), "{view:?} {path:?}");
+                assert_eq!(path.last(), Some(&0.0), "{view:?}");
+            }
         }
     }
 

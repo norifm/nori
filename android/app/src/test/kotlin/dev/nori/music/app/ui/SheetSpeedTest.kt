@@ -1,6 +1,8 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -23,6 +25,34 @@ class SheetSpeedTest {
         )
         for ((target, velocity, speed) in cases) {
             assertEquals("to $target at $velocity px/s", speed, sheetSpeed(target, velocity, travel), 1e-6f)
+        }
+    }
+
+    @Test fun `dragging the player out and back follows the finger on every mini player edge`() = runBlocking {
+        for (edge in SheetEdge.entries) {
+            val sheet = PlayerSheet(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+            sheet.edge = edge
+            sheet.rootSize = IntSize(1200, 2000)
+            sheet.miniEdge = when (edge) {
+                SheetEdge.BOTTOM -> 1800f
+                SheetEdge.RIGHT -> 1000f
+                SheetEdge.LEFT -> 200f
+            }
+            val closed = when (edge) {
+                SheetEdge.BOTTOM -> Offset(0f, 1800f)
+                SheetEdge.RIGHT -> Offset(1000f, 0f)
+                SheetEdge.LEFT -> Offset(-1000f, 0f)
+            }
+            sheet.dragStart()
+            var previous = 0
+            for (step in (0..20) + (19 downTo 0)) {
+                sheet.dragBy((previous - step) * closed.getDistance() / 20)
+                val expected = closed * (1f - step / 20f)
+                assertEquals("$edge step $step", expected.x, sheet.offset().x, 0.01f)
+                assertEquals("$edge step $step", expected.y, sheet.offset().y, 0.01f)
+                assertFalse(sheet.restsOpen)
+                previous = step
+            }
         }
     }
 
