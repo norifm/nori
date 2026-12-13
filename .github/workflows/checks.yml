@@ -70,6 +70,11 @@ jobs:
       - name: Check issue forms
         run: ruby -ryaml -e 'Dir[".github/ISSUE_TEMPLATE/*.yml"].each { |file| YAML.safe_load(File.read(file)) }'
   rust:
+    name: >-
+      ${{ strategy.job-total == 1 && 'Rust · focused tests'
+          || matrix.shard == 1 && 'Rust · binaries & integration 1/2'
+          || matrix.shard == 2 && 'Rust · binaries & integration 2/2 + doctests'
+          || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
     # Split long runs by target, then by test name. Keep focused checks on one runner.
@@ -131,7 +136,7 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.producers.outputs.plugins || '' }}
+          restore-keys: ${{ steps.producers.outputs.plugins }}
       # Select targets within the same workspace so dependency features match the shared cache.
       # Library tests take about half as long as the binary and integration tests together.
       - env:
@@ -148,7 +153,8 @@ jobs:
             targets=(--bins --test '*' --partition "hash:$SHARD/2")
           fi
           TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          if [[ $SHARD != 1 ]]; then exit 0; fi
+          # The second partition usually finishes first, so it handles the extra builds.
+          if [[ $SHARDS == 3 && $SHARD != 2 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
             cargo build "${workspace[@]}" --profile test --examples
@@ -156,7 +162,7 @@ jobs:
             cargo test "${workspace[@]}" --no-run
           fi
           cargo test "${workspace[@]}" --doc
-      - if: matrix.shard == 1
+      - if: strategy.job-total == 1 || matrix.shard == 2
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
@@ -204,7 +210,7 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.plugin-key.outputs.prefix || '' }}
+          restore-keys: ${{ steps.plugin-key.outputs.prefix }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -213,7 +219,8 @@ jobs:
       - name: Start the X11 and Wayland sessions
         id: sessions
         run: |
-          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
+          # Match the plugin feature enabled by desktop tests so Cargo can reuse the core.
+          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control,nori-plugins/testing
           # Keep the control build separate from any binaries Cargo builds for tests.
           cp target/debug/nori-desktop "$RUNNER_TEMP/nori-desktop"
           NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
