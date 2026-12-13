@@ -141,7 +141,7 @@ jobs:
           elif [[ $SHARDS == 3 ]]; then
             targets=(--bins --test '*' --partition "hash:$SHARD/2")
           fi
-          TMPDIR=/dev/shm cargo nextest run "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
+          TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           if [[ $SHARD != 1 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -210,7 +210,7 @@ jobs:
           NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
       - env:
           TMPDIR: /dev/shm
-        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
+        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
@@ -269,25 +269,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # nextest requests the entire workspace graph, unpacking even the unused clients' sources.
-      # Cargo's local metadata also catches new implicit targets, like files under tests/.
-      - id: graph
-        run: |
-          {
-            rustc -vV
-            cargo -vV
-            printf '%s\n' "$HOME" "${CARGO_HOME:-}"
-            git ls-files --stage -- '*.toml' Cargo.lock .cargo vendor
-            cargo metadata --locked --format-version=1 --all-features --no-deps
-          } > "$RUNNER_TEMP/graph-inputs"
-          echo "hash=$(sha256sum < "$RUNNER_TEMP/graph-inputs" | cut -c1-32)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        id: metadata
-        with:
-          key: nextest-windows-${{ steps.graph.outputs.hash }}
-          path: ${{ runner.temp }}/cargo-metadata.json
-      - if: steps.metadata.outputs.cache-hit != 'true'
-        run: cargo metadata --locked --format-version=1 --all-features --filter-platform "$(rustc --print host-tuple)" > "$RUNNER_TEMP/cargo-metadata.json"
       # These tests cover Windows integration. The audio and image suites run optimized on Linux.
       - run: |
           flags=()
@@ -295,7 +276,7 @@ jobs:
             flags+=(--config "profile.test.package.$crate.opt-level=0")
           done
           # Keep one feature set for the windows crate.
-          cargo nextest run --cargo-metadata "$RUNNER_TEMP/cargo-metadata.json" --locked --build-jobs 4 --test-threads 4 \
+          .github/actions/nextest.sh --locked --build-jobs 4 --test-threads 4 \
             "${flags[@]}" -p nori-mpris -p nori-host -p nori-plugins --lib \
             -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
