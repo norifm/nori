@@ -28,6 +28,7 @@ printf '%s\tpriority:9\n' "$offsite" >> "$dir/mirrors.txt"
 . /etc/os-release
 cat > "$dir/ubuntu.sources" <<EOF
 Types: deb
+Targets: Packages
 URIs: mirror+file:$dir/mirrors.txt
 Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security
 Components: main universe
