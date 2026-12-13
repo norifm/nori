@@ -13,8 +13,11 @@ use crate::browse::AlbumSort;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SourceKind {
-    /// The listener's own files: a Subsonic server's library, the files on a device.
+    /// The listener's own files on a server: a Subsonic server's library.
     Library,
+    /// The listener's own files on this device. A server's copy of the same song shows over its file, so
+    /// its favorites, playlists and plays stay the server's; it plays from the file (`nori_core::copies`).
+    Device,
     /// A streaming service's catalog.
     Service,
 }
@@ -37,7 +40,8 @@ pub trait OneItem: Clone {
     /// Whether `self` and `other` are one item: the exact match.
     fn same(&self, other: &Self) -> bool;
 
-    /// What two items that are [`OneItem::same`] have alike, so a long list finds the candidates at once.
+    /// What two items that are [`OneItem::same`] by what they say (not by their file, [`file_ending`])
+    /// have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
     /// Its id in its source.
@@ -70,10 +74,10 @@ impl OneItem for Song {
         if self.is_provider() { SourceKind::Service } else { source }
     }
 
-    /// The same MusicBrainz recording; without one on both, the same title, artist and album, each
-    /// given, with lengths known and at most [`SAME_LENGTH_S`] apart.
+    /// One file ([`file_ending`]); else the same MusicBrainz recording; without one on both, the same
+    /// title, artist and album, each given, with lengths known and at most [`SAME_LENGTH_S`] apart.
     fn same(&self, other: &Song) -> bool {
-        brainz(&self.music_brainz_id, &other.music_brainz_id).unwrap_or_else(|| {
+        file_ending(self, other) > 0 || brainz(&self.music_brainz_id, &other.music_brainz_id).unwrap_or_else(|| {
             alike(&self.title, &other.title)
                 && alike(&self.artist, &other.artist)
                 && alike(&self.album, &other.album)
@@ -95,6 +99,21 @@ impl OneItem for Song {
         &self.source
     }
 
+}
+
+/// How many folders at the end of two songs' paths, the file's name among them, are the same: a server
+/// gives a path within its library, under a name of its own for the library's folder (gonic's), a device
+/// the whole. 0 unless both songs say the same size and format, which one file has, and come from two
+/// sources: a server that splits a CUE sheet gives each of its tracks the file's path and size.
+pub fn file_ending(a: &Song, b: &Song) -> usize {
+    if a.source == b.source || a.size == 0 || a.size != b.size || !a.suffix.eq_ignore_ascii_case(&b.suffix) {
+        return 0;
+    }
+    let (Some(a), Some(b)) = (a.path.as_deref(), b.path.as_deref()) else { return 0 };
+    fn folders(path: &str) -> impl Iterator<Item = &str> {
+        path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
+    }
+    folders(a).zip(folders(b)).take_while(|(a, b)| a == b).count()
 }
 
 impl OneItem for Album {
@@ -174,8 +193,8 @@ impl OneItem for Playlist {
 }
 
 /// The sources' items as one list, in the sources' order: an item another source has already listed
-/// shows once, as the copy of the listener's own library over a service's, else the first listed, in
-/// the place the first took.
+/// shows once, as the copy of a server's library over a device's over a service's ([`SourceKind`]),
+/// else the first listed, in the place the first took.
 pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
     let mut shown: Vec<(SourceKind, T)> = Vec::new();
     for list in lists {
@@ -362,6 +381,31 @@ mod tests {
     }
 
     #[test]
+    fn songs_are_one_file_by_the_end_of_their_paths() {
+        let file = |path: &str, size: u64, suffix: &str| Song { path: Some(path.into()), size, suffix: suffix.into(), source: Some("local".into()), ..song("f", "Untitled", "", "", 0) };
+        let server = Song { source: Some("nd".into()), ..file("Massive Attack/Mezzanine/01 Angel.flac", 1000, "flac") };
+        for (other, ending, why) in [
+            (file("/home/u/Music/Massive Attack/Mezzanine/01 Angel.flac", 1000, "FLAC"), 3, "its whole path"),
+            (file("C:\\Music\\Massive Attack\\Mezzanine\\01 Angel.flac", 1000, "flac"), 3, "Windows' folders"),
+            (file("/m/Other/Mezzanine/01 Angel.flac", 1000, "flac"), 2, "the folders at the end alone"),
+            (file("/m/Big Massive Attack/Mezzanine/01 Angel.flac", 1000, "flac"), 2, "by whole folders"),
+            (file("01 Angel.flac", 1000, "flac"), 1, "its name alone, either way"),
+            (file("/m/Massive Attack/Mezzanine/1 Angel.flac", 1000, "flac"), 0, "another name"),
+            (file("/m/Massive Attack/Mezzanine/01 Angel.flac", 1001, "flac"), 0, "another size"),
+            (file("/m/Massive Attack/Mezzanine/01 Angel.flac", 1000, "mp3"), 0, "another format"),
+        ] {
+            assert_eq!(file_ending(&server, &other), ending, "{why}");
+            assert_eq!(server.same(&other), ending > 0, "{why}");
+        }
+        // gonic names a library's folder its own way: "aleph" for the folder "musica".
+        let gonic = Song { path: Some("aleph/unsorted/2019/Arca/08 Mother.mp3".into()), suffix: "mp3".into(), ..server.clone() };
+        assert_eq!(file_ending(&gonic, &file("/home/u/sync/aleph/musica/unsorted/2019/Arca/08 Mother.mp3", 1000, "mp3")), 4);
+        let track = |id: &str| Song { id: id.into(), ..server.clone() };
+        assert!(!track("t1").same(&track("t2")), "two tracks of one source's CUE sheet");
+        assert_eq!(file_ending(&Song { source: Some("nd".into()), ..file("a.flac", 0, "flac") }, &file("a.flac", 0, "flac")), 0, "a size not known");
+    }
+
+    #[test]
     fn albums_and_artists_are_one_on_an_exact_match() {
         let album = |name: &str, year: u32, songs: u32| Album { name: name.into(), artist: "Air".into(), year, song_count: songs, ..Default::default() };
         assert!(album("Moon Safari", 1998, 10).same(&album("moon safari", 0, 10)), "a year not said");
@@ -385,6 +429,9 @@ mod tests {
         assert_eq!(ids(&merged(vec![list(Service, &[&theirs]), list(Library, &[&fetched])])), ["yt"], "a server's provider song is the service's");
         let near = song("yt3", "Teardrop", "Massive Attack", "Mezzanine", 340);
         assert_eq!(ids(&merged(vec![list(Library, &[&own]), list(Service, &[&near])])), ["nd", "yt3"], "not exact: both");
+        let file = song("local-1", "Teardrop", "Massive Attack", "Mezzanine", 330);
+        assert_eq!(ids(&merged(vec![list(Device, &[&file]), list(Library, &[&own])])), ["nd"], "a server's over a device's");
+        assert_eq!(ids(&merged(vec![list(Service, &[&theirs]), list(Device, &[&file])])), ["local-1"], "a device's over a service's");
     }
 
     /// A list across sources is read a page at a time, each source on from where it stopped: in the list's

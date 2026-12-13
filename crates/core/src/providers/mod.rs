@@ -1154,8 +1154,14 @@ impl Client {
         self.core.rules() != before
     }
 
-    /// The file on this device song `id` plays from; None for a song that streams.
+    /// The file on this device song `id` plays from, its source's or its local copy's
+    /// ([`crate::copies`]); None for a song that streams.
     pub fn file_of(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
+        self.source_file(id).or_else(|| self.copy_file(id))
+    }
+
+    /// The file song `id`'s source plays it from.
+    pub(crate) fn source_file(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
         match &id.source {
             None => self.core.provider().file(self, &id.id),
             Some(source) => {
@@ -1253,6 +1259,9 @@ impl Client {
                     }
                 }
             }
+        }
+        if synced {
+            self.match_copies_again();
         }
         match (synced, err) {
             (true, _) => Ok(total),
