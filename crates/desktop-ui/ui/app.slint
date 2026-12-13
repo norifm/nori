@@ -2470,6 +2470,8 @@ component CollectionMenu inherits PopupWindow {
     in property <string> line;
     callback play;
     callback queue(bool);
+    in property <bool> add-album;
+    callback pick-album;
     callback jam;
     in property <bool> editable;
     callback edit;
@@ -2505,8 +2507,14 @@ component CollectionMenu inherits PopupWindow {
                 MenuLine {
                     icon: Icons.playlist;
                     text: L10n.t("Add to queue");
-                    divider: root.pin > 0 || root.jams || root.extra.length > 0;
+                    divider: root.add-album || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.queue(false); root.close(); }
+                }
+                if root.add-album: MenuLine {
+                    icon: Icons.plus-circle;
+                    text: L10n.t("Add to playlist");
+                    divider: root.pin > 0 || root.jams || root.extra.length > 0;
+                    clicked => { root.pick-album(); root.close(); }
                 }
                 if root.pin > 0: MenuLine {
                     icon: Icons.pin;
@@ -10614,6 +10622,8 @@ export component AppWindow inherits Window {
         }
     }
     in property <bool> menu-editable;
+    in property <bool> menu-add-album;
+    callback pick-album-playlist(string, string);
     in property <bool> page-mixed;
     in property <bool> cover-allowed;
     in-out property <image> picked-cover;
@@ -14401,6 +14411,11 @@ export component AppWindow inherits Window {
             line: root.menu-card.sub;
             pin: root.menu-pin;
             editable: root.menu-editable;
+            add-album: root.menu-add-album;
+            pick-album => {
+                root.search-preview-open = false;
+                root.pick-album-playlist(root.menu-card.id, root.menu-card.source);
+            }
             edit => { root.search-preview-open = false; root.edit-playlist(root.menu-card); }
             remove => { root.search-preview-open = false; root.confirm-delete(root.menu-card); }
             pinned => { root.pin-card(root.menu-card); }

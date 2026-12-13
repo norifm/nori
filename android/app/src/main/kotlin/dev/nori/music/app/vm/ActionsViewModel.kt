@@ -498,8 +498,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The server's answer when the stored one is stale: the first is the stored one, which a playlist just made is not in yet. */
     suspend fun playlists(): List<Playlist> = runCatching { nori.library.playlists().last() }.getOrDefault(emptyList())
     /** Where [songs] can be added, each playlist with what it already has of them; null, said why, when they cannot be read. */
-    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = try {
-        nori.library.playlistChoices(songs)
+    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = playlistRead { nori.library.playlistChoices(songs) }
+
+    suspend fun albumForPlaylist(card: CardItem.OfAlbum): List<Song>? = playlistRead {
+        songsOf(card).ifEmpty { _messages.send(say.nothingToPlay); null }
+    }
+
+    private suspend fun <T> playlistRead(read: suspend () -> T): T? = try {
+        read()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

@@ -28,6 +28,7 @@ pub enum MenuAct {
     Play,
     PlayNext,
     AddToQueue,
+    AddAlbumToPlaylist,
     /// The page's.
     PlayPage,
     ShufflePage,
@@ -92,9 +93,10 @@ impl App {
                 };
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
+                let playlist = (matches!(item, Item::Album(_)) && self.rules.playlists).then_some(MenuLine::Act(MenuAct::AddAlbumToPlaylist));
                 let pin = self.library_row().map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
                 let editable = matches!(&item, Item::Playlist(p) if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())));
-                let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
+                let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(playlist).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
                 if editable {
                     lines.extend(playlist_actions());
                 }
@@ -181,6 +183,12 @@ impl App {
             (MenuAct::Play, _) => self.cmds.extend(fetch.map(|f| Cmd::PlayFetch(f, false))),
             (MenuAct::PlayNext, _) => self.cmds.extend(fetch.map(|f| Cmd::EnqueueFetch(f, true))),
             (MenuAct::AddToQueue, _) => self.cmds.extend(fetch.map(|f| Cmd::EnqueueFetch(f, false))),
+            (MenuAct::AddAlbumToPlaylist, _) => {
+                if let Some(album) = fetch {
+                    self.cmds.push(Cmd::Load(crate::backend::Req::PlaylistAlbum(album.clone())));
+                    self.overlay = Some(Overlay::Picker { title: crate::text::loading_playlists().into(), options: Vec::new(), sel: Sel::default(), target: Target::PlaylistAlbum(album) });
+                }
+            }
             (MenuAct::PlayPage, _) => self.play_page(false),
             (MenuAct::ShufflePage, _) => self.play_page(true),
             (MenuAct::SaveMix, _) => self.save_mix(),

@@ -293,7 +293,7 @@ impl Nori {
         let icons: Vec<String> = profile_icons().iter().map(|i| format!("{i:?}")).collect();
         let saved: Vec<Value> = prefs.servers.iter().map(|p| profile_row(p, &prefs.active_server_id)).collect();
         let marks = nori_core::settings::source_marks_shown(nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() });
-        json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved, "marks": marks }).to_string()
+        json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved, "marks": marks, "playlists": self.rules().playlists }).to_string()
     }
 
     /// Saved profile `id`'s row.

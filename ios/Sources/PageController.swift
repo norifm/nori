@@ -781,7 +781,8 @@ class PageController: TablePage {
         // Read the songs and playlist permissions off the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
             let offersDownloads = !item.external && Core.shared.rules.downloads
-            let menu: Result<[String: Any], BridgeFailure> = offersDownloads || kind == NORI_PAGE_PLAYLIST
+            let album = (kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM) && Core.shared.rules.playlists
+            let menu: Result<[String: Any], BridgeFailure> = offersDownloads || album || kind == NORI_PAGE_PLAYLIST
                 ? item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
                 : .success([:])
             DispatchQueue.main.async { [weak self] in
@@ -801,6 +802,11 @@ class PageController: TablePage {
                 }
                 switch menu {
                 case .success(let actions):
+                    if let list = actions["album"] as? UInt64 {
+                        sheet.add(Say.addToPlaylist, glyph: Glyph.draw(Iconoir.plusCircle, 20)) { [weak self] in
+                            if let self { SongMenu.pickPlaylist(token: list, index: -1, from: self) }
+                        }
+                    }
                     if offersDownloads, let entries = actions["downloads"] as? [[String: Int]] {
                         PageController.add(entries, to: sheet, from: self) { act in
                             item.ref.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) }

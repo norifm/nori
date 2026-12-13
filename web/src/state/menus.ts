@@ -1,9 +1,10 @@
 // Menus: a song's (the core's `song_menu`, worded and done here), a card's, adding to a playlist, a
 // playlist's name. What each does is the core's; this offers it.
 
-import { ask, Elsewhere } from "../rpc";
+import { ask, Elsewhere, read } from "../rpc";
 import { W } from "../words";
 import { bound, library } from "./library.svelte";
+import { sources } from "./sources.svelte";
 import { player } from "./player.svelte";
 import { remote } from "./remote.svelte";
 import { go, goItem, href, itemHref, route } from "./route.svelte";
@@ -26,6 +27,20 @@ export async function addToPlaylist(songs: Song[]) {
   } else ui.picking = read ? { songs: at, choices: read.choices } : null;
 }
 
+async function addAlbum(id: string, kept: Kept) {
+  ui.open = null;
+  const got = await bound(() => read<{ songs: Song[] }>({ kind: "album", id, source: kept.source ?? null }).then(
+    (album) => ({ songs: album?.songs }),
+    (failed: unknown) => ({ failed }),
+  ));
+  if (!got) return;
+  const result = got.value;
+  if ("failed" in result) {
+    if (!(result.failed instanceof Elsewhere)) ui.say(W.playlistLoadFailed(result.failed));
+  } else if (result.songs?.length) await addToPlaylist(result.songs);
+  else ui.say(W.nothingToPlay);
+}
+
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it
  * next, add it to the queue, pin it to the All list or let it go where it is on it (`pinned` says which),
  * start a jam with it where one can start, and for a playlist the account may change (`editable`), edit or delete it. */
@@ -36,6 +51,7 @@ export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept:
       { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, kept) },
       { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, kept) },
       { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, kept) },
+      ...(kind === "album" && sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: () => addAlbum(id, kept) }] : []),
       ...(pinned === undefined ? [] : [{ label: pinned ? W.unpin : W.pin, icon: "pin", run: () => void library.pinToLibrary(kind, id, kept, !pinned) }]),
       ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
     ], ...(editable ? [playlistActions({ id, ...kept }, head)] : [])],

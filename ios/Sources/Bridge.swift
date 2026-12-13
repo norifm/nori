@@ -187,6 +187,7 @@ struct Now {
 struct Rules {
     var asks = false
     var account = true
+    var playlists = true
     var downloads = true
     /// Songs carry hearts (an account's, or a provider account's likes).
     var stars = true
@@ -202,6 +203,7 @@ struct Rules {
     init(_ d: [String: Any]) {
         asks = d["asks"] as? Bool ?? false
         account = d["account"] as? Bool ?? true
+        playlists = d["playlists"] as? Bool ?? account
         downloads = d["downloads"] as? Bool ?? account
         stars = d["stars"] as? Bool ?? account
         feed = d["feed"] as? Bool ?? false

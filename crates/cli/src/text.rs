@@ -1816,6 +1816,7 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Song(s) => song_action(s),
         MenuAct::Play | MenuAct::PlayPage => tr("Play").into(),
         MenuAct::PlayNext => tr("Play next").into(),
+        MenuAct::AddAlbumToPlaylist => add_to_playlist().into(),
         MenuAct::AddToQueue => tr("Add to queue").into(),
         MenuAct::ShufflePage => tr("Shuffle").into(),
         MenuAct::SaveMix => tr("Save as playlist").into(),
