@@ -10,6 +10,17 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install Rust targets while preparing the Android SDK and Gradle
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        "$GITHUB_ACTION_PATH/../background.sh" start android-rust bash -e -c '
+          rustup update stable --no-self-update
+          rustup default stable
+          read -ra targets <<< "$TARGETS"
+          rustup target add "${targets[@]}"
+        '
     - uses: actions/setup-java@v6
       with:
         distribution: temurin
@@ -59,13 +70,10 @@ runs:
         echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
+    - name: Wait for Rust before installing cargo-ndk
+      shell: bash
+      run: |
+        "$GITHUB_ACTION_PATH/../background.sh" wait android-rust
     - uses: taiki-e/install-action@v2
       with:
         tool: cargo-ndk@4.1.2
-    - shell: bash
-      env:
-        TARGETS: ${{ inputs.targets }}
-      run: |
-        rustup update stable --no-self-update
-        rustup default stable
-        rustup target add $TARGETS
