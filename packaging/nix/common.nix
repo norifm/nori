@@ -23,7 +23,9 @@ let
       dir = ../../. + "/${member}";
       manifest = builtins.fromTOML (builtins.readFile (dir + "/Cargo.toml"));
     in
-    if builtins.elem manifest.package.name needed then dir
+    # These packages run install checks. Cargo's integration tests run in the Rust jobs.
+    if builtins.elem manifest.package.name needed then
+      lib.fileset.difference dir (lib.fileset.maybeMissing (dir + "/tests"))
     else lib.fileset.fileFilter (f: builtins.elem f.name [ "Cargo.toml" "lib.rs" "main.rs" ]) dir;
 in
 {

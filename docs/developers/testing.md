@@ -87,8 +87,9 @@ The first runner also builds the examples and runs the doctests.
 Linux jobs share Cargo downloads and keep separate build directories.
 
 Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
-reuse a package when its store path matches exactly. To build both packages locally, run
-`nix flake check`.
+reuse a package when its store path matches exactly. The Rust jobs run Cargo integration tests,
+so changes under `crates/*/tests/` leave the two Nix packages unchanged. To build both
+packages locally, run `nix flake check`.
 
 - Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
   scrolling on Wayland.
