@@ -281,6 +281,7 @@ pub enum Req {
     Facts,
     /// The playlists these songs may go into (the core's `playlist_choices`).
     PlaylistChoices(Vec<Song>),
+    PlaylistAlbum(Fetch),
 }
 
 pub enum Data {
@@ -447,7 +448,7 @@ impl Session {
             Req::Genres => Some(PageAsk::Genres),
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
-            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::PlaylistChoices(_) => None,
+            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -513,6 +514,10 @@ impl Session {
                         Err(e) => Err(page_failed(&e)),
                     })
                 });
+            }
+            Req::PlaylistAlbum(album) => {
+                let client = self.client.clone();
+                nori_host::spawn("nori-read", move || send(block_on(album.songs(&client)).map(|songs| Data::Songs(songs, true)).map_err(|e| crate::text::playlist_load_failed(&e))));
             }
             Req::PlaylistChoices(songs) => {
                 let client = self.client.clone();

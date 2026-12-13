@@ -292,7 +292,13 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
     var editing by remember { mutableStateOf<Playlist?>(null) }
     DeleteQuestion(deleting, { it.name }, { actions.deletePlaylist(it) }, { deleting = null })
     NoriDialog(editing, { editing = null }) { p -> PlaylistEditor(p, actions) { editing = null } }
-    NoriSheet(card, onDismiss) { card ->
+    var picking by remember(card) { mutableStateOf(false) }
+    NoriSheet((card as? CardItem.OfAlbum)?.takeIf { picking }, onDismiss) { album ->
+        var songs by remember(album) { mutableStateOf<List<Song>?>(null) }
+        LaunchedEffect(album) { songs = actions.albumForPlaylist(album) ?: return@LaunchedEffect onDismiss() }
+        songs?.let { PlaylistPicker(it, actions, onDismiss) } ?: LoadingDots(Modifier.fillMaxWidth().padding(vertical = 16.dp).wrapContentWidth())
+    }
+    NoriSheet(card?.takeUnless { picking }, onDismiss) { card ->
         val (title, line, art) = when (card) {
             is CardItem.OfAlbum -> Triple(card.album.name, card.album.subtitle, card.album.coverArt)
             is CardItem.OfPlaylist -> Triple(card.playlist.name, card.playlist.owner.orEmpty(), card.playlist.coverArt)
@@ -304,7 +310,9 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
             SheetGroup {
                 if (!LocalRules.current.asks) Item(say.play, Iconoir.Play) { actions.play(card); onDismiss() }
                 Item(say.menuPlayNext, Iconoir.PlaylistPlay) { actions.queue(card, next = true); onDismiss() }
-                Item(say.addToQueue, Iconoir.Playlist, divider = false) { actions.queue(card, next = false); onDismiss() }
+                val album = card is CardItem.OfAlbum && LocalRules.current.playlists
+                Item(say.addToQueue, Iconoir.Playlist, divider = album) { actions.queue(card, next = false); onDismiss() }
+                if (album) Item(say.addToPlaylist, Iconoir.PlusCircle, divider = false) { picking = true }
             }
             LibraryPinItem(card, actions, onDismiss)
             if (card is CardItem.OfPlaylist && actions.editable(card.playlist)) SheetGroup {

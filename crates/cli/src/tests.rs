@@ -3063,10 +3063,27 @@ fn the_menu_lists_what_the_core_offers() {
     a.go(View::Albums);
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("al-9", "Nine")]))));
     key(&mut a, KeyCode::Char('m'));
-    assert!(matches!(&a.overlay, Some(Overlay::Menu { lines, .. }) if *lines == [MenuLine::Act(MenuAct::Play), MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]));
+    assert!(matches!(&a.overlay, Some(Overlay::Menu { lines, .. }) if *lines == [MenuLine::Act(MenuAct::Play), MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue), MenuLine::Act(MenuAct::AddAlbumToPlaylist)]));
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.cmds.last(), Some(Cmd::EnqueueFetch(crate::backend::Fetch::Album(id, _), true)) if id == "al-9"));
+
+    key(&mut a, KeyCode::Char('m'));
+    for _ in 0..3 {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    let album = Req::PlaylistAlbum(crate::backend::Fetch::Album("al-9".into(), None));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(album.clone())));
+    let tracks = vec![song("1", "First", 30), song("2", "Second", 42)];
+    a.handle(Msg::Data(album, Ok(Data::Songs(tracks.clone(), true))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::PlaylistChoices(tracks.clone()))));
+    a.handle(Msg::Data(Req::PlaylistChoices(tracks.clone()), Ok(Data::PlaylistChoices(vec![]))));
+    chars(&mut a, "/Summer");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::NewPlaylist { text, .. }) if text == "Summer"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::NewPlaylist { name: "Summer".into(), songs: tracks }));
 
     // An artist's, the same.
     let mut a = app();

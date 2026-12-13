@@ -202,7 +202,7 @@ export type Profile = { id: string; kind: string; label: string; user: string; h
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */
 /** `marks`: covers show the mark of the member each item comes from (the core's `source_marks_shown`). */
-export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: ProfileRow[]; saved: Profile[]; marks: boolean };
+export type Profiles = { picks: boolean; playlists: boolean; icons: ProfileIcon[]; list: ProfileRow[]; saved: Profile[]; marks: boolean };
 /** A row of the profiles page (`profile_rows`): a profile or a group's folder, `moves` when it has a place to
  * move to; a member's `group` the group it is under, `called` what it is called there (the core's
  * `member_label`; "" its provider's name), `under` the line under that, `noUser` when that line is its

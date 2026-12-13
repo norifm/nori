@@ -26,6 +26,16 @@ use crate::AppWindow;
 
 pub use nori_core::transport::block_on;
 
+pub enum PlaylistInput {
+    Songs(Vec<nori_core::Song>),
+    Album(String, Option<String>),
+}
+
+pub struct Picker {
+    pub songs: Vec<nori_core::Song>,
+    pub choices: Vec<nori_core::menus::PlaylistChoice>,
+}
+
 /// Cover draw size. Large and hero covers also get their page colours derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CoverSize {
@@ -156,8 +166,7 @@ pub enum Msg {
     IdentityChosen(Result<(), String>),
     /// A link to a song from the server, to copy; None when it made none.
     Shared(Option<String>),
-    /// The playlists song `0` may go into, each with what it has of it; empty when they could not be read.
-    Choices(Vec<nori_core::Song>, Result<Vec<nori_core::menus::PlaylistChoice>, nori_core::transport::NetError>),
+    Choices(u64, Result<Picker, nori_core::transport::NetError>),
     /// A queue another device or app left on the server, worth offering here, or none.
     Offer(Option<nori_core::library::QueueOffer>),
     /// A plugin installed (its id), or why not.
@@ -354,11 +363,18 @@ impl Session {
         nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
     }
 
-    pub fn playlist_choices(&self, songs: Vec<nori_core::Song>) {
+    pub fn playlist_choices(&self, serial: u64, input: PlaylistInput) {
         let (client, send) = (self.client.clone(), self.sender());
         nori_host::spawn("nori-choices", move || {
-            let choices = block_on(client.playlist_choices(songs.clone()));
-            send(Msg::Choices(songs, choices));
+            let result = block_on(async {
+                let songs = match input {
+                    PlaylistInput::Songs(songs) => songs,
+                    PlaylistInput::Album(id, source) => client.clone().album_songs_in(source, id).await?,
+                };
+                let choices = if songs.is_empty() { Vec::new() } else { client.playlist_choices(songs.clone()).await? };
+                Ok(Picker { songs, choices })
+            });
+            send(Msg::Choices(serial, result));
         });
     }
 

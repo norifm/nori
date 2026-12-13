@@ -26,7 +26,7 @@ use nori_look::cover::CoverColours;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 
 use crate::compositor::{Compositor, Focus, Raised};
-use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, Req, Session, Tx};
+use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, PlaylistInput, Req, Session, Tx};
 use nori_core::menus::PlaylistRefusal;
 use nori_core::sources::{PlaylistAt, PlaylistChanged};
 use nori_core::home::HomePlace;
@@ -795,6 +795,7 @@ pub struct App {
     /// The songs the playlist picker is open for (one whose menu asked, or the queue's), and the playlists
     /// offered for them.
     picking: Vec<Song>,
+    picker_serial: u64,
     /// The profile whose Move to group dialog is open.
     placing: Option<String>,
     /// Two profiles in no group dropped on each other, waiting for their new group's name: the one dropped
@@ -868,6 +869,7 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
             let mut pin = 0;
             app.with(|a| {
                 pin = a.menu_pin(&card);
+                m.set_menu_add_album(card.kind == 0 && a.session.as_ref().is_some_and(|s| s.rules().playlists));
                 m.set_menu_editable(card.kind == 2 && a.editable(&card_playlist(&card)));
             });
             m.set_menu_pin(pin);
@@ -1348,6 +1350,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             jam_link: String::new(),
             jam_hosting: false,
             picking: Vec::new(),
+            picker_serial: 0,
             placing: None,
             grouping: None,
             emptying: None,
@@ -1697,6 +1700,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_player_act, h, |a, kind, _id| a.player_act(kind));
     on!(ui.on_sleep, h, |a, i| a.sleep(i as usize));
     on!(ui.on_lyrics_nudge, h, |a, dir| a.lyrics_nudge(dir));
+    on!(ui.on_pick_album_playlist, h, |a, id, source| a.pick_playlist(PlaylistInput::Album(id.into(), source_of(&source))));
     on!(ui.on_add_to_playlist, h, |a, i| a.add_to_playlist(Ok(i as usize)));
     on!(ui.on_add_to_new_playlist, h, |a, name| a.add_to_playlist(Err(name.into())));
     on!(ui.on_editing_playlist, h, |a, c| {
@@ -4643,7 +4647,7 @@ impl App {
             3 => self.on_session(|s| s.download(vec![one])),
             4 => self.on_session(|s| s.play_later(Fetch::Radio(one.id, one.source), false)),
             5 | 6 => self.on_session(|s| s.enqueue(vec![one], how == 5)),
-            7 => self.pick_playlist(vec![one]),
+            7 => self.pick_playlist(PlaylistInput::Songs(vec![one])),
             8 => self.ask_remove(vec![nori_core::Keyed::key(&one)]),
             9 => self.on_session(|s| s.downloads_remove(&[nori_core::Keyed::key(&one)])),
             10 => self.on_session(|s| s.star(one.source, nori_core::client::Starrable::Song, one.id, true)),
@@ -4747,10 +4751,11 @@ impl App {
 
     /// Opens the playlist picker for `songs`: the core is asked which playlists they may go into and what
     /// each has of them, shown when they come.
-    fn pick_playlist(&mut self, songs: Vec<Song>) {
+    fn pick_playlist(&mut self, input: PlaylistInput) {
         let Some(session) = &self.session else { return };
-        session.playlist_choices(songs.clone());
-        self.picking = songs;
+        self.picker_serial += 1;
+        session.playlist_choices(self.picker_serial, input);
+        self.picking.clear();
         let ui = self.ui();
         ui.set_picker_query("".into());
         ui.set_picker_naming(false);
@@ -4763,7 +4768,7 @@ impl App {
     fn keep_queue(&mut self) {
         let songs: Vec<Song> = self.queue.as_ref().map(|q| q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect()).unwrap_or_default();
         if !songs.is_empty() {
-            self.pick_playlist(songs);
+            self.pick_playlist(PlaylistInput::Songs(songs));
         }
     }
 
@@ -6637,12 +6642,19 @@ impl App {
                 self.ui().set_share_open(false);
                 self.copy(link, words::link_copied());
             }
-            Msg::Choices(songs, choices) => {
+            Msg::Choices(serial, choices) => {
                 let ui = self.ui();
-                if ui.get_picker_open() && ui.get_picker_loading() && self.picking == songs {
+                if ui.get_picker_open() && ui.get_picker_loading() && self.picker_serial == serial {
                     ui.set_picker_loading(false);
                     match choices {
-                        Ok(choices) => self.picker_shown(choices),
+                        Ok(picker) if picker.songs.is_empty() => {
+                            ui.set_picker_open(false);
+                            self.say(crate::i18n_gen::tr("Nothing to play"), false);
+                        }
+                        Ok(picker) => {
+                            self.picking = picker.songs;
+                            self.picker_shown(picker.choices);
+                        }
                         Err(e) => {
                             ui.set_picker_open(false);
                             self.picking.clear();

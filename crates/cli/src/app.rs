@@ -1713,6 +1713,7 @@ pub enum Target {
     Preset,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
     Playlist { songs: Vec<Song>, choices: Vec<nori_core::menus::PlaylistChoice>, query: String, searching: bool },
+    PlaylistAlbum(Fetch),
     /// A sound level the equalizer's tools set.
     Level(EqLevel),
     /// A row of plugin `plugin`, of `kind`.
@@ -1862,7 +1863,7 @@ impl Target {
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
             Target::ImportFile => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(Cmd::ImportFile),
             // The app keeps these itself.
-            Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
+            Target::PlaylistAlbum(_) | Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
@@ -3314,6 +3315,14 @@ impl App {
             // An index that cannot be read offers nothing to browse; the field still searches.
             (Req::Browse, Err(_)) => {
                 self.search.browse.get_or_insert_default();
+            }
+            (Req::PlaylistAlbum(album), answer) if matches!(&self.overlay, Some(Overlay::Picker { target: Target::PlaylistAlbum(asked), .. }) if *asked == album) => {
+                self.overlay = None;
+                match answer {
+                    Ok(Data::Songs(songs, _)) if !songs.is_empty() => self.pick_playlist(songs),
+                    Err(e) => self.say(e, true),
+                    _ => self.say(tr("Nothing to play"), true),
+                }
             }
             (Req::PlaylistChoices(asked), answer) if matches!(&self.overlay, Some(Overlay::Picker { target: Target::Playlist { songs, .. }, .. }) if *songs == asked) => {
                 match answer {
