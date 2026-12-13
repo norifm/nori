@@ -5,7 +5,12 @@ import subprocess
 import tempfile
 import unittest
 
-from ci_checks import ALL, CLIENT_JOBS, changed_paths, runner_jobs, select
+from ci_checks import ALL, CLIENT_JOBS, changed_paths, plan, runner_jobs, select
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                    "-c", "commit.gpgsign=false", *args], text=True).strip()
 
 
 class Checks(unittest.TestCase):
@@ -48,6 +53,67 @@ class Checks(unittest.TestCase):
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
         self.assertEqual(select(changed_paths(""), {}, {}), (ALL, None))
 
+    def test_workflows_and_actions_only_select_their_consumers(self):
+        for path, jobs in {
+            ".github/workflows/release.yml": set(),
+            ".github/workflows/prepare-release.yml": set(),
+            ".github/workflows/caches.yml": set(),
+            ".github/actions/release-key/action.yml": set(),
+            ".github/workflows/nix.yml": {"nix"},
+            ".github/workflows/android-tests.yml": {"android"},
+            ".github/actions/android-toolchain/install.sh": {"android"},
+            ".github/actions/web-toolchain/action.yml": {"web"},
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.plan(path)[0], jobs)
+                self.assertEqual(self.plan(path, "crates/cli/src/main.rs")[0], jobs | {"rust", "clippy"})
+
+    def test_workflow_edits_keep_the_rest_of_the_pr(self):
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            git("init", "--quiet", "-b", "master")
+            workflow = Path(".github/workflows/checks.yml")
+            workflow.parent.mkdir(parents=True)
+            original = """jobs:
+  changes:
+    steps:
+      - id: touched
+        run: select
+      - run: test
+  web:
+    steps:
+      - run: build
+  rust:
+    steps:
+      - run: cargo test
+  clippy:
+    steps:
+      - run: lint
+  ci:
+    needs: [changes, web, rust, clippy]
+"""
+            workflow.write_text(original)
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("tag", "base")
+            Path(".github/workflows/release.yml").write_text("name: Release")
+            Path("tools").mkdir()
+            Path("tools/release.sh").write_text("echo release")
+            quick = original.replace("run: test", "run: test\n      - run: python3 tools/test-release.py")
+            for contents, expected in [
+                (quick, (set(), {"nori-testdir"}, True)),
+                (quick.replace("run: build", "run: bundle"), ({"web"}, {"nori-testdir"}, True)),
+                (quick.replace("run: lint", "run: lint-all"), ({"clippy"}, {"nori-testdir"}, True)),
+                (quick.replace("needs: [changes,", "needs: ["), (ALL, None, False)),
+                (quick.replace("cargo test", "cargo nextest run"), ({"rust"}, None, True)),
+                (quick.replace("run: select", "run: select-all"), (ALL, None, False)),
+                ("env: {SHARED: 1}\n" + quick, (ALL, None, False)),
+            ]:
+                with self.subTest(expected=expected):
+                    workflow.write_text(contents)
+                    git("add", ".")
+                    git("commit", "-qm", "change")
+                    self.assertEqual(plan("base", {}, {}), expected)
+
     def test_integration_test_edits_stop_at_the_owning_crate(self):
         self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
         test = "crates/engine/tests/playback.rs"
@@ -81,11 +147,6 @@ class Checks(unittest.TestCase):
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):
-
-            def git(*args):
-                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                                                "-c", "commit.gpgsign=false", *args], text=True).strip()
-
             git("init", "--quiet", "-b", "master")
             Path("web").mkdir()
             Path("web/page.svelte").write_text("page")
