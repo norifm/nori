@@ -16,7 +16,12 @@ runs:
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
       run: |
-        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
+        case "$GITHUB_REF" in
+          refs/heads/master|refs/heads/candidate/*) ;;
+          refs/pull/283/merge)
+            [[ "$GITHUB_REPOSITORY" == norifm/nori && "$NORI_CARGO_CACHE_KEY" == cargo-workspace-test-Linux-X64-* ]] || exit 0 ;;
+          *) exit 0 ;;
+        esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
         if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
           echo "Nothing was compiled; the cache stays as it was."
@@ -33,6 +38,11 @@ runs:
           bash "$TOOLS/ci-target.sh" save
         fi
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
+        if [[ "$GITHUB_REF" == refs/pull/283/merge ]]; then
+          bytes=$(stat -c %s "$RUNNER_TEMP/nori-target.tar.zst")
+          echo "Sorted workspace archive: $bytes bytes"
+          (( bytes < 680000000 )) || exit 0
+        fi
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
       uses: actions/cache/save@v4
