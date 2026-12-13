@@ -221,11 +221,8 @@ opt-level = 2
 [profile.dev.package.half]
 opt-level = 2
 
-# Cranelift's two heaviest crates: a test installing the test plugin on a machine without its compiled
-# code waits 0.3 s for the compiler instead of 2.3 s, for about 20 s more on a cold build.
-[profile.dev.package.cranelift-codegen]
-opt-level = 1
-
+# Keep register allocation fast when installing a plugin. The host caches compiled
+# plugins, so compiling Cranelift itself with optimizations costs more on a cold build.
 [profile.dev.package.regalloc2]
 opt-level = 1
 
@@ -237,15 +234,12 @@ opt-level = 1
 opt-level = 1
 
 # Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
-# keeping UniFFI glue and Cranelift unoptimized so debug APKs compile and link quickly.
+# keeping UniFFI glue and register allocation unoptimized so debug APKs compile and link quickly.
 [profile.android-dev]
 inherits = "dev"
 debug = false
 
 [profile.android-dev.package.nori-android]
-opt-level = 0
-
-[profile.android-dev.package.cranelift-codegen]
 opt-level = 0
 
 [profile.android-dev.package.regalloc2]

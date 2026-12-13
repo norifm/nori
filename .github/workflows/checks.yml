@@ -70,6 +70,11 @@ jobs:
       - name: Check issue forms
         run: ruby -ryaml -e 'Dir[".github/ISSUE_TEMPLATE/*.yml"].each { |file| YAML.safe_load(File.read(file)) }'
   rust:
+    name: >-
+      ${{ strategy.job-total == 1 && 'Rust · focused tests'
+          || matrix.shard == 1 && 'Rust · binaries & integration 1/2 + doctests'
+          || matrix.shard == 2 && 'Rust · binaries & integration 2/2'
+          || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
     # Split long runs by target, then by test name. Keep focused checks on one runner.
@@ -131,7 +136,7 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.producers.outputs.plugins || '' }}
+          restore-keys: ${{ steps.producers.outputs.plugins }}
       # Select targets within the same workspace so dependency features match the shared cache.
       # Library tests take about half as long as the binary and integration tests together.
       - env:
@@ -204,7 +209,7 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.plugin-key.outputs.prefix || '' }}
+          restore-keys: ${{ steps.plugin-key.outputs.prefix }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
