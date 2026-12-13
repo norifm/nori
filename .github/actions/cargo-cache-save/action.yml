@@ -3,10 +3,18 @@ description: On master and candidate branches, saves what cargo-cache restored, 
 runs:
   using: composite
   steps:
+    - if: env.NORI_REGISTRY_KEY && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ env.NORI_REGISTRY_KEY }}
     - id: built
       shell: bash
       env:
-        SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
+        TOOLS: ${{ github.action_path }}/../../../tools
       run: |
         case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
@@ -14,12 +22,11 @@ runs:
           echo "Nothing was compiled; the cache stays as it was."
           exit 0
         fi
-        # Only what saves compiling: libraries, their metadata, build scripts' output and fingerprints.
-        # Executables (tests, binaries) are linked again whenever a crate changes, and the rest is written anew.
-        find target -path '*/deps/*' -type f \( \( -perm -u+x ! -name '*.*' \) -o -name '*.exe' -o -name '*.pdb' \) -delete
         find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
         rm -rf target/doc target/nextest target/cargo-timings target/tmp
-        "$(command -v python3 || command -v python)" "$SCRIPT" save "$HOME/.cache/nori-ci-mtimes/state.json"
+        python=$(command -v python3 || command -v python)
+        bash "$TOOLS/ci-target.sh" save
+        "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
       uses: actions/cache/save@v4

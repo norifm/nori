@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ci_checks import ALL, CLIENT_JOBS, changed_paths, select
+from ci_checks import ALL, CLIENT_JOBS, changed_paths, runner_jobs, select
 
 
 class Checks(unittest.TestCase):
@@ -15,7 +15,22 @@ class Checks(unittest.TestCase):
         users = {crate: set() for crate in dirs.values()}
         users["nori-engine"] = {"nori-host", "nori-android"}
         users["nori-host"] = {"nori-ios", "nori-desktop", "nori-web"}
+        users["nori-testdir"] = {"nori-engine"}
         return select(paths, dirs, users)
+
+    def test_testdir_checks_do_not_change_its_library(self):
+        test = "crates/testdir/tests/web_compress.rs"
+        self.assertEqual(self.plan(test), ({"rust", "clippy"}, {"nori-testdir"}))
+        self.assertEqual(self.plan(test, "crates/testdir/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan(test, "crates/cli/src/main.rs")[1], {"nori-cli", "nori-testdir"})
+
+    def test_quick_checks_keep_other_clients_and_the_complete_change(self):
+        self.assertEqual(runner_jobs(*self.plan("tools/smoke.sh")), ({"android"}, True))
+        self.assertEqual(runner_jobs(*self.plan("web/compress.sh")), ({"web"}, True))
+        self.assertEqual(runner_jobs(*self.plan("AGENTS.md")), (set(), False))
+        self.assertEqual(runner_jobs(*self.plan("Cargo.lock")), (CLIENT_JOBS, False))
+        jobs = {"rust", "clippy", "web"}
+        self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
     def test_docs_and_forms_do_not_build_clients(self):
         forms = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/pull_request_template.md"]
@@ -27,18 +42,26 @@ class Checks(unittest.TestCase):
 
     def test_full_build_for_shared_inputs_or_missing_comparison(self):
         for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
-                     "tools/ci_checks.py", "tools/ci-mtime.py"]:
+                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
         self.assertEqual(select(changed_paths(""), {}, {}), (ALL, None))
 
-    def test_production_edits_reach_mobile_but_integration_tests_do_not(self):
+    def test_integration_test_edits_stop_at_the_owning_crate(self):
         self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
-        jobs, tests = self.plan("crates/engine/tests/playback.rs", "docs/developers/testing.md")
-        self.assertIn("nori-engine", tests)
-        self.assertNotIn("android", jobs)
-        self.assertNotIn("ipod", jobs)
+        test = "crates/engine/tests/playback.rs"
+        self.assertEqual(self.plan(test, "docs/developers/testing.md"),
+                         ({"rust", "clippy"}, {"nori-engine", "nori-testdir"}))
+        self.assertEqual(self.plan(test, "crates/engine/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan("crates/engine/src/tests/playback.rs")[0], CLIENT_JOBS)
+
+    def test_shared_test_helpers_and_fixtures_still_reach_other_crates(self):
+        for path in ["crates/engine/tests/common/card.rs", "crates/engine/tests/data/song.wav"]:
+            jobs, tests = self.plan(path)
+            self.assertIn("nori-host", tests)
+            self.assertIn("windows", jobs)
+            self.assertFalse({"android", "ipod"} & jobs)
 
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
@@ -46,9 +69,13 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], ALL)
 
     def test_client_inputs_outside_cargo(self):
+        for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
+            with self.subTest(path=path):
+                self.assertIn("android", self.plan(path)[0])
         self.assertIn("desktop", self.plan("tools/touchpad-swipe.py")[0])
         self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
+        self.assertIn("web", self.plan("tools/check.sh")[0])
         self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
         self.assertTrue({"ipod", "web", "android", "desktop"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 

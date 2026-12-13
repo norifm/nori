@@ -73,6 +73,11 @@ The workspace defines these profiles in `Cargo.toml`:
 | `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
+For a fresh build where compile time matters more than runtime, try
+`CARGO_PROFILE_DEV_LTO=off cargo build -j4 -p nori-player`. This disables link-time optimization
+within each crate. Keep the same setting across edits to reuse the compiled dependencies.
+The default runs the playback tests faster.
+
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
 an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
 or `CARGO_PROFILE_DEV_DEBUG=true` for that session.
@@ -136,11 +141,22 @@ These properties change what the Android build makes:
 
 A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
 
-Local debug builds reuse Rust's incremental compilation data after edits. The Checks workflow
+Local debug builds reuse Rust's incremental compilation data after edits. For `android-dev`,
+Gradle strips its copy of `libnorimusic.so` before merging native libraries. Use the original
+in `target/<rust-target>/android-dev/` when you need symbols. The Checks workflow
 disables incremental compilation with `CARGO_INCREMENTAL=0`. Use `tools/check.sh android --profile`
 to see which Gradle tasks run after an edit.
 
-Gradle caches the native library and the generated bindings. The native inputs are `nativeCrates` and the binding inputs are `bindingCrates` in `android/core/build.gradle.kts` (checked by nori-testdir's `android_native_crates_cover_all_android_dependencies` test): add a crate there when `nori-android` depends on it or exports its FFI interface.
+Gradle caches the native library and Kotlin bindings separately. Editing a hand-written JNI module
+such as `crates/android/src/player.rs` rebuilds the library and reuses the bindings. Keep UniFFI
+exports in the domain crates. The Android crate supplies the namespace. Both generators use
+[nori's copy of uniffi_bindgen](../../vendor/uniffi_bindgen/NORI.md) to share type IDs
+between methods. Changing the generator invalidates both Gradle tasks.
+
+Add new native dependencies to `nativeCrates` in `android/core/build.gradle.kts`.
+The `android_native_crates_cover_all_android_dependencies` test checks that list.
+For a crate with UniFFI exports, also update `bindingCrates` and the source list in
+`crates/android/build.rs` so Kotlin and Rust regenerate together.
 
 ### Release APK
 
@@ -225,6 +241,18 @@ cargo run --release -p nori-desktop
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
 
+For layout and styling edits, build a live preview and run it with a separate data folder.
+
+```sh
+SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -j4 -p nori-desktop \
+  --features slint/live-preview --config profile.dev.package.i-slint-compiler.opt-level=2
+target/debug/nori-desktop --data build/desktop-preview
+```
+
+Save `crates/desktop-ui/ui/app.slint` and the open windows reload. The compiler runs inside the
+preview, so optimizing it speeds up each edit. Rebuild for Rust edits or changes to the properties
+and callbacks Rust uses. Check the result in the regular build before submitting a UI change.
+
 Every app with a disk keeps the core's log in `logs/nori.log` under its data folder (Android's under
 its own files), with local timestamps. It rotates at 1 MB into `nori.log.1`, so it never takes more
 than 2 MB. Android's problem report attaches only its newest 32 KB (`alog_journal`). Beside it, the
@@ -303,13 +331,24 @@ and clippy skip it.
 ```sh
 web/build.sh                       # everything into web/dist, then a size table
 web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
-web/build.sh --check               # compile and type-check, wasm-opt at -O0, no precompression (used by CI)
+web/build.sh --check               # the same compilation and type checks as CI
 tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
 
 If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or the Android NDK, or set
 `CC_wasm32_unknown_unknown`.
+
+Use `--check` when editing the Rust modules. It skips release link-time optimization, runs
+`wasm-opt` at `-O0` and leaves the files uncompressed. For a Svelte edit, `--shell` reuses
+the modules already in `web/dist/pkg`. All builds regenerate the Svelte components for type
+checking, keep TypeScript's cache in `web/.svelte-check` and reuse matching font subsets.
+
+Run `web/build.sh` without flags to measure download sizes. It starts with the largest module
+so the optimizer and compressors can run while Cargo builds the others. A local rebuild
+reuses an optimized module when the input, output, optimizer and flags match the last build.
+CI and `--check` always run the optimizer. Both full and shell builds keep a Brotli or gzip
+file only if it decodes to the current bytes.
 
 `web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for
 `/rest/`), `--log`, and `--kbps N` and `--files-kbps N` to slow the API or the client's own files.
@@ -460,8 +499,8 @@ The worktrees share these caches:
 `tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
-After a queued build, the build wrapper prunes incremental data inside the worktree. It removes older
-sessions, drops entries from builds over 14 days old, and evicts the oldest entries above 8 GiB. Busy
+After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
+removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Busy
 profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
 The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
 rebuilds the debug desktop app in about 35 seconds.
@@ -684,6 +723,9 @@ nix flake check                                  # build and run install checks
 ```
 
 Both packages read the workspace version directly from `Cargo.toml` and crates.io dependencies from `Cargo.lock`.
+Each includes the workspace crates its client can use, including optional dependencies. Cargo also
+needs the manifests and crate roots of the other members to resolve the workspace.
+
 `packaging/nix/sources.json` pins the two inputs Nix cannot infer from `Cargo.lock` alone: the NAR hash of git
 dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-binaries` tarballs supplied through
 `SKIA_BINARIES_URL`.
@@ -705,8 +747,8 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
-| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | `nix flake check`: builds both flake packages |
-| Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
+| Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 The Full release workflow takes a `source` revision. With `publish` on, it creates the GitHub release,
@@ -730,19 +772,40 @@ The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo
 job takes the latest available cache for its platform and Rust version. When the job compiles anything,
 `cargo-cache-save` saves the result under the commit SHA. The release test job reads the same cache.
 
-`tools/ci-mtime.py` records the Git blob IDs and timestamps of tracked files alongside the cache.
-It restores timestamps for unchanged files so Cargo can reuse their build outputs.
+`tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
+unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
+code shared by test executables compress together.
 
-The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
+The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
-`caches.yml` removes replaced caches, master caches unused for a week, and branch caches unused
-for a day.
+`caches.yml` keeps the newest cache for each job or package separately on master, candidate
+branches and each open PR. Caches expire after a week of inactivity on master and a day
+elsewhere. Gradle and npm manage their own caches. When a PR closes, cleanup verifies it
+is still closed and removes all caches under its merge ref, including Gradle and npm.
 
-The `rust` job builds and tests every workspace crate except `nori-desktop` and `nori-desktop-ui`,
-which build and test in parallel in the `desktop` job whenever a change reaches `nori-desktop`. Both
-keep their workspace build set fixed so dependency features match the cache master saved, while `rust`
-runs only the affected crates' tests (`tools/affected.py --tests`).
+The `desktop` job covers `nori-desktop` and `nori-desktop-ui`. The `rust` job tests affected crates
+in the rest of the workspace. Its runners split [test targets](testing.md#what-ci-runs) within
+that workspace so Cargo resolves dependencies with the same features. The runner that publishes
+the cache builds every test binary.
 
-The Android job builds the debug APK, runs unit tests, and prepares the search fixtures before
-starting the emulator. This keeps compilation and fixture generation from competing with Android
-during boot.
+The integration test runners share one cache of FFmpeg samples. The library runner skips FFmpeg
+and reuses Clippy's system packages. Only a full run can populate the fixture caches.
+Each runner can save its small plugin archive on a PR. If the workspace lockfile changes,
+the same runner can reuse the archive when the Rust version, plugin inputs and plugin
+lockfile still match. The test host checks Wasmtime compatibility for each compiled copy.
+
+The Rust, desktop and Windows jobs select tests by workspace package, binary and test name.
+`cargo metadata --no-deps` lists those targets for nextest without unpacking other clients'
+dependencies. Cargo still resolves and builds the dependencies of the selected crates.
+
+Android and web share the Navidrome library generated by `tools/dev-server.sh`. A change to
+that script invalidates the library. Only a cache miss requires FFmpeg to generate the songs.
+
+The Android job installs Rust targets alongside the SDK and Gradle. It starts the emulator while
+restoring caches, building the debug APK and running unit tests. That APK compiles the beat
+tracker's tract dependencies without optimization. The emulator checks don't run neural analysis.
+Use a perf or release build for playback measurements.
+
+After boot, CI installs the APK. The search check keeps one accessibility connection
+open and clears the node cache before each action or screen read.

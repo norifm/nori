@@ -1,4 +1,5 @@
 dist/
+.svelte-check/
 src/pkg/
 node_modules/
 check/node_modules/

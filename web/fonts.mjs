@@ -1,7 +1,8 @@
 // Inter and Literata from the Android app into web/src/fonts as WOFF2, each in two files: Latin, which
 // nearly every page needs, and the rest (Greek, Cyrillic, symbols), which a browser fetches only for a
 // character in it. Writes the @font-face rules beside them. The variable axes and features are kept.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import subsetFont from "subset-font";
@@ -16,6 +17,21 @@ const FONTS = [
   { family: "Inter", file: "inter", weight: "100 900" },
   { family: "Literata", file: "literata", weight: "200 900" },
 ];
+
+// Read the subset files too, so a partial or damaged build regenerates them.
+const stamp = join(out, ".sha256");
+function fingerprint() {
+  const files = [fileURLToPath(import.meta.url), join(here, "package-lock.json"), join(out, "fonts.css")];
+  for (const { file } of FONTS) {
+    files.push(join(source, `${file}.ttf`), join(out, `${file}-latin.woff2`), join(out, `${file}-rest.woff2`));
+  }
+  return files.map((path) => {
+    if (!existsSync(path)) return "";
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  }).join("\n");
+}
+if (process.argv.includes("--reuse") && existsSync(stamp) && readFileSync(stamp, "utf8") === fingerprint()) process.exit(0);
+
 // Latin with Extended-A, its marks, punctuation and the signs a title may hold.
 const LATIN = [
   [0x0000, 0x017f],
@@ -49,3 +65,4 @@ for (const { family, file, weight } of FONTS) {
   }
 }
 writeFileSync(join(out, "fonts.css"), rules);
+writeFileSync(stamp, fingerprint());

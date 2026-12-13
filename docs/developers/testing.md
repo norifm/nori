@@ -38,8 +38,14 @@ an upgrade from the previous release and run each client.
 Use `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` for broad changes
 when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 
-`tools/check.sh changed` reuses passing tests when their crate, its workspace dependencies, and the
-shared build inputs match the last check. Clippy still runs. To run the selected tests again, use
+`tools/check.sh changed` builds just the affected packages and the repository checks for a
+terminal-only or desktop-only edit. Changes that reach both clients use the workspace feature set.
+For an integration test edit, the script asks Cargo which features the workspace enables on
+the test's crate. This keeps tests behind features such as `nori-engine/core` in the run.
+Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
+match the last check. Starting another shell or tool call can reuse those results. If you then
+edit a developer guide, the repository checks run again and other passing tests stay cached.
+Clippy still runs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 
 ### Which regression tests to keep
@@ -76,9 +82,23 @@ in `AGENTS.md` without building the workspace. The final `CI` check requires eve
 to pass. A skipped job counts only when the change did not require it.
 
 For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
-workflow edits and changes to the selector run all client checks. Changes to the flake or
-Nix packaging also build both Nix packages. A rename counts at both paths.
-Edits confined to Rust integration tests do not rebuild the Android or iPod app.
+workflow edits and changes to the selector run all client checks. A rename counts at both paths.
+Editing a Rust integration test selects its crate and the repository checks. Fixtures and helpers
+under `tests/common/` can also affect other crates. For example, the host uses the engine's
+virtual sound card. Changes under `tests/` alone skip the Android and iPod builds.
+When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and Clippy.
+For example, editing `web/compress.sh` runs those checks and the web job. Editing
+`crates/testdir/src/lib.rs` still checks the clients that use the library.
+
+For a full run or a change that reaches `nori-engine`, two runners split the binary and
+integration tests. A third runs the library tests. Check all three results for the total.
+The first runner also builds the examples and runs the doctests.
+Linux jobs share Cargo downloads and keep separate build directories.
+
+Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
+reuse a package when its store path matches exactly. The Rust jobs run Cargo integration tests,
+so changes under `crates/*/tests/` leave the two Nix packages unchanged. To build both
+packages locally, run `nix flake check`.
 
 - Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
   scrolling on Wayland.
@@ -590,6 +610,8 @@ To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-
 Run `node --experimental-strip-types --test web/check/*.test.mjs` with Node 22.13 or later.
 These tests check how the page reuses queue rows and what the worklet plays with sample
 measurements on and off. Automated browsers enable the measurements when the sound card opens.
+The optimizer test uses Python 3 and `wasm-opt` to rebuild a small module after a source
+edit or a damaged output.
 
 Rust tests what the web client plays (`pushed.rs`, `driven.rs` and `later.rs` in the engine's tests).
 The browser checks cover only what Rust cannot reach: the worker, the AudioWorklet, the browser's
@@ -674,7 +696,7 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
 | `python3 tools/test-release.py` | A release handoff works without a compiler or key, and fails on changed artifacts |
-| `python3 tools/test-check-changed.py` | Changed-crate test results expire when their inputs change |
+| `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |
 | `actionlint .github/workflows/*.yml` | The workflow files |

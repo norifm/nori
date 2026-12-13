@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from affected import READ_BY, affected, workspace
+from affected import ALWAYS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "ipod", "windows"}
 ALL = CLIENT_JOBS | {"nix"}
@@ -56,14 +56,16 @@ def select(paths, dirs, users):
 
     build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py")
     fonts = "android/app/src/main/res/font/"
-    if "nori-web" in tests or touches("web/", "tools/wasm-clang.sh", "tools/dev-server.sh", fonts, *build_tools):
+    if "nori-web" in tests or touches(
+        "web/", "tools/check.sh", "tools/wasm-clang.sh", "tools/dev-server.sh", fonts, *build_tools,
+    ):
         jobs.add("web")
     # Gradle runs the binding generator separately from nori-android.
     if "nori-android" in builds or touches(
         "android/", "crates/uniffi-bindgen/", "gradle", "build.gradle.kts", "settings.gradle.kts",
         "tools/android-startup.sh", "tools/app.sh", "tools/feature-e2e.sh", "tools/smoke.sh",
         "tools/e2e-lib.sh", "tools/ui-dump.sh", "tools/dev-server.sh", "tools/dev-user.py",
-        "tools/lying-proxy.py", "tools/UiDump.java", *build_tools,
+        "tools/lying-proxy.py", "tools/UiDump.java", "tools/test-avd.sh", "tools/emulator.sh", *build_tools,
     ):
         jobs.add("android")
     if "nori-ios" in builds or touches(
@@ -73,10 +75,19 @@ def select(paths, dirs, users):
     return jobs, tests
 
 
+def runner_jobs(jobs, tests):
+    """The changes job can test and lint nori-testdir without installing client dependencies."""
+    if "rust" in jobs and tests == {ALWAYS}:
+        return jobs - {"rust", "clippy"}, True
+    return jobs, False
+
+
 if __name__ == "__main__":
     paths = changed_paths(os.environ.get("BASE"))
     jobs, tests = select(paths, *workspace())
+    jobs, repository = runner_jobs(jobs, tests)
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("repository=" + json.dumps(repository), file=out)
         print("jobs=" + json.dumps(sorted(jobs)), file=out)
         print("tests=" + " | ".join(f"package({name})" for name in sorted(tests or [])), file=out)

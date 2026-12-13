@@ -94,6 +94,15 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
             environment("ANDROID_NDK_HOME", ndkDir.get())
             commandLine(args)
         }
+        // Strip the debug APK's copy before Gradle merges it several times. Cargo keeps the symbols.
+        if (profile.get() == "android-dev") {
+            val strip = File(ndkDir.get(), "toolchains/llvm/prebuilt").listFiles().orEmpty()
+                .flatMap { listOf(it.resolve("bin/llvm-strip"), it.resolve("bin/llvm-strip.exe")) }
+                .singleOrNull { it.isFile } ?: return
+            out.walkTopDown().filter { it.name == "libnorimusic.so" }.forEach { lib ->
+                exec.exec { commandLine(strip, "--strip-unneeded", lib) }
+            }
+        }
     }
 }
 
@@ -140,11 +149,12 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
 }
 // The plugin bindings read wit/ and the patched codecs live in vendor/. Slint is desktop only.
 val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-core/**", "i-slint-renderer-skia/**") })
-// Source bindings read the exported crates, their configuration and the generator.
-val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
+// Match the API crates in crates/android/build.rs. The android modules implement hand-written JNI.
+// Keep the crate root and its config for UniFFI's namespace.
+val bindingCrates = listOf("core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
     bindingCrates.forEach { include("$it/src/**", "$it/Cargo.toml", "$it/uniffi.toml", "$it/build.rs") }
-    include("*/Cargo.toml")
+    include("*/Cargo.toml", "android/src/lib.rs", "android/uniffi.toml", "android/build.rs")
 }
 
 val cargoNdkBuild = tasks.register<CargoNdkTask>("cargoNdkBuild") {
@@ -165,7 +175,7 @@ val cargoNdkBuild = tasks.register<CargoNdkTask>("cargoNdkBuild") {
 val uniffiBindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen") {
     group = "rust"
     description = "Generate the Kotlin bindings with uniffi-bindgen-kotlin-jni"
-    sources.from(cargoInputs, bindingInputs)
+    sources.from(cargoInputs, bindingInputs, cargoRoot.resolve("vendor/uniffi_bindgen"))
     toolchain.set(rustToolchain)
     buildEnvironment.set(rustEnvironment)
     workDir.set(cargoRoot)

@@ -9,14 +9,19 @@ sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$(sed -n 's/^sdk\.dir=//p' "$here/../lo
 case "$(uname -m)" in arm64|aarch64) abi=arm64-v8a ;; *) abi=x86_64 ;; esac
 image="system-images;android-36;default;$abi"
 tools="$sdk/cmdline-tools/latest/bin"
-# `yes` accepts the image's license; it ends on a closed pipe, so its status is not the install's.
-(set +o pipefail; yes | "$tools/sdkmanager" "$image" >/dev/null 2>&1) ||
-  { echo "sdkmanager could not install $image" >&2; exit 1; }
-# It may complain that the image has no devices.xml; it makes the AVD anyway.
-echo no | "$tools/avdmanager" create avd --force -n "$name" -k "$image" -d pixel_4 >/dev/null 2>&1 ||
-  { echo "avdmanager could not make $name" >&2; exit 1; }
-config="${ANDROID_AVD_HOME:-$HOME/.android/avd}/$name.avd/config.ini"
-python3 - "$config" <<'PY'
+if [[ ! -s "$sdk/system-images/android-36/default/$abi/system.img" || ! -x "$sdk/emulator/emulator" ]]; then
+  packages=("$image")
+  if [[ ! -x "$sdk/emulator/emulator" ]]; then packages+=(emulator); fi
+  # `yes` accepts the image's license; it ends on a closed pipe, so its status is not the install's.
+  (set +o pipefail; yes 2>/dev/null | "$tools/sdkmanager" "${packages[@]}" >/dev/null) ||
+    { echo "sdkmanager could not install ${packages[*]}" >&2; exit 1; }
+fi
+# Use the same path for creation and configuration even when the SDK has a different default.
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+mkdir -p "$ANDROID_AVD_HOME"
+avd="$ANDROID_AVD_HOME/$name.avd"
+echo no | "$tools/avdmanager" create avd --force -n "$name" -k "$image" -d pixel_4 -p "$avd"
+python3 - "$avd/config.ini" <<'PY'
 import sys
 path = sys.argv[1]
 want = {"hw.ramSize": "2048", "hw.cpu.ncore": "2", "hw.lcd.width": "720", "hw.lcd.height": "1280",

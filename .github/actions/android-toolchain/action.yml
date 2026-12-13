@@ -4,9 +4,23 @@ inputs:
   targets:
     description: Rust Android targets to install
     default: aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  emulator:
+    description: Start nori-test in the background for the Android app checks
+    default: 'false'
 runs:
   using: composite
   steps:
+    - name: Install Rust targets while preparing the Android SDK and Gradle
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        "$GITHUB_ACTION_PATH/../background.sh" start android-rust bash -e -c '
+          rustup update stable --no-self-update
+          rustup default stable
+          read -ra targets <<< "$TARGETS"
+          rustup target add "${targets[@]}"
+        '
     - uses: actions/setup-java@v6
       with:
         distribution: temurin
@@ -24,22 +38,42 @@ runs:
       with:
         packages: platform-tools
         log-accepted-android-sdk-licenses: false
-    - uses: gradle/actions/setup-gradle@v6
-    - uses: taiki-e/install-action@v2
-      with:
-        tool: cargo-ndk@4.1.2
-    - shell: bash
-      env:
-        TARGETS: ${{ inputs.targets }}
+    - name: Start the emulator while preparing the build tools
+      if: inputs.emulator == 'true'
+      shell: bash
       run: |
-        # The pinned NDK; the shipping builds use the same one. Reused when the runner already has it.
-        ndk="$ANDROID_HOME/ndk/28.2.13676358"
-        if [ ! -f "$ndk/source.properties" ]; then
-          (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
-          sdkmanager 'ndk;28.2.13676358'
+        .github/actions/background.sh start emulator bash -e -c '
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            bash .github/actions/android-toolchain/install.sh emulator
+          fi
+          time tools/test-avd.sh
+          sudo chmod a+rw /dev/kvm
+          # A cold APK build shares the runner with the booting emulator.
+          time NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
+        '
+    - name: Locate or install the pinned NDK
+      shell: bash
+      env:
+        EMULATOR: ${{ inputs.emulator }}
+      run: |
+        version=28.2.13676358
+        ndk="$ANDROID_HOME/ndk/$version"
+        if [[ ! -f "$ndk/source.properties" ]]; then
+          if [[ "$EMULATOR" == true && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            .github/actions/background.sh start ndk bash .github/actions/android-toolchain/install.sh ndk "$version"
+            echo "NORI_NDK_PENDING=true" >> "$GITHUB_ENV"
+          else
+            (set +o pipefail; yes 2>/dev/null | sdkmanager "ndk;$version" >/dev/null)
+          fi
         fi
         echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
-        rustup update stable --no-self-update
-        rustup default stable
-        rustup target add $TARGETS
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Wait for Rust before installing cargo-ndk
+      shell: bash
+      run: |
+        "$GITHUB_ACTION_PATH/../background.sh" wait android-rust
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk@4.1.2

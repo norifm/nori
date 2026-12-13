@@ -9330,21 +9330,16 @@ dependencies = [
 [[package]]
 name = "uniffi_bindgen"
 version = "0.32.1"
-source = "git+https://github.com/mozilla/uniffi-rs?rev=aea52cbe269183afba665372c991420253cbe56e#aea52cbe269183afba665372c991420253cbe56e"
 dependencies = [
  "anyhow",
  "askama 0.16.1",
  "camino",
  "cargo_metadata 0.23.1",
  "fs-err",
- "glob",
  "goblin",
  "heck 0.5.0",
  "indexmap",
- "once_cell",
  "serde",
- "tempfile",
- "textwrap",
  "toml 1.2.3+spec-1.1.0",
  "uniffi_internal_macros",
  "uniffi_meta",

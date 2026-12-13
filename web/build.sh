@@ -10,7 +10,7 @@
 # brotli, python3, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
-# `web/build.sh --check` runs wasm-opt at -O0 and skips precompression (for CI compile and type checks).
+# `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
 set -euo pipefail
 shell_only=false
 check_only=false
@@ -36,12 +36,18 @@ export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -USQLIT
   -DSQLITE_OMIT_COMPLETE -DSQLITE_OMIT_GET_TABLE -DSQLITE_OMIT_TCL_VARIABLE -DSQLITE_OMIT_UTF16 -DSQLITE_DQS=0 \
   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_EXPR_DEPTH=0 -Oz"
 
-# A file's size as sent: its brotli twin's, or its own for a font (already compressed).
-sent() { wc -c < "$([ -f "$1.br" ] && echo "$1.br" || echo "$1")"; }
-size() { printf '%-22s %9d raw %8d br\n' "$1" "$(wc -c < "$2")" "$(sent "$2")"; }
-
+previous=
+if $shell_only && [ ! -f "$dist/pkg/player.wasm" ]; then
+  echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2
+  exit 1
+fi
+trap 'wait; if [[ -n $previous ]]; then rm -rf "$previous"; fi' EXIT
+if ! $check_only && [ -d "$dist" ]; then
+  previous=$(mktemp -d)
+  if [ -d "$dist/assets" ]; then mv "$dist/assets" "$previous/"; fi
+  if ! $shell_only && [ -d "$dist/pkg" ]; then mv "$dist/pkg" "$previous/"; fi
+fi
 if $shell_only; then
-  [ -f "$dist/pkg/player.wasm" ] || { echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2; exit 1; }
   find "$dist" -mindepth 1 -maxdepth 1 ! -name pkg -exec rm -rf {} +
 else
   rm -rf "$dist"
@@ -52,33 +58,75 @@ mkdir -p "$dist/pkg" "$here/src/pkg"
 module() {
   local name="$1"; shift
   python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
-  wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
+  local wasm="$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
+  # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
+  cp "$wasm" "$dist/pkg/$name.wasm"
+  bind_module "$name" "$dist/pkg/$name.wasm" &
+  jobs+=("$!")
+}
+
+bind_module() {
+  local name="$1"
+  wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$2"
   mv "$dist/pkg/$name.d.ts" "$here/src/pkg/$name.d.ts"
   rm -f "$dist/pkg/${name}_bg.wasm.d.ts"
   # The check runs the shipping wasm-opt command at -O0, so a broken invocation fails here too.
   local level=-Oz
   if $check_only; then level=-O0; fi
-  wasm-opt "$level" --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
-    "$dist/pkg/${name}_bg.wasm" -o "$dist/pkg/$name.wasm"
+  python3 "$here/optimize.py" "$name" "$level" "$previous"
   rm "$dist/pkg/${name}_bg.wasm"
-  sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js" && rm "$dist/pkg/$name.js.bak"
+  sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js"
+  rm "$dist/pkg/$name.js.bak"
+  if ! $check_only; then "$here/compress.sh" "$dist" "$previous" "./pkg/$name.wasm"; fi
 }
 
-if ! $shell_only; then
-  module core --no-default-features
-  module player
-  module player-codecs --features rust-codecs
-fi
+typecheck() (
+  cd "$here"
+  # The Svelte transform cache uses timestamps and file sizes. Keep only the TypeScript cache.
+  rm -rf .svelte-check/svelte .svelte-check/manifest.json
+  ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human --incremental
+)
 
-(
+prepare_shell() (
   cd "$here"
   [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
   # Inter and Literata are the Android app's files, cut into WOFF2 for the shell to bundle (not kept in git here).
-  node fonts.mjs
-  npx svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human
-  npx vite build --logLevel warn
-  npx vite build --mode decoder --logLevel warn
+  node fonts.mjs --reuse
 )
+
+build_shell() (
+  cd "$here"
+  # The decoder writes only decoder.js. Both Vite builds keep the other files in dist.
+  trap 'wait' EXIT
+  ./node_modules/.bin/vite build --mode decoder --logLevel warn &
+  decoder=$!
+  ./node_modules/.bin/vite build --logLevel warn
+  wait "$decoder"
+)
+
+if $check_only; then
+  export CARGO_PROFILE_WEB_LTO="${CARGO_PROFILE_WEB_LTO:-off}"
+  export CARGO_PROFILE_WEB_OPT_LEVEL="${CARGO_PROFILE_WEB_OPT_LEVEL:-0}"
+  export CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}"
+fi
+
+if $shell_only; then
+  prepare_shell
+  typecheck &
+  checker=$!
+  build_shell
+else
+  # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
+  (prepare_shell; build_shell) &
+  jobs=("$!")
+  # Let the largest module optimize and compress while Cargo builds the smaller ones.
+  module player-codecs --features rust-codecs
+  module player
+  module core --no-default-features
+  for job in "${jobs[@]}"; do wait "$job"; done
+  typecheck &
+  checker=$!
+fi
 
 # The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under
 # the hash of them all.
@@ -88,18 +136,9 @@ kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-compo
 build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
+if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi
+wait "$checker"
 echo "build $build"
 if ! $check_only; then
-  "$here/compress.sh" "$dist"
-  size "core.wasm" "$dist/pkg/core.wasm"
-  size "core.js (glue)" "$dist/pkg/core.js"
-  size "player.wasm" "$dist/pkg/player.wasm"
-  size "player.js (glue)" "$dist/pkg/player.js"
-  size "player-codecs.wasm" "$dist/pkg/player-codecs.wasm"
-  for f in "$dist/index.html" "$dist/sw.js" "$dist/decoder.js" $(ls "$dist"/assets/* | grep -Ev '\.(br|gz)$'); do size "${f#"$dist/"}" "$f"; done
-  total() { printf '%-22s %9d raw %8d br\n' "$1" "$(cd "$dist" && cat $2 | wc -c)" "$(cd "$dist" && for f in $2; do sent "$f"; done | awk '{s+=$1} END {print s}')"; }
-  # The first paint: the page, its script and its style (the workers and the rest come after it).
-  total "first paint" "index.html $(cd "$dist" && grep -o 'assets/[^"]*' index.html | sort -u)"
-  # Everything a first visit ends up fetching.
-  total "full load" "$kept sw.js"
+  python3 "$here/sizes.py" "$dist" "$files"
 fi

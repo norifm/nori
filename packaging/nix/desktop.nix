@@ -34,7 +34,8 @@
   stripeKey ? null,
 }:
 let
-  common = import ./common.nix { inherit lib; };
+  client = "nori-desktop";
+  common = import ./common.nix { inherit lib client; };
   effectiveSupportUrl = if supportUrl != null then supportUrl else common.defaultSupportUrl;
   effectiveStripeKey = if stripeKey != null then stripeKey else common.defaultStripeKey;
 
@@ -73,12 +74,12 @@ let
   ];
 in
 rustPlatform.buildRustPackage {
-  pname = "nori-desktop";
+  pname = client;
   inherit (common) version src cargoLock;
 
   cargoBuildFlags = [
     "--package"
-    "nori-desktop"
+    client
   ];
 
   nativeBuildInputs = [

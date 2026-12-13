@@ -69,6 +69,9 @@ class Incremental(unittest.TestCase):
             incrementals = target / "debug/incremental"
             before = next(incrementals.glob("probe-*/s-*/work-products.bin"))
             obsolete = session(target / "debug", before.parent.parent.name, "obsolete", time.time() - MAX_AGE - 1)
+            # CI disables incremental compilation. Such a command has no new sessions to prune.
+            subprocess.run(command, cwd=root, env=dict(env, CARGO_INCREMENTAL="0"), check=True, capture_output=True)
+            self.assertTrue(obsolete.exists())
             objects = {path.stat().st_ino for path in before.parent.glob("*.o")}
             self.assertTrue(objects)
             subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)

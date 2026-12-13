@@ -39,11 +39,12 @@ send() {
   echo "no answer (is a debug build running?)" >&2; return 1
 }
 case "${1:-}" in
-  # Up as soon as the screen answers (a route other than the service's "background"), 20 s at most.
   # The launcher's own activity, started as a tap on its icon would: monkey refuses to run on images that
   # declare no hardware keys ("SYS_KEYS has no physical keys"), which newer emulators do.
-  launch) main=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $pkg | tr -d '\r' | tail -1)
-    adb shell am start -n "$main" >/dev/null 2>&1
+  start|launch) main=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tr -d '\r' | tail -1)
+    adb shell am start -n "$main" >/dev/null 2>&1 || exit 1
+    [ "$1" != start ] || exit 0
+    # Only the signed-in UI reports a route other than the service's "background".
     for _ in $(seq 40); do
       s=$(send state 2>/dev/null) && [[ "$s" == *'"route"'* && "$s" != *'"route":"background"'* ]] && { echo "$s"; exit 0; }
       sleep 0.5
@@ -59,5 +60,5 @@ case "${1:-}" in
   # Back once the screen is on, 5 s at most.
   wake) adb shell input keyevent 224 >/dev/null; adb shell wm dismiss-keyguard >/dev/null 2>&1
     for _ in $(seq 25); do adb shell dumpsys power | grep -q 'mWakefulness=Awake' && break; sleep 0.2; done ;;
-  *) echo "usage: app.sh launch|open <route>|play <ref>|do <action>|forget <name, user or kind>|login <url|user|pass>|login kind:subsonic|login kind:plugin:<id>|plugin install <path>|plugin turn '<id> on'|plugin level '<id> <row> <number>'|plugin cards|plugin reset|set <name> <value>|state|queuesaved|measured <song-id>|webcookies|wake" >&2; exit 2 ;;
+  *) echo "usage: app.sh start|launch|open <route>|play <ref>|do <action>|forget <name, user or kind>|login <url|user|pass>|login kind:subsonic|login kind:plugin:<id>|plugin install <path>|plugin turn '<id> on'|plugin level '<id> <row> <number>'|plugin cards|plugin reset|set <name> <value>|state|queuesaved|measured <song-id>|webcookies|wake" >&2; exit 2 ;;
 esac

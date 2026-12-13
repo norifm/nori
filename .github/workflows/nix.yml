@@ -1,17 +1,71 @@
 name: Nix
-# Builds the flake's packages when the flake or its packaging changes.
 on:
   workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  flake-check:
-    timeout-minutes: 120
+  evaluate:
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
+    outputs:
+      checks: ${{ steps.flake.outputs.checks }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
-      - run: nix flake check -L
+      - id: flake
+        run: |
+          nix flake check --no-build
+          checks=$(nix eval --json .#checks.x86_64-linux --apply 'builtins.attrNames')
+          echo "checks=$checks" >> "$GITHUB_OUTPUT"
+
+  # Build every check on its own runner. The desktop and CLI builds otherwise compete for four cores.
+  build:
+    needs: evaluate
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.evaluate.outputs.checks) }}
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    env:
+      CHECK: .#checks.x86_64-linux.${{ matrix.check }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - id: package
+        run: |
+          out=$(nix eval --raw "$CHECK.outPath")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          name=${out##*/}
+          echo "key=nix-${CHECK##*.}-${name%%-*}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .nix-cache
+          key: ${{ steps.package.outputs.key }}
+      # Keep only nori in Actions. Nix can fetch its runtime libraries from the public binary cache.
+      - name: Restore the package and its runtime dependencies
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          if ! (xargs -r nix-store --realise < .nix-cache/references && nix-store --import < .nix-cache/package); then
+            echo "::warning::Could not restore the Nix package. Building it locally."
+          fi
+      - run: nix build -L --no-link "$CHECK"
+      - name: Export the checked package
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          OUT: ${{ steps.package.outputs.out }}
+        run: |
+          mkdir -p .nix-cache
+          nix-store --query --references "$OUT" | awk -v self="$OUT" '$0 != self' > .nix-cache/references
+          nix-store --export "$OUT" > .nix-cache/package
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .nix-cache
+          key: ${{ steps.package.outputs.key }}

@@ -23,17 +23,18 @@
   stripeKey ? null,
 }:
 let
-  common = import ./common.nix { inherit lib; };
+  client = "nori-cli";
+  common = import ./common.nix { inherit lib client; };
   effectiveSupportUrl = if supportUrl != null then supportUrl else common.defaultSupportUrl;
   effectiveStripeKey = if stripeKey != null then stripeKey else common.defaultStripeKey;
 in
 rustPlatform.buildRustPackage {
-  pname = "nori-cli";
+  pname = client;
   inherit (common) version src cargoLock;
 
   cargoBuildFlags = [
     "--package"
-    "nori-cli"
+    client
   ];
   buildNoDefaultFeatures = !withSignInWindow;
   buildFeatures = lib.optionals withNeuralBeats [ "neural-beats" ];

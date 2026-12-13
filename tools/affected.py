@@ -13,7 +13,7 @@ import sys
 # Workflow and action changes affect builds. Issue forms and the PR template do not.
 EVERYWHERE = (
     "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", ".github/workflows/",
-    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py",
+    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh",
 )
 # Read by one crate's build or tests from outside it.
 READ_BY = {
@@ -25,6 +25,13 @@ READ_BY = {
 }
 # Its tests look at every crate.
 ALWAYS = "nori-testdir"
+
+
+def checkout_only(path):
+    """Files used only by the repository checks. Many crates depend on the testdir library."""
+    return (path in ("AGENTS.md", "crates/README.md")
+            or (path.startswith("crates/testdir/tests/") and path.endswith(".rs"))
+            or (path.startswith("docs/developers/") and path.endswith(".md")))
 
 
 def workspace():
@@ -45,16 +52,25 @@ def affected(paths, dirs, users):
     """The crates to run, or None for all of them."""
     if not paths or any(p.startswith(EVERYWHERE) for p in paths):
         return None
-    touched = set()
+    touched, tests = set(), set()
     for path in paths:
-        touched |= {name for d, name in dirs.items() if path.startswith(d)}
+        if checkout_only(path):
+            continue
+        for directory, name in dirs.items():
+            if not path.startswith(directory):
+                continue
+            # Other crates can read fixtures and include files from tests/common (e.g. host's virtual card).
+            if path.startswith(directory + "tests/") and path.endswith(".rs") and "/tests/common/" not in path:
+                tests.add(name)
+            else:
+                touched.add(name)
         touched |= {name for prefix, name in READ_BY.items() if path.startswith(prefix)}
     pending, seen = list(touched), set(touched)
     while pending:
         for user in users[pending.pop()] - seen:
             seen.add(user)
             pending.append(user)
-    return seen | {ALWAYS}
+    return seen | tests | {ALWAYS}
 
 
 if __name__ == "__main__":

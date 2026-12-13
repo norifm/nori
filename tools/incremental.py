@@ -13,8 +13,9 @@ MAX_AGE = 14 * 24 * 60 * 60
 
 
 def size(directory):
-    return sum(os.lstat(Path(root) / name).st_blocks * 512
-               for root, _, files in os.walk(directory) for name in files)
+    with os.scandir(directory) as entries:
+        return sum(size(entry.path) if entry.is_dir(follow_symlinks=False)
+                   else entry.stat(follow_symlinks=False).st_blocks * 512 for entry in entries)
 
 
 def prune(target, *, limit=MAX_BYTES, now=None):

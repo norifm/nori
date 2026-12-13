@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the changed crates' tests and Clippy through the shared build queue."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -9,9 +10,26 @@ import stat
 import subprocess
 import sys
 
-from affected import ALWAYS, affected, workspace
+from affected import ALWAYS, affected, checkout_only, workspace
 
-DESKTOP_CRATES = {"nori-host", "nori-cli", "nori-desktop", "nori-desktop-ui", "nori-sign-in-window", "nori-output-cpal"}
+
+def build_flags(selected, users):
+    # Shared changes use the workspace feature set. A client on its own can reuse its normal build.
+    if selected is None or {"nori-cli", "nori-desktop"} <= selected:
+        return ["--workspace"]
+    flags = [flag for name in sorted(selected) for flag in ("-p", name)]
+    # An integration test can require a feature normally enabled by a consumer, such as engine/core.
+    isolated = [name for name in sorted(selected - {ALWAYS}) if users[name] - selected]
+    if isolated:
+        tree = subprocess.check_output(["cargo", "tree", "--workspace", "--depth", "0", "--prefix", "none",
+                                        "--format", "{p}|{f}"], text=True)
+        active = {line.split(" ", 1)[0]: line.rsplit("|", 1)[1] for line in tree.splitlines() if "|" in line}
+        if any(name not in active for name in isolated):
+            return ["--workspace"]
+        features = [f"{name}/{f}" for name in isolated for f in active[name].split(",") if f]
+        if features:
+            flags.extend(["--features", ",".join(features)])
+    return flags
 
 
 def git_paths(*args):
@@ -32,19 +50,28 @@ def add_file(digest, path):
         pass
 
 
-def versions():
-    for command in (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
-                    ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"]):
-        if shutil.which(command[0]):
-            yield subprocess.check_output(command, stderr=subprocess.DEVNULL)
-
-
 def fingerprints(packages, build):
+    # Read the checkout while the tools start. Hash their replies in a fixed order.
+    commands = (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
+                ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        versions = [pool.submit(subprocess.check_output, cmd, stderr=subprocess.DEVNULL)
+                    for cmd in commands if shutil.which(cmd[0])]
+        shared, tree, crate_files = file_fingerprints(packages, build)
+    for version in versions:
+        shared.update(version.result() + b"\0")
+    return shared, tree, crate_files
+
+
+def file_fingerprints(packages, build):
     # Every manifest can affect feature unification, including in an unrelated crate.
     shared = hashlib.sha256()
     tree = hashlib.sha256()
     crate_files = {name: hashlib.sha256() for name in packages.values()}
     for path in sorted(set(git_paths("ls-files", "--cached", "--others", "--exclude-standard"))):
+        if checkout_only(path):
+            add_file(tree, path)
+            continue
         crate = next((name for directory, name in packages.items() if path.startswith(directory)), None)
         digest = crate_files[crate] if crate and Path(path).name != "Cargo.toml" else shared
         add_file(digest, path)
@@ -55,13 +82,13 @@ def fingerprints(packages, build):
     for cargo_dir in dict.fromkeys([*(p / ".cargo" for p in Path.cwd().parents), cargo_home]):
         for name in ("config", "config.toml"):
             add_file(shared, cargo_dir / name)
-    shared.update(json.dumps([build, sorted(os.environ.items())]).encode())
+    # These identify the shell or tool invocation and can change on every call.
+    invocation = {"CODEX_TOOL_CALL_ID", "SHLVL", "XPC_SERVICE_NAME"}
+    environment = sorted((k, v) for k, v in os.environ.items() if k not in invocation)
+    shared.update(json.dumps([build, environment]).encode())
     for variable in ("NORI_BEAT_THIS", "NORI_BEAT_THIS_CKPT"):
         if os.getenv(variable):
             add_file(shared, os.environ[variable])
-    for version in versions():
-        shared.update(version + b"\0")
-
     return shared, tree, crate_files
 
 
@@ -104,10 +131,7 @@ def main():
         if stale:
             print("Regenerated from CHANGELOG.md and Cargo.lock, commit them too: " + " ".join(stale), flush=True)
     selected = affected(changes, packages, users)
-    # Keep the desktop's dependencies on the workspace feature set.
-    build = ["--workspace"]
-    if selected is not None and not selected & DESKTOP_CRATES:
-        build = [flag for name in sorted(selected) for flag in ("-p", name)]
+    build = build_flags(selected, users)
     selected = set(packages.values()) if selected is None else selected
     cache = Path("build/changed-tests.json")
 

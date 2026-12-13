@@ -23,49 +23,67 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           persist-credentials: false
-      - uses: ./.github/actions/apt
-        with:
-          packages: ffmpeg
       - uses: ./.github/actions/android-toolchain
         with:
           targets: x86_64-linux-android
+          emulator: true
+      - name: Compile the accessibility helper while restoring the caches
+        run: |
+          .github/actions/background.sh start ui-dump bash -e -c '
+            # On an empty SDK, Gradle installs the tools and the first search builds the helper.
+            if compgen -G "$ANDROID_HOME/platforms/*/android.jar" >/dev/null &&
+               compgen -G "$ANDROID_HOME/build-tools/*/d8" >/dev/null; then
+              tools/with-resource.py build tools/ui-dump.sh --build
+            fi
+          '
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
-      - name: Build the debug APK and run unit tests
-        id: build
-        shell: bash
-        run: |
-          tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-      - run: sudo chmod a+rw /dev/kvm
-      # The songs are the seed script's and this ffmpeg build's.
-      - id: ffmpeg
-        run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: dev-music
         uses: actions/cache/restore@v4
         with:
           path: .dev/music
-          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
-      - name: Prepare the search fixtures
-        run: tools/dev-server.sh
-      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          NORI_E2E_SERVER: local
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+      - if: steps.dev-music.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt
         with:
-          api-level: 36
-          # Plain AOSP (no Play services or Gboard), matching tools/test-avd.sh.
-          target: default
-          arch: x86_64
-          ram-size: 2048M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            # Apps draw through Vulkan, as tools/emulator.sh sets: the emulator's GL path dies under the app's drawing.
-            adb shell setprop debug.hwui.renderer skiavk
-            adb install android/app/build/outputs/apk/debug/app-debug.apk
-            tools/android-startup.sh
-            tools/feature-e2e.sh --only search
-            ${{ inputs.playback && 'tools/smoke.sh --only launch,play,controls,queue,crashes' || 'true' }}
+          packages: ffmpeg
+      - name: Build and test the APK while preparing the music
+        id: build
+        shell: bash
+        run: |
+          tools/dev-server.sh &
+          server=$!
+          if [[ "${NORI_NDK_PENDING:-}" == true ]]; then
+            .github/actions/background.sh wait ndk
+          fi
+          # Only this disposable APK. The smoke tests link the beat model but never run inference.
+          for crate in tract-core tract-linalg tract-transformers tract-data tract-hir tract-onnx-opl; do
+            printf '\n[profile.android-dev.package.%s]\nopt-level = 0\n' "$crate" >> .cargo/config.toml
+          done
+          nice -n 10 tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
+          wait "$server"
+      - name: Check startup, search and playback on the test emulator
+        env:
+          ANDROID_SERIAL: emulator-5554
+          NORI_E2E_SERVER: local
+          PLAYBACK: ${{ inputs.playback }}
+        run: |
+          .github/actions/background.sh wait emulator
+          trap 'adb emu kill || true' EXIT
+          # A cold APK build can outlast the screen timeout.
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$scale" 0
+          done
+          adb install android/app/build/outputs/apk/debug/app-debug.apk
+          tools/android-startup.sh
+          .github/actions/background.sh wait ui-dump
+          NORI_UI_SESSION=start timeout 5m tools/feature-e2e.sh --only search
+          if [[ "$PLAYBACK" == true ]]; then
+            tools/smoke.sh --only launch,play,controls,queue,crashes
+          fi
       # A device check that fails leaves the build's cache worth keeping.
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: ./.github/actions/cargo-cache-save
@@ -73,12 +91,14 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .dev/music
-          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
+          key: ${{ steps.dev-music.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: android-test-failures
           path: |
             build/e2e/
+            build/emulators/
             ${{ runner.temp }}/nori-android-build.log
+            ${{ runner.temp }}/emulator-setup.log
           if-no-files-found: ignore

@@ -24,6 +24,10 @@ fn main() {
     let end = scaffolding.rfind('}').expect("the generated scaffolding closes its module");
     scaffolding.insert_str(end, "#[cfg(test)] mod receiver_tests { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/receiver_tests.rs\")); }\n");
     assert!(!scaffolding.contains("JNI_OnLoad"), "the generated scaffolding has a second JNI_OnLoad");
+    // Only the JVM looks these functions up by name. Rust tests call them directly, so the
+    // compiler can leave unused entry points out of the test executable.
+    let scaffolding = scaffolding.replace("#[unsafe(no_mangle)]",
+        "#[cfg_attr(not(test), unsafe(no_mangle))]\n#[cfg_attr(test, allow(non_snake_case))]");
     std::fs::write(&path, scaffolding).expect("the scaffolding is writable");
 
     // The scaffolding is generated from these crates' sources, which cargo does not watch for us.
