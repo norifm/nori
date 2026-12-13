@@ -46,14 +46,18 @@ runs:
         version=28.2.13676358
         ndk="$ANDROID_HOME/ndk/$version"
         if [[ ! -f "$ndk/source.properties" ]]; then
-          if [[ "$EMULATOR" == true ]]; then
-            # Keep sdkmanager installs separate, then give Cargo the same compiler path on every runner.
+          if [[ "$EMULATOR" == true && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            # The emulator already runs sdkmanager. Unpack Google's matching NDK directly in parallel.
             .github/actions/background.sh start ndk bash -e -c '
-              root="$RUNNER_TEMP/ndk-sdk"
-              mkdir -p "$root" "$ANDROID_HOME/ndk"
-              set +o pipefail
-              yes 2>/dev/null | sdkmanager --sdk_root="$root" "ndk;$1" >/dev/null
-              mv "$root/ndk/$1" "$ANDROID_HOME/ndk/"
+              cd "$RUNNER_TEMP"
+              archive=android-ndk-r28c-linux.zip
+              time curl -fsSL --retry 3 "https://dl.google.com/android/repository/$archive" -o "$archive"
+              echo "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f  $archive" | sha256sum --check
+              time unzip -q "$archive"
+              rm "$archive"
+              grep -Fx "Pkg.Revision = $1" android-ndk-r28c/source.properties
+              mkdir -p "$ANDROID_HOME/ndk"
+              mv -T android-ndk-r28c "$ANDROID_HOME/ndk/$1"
             ' -- "$version"
             echo "NORI_NDK_PENDING=true" >> "$GITHUB_ENV"
           else
