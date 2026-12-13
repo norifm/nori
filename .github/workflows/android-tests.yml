@@ -88,19 +88,6 @@ jobs:
         with:
           path: .dev/music
           key: ${{ steps.dev-music.outputs.cache-primary-key }}
-      - name: Measure Android cache size and verify the restored library on this runner
-        if: github.ref == 'refs/pull/283/merge' && github.repository == 'norifm/nori'
-        run: |
-          du -sh target
-          df -h .
-          if (( $(df -Pk . | awk 'END { print $4 }') < 1500000 )); then exit 0; fi
-          time bash tools/ci-target.sh save
-          echo "Packed Android target bytes $(wc -c < "$RUNNER_TEMP/nori-target.tar.zst")"
-          mv target "$RUNNER_TEMP/pre-restore"
-          if (( $(df -Pk . | awk 'END { print $4 }') < $(du -sk "$RUNNER_TEMP/pre-restore" | cut -f1) + 1000000 )); then exit 0; fi
-          time bash tools/ci-target.sh restore
-          time cargo ndk -t x86_64 -o "$RUNNER_TEMP/jni" build -p nori-android --profile android-dev --features neural-beats --locked
-          cmp "$RUNNER_TEMP/jni/x86_64/libnorimusic.so" android/core/build/rust/jniLibs/x86_64/libnorimusic.so
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
