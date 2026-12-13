@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
-# Every file under $1 beside its brotli and gzip twins, for a server to send as they are; a twin newer
-# than its file is kept. Fonts are compressed already. Fails when either compressor fails on any file.
+# Fonts are compressed already. Brotli and gzip can copy the source timestamp, so check the bytes
+# before reusing a compressed file. The optional second directory holds the previous shell.
 set -euo pipefail
-find "$1" -type f ! -name '*.woff2' ! -name '*.br' ! -name '*.gz' -print0 |
-  xargs -0 -r -P4 -I{} sh -ec 'f="$1"; [ "$f.br" -nt "$f" ] || brotli -q 11 -f -k "$f"; [ "$f.gz" -nt "$f" ] || gzip -9 -f -k "$f"' _ {}
+cd "$1"
+find . -type f ! -name '*.woff2' ! -name '*.br' ! -name '*.gz' -print0 |
+  xargs -0 -r -P4 -I{} bash -ec '
+    set -o pipefail
+    file=$2
+    old=$file
+    if [[ -n $1 && $file == ./assets/* ]]; then old=$1/$file; fi
+    compress() {
+      local tool=$1 ext=$2
+      shift 2
+      if [[ -f "$old.$ext" ]] && "$tool" -dc "$old.$ext" | cmp -s - "$file"; then
+        if [[ $file != "$old" ]]; then mv "$old.$ext" "$file.$ext"; fi
+      else
+        "$tool" "$@" -f -k "$file"
+      fi
+    }
+    compress brotli br -q 11
+    compress gzip gz -9
+  ' _ "${2:-}" {}
