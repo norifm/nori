@@ -96,7 +96,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           echo "rust=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-          if [[ $SHARD != 3 ]]; then
+          if [[ $SHARD == 3 ]]; then
+            echo "target=lib" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=tests-$SHARD" >> "$GITHUB_OUTPUT"
             echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
           fi
       # Only integration tests generate audio samples.
@@ -112,7 +115,7 @@ jobs:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-          key: plugin-fixture-rust-${{ matrix.shard }}-${{ steps.producers.outputs.rust }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
+          key: plugin-fixture-rust-${{ steps.producers.outputs.target }}-${{ steps.producers.outputs.rust }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
