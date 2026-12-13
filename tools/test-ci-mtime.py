@@ -11,6 +11,7 @@ import time
 import unittest
 
 SCRIPT = str(Path(__file__).with_name("ci-mtime.py"))
+RMETA = str(Path(__file__).with_name("ci-rmeta.py"))
 ENV = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"} | {"RUSTC_WRAPPER": "", "CARGO_INCREMENTAL": "0"}
 
 
@@ -44,6 +45,37 @@ class CiMtime(unittest.TestCase):
         done = self.run_in(cwd, "cargo", "build", "--workspace", "--offline", "-v")
         return sorted(line.split("--crate-name ", 1)[1].split()[0]
                       for line in done.stderr.splitlines() if "Running `" in line and "--crate-name " in line)
+
+    def test_metadata_round_trip_keeps_cargo_fresh(self):
+        self.assertEqual(self.compiled(self.repo), ["a", "b"])
+        deps = self.repo / "target/debug/deps"
+        original = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in deps.glob("*.rmeta")}
+        self.assertTrue(original)
+        self.run_in(self.repo, sys.executable, RMETA, "pack")
+        for path, (data, _) in original.items():
+            if data in path.with_suffix(".rlib").read_bytes():
+                self.assertFalse(path.exists())
+        self.run_in(self.repo, sys.executable, RMETA, "restore")
+        for path, expected in original.items():
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), expected)
+        self.assertEqual(self.compiled(self.repo), [])
+
+    def test_only_exact_embedded_metadata_is_reused(self):
+        deps = self.repo / "target/wasm32-unknown-unknown/debug/deps"
+        deps.mkdir(parents=True)
+        data = b"rust" * 100
+        for name in ("only", "partial", "same"):
+            (deps / f"lib{name}.rmeta").write_bytes(data)
+        (deps / "libpartial.rlib").write_bytes(data[:-1] + b"x")
+        (deps / "libsame.rlib").write_bytes(b"prefix" + data + b"more")
+        self.run_in(self.repo, sys.executable, RMETA, "pack")
+        self.assertEqual((deps / "libonly.rmeta").read_bytes(), data)
+        self.assertEqual((deps / "libpartial.rmeta").read_bytes(), data)
+        self.assertFalse((deps / "libsame.rmeta").exists())
+        (deps / "libsame.rlib").write_bytes(b"prefix" + b"x" * len(data))
+        self.run_in(self.repo, sys.executable, RMETA, "restore")
+        self.assertFalse((deps / "libsame.rmeta").exists())
+        self.assertFalse((deps / "libsame.rlib").exists())
 
     def test_unchanged_crate_stays_fresh_and_changed_crate_rebuilds(self):
         self.run_in(self.repo, "cargo", "build", "--workspace", "--offline")

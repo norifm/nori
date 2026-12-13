@@ -13,7 +13,7 @@ import sys
 # Workflow and action changes affect builds. Issue forms and the PR template do not.
 EVERYWHERE = (
     "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", ".github/workflows/",
-    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py",
+    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-rmeta.py",
 )
 # Read by one crate's build or tests from outside it.
 READ_BY = {

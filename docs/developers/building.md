@@ -737,6 +737,8 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+When a Rust library contains an exact copy of its `.rmeta` file, the cache stores the library
+and the location of that copy. Restore verifies the metadata hash and preserves its timestamp.
 
 The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.

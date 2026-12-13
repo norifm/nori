@@ -27,7 +27,7 @@ class Checks(unittest.TestCase):
 
     def test_full_build_for_shared_inputs_or_missing_comparison(self):
         for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
-                     "tools/ci_checks.py", "tools/ci-mtime.py"]:
+                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-rmeta.py"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))

@@ -14,7 +14,7 @@ runs:
     - id: built
       shell: bash
       env:
-        SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
+        TOOLS: ${{ github.action_path }}/../../../tools
       run: |
         case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
@@ -29,7 +29,9 @@ runs:
         # Top-level binaries can be hard links to the deleted deps/ entries.
         rm -f target/debug/nori-desktop target/debug/nori-cli target/debug/nori-sign-in-window
         rm -rf target/doc target/nextest target/cargo-timings target/tmp
-        "$(command -v python3 || command -v python)" "$SCRIPT" save "$HOME/.cache/nori-ci-mtimes/state.json"
+        python=$(command -v python3 || command -v python)
+        "$python" "$TOOLS/ci-rmeta.py" pack
+        "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
       uses: actions/cache/save@v4

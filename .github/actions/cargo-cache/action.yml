@@ -63,8 +63,10 @@ runs:
       run: echo "NORI_REGISTRY_KEY=${{ steps.registry.outputs.cache-primary-key }}" >> "$GITHUB_ENV"
     - shell: bash
       env:
-        SCRIPT: ${{ github.action_path }}/../../../tools/ci-mtime.py
+        TOOLS: ${{ github.action_path }}/../../../tools
       run: |
-        "$(command -v python3 || command -v python)" "$SCRIPT" restore "$HOME/.cache/nori-ci-mtimes/state.json"
+        python=$(command -v python3 || command -v python)
+        "$python" "$TOOLS/ci-rmeta.py" restore
+        "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
         # A fingerprint newer than this was written by this job's build.
         echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"
