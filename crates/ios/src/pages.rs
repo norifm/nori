@@ -2517,7 +2517,7 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
     })
 }
 
-/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`). Free with `nori_ios_free`.
+/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"pl"`, `"zh-Hans"`, …). Free with `nori_ios_free`.
 ///
 /// # Safety
 /// `system_locale` is NULL or NUL-terminated UTF-8.

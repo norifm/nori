@@ -81,9 +81,13 @@ macro_rules! settings_groups {
 
             static ES: OnceLock<[Group; 11]> = OnceLock::new();
             static PL: OnceLock<[Group; 11]> = OnceLock::new();
+            static ZH_HANS: OnceLock<[Group; 11]> = OnceLock::new();
+            static ZH_HANT: OnceLock<[Group; 11]> = OnceLock::new();
             let groups = match crate::i18n_gen::language() {
                 "es" => &ES,
                 "pl" => &PL,
+                "zh-Hans" => &ZH_HANS,
+                "zh-Hant" => &ZH_HANT,
                 _ => return &GROUPS,
             };
             groups.get_or_init(|| [$(Group { id: $id, title: tr($title), summary: tr($summary) }),*])
@@ -1491,6 +1495,8 @@ fn option_words(name: &str, v: &str) -> String {
         ("language", "ENGLISH") => "English".into(),
         ("language", "SPANISH") => "Español".into(),
         ("language", "POLISH") => "Polski".into(),
+        ("language", "CHINESE_SIMPLIFIED") => "简体中文".into(),
+        ("language", "CHINESE_TRADITIONAL") => "繁體中文".into(),
         ("autoFill", "OFF") => tr("Stop").into(),
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
@@ -2148,7 +2154,7 @@ mod tests {
                     if title == "Appearance"
                         && options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>() == ["System", "Day", "Night", "Midnight"]
                         && lang_title == "Language"
-                        && lang_opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>() == ["System", "English", "Español", "Polski"]
+                        && lang_opts.iter().map(|o| o.0.as_str()).collect::<Vec<_>>() == ["System", "English", "Español", "Polski", "简体中文", "繁體中文"]
             ),
             "{theme:?}"
         );

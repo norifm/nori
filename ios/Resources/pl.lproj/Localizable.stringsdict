@@ -19,7 +19,7 @@
       <key>many</key>
       <string>%d albumów</string>
       <key>other</key>
-      <string>%d albumów</string>
+      <string>%d albumu</string>
     </dict>
   </dict>
   <key>analysis_offer_title</key>
@@ -39,7 +39,7 @@
       <key>many</key>
       <string>Przeanalizować %d pobranych utworów?</string>
       <key>other</key>
-      <string>Przeanalizować %d pobranych utworów?</string>
+      <string>Przeanalizować %d pobranego utworu?</string>
     </dict>
   </dict>
   <key>car_song_count</key>
@@ -59,7 +59,7 @@
       <key>many</key>
       <string>%1$d utworów</string>
       <key>other</key>
-      <string>%1$d utworów</string>
+      <string>%1$d utworu</string>
     </dict>
   </dict>
   <key>download_ask_title</key>
@@ -93,13 +93,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%d więcej</string>
+      <string>jeszcze %d</string>
       <key>few</key>
-      <string>%d więcej</string>
+      <string>jeszcze %d</string>
       <key>many</key>
-      <string>%d więcej</string>
+      <string>jeszcze %d</string>
       <key>other</key>
-      <string>%d więcej</string>
+      <string>jeszcze %d</string>
     </dict>
   </dict>
   <key>extra_header_count</key>
@@ -119,7 +119,7 @@
       <key>many</key>
       <string>%d nagłówków</string>
       <key>other</key>
-      <string>%d nagłówków</string>
+      <string>%d nagłówka</string>
     </dict>
   </dict>
   <key>playlist_has_all</key>
@@ -133,13 +133,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Zawiera utwór</string>
+      <string>Ma go</string>
       <key>few</key>
-      <string>Zawiera wszystkie %d utwory</string>
+      <string>Ma wszystkie %d</string>
       <key>many</key>
-      <string>Zawiera wszystkie utwory (%d)</string>
+      <string>Ma wszystkie %d</string>
       <key>other</key>
-      <string>Zawiera wszystkie utwory (%d)</string>
+      <string>Ma wszystkie %d</string>
     </dict>
   </dict>
   <key>playlists</key>
@@ -159,7 +159,7 @@
       <key>many</key>
       <string>%d playlist</string>
       <key>other</key>
-      <string>%d playlist</string>
+      <string>%d playlisty</string>
     </dict>
   </dict>
   <key>plugins_repo_count</key>
@@ -179,7 +179,7 @@
       <key>many</key>
       <string>%1$d wtyczek</string>
       <key>other</key>
-      <string>%1$d wtyczek</string>
+      <string>%1$d wtyczki</string>
     </dict>
   </dict>
   <key>processing_analysing</key>
@@ -239,7 +239,7 @@
       <key>many</key>
       <string>Usunięto %1$d utworów</string>
       <key>other</key>
-      <string>Usunięto %1$d utworów</string>
+      <string>Usunięto %1$d utworu</string>
     </dict>
   </dict>
   <key>queued_end</key>
@@ -253,13 +253,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Dodano %d utwór do kolejki</string>
+      <string>%d utwór dodany do kolejki</string>
       <key>few</key>
-      <string>Dodano %d utwory do kolejki</string>
+      <string>%d utwory dodane do kolejki</string>
       <key>many</key>
-      <string>Dodano %d utworów do kolejki</string>
+      <string>%d utworów dodanych do kolejki</string>
       <key>other</key>
-      <string>Dodano %d utworów do kolejki</string>
+      <string>%d utworu dodano do kolejki</string>
     </dict>
   </dict>
   <key>queued_next</key>
@@ -275,11 +275,11 @@
       <key>one</key>
       <string>%d utwór zagra jako następny</string>
       <key>few</key>
-      <string>Następne w kolejce: %d utwory</string>
+      <string>%d utwory zagrają jako następne</string>
       <key>many</key>
-      <string>Następne w kolejce: %d utworów</string>
+      <string>%d utworów zagra jako następne</string>
       <key>other</key>
-      <string>Następne w kolejce: %d utworów</string>
+      <string>%d utworu zagra jako następne</string>
     </dict>
   </dict>
   <key>releases</key>
@@ -299,7 +299,7 @@
       <key>many</key>
       <string>%d wydań</string>
       <key>other</key>
-      <string>%d wydań</string>
+      <string>%d wydania</string>
     </dict>
   </dict>
   <key>remove_downloads_text</key>
@@ -313,13 +313,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Utwór nie będzie dostępny offline.</string>
+      <string>Nie będzie już grać offline.</string>
       <key>few</key>
-      <string>Utwory nie będą dostępne offline.</string>
+      <string>Nie będą już grać offline.</string>
       <key>many</key>
-      <string>Utwory nie będą dostępne offline.</string>
+      <string>Nie będą już grać offline.</string>
       <key>other</key>
-      <string>Utwory nie będą dostępne offline.</string>
+      <string>Nie będą już grać offline.</string>
     </dict>
   </dict>
   <key>remove_downloads_title</key>
@@ -333,13 +333,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Usunąć pobrany utwór?</string>
+      <string>Usunąć pobrany plik?</string>
       <key>few</key>
-      <string>Usunąć %d pobrane utwory?</string>
+      <string>Usunąć %d pobrane?</string>
       <key>many</key>
-      <string>Usunąć %d pobranych utworów?</string>
+      <string>Usunąć %d pobranych?</string>
       <key>other</key>
-      <string>Usunąć %d pobranych utworów?</string>
+      <string>Usunąć %d pobranego?</string>
     </dict>
   </dict>
   <key>said_analysing_downloads</key>
@@ -353,13 +353,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Analiza %d pobranego utworu</string>
+      <string>Analizowanie %d pobranego utworu</string>
       <key>few</key>
-      <string>Analiza %d pobranych utworów</string>
+      <string>Analizowanie %d pobranych utworów</string>
       <key>many</key>
-      <string>Analiza %d pobranych utworów</string>
+      <string>Analizowanie %d pobranych utworów</string>
       <key>other</key>
-      <string>Analiza %d pobranych utworów</string>
+      <string>Analizowanie %d pobranego utworu</string>
     </dict>
   </dict>
   <key>said_downloading</key>
@@ -379,7 +379,7 @@
       <key>many</key>
       <string>Pobieranie %d utworów</string>
       <key>other</key>
-      <string>Pobieranie %d utworów</string>
+      <string>Pobieranie %d utworu</string>
     </dict>
   </dict>
   <key>said_downloads_removed</key>
@@ -393,13 +393,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Usunięto %d pobrany utwór</string>
+      <string>Usunięto %d pobrany</string>
       <key>few</key>
-      <string>Usunięto %d pobrane utwory</string>
+      <string>Usunięto %d pobrane</string>
       <key>many</key>
-      <string>Usunięto %d pobranych utworów</string>
+      <string>Usunięto %d pobranych</string>
       <key>other</key>
-      <string>Usunięto %d pobranych utworów</string>
+      <string>Usunięto %d pobranego</string>
     </dict>
   </dict>
   <key>settings_ahead_songs</key>
@@ -419,7 +419,7 @@
       <key>many</key>
       <string>%1$d utworów</string>
       <key>other</key>
-      <string>%1$d utworów</string>
+      <string>%1$d utworu</string>
     </dict>
   </dict>
   <key>settings_albums</key>
@@ -439,7 +439,7 @@
       <key>many</key>
       <string>%1$d albumów</string>
       <key>other</key>
-      <string>%1$d albumów</string>
+      <string>%1$d albumu</string>
     </dict>
   </dict>
   <key>settings_artists</key>
@@ -455,11 +455,11 @@
       <key>one</key>
       <string>%1$d wykonawca</string>
       <key>few</key>
-      <string>%1$d wykonawców</string>
+      <string>%1$d wykonawcy</string>
       <key>many</key>
       <string>%1$d wykonawców</string>
       <key>other</key>
-      <string>%1$d wykonawców</string>
+      <string>%1$d wykonawcy</string>
     </dict>
   </dict>
   <key>settings_covers_failed</key>
@@ -479,7 +479,7 @@
       <key>many</key>
       <string>Nie udało się zapisać %1$d okładek</string>
       <key>other</key>
-      <string>Nie udało się zapisać %1$d okładek</string>
+      <string>Nie udało się zapisać %1$d okładki</string>
     </dict>
   </dict>
   <key>settings_lyrics_sources_on</key>
@@ -519,7 +519,7 @@
       <key>many</key>
       <string>%1$d utworów</string>
       <key>other</key>
-      <string>%1$d utworów</string>
+      <string>%1$d utworu</string>
     </dict>
   </dict>
   <key>settings_stored_downloads</key>
@@ -533,13 +533,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$d pobrany utwór</string>
+      <string>%1$d pobrany</string>
       <key>few</key>
-      <string>%1$d pobrane utwory</string>
+      <string>%1$d pobrane</string>
       <key>many</key>
-      <string>%1$d pobranych utworów</string>
+      <string>%1$d pobranych</string>
       <key>other</key>
-      <string>%1$d pobranych utworów</string>
+      <string>%1$d pobranego</string>
     </dict>
   </dict>
   <key>settings_unsent_dropped</key>
@@ -553,13 +553,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Serwer odrzucił: %1$d</string>
+      <string>Serwer nie przyjął: %1$d</string>
       <key>few</key>
-      <string>Serwer odrzucił: %1$d</string>
+      <string>Serwer nie przyjął: %1$d</string>
       <key>many</key>
-      <string>Serwer odrzucił: %1$d</string>
+      <string>Serwer nie przyjął: %1$d</string>
       <key>other</key>
-      <string>Serwer odrzucił: %1$d</string>
+      <string>Serwer nie przyjął: %1$d</string>
     </dict>
   </dict>
   <key>settings_unsent_waiting</key>
@@ -599,7 +599,7 @@
       <key>many</key>
       <string>%d minut</string>
       <key>other</key>
-      <string>%d minut</string>
+      <string>%d minuty</string>
     </dict>
   </dict>
   <key>sleep_songs</key>
@@ -619,7 +619,7 @@
       <key>many</key>
       <string>Po %d utworach</string>
       <key>other</key>
-      <string>Po %d utworach</string>
+      <string>Po %d utworu</string>
     </dict>
   </dict>
   <key>songs</key>
@@ -639,7 +639,7 @@
       <key>many</key>
       <string>%d utworów</string>
       <key>other</key>
-      <string>%d utworów</string>
+      <string>%d utworu</string>
     </dict>
   </dict>
   <key>stop_all_text</key>
@@ -653,13 +653,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%d utwór, którego pobieranie wciąż trwa, zniknie z kolejki. Pobrane utwory zostaną.</string>
+      <string>%d nieukończony utwór zniknie z kolejki. Pobrane utwory zostają.</string>
       <key>few</key>
-      <string>%d utwory, których pobieranie wciąż trwa, znikną z kolejki. Pobrane utwory zostaną.</string>
+      <string>%d nieukończone utwory znikną z kolejki. Pobrane utwory zostają.</string>
       <key>many</key>
-      <string>%d utworów, których pobieranie wciąż trwa, zniknie z kolejki. Pobrane utwory zostaną.</string>
+      <string>%d nieukończonych utworów zniknie z kolejki. Pobrane utwory zostają.</string>
       <key>other</key>
-      <string>%d utworów, których pobieranie wciąż trwa, zniknie z kolejki. Pobrane utwory zostaną.</string>
+      <string>%d nieukończonego utworu zniknie z kolejki. Pobrane utwory zostają.</string>
     </dict>
   </dict>
   <key>summary_analysing</key>
@@ -673,13 +673,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Analiza %d utworu…</string>
+      <string>Analizowanie %d utworu…</string>
       <key>few</key>
-      <string>Analiza %d utworów…</string>
+      <string>Analizowanie %d utworów…</string>
       <key>many</key>
-      <string>Analiza %d utworów…</string>
+      <string>Analizowanie %d utworów…</string>
       <key>other</key>
-      <string>Analiza %d utworów…</string>
+      <string>Analizowanie %d utworu…</string>
     </dict>
   </dict>
   <key>summary_detecting_beats</key>
@@ -699,7 +699,7 @@
       <key>many</key>
       <string>Wykrywanie rytmu w %d utworach…</string>
       <key>other</key>
-      <string>Wykrywanie rytmu w %d utworach…</string>
+      <string>Wykrywanie rytmu w %d utworu…</string>
     </dict>
   </dict>
   <key>summary_downloaded</key>
@@ -719,7 +719,7 @@
       <key>many</key>
       <string>Pobrano %d utworów</string>
       <key>other</key>
-      <string>Pobrano %d utworów</string>
+      <string>Pobrano %d utworu</string>
     </dict>
   </dict>
   <key>summary_failed</key>
@@ -739,7 +739,7 @@
       <key>many</key>
       <string>Nie udało się pobrać %d utworów</string>
       <key>other</key>
-      <string>Nie udało się pobrać %d utworów</string>
+      <string>Nie udało się pobrać %d utworu</string>
     </dict>
   </dict>
   <key>summary_finding_lyrics</key>
@@ -753,13 +753,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Szukanie tekstu do %d utworu…</string>
+      <string>Szukanie tekstu dla %d utworu…</string>
       <key>few</key>
-      <string>Szukanie tekstów do %d utworów…</string>
+      <string>Szukanie tekstów dla %d utworów…</string>
       <key>many</key>
-      <string>Szukanie tekstów do %d utworów…</string>
+      <string>Szukanie tekstów dla %d utworów…</string>
       <key>other</key>
-      <string>Szukanie tekstów do %d utworów…</string>
+      <string>Szukanie tekstów dla %d utworu…</string>
     </dict>
   </dict>
   <key>support_thanks_months</key>
@@ -779,7 +779,7 @@
       <key>many</key>
       <string>Dziękujemy za %d miesięcy wsparcia.</string>
       <key>other</key>
-      <string>Dziękujemy za %d miesięcy wsparcia.</string>
+      <string>Dziękujemy za %d miesiąca wsparcia.</string>
     </dict>
   </dict>
 </dict>

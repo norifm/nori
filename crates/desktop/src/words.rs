@@ -2385,6 +2385,8 @@ mod tests {
         assert_eq!(plural_for("pl", "songs", 2, "%d song", "%d songs"), "2 utwory");
         assert_eq!(plural_for("pl", "songs", 5, "%d song", "%d songs"), "5 utworów");
         assert_eq!(plural_for("pl", "songs", 22, "%d song", "%d songs"), "22 utwory");
+        assert_eq!(lookup_for("zh-Hant", "Albums"), "專輯");
+        assert_eq!(plural_for("zh-Hans", "songs", 1, "%d song", "%d songs"), "1 首歌");
     }
 
     /// Every screen drawn in Spanish shows no English the catalog translates. Run in a process of its
