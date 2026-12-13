@@ -202,12 +202,6 @@ impl Elsewhere {
         self.mirror.position_now()
     }
 
-    /// Advance a cached view immediately, before the next remote update reaches the UI.
-    pub fn sought(&mut self, ms: i64) {
-        self.mirror.position_ms = ms;
-        self.mirror.at_us = nori_remote::clock::now_us();
-    }
-
     /// The device's queue as this client reads its own: the rows known here in play order, the one
     /// playing current. Its indexes are positions in the rows; [`Elsewhere::op`] turns them back into
     /// the device's list indexes.

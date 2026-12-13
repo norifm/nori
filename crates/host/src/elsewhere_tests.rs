@@ -42,8 +42,12 @@ impl Discovery for Announced {
 
 struct Quiet;
 
-impl RemotePlayer for Quiet {
-    fn apply(&self, _: Op) {}
+struct Commands(mpsc::Sender<Op>);
+
+impl RemotePlayer for Commands {
+    fn apply(&self, op: Op) {
+        let _ = self.0.send(op);
+    }
 }
 
 impl RemoteShown for Quiet {
@@ -53,7 +57,7 @@ impl RemoteShown for Quiet {
 }
 
 /// The phone: playing song `a` of its queue, controllable from the account's devices nearby; its door.
-fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
+fn phone(dir: &Path) -> (Arc<Remote>, Announcement, mpsc::Receiver<Op>) {
     let settings = Settings::new();
     let path = db_path(dir);
     settings.open(&path).unwrap();
@@ -66,21 +70,18 @@ fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
     client.session().register(vec![Song { id: "a".into(), title: "A".into(), duration: 200, ..Default::default() }]);
     client.session().set(vec![ItemKey::own("a")], Some(0), false, None);
     let door = Arc::new(Announced::default());
-    let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(door.clone()), Standing::new());
+    let (send, commands) = mpsc::channel();
+    let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Commands(send)), Arc::new(Quiet), Some(door.clone()), Standing::new());
     phone.clone().serve(true);
     phone.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
     let announced = door.0.lock().unwrap().clone().expect("the phone's door is announced");
-    (phone, announced)
+    (phone, announced, commands)
 }
 
-/// An idle Mac in sight finds the phone playing and its player shows it; the system's media controls
-/// (Now Playing, MPRIS) show nothing playing here. They speak for this device: macOS tells a Bluetooth
-/// headset joined to both that the Mac plays, and the headset's pause and play for the Mac (sharing
-/// itself between two sources) came back through them as the phone's pause and play.
-#[test]
-fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
+/// A paired phone whose player can report positions separately from receiving commands.
+fn with_phone(check: impl FnOnce(&Session, &Arc<Remote>, mpsc::Receiver<Op>, mpsc::Receiver<()>)) {
     let (phone_dir, mac_dir) = (nori_testdir::TempDir::new("host-elsewhere-phone"), nori_testdir::TempDir::new("host-elsewhere-mac"));
-    let (phone, door) = phone(phone_dir.path());
+    let (phone, door, commands) = phone(phone_dir.path());
     let settings = Settings::new();
     let mut p = settings.open(&db_path(mac_dir.path())).unwrap();
     (p.remote_control, p.auto_fill, p.third_party_lookups) = (true, None, false);
@@ -107,22 +108,49 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
         heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the Mac finds the phone playing");
     }
 
-    let shown = mac.now();
-    assert_eq!((shown.state, shown.device.as_deref()), (State::Playing, Some("Phone")), "the player shows the phone playing");
-    assert_eq!(shown.mix_on_bar(), None);
-    let mix_out = Some(nori_remote::wire::MixRange { start_ms: 180_000, length_ms: 15_000 });
-    phone.clone().played(Playing { playing: true, index: Some(0), mix_out, ..Default::default() });
-    while mac.now().mix_on_bar() != Some((0.9, 1.0)) {
-        heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the phone's plan reaches the Mac");
-    }
-    mac.seek(15_000);
-    mac.seek(20_000);
-    let sought = mac.now();
-    assert!((20_000..21_000).contains(&sought.position_now()));
-    assert_eq!(sought.mix_on_bar(), Some((0.9, 1.0)));
-    assert_eq!(nori_mpris::Controls::now(&*mac), nori_mpris::Now::default(), "the system is shown nothing playing here");
+    check(&mac, &phone, commands, heard);
     mac.close();
     phone.stop();
+}
+
+/// An idle Mac in sight finds the phone playing and its player shows it; the system's media controls
+/// (Now Playing, MPRIS) show nothing playing here. They speak for this device: macOS tells a Bluetooth
+/// headset joined to both that the Mac plays, and the headset's pause and play for the Mac (sharing
+/// itself between two sources) came back through them as the phone's pause and play.
+#[test]
+fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
+    with_phone(|mac, _, _, _| {
+        let shown = mac.now();
+        assert_eq!((shown.state, shown.device.as_deref()), (State::Playing, Some("Phone")), "the player shows the phone playing");
+        assert_eq!(nori_mpris::Controls::now(&**mac), nori_mpris::Now::default(), "the system is shown nothing playing here");
+    });
+}
+
+#[test]
+fn a_late_phone_report_does_not_pull_the_seekbar_back() {
+    with_phone(|mac, phone, commands, heard| {
+        mac.seek(15_000);
+        mac.seek(20_000);
+        let until = Instant::now() + nori_testdir::STUCK;
+        for target in [15_000, 20_000] {
+            let op = commands.recv_timeout(until.saturating_duration_since(Instant::now())).expect("phone receives the seek");
+            assert!(matches!(op, Op::Seek { ms } if ms == target), "expected a seek to {target}, got {op:?}");
+        }
+
+        // The changing mix mark proves each report reached the Mac even if the playhead stays put.
+        let report = |position_ms, mix_out| {
+            phone.clone().played(Playing { playing: true, index: Some(0), position_ms, mix_out, ..Default::default() });
+            while mac.now().mix_on_bar().is_some() != mix_out.is_some() {
+                heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("Mac receives the phone's report");
+            }
+        };
+        let mix = Some(nori_remote::wire::MixRange { start_ms: 180_000, length_ms: 15_000 });
+        report(15_000, mix);
+        assert!((20_000..21_000).contains(&mac.now().position_now()), "still showing the last seek");
+        report(20_000, None);
+        report(5_000, mix);
+        assert!((5_000..6_000).contains(&mac.now().position_now()), "a new seek on the phone takes effect");
+    });
 }
 
 /// What a device's player showed: another device's playback, its state and its song.
@@ -225,9 +253,78 @@ impl Desk {
         shown.append(&mut self.shown.lock().unwrap());
     }
 
+    fn follow(&self, phone: &Desk, shown: &mut Vec<Showing>) {
+        let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
+        self.s.in_sight(true);
+        self.remote().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
+        let mac_door = self.door.0.lock().unwrap().clone().expect("the Mac's door is announced");
+        phone.remote().lan_found("mac".into(), vec!["127.0.0.1".into()], mac_door.port, mac_door.txt);
+        self.until("the Mac finds the phone playing", shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().state == State::Playing);
+    }
+
     fn remote(&self) -> Arc<Remote> {
         self.s.remote().expect("remote control is on")
     }
+}
+
+/// The desktop scrolls several times before it processes another remote notice. Each
+/// five-second section has its own pitch so a move of just the display cannot pass.
+#[test]
+fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
+    use nori_engine::testing::{sine, wav};
+    let mut files = song_files();
+    let a: Vec<_> = (0..6).flat_map(|i| sine(44_100, 220.0 + 110.0 * i as f64, 5.0, 16_000.0)).collect();
+    files[0] = wav(44_100, &a);
+    let phone = desk("Phone", DeviceKind::Phone, &["a", "b"], &files);
+    for (id, samples) in [("a", a), ("b", sine(44_100, 440.0, 30.0, 16_000.0))] {
+        let mut analysis = nori_core::automix::analysis::Analyzer::new(44_100, 30_000);
+        analysis.feed_interleaved(&samples, 2, |v| v as f32 / 32768.0);
+        phone.s.core.analysis_finish(&ItemKey::own(id), analysis).unwrap().expect("stored analysis");
+    }
+    phone.s.engine.play_at(0, 0);
+    phone.time.run(Duration::from_millis(1500));
+    assert!((phone.card.last_second_hz() - 220.0).abs() < 5.0);
+    let mac = desk("Mac", DeviceKind::Desktop, &["old"], &files);
+    let mut shown = Vec::new();
+    mac.follow(&phone, &mut shown);
+    assert_eq!(mac.s.now().mix_on_bar(), None);
+
+    // Only the phone enables AutoMix. A change of plan alone must reach the controller.
+    phone.s.setting("autoMix", "SMOOTH").unwrap();
+    phone.time.clock.settle();
+    let span = phone.s.now().mix_out.expect("the phone plans a into b");
+    let mark = span.on_bar(30_000).expect("a visible mix");
+    mac.until("the phone's plan reaches the Mac", &mut shown, |m| m.s.now().mix_on_bar() == Some(mark));
+
+    let mut playback = mac.s.playback();
+    for (steps, hz) in [(&[1, 1, 1][..], 550.0), (&[-1, -1], 330.0)] {
+        let mut target = 0;
+        for &step in steps {
+            let at = playback.mirrored().unwrap().position_ms();
+            target = nori_core::stage::wheel_seek(at, step, 30_000);
+            playback.seek(&mac.s, target);
+        }
+        let now = mac.s.now();
+        assert!((target..target + 1000).contains(&now.position_now()));
+        assert_eq!(now.mix_on_bar(), Some(mark));
+
+        // Delivery runs on the LAN's clock. Hold audio time until the last seek arrives.
+        let engine = phone.s.engine.clone();
+        let pending = phone.time.clock.hang_while(move || engine.status().position_ms.abs_diff(target) > 250, nori_testdir::STUCK);
+        assert!(!pending.held(), "phone never sought to {target}");
+        drop(pending);
+        phone.time.run(Duration::from_millis(1500));
+        let heard = phone.card.last_second_hz();
+        assert!((heard - hz).abs() < 5.0, "seek to {target} ms played {heard} Hz instead of {hz} Hz");
+    }
+
+    phone.s.next();
+    phone.time.run(Duration::from_secs(2));
+    mac.until("the Mac follows the phone to b", &mut shown, |m| m.s.now().index == Some(1));
+    assert_eq!(mac.s.now().mix_on_bar(), None, "the last song has no outgoing mix");
+    assert_eq!(mac.secs(), 0.0, "the controller stays silent");
+    mac.s.close();
+    phone.s.close();
 }
 
 /// The phone plays song `a`; a Mac whose saved queue holds its own old song opens and finds it. Play
@@ -241,21 +338,14 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         let phone = desk("Phone", DeviceKind::Phone, &["a", "b"], &files);
         phone.s.engine.play_at(0, 0);
         assert!(phone.time.until(Duration::from_secs(5), || phone.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the phone plays a: {:?}", phone.hz());
-        let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
-
         let mac = desk("Mac", DeviceKind::Desktop, &["old"], &files);
-        let remote = mac.remote();
-        mac.s.in_sight(true);
-        remote.clone().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
-        let mac_door = mac.door.0.lock().unwrap().clone().expect("the Mac's door is announced");
-        phone.remote().lan_found("mac".into(), vec!["127.0.0.1".into()], mac_door.port, mac_door.txt);
         let mut shown = Vec::new();
-        mac.until("the Mac finds the phone playing", &mut shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().state == State::Playing);
+        mac.follow(&phone, &mut shown);
         let phone_before = phone.secs();
         assert!(phone.time.until(Duration::from_secs(5), || phone.secs() >= phone_before + 2.0), "the phone plays on once the Mac opened");
 
         let (player, listener) = if here {
-            remote.clone().pick(None);
+            mac.remote().pick(None);
             mac.until("the Mac plays the phone's song", &mut shown, |m| matches!(m.s.playback(), Playback::Here) && m.s.engine.status().state == State::Playing);
             assert!(mac.time.until(Duration::from_secs(5), || mac.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the Mac plays a: {:?}", mac.hz());
             ((&mac, "the Mac"), (&phone, "the phone"))
