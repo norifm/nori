@@ -57,7 +57,8 @@ class ReleaseHighlights(unittest.TestCase):
     def test_bad_output_keeps_full_notes(self):
         for items in ([], [self.item] * 6, [self.item, self.item], [dict(self.item, sources=[3])],
                       [dict(self.item, sources=[])], [dict(self.item, sentence="See https://example.com")],
-                      [dict(self.item, sentence="Play.\n## Fake release")], [dict(self.item, sentence="word " * 23)]):
+                      [dict(self.item, sentence="Play.\n## Fake release")], [dict(self.item, sentence="word " * 21)],
+                      [dict(self.item, sentence="Downloads — choose a folder.")]):
             with self.subTest(items=items), patch.object(release_highlights, "request_highlights", return_value=items):
                 self.assertFalse(release_highlights.summarize(self.notes, "fixture"))
 
