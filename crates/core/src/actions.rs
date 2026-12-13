@@ -89,6 +89,24 @@ impl Core {
         song
     }
 
+    /// Album `id` as the local index keeps it.
+    pub(crate) fn indexed_album(&self, id: &str) -> Option<crate::Album> {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        let sql = format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 AND id=?2", crate::db::items::ALBUM);
+        let album = c.prepare_cached(&sql).ok()?.query_row(rusqlite::params![crate::db::ItemKind::Album, id], |r| crate::db::items::album(r, 0)).optional().ok()?;
+        album
+    }
+
+    /// Artist `id` as the local index keeps it.
+    pub(crate) fn indexed_artist(&self, id: &str) -> Option<crate::Artist> {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        let sql = format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 AND id=?2", crate::db::items::ARTIST);
+        let artist = c.prepare_cached(&sql).ok()?.query_row(rusqlite::params![crate::db::ItemKind::Artist, id], |r| crate::db::items::artist(r, 0)).optional().ok()?;
+        artist
+    }
+
     /// Artist `artist_id`'s most played song in the local index.
     pub(crate) fn most_played_of_artist(&self, artist_id: &str) -> Option<Song> {
         use rusqlite::OptionalExtension;

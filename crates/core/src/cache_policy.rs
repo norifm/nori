@@ -244,13 +244,21 @@ impl SavedPage {
 }
 
 impl Client {
-    /// A plugin may list subscriptions as its artists and saved releases as its albums.
-    /// A heart can therefore change membership as well as the mark on a row.
+    /// Whether the source's library lists hold its favorites of `kind`: a plugin lists the artists the
+    /// account follows (YouTube Music's subscriptions, SoundCloud's followings) and the releases it saved,
+    /// so a heart there changes membership as well as the mark on a row. Not where the account keeps no
+    /// favorites of `kind` and nori keeps them on this device instead.
+    pub(crate) fn lists_hold_favorites(&self, kind: Starrable) -> bool {
+        kind != Starrable::Song
+            && matches!(self.core.provider.read().kind, crate::settings::ServerKind::Plugin { .. })
+            && self.core.provider().keeps_favorites(kind)
+            && !self.core.rules().stars_here
+    }
+
     pub(crate) fn star_pages(&self, kind: Starrable) -> &'static [&'static str] {
-        let plugin = || matches!(self.core.provider.read().kind, crate::settings::ServerKind::Plugin { .. });
         match kind {
-            Starrable::Artist if plugin() => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/", "page:artists"],
-            Starrable::Album if plugin() => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
+            Starrable::Artist if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/", "page:artists"],
+            Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -464,7 +472,11 @@ impl Client {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
             }
-            (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.core.stars.lock().overlay_albums(v) },
+            (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },
+            // A plugin answers its whole library list at offset 0 (later offsets are empty), so what this
+            // session starred is added there, once.
+            (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
+            (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
             (_, page) => page,
         };
         let (songs, albums, artists) = records(&mut page);
@@ -483,21 +495,62 @@ impl Client {
         page
     }
 
-    /// A source's favourites with this session's marks laid over them: unstarred items leave, and a
-    /// song starred that they lack yet (a server that has not had the write yet, YouTube listing a like
-    /// seconds later) leads them when its record is known.
+    /// A source's favourites with this session's marks laid over them: unstarred items leave, and an item
+    /// starred that they lack yet (a server that has not had the write yet, YouTube listing a like or a
+    /// subscription seconds later) leads them when its record is known.
     pub(crate) fn marked_favourites(&self, starred: Starred) -> Starred {
         let marks = self.core.stars.lock().clone();
         let starred = marks.overlay(starred);
-        let mut missing: Vec<&String> = marks.songs_starred().filter(|id| !starred.songs.iter().any(|s| &s.id == *id)).collect();
-        missing.sort();
+        let missing = marks.starred_ids(Starrable::Song).into_iter().filter(|id| !starred.songs.iter().any(|s| &s.id == *id));
         let mut songs: Vec<Song> =
-            missing.into_iter().filter_map(|id| self.stored_song_of(id).or_else(|| self.core.indexed_song(id))).map(|s| Song { starred: true, ..s }).collect();
-        if songs.is_empty() {
-            return starred;
-        }
+            missing.filter_map(|id| self.stored_song_of(id).or_else(|| self.core.indexed_song(id))).map(|s| Song { starred: true, ..s }).collect();
+        // Starred::new counts the library songs anew, as the overlay did.
+        let artists = self.with_marked_artists(&marks, starred.artists);
+        let albums = self.with_marked_albums(&marks, starred.albums);
         songs.extend(starred.songs);
-        Starred::new(starred.artists, starred.albums, songs)
+        Starred::new(artists, albums, songs)
+    }
+
+    /// `albums` with this session's marks laid over them, as [`Client::marked_favourites`] does.
+    fn marked_albums(&self, albums: Vec<Album>) -> Vec<Album> {
+        let marks = self.core.stars.lock().clone();
+        let albums = marks.overlay_albums(albums);
+        self.with_marked_albums(&marks, albums)
+    }
+
+    /// `artists` with this session's marks laid over them, as [`Client::marked_favourites`] does.
+    fn marked_artists(&self, artists: Vec<Artist>) -> Vec<Artist> {
+        let marks = self.core.stars.lock().clone();
+        let artists = marks.overlay_artists(artists);
+        self.with_marked_artists(&marks, artists)
+    }
+
+    /// The albums `marks` starred that `albums` lacks and whose record is known, in front of them.
+    fn with_marked_albums(&self, marks: &crate::stars::Marks, albums: Vec<Album>) -> Vec<Album> {
+        let missing = marks.starred_ids(Starrable::Album).into_iter().filter(|id| !albums.iter().any(|a| &a.id == *id));
+        let mut found: Vec<Album> = missing
+            .filter_map(|id| match self.kept_record(Starrable::Album, id) {
+                Some(crate::favorites::Record::Album(a)) => Some(*a),
+                _ => self.core.indexed_album(id),
+            })
+            .map(|a| Album { starred: true, ..a })
+            .collect();
+        found.extend(albums);
+        found
+    }
+
+    /// The artists `marks` starred that `artists` lacks and whose record is known, in front of them.
+    fn with_marked_artists(&self, marks: &crate::stars::Marks, artists: Vec<Artist>) -> Vec<Artist> {
+        let missing = marks.starred_ids(Starrable::Artist).into_iter().filter(|id| !artists.iter().any(|a| &a.id == *id));
+        let mut found: Vec<Artist> = missing
+            .filter_map(|id| match self.kept_record(Starrable::Artist, id) {
+                Some(crate::favorites::Record::Artist(a)) => Some(a),
+                _ => self.core.indexed_artist(id),
+            })
+            .map(|a| Artist { starred: true, ..a })
+            .collect();
+        found.extend(artists);
+        found
     }
 
     /// The record of item `id` of `kind` that a page kept this session shows.
@@ -1051,6 +1104,56 @@ mod tests {
         fake.answer(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"s1","title":"One"}]}}}"#);
         let Some(Page::StarredPage { v }) = block(c.cached_or_fetched(Read::StarredItems)).unwrap() else { panic!() };
         assert_eq!(v.songs.iter().map(|s| (s.id.as_str(), s.starred)).collect::<Vec<_>>(), [("s2", true), ("s1", true)], "a song the favourites list is starred, whatever its record says");
+    }
+
+    /// A plugin's library lists are its favorites (YouTube Music's subscriptions and saved releases),
+    /// which YouTube lists seconds after the change: a heart shows there at once, and an unstarred item
+    /// leaves at once. A Subsonic server's lists are its whole library, whatever is starred.
+    #[test]
+    fn a_plugins_library_lists_follow_hearts_before_the_source_lists_them() {
+        let (c, fake) = setup();
+        c.core.provider.write().kind = crate::settings::ServerKind::Plugin { id: "test".into() };
+        // The pages pressed on: their records are known.
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar-new","name":"New","album":[]}}}"#);
+        block(c.read_fetch(Read::ArtistById { id: "ar-new".into() }, None, None)).unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al-new","name":"New","song":[]}}}"#);
+        block(c.read_fetch(Read::AlbumById { id: "al-new".into() }, None, None)).unwrap();
+        let albums = Read::AlbumList { kind: AlbumSort::Newest, size: 20, offset: 0, genre: None };
+        let press = |kind, id: &str, on| {
+            fake.answer(crate::client::tests::OK);
+            block(c.star(kind, id.into(), on, Arc::new(crate::providers::harness::Marked))).unwrap();
+        };
+        press(Starrable::Artist, "ar-new", true);
+        press(Starrable::Artist, "ar-1", false);
+        press(Starrable::Album, "al-new", true);
+        press(Starrable::Album, "al-1", false);
+        // The source has not changed its lists yet.
+        let artists_then = r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar-1","name":"Old"},{"id":"ar-2","name":"Kept"}]}]}}}"#;
+        let albums_then = r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-1","name":"Old"},{"id":"al-2","name":"Kept"}]}}}"#;
+        let starred_then = r#"{"subsonic-response":{"status":"ok","starred2":{"artist":[{"id":"ar-1","name":"Old"}],"album":[{"id":"al-1","name":"Old"}]}}}"#;
+        fake.answer(artists_then);
+        let Some(Page::Artists { v }) = block(c.cached_or_fetched(Read::ArtistIndex)).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|a| (a.id.as_str(), a.name.as_str(), a.starred)).collect::<Vec<_>>(), [("ar-new", "New", true), ("ar-2", "Kept", false)]);
+        fake.answer(albums_then);
+        let Some(Page::Albums { v }) = block(c.cached_or_fetched(albums.clone())).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|a| (a.id.as_str(), a.starred)).collect::<Vec<_>>(), [("al-new", true), ("al-2", false)]);
+        fake.answer(starred_then);
+        let Some(Page::StarredPage { v }) = block(c.cached_or_fetched(Read::StarredItems)).unwrap() else { panic!() };
+        assert_eq!(v.artists.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ar-new"]);
+        assert_eq!(v.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["al-new"]);
+        // Once the source lists the change, each item is there once.
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar-2","name":"Kept"},{"id":"ar-new","name":"New"}]}]}}}"#);
+        let Page::Artists { v } = block(c.read_now_own(Read::ArtistIndex)).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ar-2", "ar-new"]);
+        // A later page of a plugin's list (always empty) gains nothing.
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#);
+        let Page::Albums { v } = block(c.read_now_own(Read::AlbumList { kind: AlbumSort::Newest, size: 20, offset: 20, genre: None })).unwrap() else { panic!() };
+        assert!(v.is_empty());
+
+        c.core.provider.write().kind = crate::settings::ServerKind::Subsonic;
+        fake.answer(artists_then);
+        let Page::Artists { v } = block(c.read_now_own(Read::ArtistIndex)).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ar-1", "ar-2"], "a server's library keeps what is unstarred");
     }
 
     /// A heart queued offline leaves the favourites and the album's page readable offline, stale: the
