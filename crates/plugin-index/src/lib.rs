@@ -144,7 +144,7 @@ const WEB_POINTS: [&str; 4] = ["lifecycle", "hooks", "sound-stage", "slots"];
 /// The host calls the web's host answers, and those only a client's own stack can.
 const WEB_IMPORTS: [&str; 8] = ["log", "store", "cache", "http", "notices", "rows", "settings", "timers"];
 
-/// The name of the host interface in a component's import (`nori:plugin/sockets@7.0.0`).
+/// The name of the host interface in a component's import (`nori:plugin/sockets@10.0.0`).
 fn interface(import: &str) -> Option<&str> {
     let name = import.strip_prefix("nori:plugin/")?;
     Some(name.split('@').next().unwrap_or(name))
@@ -433,7 +433,7 @@ mod tests {
             song_link: None,
         };
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
-        assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@7.0.0"]), "", true).blocks, [Sockets]);
+        assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);
         let p = web_plugin(&section, &all(&["wasi:cli/stdout", "nori:plugin/log"]), "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
         assert!(p.blocks.is_empty());
         assert_eq!((p.name.as_str(), p.about), ("Orbit", None));

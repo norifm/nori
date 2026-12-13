@@ -167,7 +167,7 @@ type Sealable = { id: string; source: string | null | undefined; starred?: boole
  * elsewhere after it was first shown (`seals.rev`); then the items shown before the move are asked for once
  * (`seals`), and an answer a newer move outran is dropped. Nothing is asked while the marks stay. Called while
  * a component starts. */
-export function sealed(kind: "song" | "album" | "artist", items: () => readonly Sealable[]): (x: Sealable) => boolean {
+export function sealed(kind: "song" | "album" | "artist" | "playlist", items: () => readonly Sealable[]): (x: Sealable) => boolean {
   /** The revision each item was first shown at, and the one its seal was last answered at. */
   const shownAt = new WeakMap<Sealable, number>();
   const answeredAt = new WeakMap<Sealable, number>();

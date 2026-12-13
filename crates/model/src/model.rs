@@ -145,6 +145,9 @@ pub enum Starrable {
     Song,
     Album,
     Artist,
+    /// Someone else's playlist, saved to the account's library where the source keeps such (a plugin's);
+    /// a playlist says whether it can be ([`Playlist::starred`]).
+    Playlist,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -576,7 +579,8 @@ pub struct Playlist {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub changed_ms: Option<i64>,
-    pub song_count: u32,
+    /// None where the source doesn't count it (YouTube's liked songs, in a list): shown with no count.
+    pub song_count: Option<u32>,
     pub duration: u32,
     #[serde(deserialize_with = "opt_id")]
     pub cover_art: Option<String>,
@@ -590,6 +594,11 @@ pub struct Playlist {
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub mixed: bool,
+    /// Whether the account saved this playlist of someone else's to its library; None where it can't be
+    /// saved (the account's own, or a source that keeps no saved playlists), which shows no seal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub starred: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

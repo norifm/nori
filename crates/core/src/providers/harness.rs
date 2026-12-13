@@ -108,7 +108,7 @@ pub(crate) fn said(p: &Page) -> String {
         Page::About { v } => format!("about {:?} [{}]", v.image_url, list(&v.similar, artist)),
         Page::Songs { v } => format!("songs [{}]", list(v, song)),
         Page::OneSong { v } => format!("song {:?}", v.as_ref().map(song)),
-        Page::Playlists { v } => format!("playlists [{}]", list(v, |p| format!("{}/{}", p.id, p.song_count))),
+        Page::Playlists { v } => format!("playlists [{}]", list(v, |p| format!("{}/{:?}", p.id, p.song_count))),
         Page::PlaylistPage { v } => format!("playlist {}/{} [{}]", v.playlist.id, v.playlist.duration, list(&v.songs, song)),
         Page::StarredPage { v } => format!("starred [{}] [{}] [{}] {}", list(&v.artists, artist), list(&v.albums, album), list(&v.songs, song), v.library_songs),
         Page::Genres { v } => format!("genres [{}]", list(v, |g| format!("{}:{}", g.name, g.song_count))),

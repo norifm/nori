@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 
 /** What can be starred. The marks are kept per kind by the core (`stars.rs`), each item by its key. */
 enum class StarKind(internal val target: Starrable) {
-    SONG(Starrable.SONG), ALBUM(Starrable.ALBUM), ARTIST(Starrable.ARTIST),
+    SONG(Starrable.SONG), ALBUM(Starrable.ALBUM), ARTIST(Starrable.ARTIST), PLAYLIST(Starrable.PLAYLIST),
 }
 
 /** How the app sizes, names and keeps artwork (the core's `cover_rules`), read once. */

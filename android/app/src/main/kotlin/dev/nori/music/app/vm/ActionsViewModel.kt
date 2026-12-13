@@ -365,6 +365,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
     fun starAlbum(album: Album, on: Boolean) = attempt(null) { nori.library.star(StarKind.ALBUM, album.id, on, album.source) }
     fun starArtist(artist: Artist, on: Boolean) = attempt(null) { nori.library.star(StarKind.ARTIST, artist.id, on, artist.source) }
+    /** Saves someone else's playlist to the account's library, or takes it out, where its source keeps such. */
+    fun savePlaylist(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) = attempt(null) { nori.library.star(StarKind.PLAYLIST, playlist.id, on, playlist.source) }
 
     private val _shares = Channel<String>(Channel.BUFFERED)
     /** Links ready to hand to the system share sheet. */

@@ -182,12 +182,13 @@ impl nori_core::library::StarsShown for Unshown {
     fn moved(&self) {}
 }
 
-/// What a seal is on (`song`, `album`, `artist`), as the page names it.
+/// What a seal is on (`song`, `album`, `artist`, a saved `playlist`), as the page names it.
 fn starrable(what: &str) -> Result<Starrable, JsValue> {
     match what {
         "song" => Ok(Starrable::Song),
         "album" => Ok(Starrable::Album),
         "artist" => Ok(Starrable::Artist),
+        "playlist" => Ok(Starrable::Playlist),
         _ => Err(error(format!("no heart for {what}"))),
     }
 }
@@ -584,7 +585,7 @@ fn page(client: &Client, p: Page) -> Value {
             })
         }
         Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
-        Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs) }),
+        Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),
         Page::About { v } => {

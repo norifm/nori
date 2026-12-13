@@ -244,8 +244,9 @@ fn merged_pages(pages: Vec<Sourced<Page>>) -> Option<Page> {
             let parts: Vec<Sourced<Starred>> = pages.into_iter().filter_map(|p| if let Page::StarredPage { v } = p.items { Some(Sourced { kind: p.kind, items: v }) } else { None }).collect();
             let artists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.artists.clone() }).collect());
             let albums = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.albums.clone() }).collect());
+            let playlists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.playlists.clone() }).collect());
             let songs = merged(parts.into_iter().map(|p| Sourced { kind: p.kind, items: p.items.songs }).collect());
-            Page::StarredPage { v: Starred::new(artists, albums, songs) }
+            Page::StarredPage { v: Starred::new(artists, albums, songs).with_playlists(playlists) }
         }
         Page::Genres { .. } => {
             let mut v: Vec<Genre> = Vec::new();

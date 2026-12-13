@@ -6,7 +6,7 @@
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
-  import { reading } from "../state/library.svelte";
+  import { reading, sealed } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
   import { library } from "../state/library.svelte";
   import { changePlaylist, playlistActions, itemMark } from "../state/menus";
@@ -44,6 +44,9 @@
   const data = $derived(page.data);
   // Until the playlist is read, what the card that opened it knew.
   const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
+  // Someone else's playlist its source can save to the account's library (a plugin's): the seal saves it there.
+  const saves = $derived(typeof pl?.starred === "boolean");
+  const playlistSeal = sealed("playlist", () => (saves && pl ? [pl] : []));
   $effect(() => {
     if (pl) hostConfig.shown = { id: pl.id, own: !pl.remote };
   });
@@ -140,7 +143,7 @@
         {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
       {/snippet}
       {#snippet actions()}
-        {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
+        {#if remote.jam?.guest}{:else if saves}<Seal what="playlist" id={pl.id} source={at.source} saves on={playlistSeal(pl)} />{:else}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
         {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}

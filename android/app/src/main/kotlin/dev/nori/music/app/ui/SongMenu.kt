@@ -573,7 +573,7 @@ private fun PlaylistChoiceRow(c: dev.nori.music.ffi.library.PlaylistChoice, aske
                 // One that takes only its own source's songs says so; a tap says why it took none.
                 val line = when (val why = c.refused) {
                     is dev.nori.music.ffi.library.PlaylistRefusal.OtherSource -> say.onlySongsFrom(LocalSourceNames.current[why.source].orEmpty())
-                    null -> say.playlistHolds(c.holds.toInt(), asked, c.playlist.songCount.toInt())
+                    null -> say.playlistHolds(c.holds.toInt(), asked, c.playlist.songCount?.toInt() ?: 0)
                 }
                 Text(line, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }

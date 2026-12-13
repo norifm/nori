@@ -613,7 +613,7 @@ mod tests {
         ];
         let m = sdk::Manifest { stage: Some(sdk::Slot::Master), net: &["music.youtube.com"], overrides: &["playback.speed"], rows: &ROWS, menu: &MENU, places: &[sdk::Place::Artwork, sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.orbit") };
         let read = written(&m, 1 << 3);
-        assert_eq!((read.id.as_str(), read.version.as_str(), read.api, read.stage), ("fm.nori.orbit", "1.2.3", nori_plugin_index::section::API_WITHOUT_PIPES, Some(Slot::Master)));
+        assert_eq!((read.id.as_str(), read.version.as_str(), read.api, read.stage), ("fm.nori.orbit", "1.2.3", nori_plugin_index::section::API, Some(Slot::Master)));
         assert_eq!(read.points, vec!["sound-stage"]);
         assert_eq!((&read.net, &read.overrides), (&vec!["music.youtube.com".to_string()], &vec!["playback.speed".to_string()]));
         assert_eq!(read.rows[0], RowSpec { id: "speed".into(), kind: RowKind::Level, options: Vec::new(), min: Some(0.02), max: Some(1.0), step: Some(0.01), default: Some(0.12), hint: Some("speed_hint".into()), unit: Some("turns".into()), decimals: 2, url: None, page: None, glyph: None });
@@ -824,17 +824,15 @@ mod tests {
         }
     }
 
+    /// Every plugin is written for the one API this host runs, whatever it imports.
     #[test]
-    fn a_plugin_needs_only_the_api_of_its_imports() {
-        use nori_plugin_index::section::{API_PIPES, API_WITHOUT_PIPES, runs};
-        for (pipes, search_parts, expected) in [
-            (&[][..], false, API_WITHOUT_PIPES), (&["discord-ipc-*"], false, API_PIPES),
-            (&[], true, API), (&["discord-ipc-*"], true, API),
-        ] {
-            let api = written(&sdk::Manifest { pipes, search_parts, ..sdk::Manifest::new("fm.nori.a") }, 0).api;
-            assert_eq!(api, expected);
-            assert!(runs(api));
+    fn a_plugin_is_written_for_this_api() {
+        for pipes in [&[][..], &["discord-ipc-*"]] {
+            let api = written(&sdk::Manifest { pipes, ..sdk::Manifest::new("fm.nori.a") }, 0).api;
+            assert_eq!(api, API);
+            assert!(nori_plugin_index::section::runs(api));
         }
+        assert!(!nori_plugin_index::section::runs(API - 1), "a type changed since: older plugins can't start");
     }
 
     #[test]

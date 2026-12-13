@@ -402,7 +402,7 @@ internal val PRINT = 136.dp
 internal const val MIXES_ROW = "mixes"
 
 /** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
-private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty()
+private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty()
 
 /**
  * The queue another device or app left on the server, offered at the top of Home the way Spotify offers

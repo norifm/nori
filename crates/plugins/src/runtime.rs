@@ -176,29 +176,18 @@ impl std::hash::Hasher for HashInto<'_> {
     }
 }
 
-/// The nori interfaces whose calls `component`, built for plugin API `api`, imports that this host doesn't
-/// link for it. Pipes came with API 8 and early search matches with API 9.
-pub(crate) fn missing(component: &Component, api: u32) -> Vec<String> {
+/// The nori interfaces whose calls `component` imports that this host doesn't link.
+pub(crate) fn missing(component: &Component) -> Vec<String> {
     use wasmtime::component::types::ComponentItem;
     let ty = component.component_type();
     ty.imports(engine())
         .filter_map(|(name, item)| {
             let iface = name.strip_prefix("nori:plugin/")?.split('@').next()?;
-            let linked = LINKED.contains(&iface);
-            let missing = match item.ty {
-                ComponentItem::ComponentInstance(i) => i.exports(engine()).any(|(call, e)| {
-                    if !matches!(e.ty, ComponentItem::ComponentFunc(_)) {
-                        return false;
-                    }
-                    !linked || match (iface, call) {
-                        ("pipes", _) => api < nori_plugin_index::section::API_PIPES,
-                        ("parts", "show-search") => api < nori_plugin_index::section::API_SEARCH_PARTS,
-                        _ => false,
-                    }
-                }),
-                _ => !linked,
+            let calls = match item.ty {
+                ComponentItem::ComponentInstance(i) => i.exports(engine()).any(|(_, e)| matches!(e.ty, ComponentItem::ComponentFunc(_))),
+                _ => true,
             };
-            missing.then(|| iface.to_string())
+            (calls && !LINKED.contains(&iface)).then(|| iface.to_string())
         })
         .collect()
 }

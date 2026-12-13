@@ -542,7 +542,7 @@ private fun PlaylistPage(
     val arrival = rememberArrival(detail != null)
     val head = remember(detail, playlist) {
         // Filling, as many as its source says, its length still unknown.
-        val count = detail?.total?.toInt() ?: playlist.songCount.toInt()
+        val count = detail?.total?.toInt() ?: playlist.songCount?.toInt() ?: 0
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
         if (count > 0) say.listCaption(count, seconds) else ""
     }
@@ -567,9 +567,16 @@ private fun PlaylistPage(
         // Its own queue only: a song it shares with another playlist playing from there leaves it alone.
         queue = rememberPageQueue(from, detail?.queue),
         actions = {
-            val pinned = remember(prefs.pinnedPlaylists, prefs.activeServerId, playlist) { dev.nori.music.ffi.library.playlistPinned(prefs.pinnedPlaylists, playlist, dev.nori.music.ffi.settings.serverDb(prefs.activeServerId)) }
-            // Kept on this phone (the server cannot star a playlist); the home page's shelf of them is the account's.
-            if (LocalRules.current.account) FavoriteButton(pinned) { settings.pin(playlist, !pinned) }
+            // Someone else's playlist its source can save to the account's library (a plugin's): the heart saves it there.
+            val record = detail?.playlist?.starred ?: playlist.starred
+            if (record != null) {
+                val saved = rememberSeal(dev.nori.music.data.StarKind.PLAYLIST, playlist.key, record, actions)
+                FavoriteButton(saved) { actions.savePlaylist(playlist, !saved) }
+            } else {
+                val pinned = remember(prefs.pinnedPlaylists, prefs.activeServerId, playlist) { dev.nori.music.ffi.library.playlistPinned(prefs.pinnedPlaylists, playlist, dev.nori.music.ffi.settings.serverDb(prefs.activeServerId)) }
+                // Kept on this phone (the server cannot star a playlist); the home page's shelf of them is the account's.
+                if (LocalRules.current.account) FavoriteButton(pinned) { settings.pin(playlist, !pinned) }
+            }
         },
         headLabel = head,
         headActions = {

@@ -380,6 +380,7 @@ final class Core {
         switch item.kind {
         case "album": return 2
         case "artist": return 3
+        case "playlist": return 4
         default: return 1
         }
     }

@@ -513,7 +513,7 @@ impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
-        let total = playlist.song_count.max(songs.len() as u32);
+        let total = playlist.song_count.unwrap_or(0).max(songs.len() as u32);
         PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false }
     }
 }
@@ -550,12 +550,19 @@ pub struct Starred {
     pub songs: Vec<Song>,
     /// Starred songs in the library (a starred provider song is still being fetched).
     pub library_songs: u32,
+    /// Others' playlists saved to the account's library, where the source keeps such (a plugin's).
+    pub playlists: Vec<Playlist>,
 }
 
 impl Starred {
     pub fn new(artists: Vec<Artist>, albums: Vec<Album>, songs: Vec<Song>) -> Self {
         let library_songs = songs.iter().filter(|s| !s.is_provider()).count() as u32;
-        Starred { artists, albums, songs, library_songs }
+        Starred { artists, albums, songs, library_songs, playlists: Vec::new() }
+    }
+
+    /// These favourites with `playlists` saved too.
+    pub fn with_playlists(self, playlists: Vec<Playlist>) -> Self {
+        Starred { playlists, ..self }
     }
 }
 
@@ -572,7 +579,7 @@ mod tests {
     /// longer plays), so the count it showed while filling holds once the whole has come.
     #[test]
     fn a_playlist_counts_what_its_source_says_where_that_is_more() {
-        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: said, ..Default::default() }, vec![song(1); listed]).total;
+        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: Some(said), ..Default::default() }, vec![song(1); listed]).total;
         assert_eq!((count(248, 244), count(0, 3), count(2, 3)), (248, 3, 3));
     }
 

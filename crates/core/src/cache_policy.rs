@@ -264,6 +264,7 @@ impl Client {
         match kind {
             Starrable::Artist if self.lists_hold_favorites(kind) => self.core.settle_list(crate::MEMBERSHIP_PAGES[0]),
             Starrable::Album if self.lists_hold_favorites(kind) => self.core.settle_list(crate::MEMBERSHIP_PAGES[1]),
+            Starrable::Playlist if self.lists_hold_favorites(kind) => self.core.settle_list(crate::MEMBERSHIP_PAGES[2]),
             _ => Ok(()),
         }
     }
@@ -272,6 +273,8 @@ impl Client {
         match kind {
             Starrable::Artist if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/", "page:artists"],
             Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
+            // A saved playlist is in the account's library list, as nothing else is.
+            Starrable::Playlist => &["page:starred", "page:playlist/", "page:playlists"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -399,6 +402,17 @@ pub(crate) struct Kept {
 }
 
 /// The songs, albums and artists `page` shows.
+/// The playlists `page` shows.
+fn playlists_in(page: &mut Page) -> Vec<&mut Playlist> {
+    match page {
+        Page::Playlists { v } => v.iter_mut().collect(),
+        Page::PlaylistPage { v } => vec![&mut v.playlist],
+        Page::StarredPage { v } => v.playlists.iter_mut().collect(),
+        Page::Found { v } => v.playlists.iter_mut().collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn records(page: &mut Page) -> (Vec<&mut Song>, Vec<&mut Album>, Vec<&mut Artist>) {
     let (mut songs, mut albums, mut artists): (Vec<&mut Song>, Vec<&mut Album>, Vec<&mut Artist>) = Default::default();
     match page {
@@ -491,8 +505,13 @@ impl Client {
             // session starred is added there, once.
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
+            (Read::PlaylistList, Page::Playlists { v }) if self.lists_hold_favorites(Starrable::Playlist) => Page::Playlists { v: self.marked_playlists(v) },
             (_, page) => page,
         };
+        // A playlist shows a seal only where it can be saved (`starred` says whether it is).
+        for p in playlists_in(&mut page) {
+            p.starred = p.starred.map(|listed| self.core.starred(Starrable::Playlist, &p.id, listed));
+        }
         let (songs, albums, artists) = records(&mut page);
         for s in songs {
             s.starred = self.core.starred(Starrable::Song, &s.id, s.starred);
@@ -521,8 +540,30 @@ impl Client {
         // Starred::new counts the library songs anew, as the overlay did.
         let artists = self.with_marked_artists(&marks, starred.artists);
         let albums = self.with_marked_albums(&marks, starred.albums);
+        let playlists = self.with_marked_playlists(&marks, starred.playlists);
         songs.extend(starred.songs);
-        Starred::new(artists, albums, songs)
+        Starred::new(artists, albums, songs).with_playlists(playlists)
+    }
+
+    /// `playlists` with this session's saves laid over them, as [`Client::marked_favourites`] does.
+    fn marked_playlists(&self, playlists: Vec<Playlist>) -> Vec<Playlist> {
+        let marks = self.core.stars.lock().clone();
+        let playlists = marks.overlay_playlists(playlists);
+        self.with_marked_playlists(&marks, playlists)
+    }
+
+    /// The playlists `marks` saved that `playlists` lacks and whose record is known, in front of them.
+    fn with_marked_playlists(&self, marks: &crate::stars::Marks, playlists: Vec<Playlist>) -> Vec<Playlist> {
+        let missing = marks.starred_ids(Starrable::Playlist).into_iter().filter(|id| !playlists.iter().any(|p| &p.id == *id));
+        let mut found: Vec<Playlist> = missing.filter_map(|id| self.known_playlist(id)).map(|p| Playlist { starred: Some(true), ..p }).collect();
+        found.extend(playlists);
+        found
+    }
+
+    /// Playlist `id` as a page kept this session shows it.
+    fn known_playlist(&self, id: &str) -> Option<Playlist> {
+        let mut kept = self.core.kept.lock();
+        kept.values_mut().find_map(|k| playlists_in(&mut k.page).into_iter().find(|p| p.id == id).map(|p| p.clone()))
     }
 
     /// `albums` with this session's marks laid over them, as [`Client::marked_favourites`] does.
@@ -577,13 +618,14 @@ impl Client {
         }
     }
 
-    /// Reads the record of an artist or album just starred in a source whose library lists hold
+    /// Reads the record of an artist, album or playlist just starred in a source whose library lists hold
     /// favorites, when nothing here has it, so the lists can show it before the source lists it. True
     /// once read.
     pub(crate) async fn learn_starred(&self, kind: Starrable, id: &str) -> bool {
         let read = match kind {
             Starrable::Artist if self.known_artist(id).is_none() => Read::ArtistById { id: id.into() },
             Starrable::Album if self.known_album(id).is_none() => Read::AlbumById { id: id.into() },
+            Starrable::Playlist if self.known_playlist(id).is_none() => Read::PlaylistById { id: id.into() },
             _ => return false,
         };
         self.lists_hold_favorites(kind) && self.cached_or_fetched(read).await.is_ok_and(|p| p.is_some())

@@ -143,11 +143,11 @@ pub fn artist_out(a: &Artist) -> t::Artist {
 }
 
 pub fn playlist_in(p: t::Playlist) -> Playlist {
-    Playlist { id: p.id, name: p.name, comment: p.comment, owner: p.owner, public: true, song_count: p.song_count, duration: p.duration, cover_art: p.cover, ..Default::default() }
+    Playlist { id: p.id, name: p.name, comment: p.comment, owner: p.owner, public: true, song_count: p.song_count, duration: p.duration, cover_art: p.cover, starred: p.starred, ..Default::default() }
 }
 
 pub fn playlist_out(p: &Playlist) -> t::Playlist {
-    t::Playlist { id: p.id.clone(), name: p.name.clone(), comment: p.comment.clone(), owner: p.owner.clone(), song_count: p.song_count, duration: p.duration, cover: p.cover_art.clone() }
+    t::Playlist { id: p.id.clone(), name: p.name.clone(), comment: p.comment.clone(), owner: p.owner.clone(), song_count: p.song_count, duration: p.duration, cover: p.cover_art.clone(), starred: p.starred }
 }
 
 pub fn found_in(f: t::Found) -> SearchResult {

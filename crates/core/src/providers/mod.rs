@@ -80,9 +80,10 @@ pub trait Provider: Send + Sync {
     }
 
     /// Whether the account open keeps favorites of `kind`. One it has nowhere for is kept on this
-    /// device, where the provider keeps any ([`Provider::favorites_here`]).
-    fn keeps_favorites(&self, _kind: crate::client::Starrable) -> bool {
-        true
+    /// device, where the provider keeps any ([`Provider::favorites_here`]); a saved playlist only where
+    /// the provider says so, a plugin's.
+    fn keeps_favorites(&self, kind: crate::client::Starrable) -> bool {
+        kind != crate::client::Starrable::Playlist
     }
 
     /// `read` asked of the source now; None when it has nothing for such a read (the empty page). How

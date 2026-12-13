@@ -1,4 +1,4 @@
-package nori:plugin@7.0.0;
+package nori:plugin@10.0.0;
 
 /// What plugins and nori say to each other about music: records of nori's own, never its internals.
 interface types {
@@ -125,10 +125,14 @@ interface types {
         name: string,
         comment: option<string>,
         owner: option<string>,
-        song-count: u32,
+        /// None where the source doesn't count it (YouTube's liked songs, in a list).
+        song-count: option<u32>,
         duration: u32,
         /// A URL; `{size}` in it is replaced by the pixels asked for.
         cover: option<string>,
+        /// Whether the account saved this playlist of someone else's to its library; none where it can't
+        /// (its own, or a source that keeps no playlists), which shows no seal.
+        starred: option<bool>,
     }
 
     record album-page {
