@@ -5212,10 +5212,8 @@ impl App {
 
     /// Seeks to `ms`; the lyrics show that place at once.
     fn seek_to(&mut self, ms: i64) {
-        self.on_session(|s| s.seek(ms));
-        // A second wheel event or a timer tick can precede the queued remote notification.
-        if let Playback::There(e) = &mut self.playback {
-            e.sought(ms);
+        if let Some(s) = &self.session {
+            self.playback.seek(s, ms);
         }
         self.lyrics_step(true);
     }

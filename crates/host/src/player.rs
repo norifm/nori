@@ -27,6 +27,16 @@ pub enum Playback {
 }
 
 impl Playback {
+    /// A second wheel event or a timer tick can precede the remote notification.
+    /// Move the cached playhead as part of sending the seek.
+    pub fn seek(&mut self, session: &Handle, ms: i64) {
+        session.seek(ms);
+        if let Playback::There(e) = self {
+            e.mirror.position_ms = ms;
+            e.mirror.at_us = nori_remote::clock::now_us();
+        }
+    }
+
     /// The device or jam host shown in place of this device's own playback.
     pub fn mirrored(&self) -> Option<&Elsewhere> {
         match self {
