@@ -201,7 +201,7 @@ pub fn remote_seek(position_ms: i64, forward: bool, duration_ms: i64) -> i64 {
 pub struct QueueRows {
     /// List indexes in play order.
     pub order: Vec<u32>,
-    /// Dragging is offered only when play order is list order (not shuffled).
+    /// The displayed rows have a known mapping to queue entries.
     pub reorderable: bool,
     /// List indexes a swipe cannot remove: the current song as shown and as queued (they differ during a mix).
     pub kept: Vec<u32>,
@@ -243,11 +243,12 @@ fn shared_album<'a>(mut songs: impl Iterator<Item = Option<&'a Song>>) -> Option
 impl Core {
     /// Rows for the page's `len`-song queue with `shown` current (-1: none). Uses the queue's play order
     /// when it has the same length, else list order.
-    pub fn queue_rows(&self, len: u32, shuffle: bool, shown: i32) -> QueueRows {
+    pub fn queue_rows(&self, len: u32, shown: i32) -> QueueRows {
         // The playlist's lock, then the store's, as the queue takes them.
         self.session.playlist(|p| {
             let here = p.len() == len as usize;
-            let r = rows(here.then(|| p.play_order().map(|i| i as u32).collect()), len, shuffle, shown, p.current().filter(|_| here));
+            let mut r = rows(here.then(|| p.play_order().map(|i| i as u32).collect()), len, shown, p.current().filter(|_| here));
+            r.reorderable = here;
             self.session.store(|s| r.from_songs(|i| p.ids().get(i as usize).and_then(|id| s.songs.get(id)).map(|(song, _)| song)))
         })
     }
@@ -256,16 +257,16 @@ impl Core {
 /// Rows for a mirrored queue of `songs`, listed in play order already (`remote::Mirror::rows`), with row
 /// `shown` playing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn mirrored_queue_rows(songs: Vec<Song>, shuffle: bool, shown: i32) -> QueueRows {
-    rows(None, songs.len() as u32, shuffle, shown, None).from_songs(|i| songs.get(i as usize))
+pub fn mirrored_queue_rows(songs: Vec<Song>, shown: i32) -> QueueRows {
+    rows(None, songs.len() as u32, shown, None).from_songs(|i| songs.get(i as usize))
 }
 
-fn rows(order: Option<Vec<u32>>, len: u32, shuffle: bool, shown: i32, current: Option<usize>) -> QueueRows {
+fn rows(order: Option<Vec<u32>>, len: u32, shown: i32, current: Option<usize>) -> QueueRows {
     let order = order.filter(|o| o.len() == len as usize).unwrap_or_else(|| (0..len).collect());
     let mut kept: Vec<u32> = u32::try_from(shown).ok().into_iter().chain(current.map(|c| c as u32)).filter(|&i| i < len).collect();
     kept.dedup();
     let now = u32::try_from(shown).ok().and_then(|s| order.iter().position(|&i| i == s)).map_or(-1, |p| p as i32);
-    QueueRows { order, reorderable: !shuffle, kept, now, from: None, next_songs: 0, next_seconds: 0 }
+    QueueRows { order, reorderable: true, kept, now, from: None, next_songs: 0, next_seconds: 0 }
 }
 
 #[cfg(test)]
@@ -303,21 +304,21 @@ mod tests {
 
     #[test]
     fn queue_rows() {
-        assert_eq!(rows(Some(vec![2, 0, 1]), 3, true, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: false, kept: vec![2], now: 0, from: None, next_songs: 0, next_seconds: 0 });
-        assert_eq!(rows(None, 3, false, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None, next_songs: 0, next_seconds: 0 });
+        assert_eq!(rows(Some(vec![2, 0, 1]), 3, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: true, kept: vec![2], now: 0, from: None, next_songs: 0, next_seconds: 0 });
+        assert_eq!(rows(None, 3, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None, next_songs: 0, next_seconds: 0 });
 
         // Now is position in play order.
-        assert_eq!(rows(None, 5, false, 2, Some(2)).now, 2);
+        assert_eq!(rows(None, 5, 2, Some(2)).now, 2);
         // Shuffled: list index 1 plays fourth.
-        assert_eq!(rows(Some(vec![3, 4, 0, 1, 2]), 5, true, 1, Some(1)).now, 3);
-        assert_eq!(rows(None, 3, false, -1, None).now, -1);
-        assert_eq!(rows(None, 3, false, 7, None).now, -1);
+        assert_eq!(rows(Some(vec![3, 4, 0, 1, 2]), 5, 1, Some(1)).now, 3);
+        assert_eq!(rows(None, 3, -1, None).now, -1);
+        assert_eq!(rows(None, 3, 7, None).now, -1);
 
         // Current rows are kept from swipes.
         // During a mix the page and queue disagree: both kept.
-        assert_eq!(rows(None, 4, false, 1, Some(2)).kept, [1, 2]);
-        assert_eq!(rows(None, 4, false, 3, None).kept, [3]);
-        assert_eq!(rows(None, 2, false, 5, Some(7)).kept, Vec::<u32>::new(), "out of range");
+        assert_eq!(rows(None, 4, 1, Some(2)).kept, [1, 2]);
+        assert_eq!(rows(None, 4, 3, None).kept, [3]);
+        assert_eq!(rows(None, 2, 5, Some(7)).kept, Vec::<u32>::new(), "out of range");
     }
 
     #[test]
@@ -326,7 +327,7 @@ mod tests {
         let (a, b) = (song("Blue", "al-1"), song("Red", "al-2"));
         let from = |songs: &[&Song], order: Option<Vec<u32>>, shown: i32| {
             let len = songs.len() as u32;
-            rows(order, len, false, shown, None).from_songs(|i| songs.get(i as usize).copied()).from
+            rows(order, len, shown, None).from_songs(|i| songs.get(i as usize).copied()).from
         };
         let blue = Some("Blue".to_string());
         for (songs, order, shown, want) in [
@@ -346,8 +347,8 @@ mod tests {
             assert_eq!(from(&songs, order, shown), want, "{songs:?} playing {shown}");
         }
         // A song not known shares nothing.
-        assert_eq!(rows(None, 2, false, -1, None).from_songs(|i| (i == 0).then_some(&a)).from, None);
-        assert_eq!(mirrored_queue_rows(vec![b.clone(), a.clone(), a.clone()], false, 0).from, blue);
+        assert_eq!(rows(None, 2, -1, None).from_songs(|i| (i == 0).then_some(&a)).from, None);
+        assert_eq!(mirrored_queue_rows(vec![b.clone(), a.clone(), a.clone()], 0).from, blue);
     }
 
     #[test]
@@ -356,7 +357,7 @@ mod tests {
         let (one, two, three) = (song(60), song(200), song(0));
         let songs = [&one, &two, &three];
         let next = |order: Option<Vec<u32>>, shown: i32, known: u32| {
-            let r = rows(order, 3, false, shown, None).from_songs(|i| (i < known).then(|| songs[i as usize]));
+            let r = rows(order, 3, shown, None).from_songs(|i| (i < known).then(|| songs[i as usize]));
             (r.next_songs, r.next_seconds)
         };
         // After the song playing, in play order; one of unknown length counts but adds no time.
@@ -375,8 +376,8 @@ mod tests {
         let song = |id: &str, album: &str| Song { id: id.into(), album: album.into(), ..Default::default() };
         core.session.register(vec![song("1", "Red"), song("2", "Blue"), song("3", "Blue")]);
         core.session.set(vec![crate::ItemKey::own("1"), crate::ItemKey::own("2"), crate::ItemKey::own("3")], Some(0), false, None);
-        assert_eq!(core.queue_rows(3, false, 0).from.as_deref(), Some("Blue"));
-        assert_eq!(core.queue_rows(3, false, -1).from, None);
+        assert_eq!(core.queue_rows(3, 0).from.as_deref(), Some("Blue"));
+        assert_eq!(core.queue_rows(3, -1).from, None);
     }
 
 }

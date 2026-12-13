@@ -733,6 +733,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return done()
     }
 
+    /** The core moved a shuffled song without moving media3's items. */
+    fun playOrderChanged() {
+        edited()
+        invalidateState()
+    }
+
     private fun edited() {
         edits++
         RustPlayerJni.queueChanged(h)

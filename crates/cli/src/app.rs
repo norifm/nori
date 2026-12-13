@@ -5017,7 +5017,7 @@ impl App {
             }
             Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
                 // The song playing stays: the rows a remove leaves are the core's (`stage::QueueRows::kept`).
-                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), false, q.index).kept.contains(&(i as u32))) => {
+                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), q.index).kept.contains(&(i as u32))) => {
                     self.dirty = false
                 }
                 Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
@@ -6264,18 +6264,11 @@ impl App {
     }
 
     fn queue_move(&mut self, down: bool) {
-        if self.queue_shuffled() {
-            self.say(tr("Turn shuffle off to move songs"), false);
-            return;
-        }
         let Some(from) = self.queue_selected_index() else { return };
-        let len = self.queue.as_ref().map_or(0, |q| q.len as usize);
-        let to = if down { from + 1 } else { from.wrapping_sub(1) };
-        if to >= len {
-            return;
-        }
+        let Some(at) = self.queue_sel.at.checked_add_signed(if down { 1 } else { -1 }) else { return };
+        let Some(&QueueRow::Song(to)) = self.queue_rows().get(at) else { return };
         self.cmds.push(Cmd::Move(from, to));
-        self.queue_sel.at = if down { self.queue_sel.at + 1 } else { self.queue_sel.at - 1 };
+        self.queue_sel.at = at;
     }
 
     // ---- other devices and the jam ----

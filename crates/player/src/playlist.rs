@@ -475,8 +475,8 @@ impl Playlist {
         at
     }
 
-    /// Moves `from..to` so the first lands at `new_index` (media3's `moveMediaItems`); the shuffle order
-    /// keeps each song's position.
+    /// A single song moves between the two list indexes in play order. Under shuffle this leaves
+    /// the original list intact. A media3 range move edits the underlying list.
     pub fn move_range(&mut self, from: usize, to: usize, new_index: usize) {
         let n = self.ids.len();
         let to = to.min(n);
@@ -484,6 +484,14 @@ impl Playlist {
             return;
         }
         let new_index = new_index.min(n - (to - from));
+        if to == from + 1 {
+            if let Some(order) = &mut self.order {
+                let (Some(start), Some(end)) = (order.iter().position(|&i| i == from), order.iter().position(|&i| i == new_index)) else { return };
+                move_within(order, start, start + 1, end);
+                self.rev += 1;
+                return;
+            }
+        }
         let mut list: Vec<usize> = (0..n).collect();
         move_within(&mut list, from, to, new_index);
         move_within(&mut self.ids, from, to, new_index);

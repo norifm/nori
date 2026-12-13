@@ -998,8 +998,11 @@ class PlaybackService : MediaLibraryService() {
                 if (from != null && to != null && toIndex == fromIndex + 1) jam(dev.nori.music.ffi.remote.Op.Move(from, to, m.rev)) {}
                 return
             }
-            nori.session.playlistMove(fromIndex.toUInt(), toIndex.toUInt(), newIndex.toUInt())
-            super.moveMediaItems(fromIndex, toIndex, newIndex)
+            if (nori.session.playlistMove(fromIndex.toUInt(), toIndex.toUInt(), newIndex.toUInt())) {
+                super.moveMediaItems(fromIndex, toIndex, newIndex)
+            } else {
+                player.playOrderChanged()
+            }
         }
         /** Shuffle on: the playing song first, the songs added by hand after it, the rest shuffled. */
         override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {

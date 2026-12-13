@@ -2,7 +2,7 @@
   import { keyAt } from "../state/keys";
   // The queue in play order: what played (dimmed), the song heard, what plays next. A click plays a
   // song, its button beside takes it out, and a song still to come is dragged anywhere on its row to
-  // another place (only while play order is list order). As the desktop's, rows glide to where a move or
+  // another place in play order. As the desktop's, rows glide to where a move or
   // the next song puts them, and come and go folding.
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
