@@ -126,6 +126,13 @@ if [ "$CHECK_NOTES" = 1 ]; then
   exit 0
 fi
 
+# Keep GitHub operations on the same repository as the master fetch and tag push,
+# even in the preview worktree or when gh defaults to a fork.
+if [ "$GUIDED" = 1 ] || [ "$PUBLISH" = 1 ]; then
+  GH_REPO=$(git remote get-url origin) || die "releasing requires an 'origin' remote"
+  export GH_REPO
+fi
+
 # Ignore the moving nightly tag when fetching release history.
 fetch_master() {
   git fetch -q --no-tags origin refs/heads/master:refs/remotes/origin/master 'refs/tags/v*:refs/tags/v*'
@@ -252,7 +259,6 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then dirty=" (dirty)"; else d
 if [ "$PUBLISH" = 1 ]; then
   command -v gh >/dev/null || die "publishing needs the GitHub CLI (gh) on PATH"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in: run 'gh auth login'"
-  git remote get-url origin >/dev/null 2>&1 || die "this repository has no 'origin' remote to publish to"
   [ -z "$dirty" ] || die "refusing to publish from a dirty tree: commit or stash first"
   [[ "$version" =~ $VERSION_RE ]] || die "invalid release version: $version"
   fetch_master
