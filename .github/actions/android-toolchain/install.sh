@@ -28,9 +28,9 @@ case "$1" in
         x86_64 "$image" &
       download=$!
     fi
-    if [[ ! -d "$ANDROID_HOME/emulator" ]]; then
-      unpack emulator-linux_x64-16970787.zip a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26 \
-        emulator "$ANDROID_HOME/emulator"
+    # avdmanager requires the emulator's SDK package registration before creating a device.
+    if [[ ! -x "$ANDROID_HOME/emulator/emulator" ]]; then
+      (set +o pipefail; yes 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator >/dev/null)
     fi
     if [[ -n ${download:-} ]]; then wait "$download"; fi
     ;;
