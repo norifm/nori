@@ -530,7 +530,9 @@ class PageController: TablePage {
     }
 
     @objc private func favoritesChanged() {
-        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY {
+        // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like changes
+        // which it lists.
+        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY || kind == NORI_PAGE_ARTISTS || kind == NORI_PAGE_ALBUMS {
             reload()
         } else {
             paintVisibleRows()

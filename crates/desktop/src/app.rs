@@ -6780,6 +6780,16 @@ impl App {
                     self.load(self.library_req());
                     self.ui().set_loading(false);
                 }
+                // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like
+                // changes which it lists. Read again in place.
+                if self.ui().get_view() == View::Artists {
+                    self.load(Req::Page(PageAsk::Artists));
+                    self.ui().set_loading(false);
+                }
+                if self.ui().get_view() == View::Albums {
+                    self.reload_albums();
+                    self.ui().set_loading(false);
+                }
                 if let Some(s) = &self.session {
                     let core = s.core.clone();
                     let taste = self.root.app.settings.in_effect(|p| p.taste_model);

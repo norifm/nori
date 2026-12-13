@@ -206,6 +206,9 @@ impl Client {
         if sent.is_err() {
             self.core.stars.lock().restore(kind, id.clone(), on, previous);
             marked();
+        } else if on && self.learn_starred(kind, &id).await {
+            // The lists read again, with the record now known.
+            marked();
         }
         #[cfg(feature = "plugins")]
         if let (Ok(()), Some(p)) = (&sent, self.core.kinds.read().plugins()) {

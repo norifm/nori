@@ -58,15 +58,19 @@ export async function syncImports() {
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
 
 /** The marks moved elsewhere (another device; the favourites read anew), as the player worker says
- * (`starred`): a list shown asks for its seals again (`sealed`). A seal pressed here reads the pages again
- * instead. */
+ * (`starred`): a list shown asks for its seals again (`sealed`), and the pages are read again, since a
+ * plugin's Artists and Albums are the account's subscriptions and saved releases. A seal pressed here reads
+ * the pages again too. */
 class Seals {
   rev = $state(0);
 }
 
 export const seals = new Seals();
 onSaid((s) => {
-  if (s.kind === "starred") seals.rev++;
+  if (s.kind === "starred") {
+    seals.rev++;
+    library.rev++;
+  }
 });
 
 let firstDrawn: () => void;

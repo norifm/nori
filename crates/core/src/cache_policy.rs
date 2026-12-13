@@ -255,6 +255,19 @@ impl Client {
             && !self.core.rules().stars_here
     }
 
+    /// A heart of `kind` moved, here or on another device: the pages it touches are stale, and the
+    /// library list whose membership it changes settles ([`crate::Core::settle_list`]).
+    pub(crate) fn star_moved(&self, kind: Starrable) -> crate::Result<()> {
+        for prefix in self.star_pages(kind) {
+            self.core.cache_stale(prefix)?;
+        }
+        match kind {
+            Starrable::Artist if self.lists_hold_favorites(kind) => self.core.settle_list(crate::MEMBERSHIP_PAGES[0]),
+            Starrable::Album if self.lists_hold_favorites(kind) => self.core.settle_list(crate::MEMBERSHIP_PAGES[1]),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn star_pages(&self, kind: Starrable) -> &'static [&'static str] {
         match kind {
             Starrable::Artist if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/", "page:artists"],
@@ -266,7 +279,8 @@ impl Client {
     /// Prefixes and the exact playlist page affected by a write.
     pub(crate) fn stale(&self, w: &Write) -> (&'static [&'static str], Option<String>) {
         match w {
-            Write::Star { kind, .. } => (self.star_pages(*kind), None),
+            // [`Client::star_moved`], once the source took it.
+            Write::Star { .. } => (&[], None),
             Write::CreatePlaylist { .. } => (&["page:playlists"], None),
             Write::AddToPlaylist { id, .. } | Write::RemoveFromPlaylist { id, .. } | Write::RenamePlaylist { id, .. }
             | Write::ReplacePlaylist { id, .. } | Write::DeletePlaylist { id } => (&["page:playlists"], self.playlist_key(id)),
@@ -529,10 +543,7 @@ impl Client {
     fn with_marked_albums(&self, marks: &crate::stars::Marks, albums: Vec<Album>) -> Vec<Album> {
         let missing = marks.starred_ids(Starrable::Album).into_iter().filter(|id| !albums.iter().any(|a| &a.id == *id));
         let mut found: Vec<Album> = missing
-            .filter_map(|id| match self.kept_record(Starrable::Album, id) {
-                Some(crate::favorites::Record::Album(a)) => Some(*a),
-                _ => self.core.indexed_album(id),
-            })
+            .filter_map(|id| self.known_album(id))
             .map(|a| Album { starred: true, ..a })
             .collect();
         found.extend(albums);
@@ -543,14 +554,39 @@ impl Client {
     fn with_marked_artists(&self, marks: &crate::stars::Marks, artists: Vec<Artist>) -> Vec<Artist> {
         let missing = marks.starred_ids(Starrable::Artist).into_iter().filter(|id| !artists.iter().any(|a| &a.id == *id));
         let mut found: Vec<Artist> = missing
-            .filter_map(|id| match self.kept_record(Starrable::Artist, id) {
-                Some(crate::favorites::Record::Artist(a)) => Some(a),
-                _ => self.core.indexed_artist(id),
-            })
+            .filter_map(|id| self.known_artist(id))
             .map(|a| Artist { starred: true, ..a })
             .collect();
         found.extend(artists);
         found
+    }
+
+    /// Album `id` as a page kept this session or the local index has it.
+    fn known_album(&self, id: &str) -> Option<Album> {
+        match self.kept_record(Starrable::Album, id) {
+            Some(crate::favorites::Record::Album(a)) => Some(*a),
+            _ => self.core.indexed_album(id),
+        }
+    }
+
+    /// Artist `id` as a page kept this session or the local index has it.
+    fn known_artist(&self, id: &str) -> Option<Artist> {
+        match self.kept_record(Starrable::Artist, id) {
+            Some(crate::favorites::Record::Artist(a)) => Some(a),
+            _ => self.core.indexed_artist(id),
+        }
+    }
+
+    /// Reads the record of an artist or album just starred in a source whose library lists hold
+    /// favorites, when nothing here has it, so the lists can show it before the source lists it. True
+    /// once read.
+    pub(crate) async fn learn_starred(&self, kind: Starrable, id: &str) -> bool {
+        let read = match kind {
+            Starrable::Artist if self.known_artist(id).is_none() => Read::ArtistById { id: id.into() },
+            Starrable::Album if self.known_album(id).is_none() => Read::AlbumById { id: id.into() },
+            _ => return false,
+        };
+        self.lists_hold_favorites(kind) && self.cached_or_fetched(read).await.is_ok_and(|p| p.is_some())
     }
 
     /// The record of item `id` of `kind` that a page kept this session shows.
@@ -821,7 +857,10 @@ impl crate::Core {
     }
 
     /// Keeps `kept` under `key` unless a write since `revision` made what it shows stale.
-    fn keep_checked(&self, key: String, kept: Kept, revision: u64) {
+    fn keep_checked(&self, key: String, mut kept: Kept, revision: u64) {
+        if self.settling(&key) {
+            kept.at = 0;
+        }
         let mut pages = self.kept.lock();
         if revision == self.cache_revision.load(std::sync::atomic::Ordering::Relaxed) {
             pages.insert(key, kept);
@@ -1154,6 +1193,33 @@ mod tests {
         fake.answer(artists_then);
         let Page::Artists { v } = block(c.read_now_own(Read::ArtistIndex)).unwrap() else { panic!() };
         assert_eq!(v.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ar-1", "ar-2"], "a server's library keeps what is unstarred");
+    }
+
+    /// A heart on an artist nothing here has read yet (one starred on another device) reads its record,
+    /// so the list shows it at once; a list read while the source catches up is asked again on the next
+    /// read, even after a restart, until it settles.
+    #[test]
+    fn a_plugins_list_read_before_the_source_settles_is_asked_again() {
+        let (c, fake) = setup();
+        c.core.provider.write().kind = crate::settings::ServerKind::Plugin { id: "test".into() };
+        fake.answer(crate::client::tests::OK);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar-new","name":"New","album":[]}}}"#);
+        block(c.star(Starrable::Artist, "ar-new".into(), true, Arc::new(crate::providers::harness::Marked))).unwrap();
+        let old = r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar-2","name":"Kept"}]}]}}}"#;
+        fake.answer(old);
+        let Some(Page::Artists { v }) = block(c.cached_or_fetched(Read::ArtistIndex)).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ar-new", "ar-2"]);
+        assert!(!c.read_stored(Read::ArtistIndex).unwrap().fresh, "read while settling: asked again");
+        let albums = Read::AlbumList { kind: AlbumSort::Newest, size: 20, offset: 0, genre: None };
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#);
+        block(c.read_fetch(albums.clone(), None, None)).unwrap();
+        assert!(c.read_stored(albums).unwrap().fresh, "an artist's heart leaves the albums settled");
+        // Settled (the deadline is kept in the database, so a restart within it reads again too).
+        assert!(c.core.settling("page:artists"));
+        crate::db::kv_put(&c.core.db.lock(), "settle:page:artists", "0").unwrap();
+        fake.answer(old);
+        block(c.read_fetch(Read::ArtistIndex, None, None)).unwrap();
+        assert!(c.read_stored(Read::ArtistIndex).unwrap().fresh);
     }
 
     /// A heart queued offline leaves the favourites and the album's page readable offline, stale: the

@@ -3023,6 +3023,11 @@ impl App {
                 if !matches!(self.library.favorites, Load::Loading) {
                     self.library.favorites = Load::Idle;
                 }
+                // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like
+                // changes which it lists. Read again in place, the list and the cursor kept while it comes.
+                if matches!(self.view, View::Artists | View::Albums) {
+                    self.read_rows(self.view);
+                }
             }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);

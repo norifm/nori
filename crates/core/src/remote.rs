@@ -3264,9 +3264,7 @@ impl Remote {
         }
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
-            for prefix in kept.star_pages(mark.kind) {
-                let _ = kept.core.cache_stale(prefix);
-            }
+            let _ = kept.star_moved(mark.kind);
             kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
         }
         self.shown.marks_changed();

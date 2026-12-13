@@ -156,12 +156,16 @@ impl Client {
     pub async fn write(&self, w: Write) -> NetResult<()> {
         let (stale, playlist) = self.stale(&w);
         let deleted = matches!(w, Write::DeletePlaylist { .. });
+        let starred = if let Write::Star { kind, .. } = &w { Some(*kind) } else { None };
         self.core.provider().write(self, w).await?;
         if let Some(key) = playlist {
             self.core.playlist_written(&key, deleted)?;
         }
         for s in stale {
             self.core.cache_stale(s)?;
+        }
+        if let Some(kind) = starred {
+            self.star_moved(kind)?;
         }
         Ok(())
     }

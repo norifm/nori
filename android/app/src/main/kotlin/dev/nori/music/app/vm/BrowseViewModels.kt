@@ -58,6 +58,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.collectLatest
 import dev.nori.music.ffi.settings.HomeRow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -482,6 +484,9 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
     init {
         loadMore()
         viewModelScope.launch { reopened.collect { reset() } }
+        // A heart can change which albums a plugin's library lists (YouTube Music's saved releases): the
+        // first page is read again in place, the list kept as it is while it comes.
+        viewModelScope.launch { nori.library.starsVersion.drop(1).collectLatest { readFirstAgain() } }
         viewModelScope.launch {
             whileIndexed { nori.library.indexVersion.map { runCatching { nori.library.libraryFacets(albums = true) }.getOrNull() } }.collect { _facets.value = it }
         }
@@ -546,6 +551,28 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    /**
+     * The first page anew, in place of what is shown when it differs: only while the list is one page
+     * (a plugin answers its whole library there), so later pages keep their places.
+     */
+    private suspend fun readFirstAgain() {
+        val sort = _sort.value
+        val filter = _filter.value
+        if (!libraryFilterEmpty(filter)) return
+        if (_favorites.value) return loadFavorites(sort, _reversed.value)
+        if (_reversed.value || _albums.value.size >= pageSize) return
+        nori.library.albums(sort, pageSize, 0).collect { page ->
+            if (page == _albums.value.toList()) return@collect
+            if (sort == AlbumSort.ARTIST_ROWS) {
+                rowStarts = emptyList()
+                _rows.value = emptyList()
+                regroup(page, 0)
+            }
+            _albums.value = Grown.empty<Album>().from(0, page)
+            _none.value = page.isEmpty()
+        }
+    }
+
     /** Every favorite at once, in [sort]'s order (the core's `favorite_albums_in_order`): the stored answer, then the server's. */
     private suspend fun loadFavorites(sort: AlbumSort, reversed: Boolean) {
         nori.library.starred().collect { starred ->
@@ -587,7 +614,8 @@ class ArtistsViewModel(app: Application) : NoriViewModel(app) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val artists: StateFlow<Load<List<Artist>>> = combine(
-        eachOpening { nori.library.artists() },
+        // A heart can change which artists a plugin's library lists (YouTube Music's subscriptions).
+        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.artists() } },
         _sort,
         _reversed,
     ) { list, s, rev -> nori.core.artistsInOrder(list, s, rev) }.flowOn(Dispatchers.IO).asLoad()
