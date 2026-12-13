@@ -41,8 +41,8 @@ apt=(sudo apt-get -o Dir::Etc::sourcelist="$dir/ubuntu.sources" -o Dir::Etc::sou
 "${apt[@]}" --no-list-cleanup update
 read -ra requested <<< "$PACKAGES"
 "${apt[@]}" install -y --no-install-recommends "${requested[@]}"
-"${apt[@]}" autoclean
-sudo find "$debs" -maxdepth 1 -name '*.deb' -exec chmod a+r {} +
 if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+  "${apt[@]}" autoclean
+  sudo find "$debs" -maxdepth 1 -name '*.deb' -exec chmod a+r {} +
   echo "key=$PREFIX-$(find "$debs" -maxdepth 1 -name '*.deb' -printf '%f\n' | sort | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 fi
