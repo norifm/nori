@@ -6,6 +6,7 @@ export async function signIn(page, timeout = 30000) {
   await page.waitForFunction(() => window.nori?.page === "home" || document.querySelector("#welcome, #login"), { timeout });
   if (await page.$("#welcome")) {
     await page.click("#welcome [data-kind=subsonic]");
+    await page.waitForSelector("#welcome-continue:enabled", { timeout });
     await page.click("#welcome-continue");
     await page.waitForSelector("#login");
   }
