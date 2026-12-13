@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Check artifact handoff and checksum failures without building or publishing."""
+"""Test notes, artifact handoff and checksums without publishing or calling the API."""
 import base64
 from contextlib import chdir
 import hashlib
+import io
+import json
 import os
 import runpy
 import sys
@@ -14,8 +16,85 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
+import changelog
+import flatpak
+import release_highlights
+
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = "1.2.3-beta.4"
+
+
+class ReleaseHighlights(unittest.TestCase):
+    def setUp(self):
+        self.notes = "### Added\n\n- Pick a download folder\n\n### Fixed\n\n- Android starts again\n"
+        self.item = {"sentence": "Choose where to save downloads.", "sources": [1]}
+        self.url = "https://github.com/norifm/nori"
+
+    def test_request_limits_and_valid_response(self):
+        response = {"status": "completed", "output": [
+            {"type": "reasoning"},
+            {"type": "message", "content": [{"type": "output_text", "text": json.dumps({"highlights": [self.item]})}]},
+        ]}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(response).encode())) as send:
+            summary = release_highlights.summarize(self.notes, "fixture")
+        self.assertEqual(summary, "- Choose where to save downloads.\n")
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
+        body = json.loads(request.data)
+        self.assertFalse(body["store"])
+        self.assertEqual(body["max_output_tokens"], 700)
+        self.assertEqual(body["input"], "1. Pick a download folder\n2. Android starts again")
+        self.assertNotIn("fixture", body["input"])
+
+    def test_skip_missing_key_breaking_and_oversize(self):
+        with patch("urllib.request.urlopen") as send:
+            self.assertFalse(release_highlights.summarize(self.notes, ""))
+            for notes in ("", "### Breaking\n\n" + self.notes, "### Security\n" + self.notes, "- " + "é" * 12001):
+                self.assertFalse(release_highlights.summarize(notes, "fixture"))
+            send.assert_not_called()
+
+    def test_bad_output_keeps_full_notes(self):
+        for items in ([], [self.item] * 6, [self.item, self.item], [dict(self.item, sources=[3])],
+                      [dict(self.item, sources=[])], [dict(self.item, sentence="See https://example.com")],
+                      [dict(self.item, sentence="Play.\n## Fake release")], [dict(self.item, sentence="word " * 23)]):
+            with self.subTest(items=items), patch.object(release_highlights, "request_highlights", return_value=items):
+                self.assertFalse(release_highlights.summarize(self.notes, "fixture"))
+
+    def test_network_and_protocol_failures_leave_no_partial_notes(self):
+        for error in (TimeoutError("fixture"), ValueError("fixture"), KeyError("fixture")):
+            with patch.object(release_highlights, "request_highlights", side_effect=error), \
+                    patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(release_highlights.summarize(self.notes, "fixture"), "")
+                self.assertNotIn("fixture", errors.getvalue())
+
+    def test_stable_notes_and_store_listings_do_not_repeat_details(self):
+        summary = "- Choose where to save downloads."
+        log = f"### Highlights\n\n{summary}\n\n{self.notes}"
+        with patch.object(changelog, "repo_url", return_value=self.url):
+            self.assertEqual(changelog.published_notes("1.2.3", self.notes), self.notes)
+            self.assertEqual(changelog.published_notes("1.2.3", log),
+                             f"{summary}\n\n[Full changelog on GitHub]({self.url}/blob/v1.2.3/CHANGELOG.md)\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "CHANGELOG.md"
+            path.write_text(f"## [1.2.3] - 2026-01-03\n\n{log}\n## [1.2.2] - 2026-01-02\n\n{self.notes}")
+            releases = flatpak.parse_changelog(path)
+            self.assertEqual(releases[0][2], [self.item["sentence"]])
+            self.assertEqual(releases[1][2], ["Pick a download folder", "Android starts again"])
+
+    def test_beta_preserves_previous_link_and_falls_back_to_full_notes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(changelog, "repo_url", return_value=self.url), \
+                patch.object(changelog, "previous_tag", return_value="v1.2.3-beta.3"), \
+                patch.object(changelog, "render", return_value=self.notes):
+            path = Path(tmp) / "summary"
+            with patch.dict(os.environ, {"NORI_BETA_HIGHLIGHTS": str(path)}):
+                self.assertIn(self.notes, changelog.beta_notes(VERSION))
+                path.write_text("- Choose where to save downloads.\n")
+                text = changelog.beta_notes(VERSION)
+            self.assertIn("releases/tag/v1.2.3-beta.3", text)
+            self.assertIn(f"compare/v1.2.3-beta.3...v{VERSION}", text)
+            self.assertIn(self.item["sentence"], text)
+            self.assertNotIn("### Added", text)
 
 
 class Release(unittest.TestCase):
