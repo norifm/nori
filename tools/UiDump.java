@@ -146,6 +146,7 @@ public final class UiDump {
             if (args.length == 1 && args[0].equals("session")) {
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
                 for (String line; (line = input.readLine()) != null; ) {
+                    if (line.equals("quit")) break;
                     changed.drainPermits();
                     if (!automation.clearCache()) throw new IllegalStateException("stale accessibility cache");
                     run(automation, changed, line.split(" ", -1));

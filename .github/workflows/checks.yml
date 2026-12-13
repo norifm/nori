@@ -151,7 +151,7 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') || (github.ref == 'refs/pull/283/merge' && github.repository == 'norifm/nori')) && steps.plugins.outputs.cache-hit != 'true'
+      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugins.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |

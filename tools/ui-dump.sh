@@ -37,7 +37,11 @@ if [ "${1:-}" = --session ]; then
   mkfifo "$session/in"
   # shellcheck disable=SC2094 # The two ends of the FIFO belong to separate processes.
   adb shell -T "exec env $dump session" <"$session/in" |
-    NORI_UI_SESSION=1 "$@" 9<&0 8>"$session/in" </dev/null
+    (
+      # The local music proxy can keep the pipe open after the test exits.
+      trap 'printf "quit\n" >&8' EXIT
+      NORI_UI_SESSION=1 "$@"
+    ) 9<&0 8>"$session/in" </dev/null
   exit 0
 fi
 run_action() {

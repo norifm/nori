@@ -76,7 +76,7 @@ jobs:
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
           .github/actions/background.sh wait ui-dump
-          NORI_UI_SESSION=start tools/feature-e2e.sh --only search
+          NORI_UI_SESSION=start timeout 5m tools/feature-e2e.sh --only search
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
           fi
