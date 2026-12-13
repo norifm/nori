@@ -11,7 +11,7 @@ case "$action" in
     mkfifo "$status"
     (
       trap 'echo "$?" > "$status"' EXIT
-      "$@"
+      time "$@"
     ) </dev/null > "$log" 2>&1 &
     ;;
   wait)
