@@ -238,6 +238,9 @@ struct Pyramid {
     texture: wgpu::Texture,
     mips: Vec<wgpu::TextureView>,
     all: wgpu::TextureView,
+    sizes: [PhysicalSize; 3],
+    tint: [wgpu::TextureView; 3],
+    corrected: Cell<Option<Tint>>,
 }
 
 pub(super) struct Draw {
@@ -262,6 +265,7 @@ struct Glass {
     copy: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
+    tint: wgpu::RenderPipeline,
     pill: wgpu::RenderPipeline,
     plate: wgpu::RenderPipeline,
     fade: wgpu::RenderPipeline,
@@ -420,6 +424,9 @@ impl Draw {
         }
         let g = &self.glass;
         let pyramid = g.pyramid.as_ref().map(|p| p.all.clone());
+        if !self.software && (s.seen(Role::Top) > 0.0 || s.seen(Role::Player) > 0.0) {
+            g.tint_page(&mut enc, &page, Tint { page: s.page_colour.get(), light: s.pill_light.get(), scale });
+        }
         // One pass for the whole composite: every draw reads the layers and the pyramid, never the target.
         let mut draws = vec![g.copy_draw(&page, pyramid.as_ref().unwrap_or(&page), [w, h])];
         if let (Some(f), Some(py)) = (&focus, &pyramid) {
@@ -432,14 +439,13 @@ impl Draw {
             let (Some(view), true) = (find(role), seen > 0.0) else { continue };
             // How much of the pill, its glass and its fade is left out as it fades.
             let gone = [0.0, 0.0, 0.0, 1.0 - seen];
-            let py = pyramid.as_ref().unwrap_or(&page);
             draws.push(g.fade_draw(&fade_of(role, win, corner, sidebar), [red, green, blue], &raised, &page, [w, h], scale, gone));
             let (rect, radius) = (pill_rect(role, win, corner, sidebar).scaled(scale), pill_radius(role) * scale);
             if self.software {
                 draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h], gone));
             } else {
-                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, blur_level(scale)], [0.0; 4], gone);
-                draws.push((&g.pill, g.group(&u, &page, py)));
+                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], gone);
+                draws.push((&g.pill, g.group(&u, &page, &g.pyramid.as_ref().unwrap().tint[2])));
             }
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
             draws.push((&g.over, g.group(&u, &view, &view)));
@@ -528,6 +534,7 @@ impl Glass {
             copy: pipeline("fs_copy", None, FORMAT),
             over: pipeline("fs_copy", Some(premultiplied), FORMAT),
             down: pipeline("fs_down", None, PYRAMID_FORMAT),
+            tint: pipeline("fs_tint", None, PYRAMID_FORMAT),
             pill: pipeline("fs_pill", Some(premultiplied), FORMAT),
             plate: pipeline("fs_plate", Some(premultiplied), FORMAT),
             fade: pipeline("fs_fade", Some(premultiplied), FORMAT),
@@ -545,23 +552,43 @@ impl Glass {
     /// out what is `raised` over the page, unless it already holds the page as last rendered with those left out.
     fn blur_page(&mut self, enc: &mut wgpu::CommandEncoder, page: &wgpu::TextureView, size: PhysicalSize, raised: &[Raised], scale: f32) {
         let (w, h) = ((size.width / 2).max(1), (size.height / 2).max(1));
-        let sized = self.pyramid.as_ref().is_some_and(|p| p.texture.width() == w && p.texture.height() == h);
+        let sizes = tint_sizes(size, scale);
+        let sized = self.pyramid.as_ref().is_some_and(|p| p.texture.width() == w && p.texture.height() == h && p.sizes == sizes);
         if sized && self.blurred.as_deref() == Some(raised) {
             return;
         }
         if !sized {
-            self.pyramid = Some(pyramid(&self.device, w, h));
+            self.pyramid = Some(pyramid(&self.device, w, h, sizes));
         }
         self.blurred = Some(raised.to_vec());
         let Some(p) = &self.pyramid else { return };
+        p.corrected.set(None);
+        // Each blur and tint pass replaces its whole target. Clear on entry so
+        // tile-based GPUs can discard the previous frame instead of loading it.
         for (k, target) in p.mips.iter().enumerate() {
             let from = if k == 0 { page } else { &p.mips[k - 1] };
             let (tw, th) = ((w >> k).max(1) as f32, (h >> k).max(1) as f32);
             let u = uniforms([0.0, 0.0, tw, th], [tw, th, tw, th], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             let u = if k == 0 { with_raised(u, raised, scale) } else { u };
             let g = self.group(&u, from, from);
-            pass(enc, target, &[(&self.down, g)], false);
+            pass(enc, target, &[(&self.down, g)], true);
         }
+    }
+
+    /// Reuse the result on frames where only the controls changed.
+    fn tint_page(&self, enc: &mut wgpu::CommandEncoder, page: &wgpu::TextureView, tint: Tint) {
+        let p = self.pyramid.as_ref().unwrap();
+        if p.corrected.get() == Some(tint) {
+            return;
+        }
+        let u = tint.uniforms(p.sizes[0]);
+        pass(enc, &p.tint[0], &[(&self.tint, self.group(&u, page, &p.all))], true);
+        for k in 1..3 {
+            let from = &p.tint[k - 1];
+            let u = tint.uniforms(p.sizes[k]);
+            pass(enc, &p.tint[k], &[(&self.down, self.group(&u, from, from))], true);
+        }
+        p.corrected.set(Some(tint));
     }
 
     /// The page as it is, over a `view` sized target.
@@ -650,8 +677,8 @@ fn prepare_layer(gpu: &Gpu, texture: &wgpu::Texture, fresh: bool) {
     gpu.queue.submit([encoder.finish()]);
 }
 
-/// A pyramid `w` x `h` at its largest, halving [`PYRAMID_LEVELS`] times or until a side is one pixel.
-fn pyramid(d: &wgpu::Device, w: u32, h: u32) -> Pyramid {
+/// A pyramid `w` x `h` at its largest, halving up to [`PYRAMID_LEVELS`] times.
+fn pyramid(d: &wgpu::Device, w: u32, h: u32, sizes: [PhysicalSize; 3]) -> Pyramid {
     let levels = PYRAMID_LEVELS.min(32 - w.max(h).leading_zeros());
     let texture = d.create_texture(&wgpu::TextureDescriptor {
         label: Some("pyramid"),
@@ -665,7 +692,17 @@ fn pyramid(d: &wgpu::Device, w: u32, h: u32) -> Pyramid {
     });
     let mips = (0..levels).map(|k| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() })).collect();
     let all = texture.create_view(&Default::default());
-    Pyramid { texture, mips, all }
+    let tint = sizes.map(|size| d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pill tint"),
+        size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: PYRAMID_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    }).create_view(&Default::default()));
+    Pyramid { texture, mips, all, sizes, tint, corrected: Cell::new(None) }
 }
 
 fn texture(d: &wgpu::Device, w: u32, h: u32, label: &str) -> wgpu::Texture {
@@ -1140,6 +1177,130 @@ mod tests {
         for (x, y) in [(60, 64), (112, 37), (165, 64), (112, 91), (65, 41)] {
             let [b, g, r, _] = at(x, y);
             assert!((70..190).contains(&g) && r.abs_diff(g) <= 3 && b.abs_diff(g) <= 3, "the lines are blurred and take no red at ({x}, {y}): {:?}", [r, g, b]);
+        }
+    }
+
+    fn pill_scene(size: wgpu::Extent3d) -> (wgpu::Device, wgpu::Queue, wgpu::Texture, wgpu::Texture) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let make = |usage| d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT, usage, view_formats: &[],
+        });
+        let page = make(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let target = make(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        (d, q, page, target)
+    }
+
+    #[test]
+    fn pill_does_not_flash_between_cover_rows() {
+        let (w, h) = (1152u32, 384u32);
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let (d, q, page, target) = pill_scene(size);
+        let mut glass = Glass::new(&d, &q);
+        let src = page.create_view(&Default::default());
+        let dst = target.create_view(&Default::default());
+        let win = LogicalSize::new(w as f32, h as f32);
+        let rect = pill_rect(Role::Player, win, 0.0, 0.0).scaled(1.0);
+        let u = uniforms(rect, [win.width, win.height, win.width, win.height], [PLAYER_RADIUS, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]);
+        // Scroll the 56 px label gap between two matching covers past the bottom edge.
+        // At seven pixels per frame the gap passes a fixed point in eight frames.
+        let frames = 48;
+        let row = w * 4;
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (row * frames) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        for (paper, idle, cover) in [(0xff0d0d0d, 0xff7c7c7c, 52), (0xfff0f0f0, 0xff6b6b6b, 184)] {
+            let bg = paper as u8;
+            let tint = Tint { page: [bg as f32 / 255.0; 3], light: pill_light(paper, idle), scale: 1.0 };
+            let mut pixels = [cover, cover, cover, 255].repeat((w * (h + frames * 7)) as usize);
+            let start = (h * row) as usize;
+            pixels[start..start + (56 * row) as usize].copy_from_slice(&[bg, bg, bg, 255].repeat((w * 56) as usize));
+            for frame in 0..frames {
+                let offset = (frame * 7 * row) as usize;
+                q.write_texture(page.as_image_copy(), &pixels[offset..], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None }, size);
+                glass.blurred = None;
+                glass.next_group.set(0);
+                let mut enc = d.create_command_encoder(&Default::default());
+                glass.blur_page(&mut enc, &src, PhysicalSize::new(w, h), &[], 1.0);
+                glass.tint_page(&mut enc, &src, tint);
+                let map = &glass.pyramid.as_ref().unwrap().tint[2];
+                pass(&mut enc, &dst, &[(&glass.pill, glass.group(&u, &src, map))], true);
+                let mut scan = target.as_image_copy();
+                scan.origin.y = (rect[1] + rect[3] / 2.0) as u32;
+                enc.copy_texture_to_buffer(scan, wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: (frame * row) as u64, ..Default::default() },
+                }, wgpu::Extent3d { height: 1, ..size });
+                q.submit([enc.finish()]);
+            }
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+            d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let levels: Vec<_> = buffer.slice(..).get_mapped_range().unwrap().chunks_exact(row as usize).map(|line| {
+                let middle = row as usize / 2;
+                let sum: u32 = line[middle - 64..middle + 64].chunks_exact(4).map(|p| u32::from(p[0])).sum();
+                sum as f32 / 32.0 * (1.0 - PILL_TINT) + bg as f32 * PILL_TINT
+            }).collect();
+            buffer.unmap();
+            let step = levels.windows(2).map(|v| (v[1] - v[0]).abs()).fold(0.0, f32::max);
+            // Count only a brightness excursion that reverses within four frames on each side.
+            let pulse = levels.windows(9).map(|v| {
+                let (lo, hi) = (v[0].min(v[8]), v[0].max(v[8]));
+                (v[4] - v[4].clamp(lo, hi)).abs()
+            }).fold(0.0, f32::max);
+            let swing = levels.iter().map(|v| (v - levels[0]).abs()).fold(0.0, f32::max);
+            eprintln!("paper={bg} step={step:.2} pulse={pulse:.2} swing={swing:.2}");
+            assert!(swing > 2.0, "the glass must still respond to the gap");
+            // Average over 32 pixels to keep dithering below one 8-bit brightness level.
+            assert!(step <= 1.1 && pulse <= 1.0, "paper={bg} step={step:.2} pulse={pulse:.2}");
+        }
+    }
+
+    #[test]
+    fn pill_tint_only_corrects_the_cover_that_loses_contrast() {
+        let (w, h) = (768u32, 192u32);
+        let (d, q, page, target) = pill_scene(wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        // A dark and a light cover side by side. Draw the same blur behind
+        // night and day controls, before Slint lays the 40% tint over it.
+        let pixels = (0..w * h).flat_map(|i| if i % w < w / 2 { [16, 16, 16, 255] } else { [240, 240, 240, 255] }).collect::<Vec<_>>();
+        q.write_texture(page.as_image_copy(), &pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, page.size());
+        let page = page.create_view(&Default::default());
+        let mut glass = Glass::new(&d, &q);
+        let size = [w as f32, h as f32];
+        let mut enc = d.create_command_encoder(&Default::default());
+        glass.blur_page(&mut enc, &page, PhysicalSize::new(w, h), &[], 1.0);
+        let bars = [(64.0, 0xff0d0d0d, 0xff7c7c7c), (96.0, 0xfff0f0f0, 0xff6b6b6b)];
+        let view = target.create_view(&Default::default());
+        for (y, paper, idle) in bars {
+            let channel = (paper & 255) as f32 / 255.0;
+            glass.tint_page(&mut enc, &page, Tint { page: [channel; 3], light: pill_light(paper, idle), scale: 1.0 });
+            let u = uniforms([0.0, y, size[0], 32.0], [size[0], size[1], size[0], size[1]], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            let tint = &glass.pyramid.as_ref().unwrap().tint[2];
+            pass(&mut enc, &view, &[(&glass.pill, glass.group(&u, &page, tint))], y == bars[0].0);
+        }
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        }, target.size());
+        q.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let drawn = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        let at = |x: usize, y: usize| drawn[(y * w as usize + x) * 4];
+        assert!(at(64, 80).abs_diff(16) <= 1 && at(704, 112).abs_diff(240) <= 1, "readable areas retain the original blur");
+        // The tint spreads beyond the initial artwork blur on both sides of the boundary.
+        assert!(at(336, 80) > 17 && at(432, 112) < 239, "the corrected colors should blend across covers");
+        // Slint adds the page tint over the shader output. Check both the contrast
+        // after that blend and that some of the opposite cover still shows through.
+        for ((_, paper, idle), glass) in bars.into_iter().zip([at(704, 80), at(64, 112)]) {
+            let page = paper as u8;
+            let channel = (glass as f32 * (1.0 - PILL_TINT) + page as f32 * PILL_TINT).round() as u8;
+            assert!(channel.abs_diff(page) >= 16, "the cover disappeared into the page");
+            let light = |c| nori_look::color::luminance(c) + 0.05;
+            let bg = light(u32::from_be_bytes([255, channel, channel, channel]));
+            let ink = light(idle);
+            assert!(ink.max(bg) / ink.min(bg) >= 3.4, "thin controls need headroom over the cover");
         }
     }
 

@@ -93,6 +93,24 @@ impl Look {
         self.table[dress::BACKGROUND]
     }
 
+    pub fn pill_idle_icon(&self) -> u32 {
+        self.table[dress::ON_VARIANT]
+    }
+
+    /// The floating bars share the subtitle ink with Android's mini player. The
+    /// usual idle ink has little contrast to spare even on an opaque page.
+    pub fn paint_pill<W>(&self, window: &W)
+    where
+        W: slint::ComponentHandle,
+        for<'a> Theme<'a>: slint::Global<'a, W>,
+        for<'a> WidgetPalette<'a>: slint::Global<'a, W>,
+        for<'a> crate::Chrome<'a>: slint::Global<'a, W>,
+    {
+        self.paint(window);
+        window.global::<Theme>().set_idle_icon(slint::Color::from_argb_encoded(self.pill_idle_icon()));
+        window.global::<crate::Chrome>().set_tint(crate::compositor::PILL_TINT);
+    }
+
     pub fn ink(&self) -> u32 {
         self.table[dress::ON]
     }
