@@ -196,11 +196,25 @@ jobs:
           tool: cargo-nextest
       - env:
           TMPDIR: /dev/shm
-        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
+        run: |
+          set -o pipefail
+          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass 2>&1 |
+            tee "$RUNNER_TEMP/nori-desktop-cargo.log"
       - name: Check window controls, background playback and touchpad scrolling
         run: |
           cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
           tools/desktop-window-check.sh
+      - if: github.ref == 'refs/pull/283/merge'
+        run: |
+          grep -E 'fingerprint.*(dirty|slint-renderer|skia-bindings)' "$RUNNER_TEMP/nori-desktop-cargo.log" | tail -38 || true
+          if [[ $(df -Pk . | awk 'END{print $4}') -gt 2600000 ]]; then
+            time bash tools/ci-target.sh save
+            wc -c "$RUNNER_TEMP/nori-target.tar.zst"
+          fi
+          python3 tools/ci-mtime.py save "$RUNNER_TEMP/state.json"
+          git ls-files -z | xargs -0 touch -h --
+          python3 tools/ci-mtime.py restore "$RUNNER_TEMP/state.json"
+          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo nextest run --no-run --config "$FONTCONFIG_LINKS" -p nori-desktop
       - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -233,6 +247,12 @@ jobs:
         run: .github/actions/background.sh wait apt
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
+      - if: github.ref == 'refs/pull/283/merge'
+        run: |
+          if [[ $(df -Pk . | awk 'END{print $4}') -gt 2600000 ]]; then
+            time bash tools/ci-target.sh save
+            wc -c "$RUNNER_TEMP/nori-target.tar.zst"
+          fi
       - uses: ./.github/actions/cargo-cache-save
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them, and a plugin's
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
