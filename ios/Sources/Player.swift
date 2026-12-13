@@ -1225,24 +1225,16 @@ final class ReadingLine: UIView {
 final class SeekSlider: UISlider {
     private let track = UIView()
     private let mark = UIView()
-    /// The mix out of the song: its start and end, 0 to 1. Shown once the core's plan is final, the mark fades
-    /// in where it is and never slides; gone (another song, a gapless ending) it goes at once.
+    /// Keep the mark attached to the track end as a plan arrives, changes or goes away.
     var mix: (Double, Double)? {
         didSet {
             guard mix?.0 != oldValue?.0 || mix?.1 != oldValue?.1 else { return }
-            mark.layer.removeAllAnimations()
-            guard let m = mix else {
-                mark.alpha = 0
-                return
-            }
-            drawn = m
-            placeMark()
-            guard oldValue == nil else { return }
-            UIView.animate(withDuration: Motion.plain ? 0 : 0.28, delay: 0, options: .curveEaseOut, animations: { self.mark.alpha = 1 })
+            UIView.animate(withDuration: Motion.plain ? 0 : 0.28, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut], animations: {
+                self.placeMark()
+                self.mark.alpha = self.mix == nil ? 0 : 1
+            })
         }
     }
-    /// Where the mark is.
-    private var drawn: (Double, Double) = (0, 0)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1271,6 +1263,7 @@ final class SeekSlider: UISlider {
 
     private func placeMark() {
         let r = track.bounds
+        let drawn = mix ?? (1, 1)
         mark.frame = CGRect(x: r.width * CGFloat(drawn.0), y: 0, width: r.width * CGFloat(drawn.1 - drawn.0), height: r.height)
     }
 }

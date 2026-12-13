@@ -347,6 +347,8 @@ struct Flight {
     /// The ending of stream `plan_for`.
     ending: Ending,
     plan_for: Option<StreamId>,
+    /// A plan made before the decoder supplied the output format still needs its buffers.
+    prepare_on_audio: bool,
     /// The serial of the last stream whose ending went out, and its plan (`None`: gapless).
     made: Option<(u64, Option<Plan>)>,
     /// Output timestamp the hold began at.
@@ -509,6 +511,12 @@ impl TransitionEngine {
 
     pub fn heard(&self) -> &Heard {
         &self.heard
+    }
+
+    /// After a jump, ask for the new stream's ending as soon as its queue window is known.
+    pub(crate) fn plan_opening<H: Host>(&mut self, host: &mut H, stream: StreamId) {
+        self.playing_id = Some(stream);
+        self.refresh_plan(host);
     }
 
     /// Asks for the playing track's plan again now (e.g. a new analysis arrived), so that the mix out
@@ -986,8 +994,13 @@ impl TransitionEngine {
             if self.flight.plan_for.as_ref() != Some(id) {
                 self.flight.plan_for = Some(id.clone());
             }
-            if let Some(p) = self.plan().cloned() {
-                self.prepare(&p);
+        }
+        if !known || self.flight.prepare_on_audio {
+            self.flight.prepare_on_audio = self.fresh;
+            if !self.fresh {
+                if let Some(p) = self.plan().cloned() {
+                    self.prepare(&p);
+                }
             }
         }
         self.plan().map(|p| (p.out_start_us(), p.held_us()))

@@ -768,9 +768,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
                 EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
                 EVENT_TITLE -> announced = RustPlayerJni.eventText(h)
-                // A mix became audible or ended: update local and remote observers.
-                EVENT_MIXING -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
-                EVENT_MIX_OUT -> PlaybackService.onMixingChanged?.invoke()
+                // A mix was planned, became audible or ended. Update local and remote observers.
+                EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
                 EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
                 EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                 EVENT_WAITING -> remoteChanged = true

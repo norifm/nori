@@ -13,7 +13,6 @@
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
   import { W } from "../words";
-  import { come } from "./motion";
 
   /** `inline`: the times at the ends of the bar, in a row; `mixing`: words between the times while
    * the song mixes into the next. */
@@ -81,8 +80,7 @@
   {#if times && inline}<span class="time">{W.time(shownMs)}</span>{/if}
   <div class="bar" use:wheel={(steps) => !dragging && length > 0 && void player.control("wheel_seek", steps)}>
     <div class="track">
-      <!-- It fades in where it comes, slides where a new plan moves it, and fades out where it was. -->
-      {#if mix}<div class="mix" in:come style:left="{mix[0] * 100}%" style:width="{(mix[1] - mix[0]) * 100}%"></div>{/if}
+      <div class="mix" style:left="{(mix?.[0] ?? 1) * 100}%" style:right="{(1 - (mix?.[1] ?? 1)) * 100}%" style:opacity={mix ? 1 : 0}></div>
       <div class="run" bind:this={run}></div>
     </div>
     <input
@@ -141,6 +139,7 @@
     top: 0;
     bottom: 0;
     background: color-mix(in srgb, var(--ink) 45%, transparent);
+    transition: left var(--move-ms) ease-in-out, right var(--move-ms) ease-in-out, opacity var(--move-ms) ease-in-out;
     border-radius: 2px;
   }
   .run {

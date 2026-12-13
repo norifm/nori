@@ -195,7 +195,6 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     private fun showMirror(m: Mirror, guest: Boolean, jam: dev.nori.music.ffi.JamControls? = null) {
         _mixing.value = m.playing && m.mixing
-        _mixOut.value = null
         val old = _state.value
         val songs = m.rows.map { it.song }
         val queue = if (songs == old.queue) old.queue else songs
@@ -209,6 +208,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
             jamGuest = guest, jam = jam,
         )
+        val length = _state.value.durationMs
+        _mixOut.value = m.mixOut?.takeIf { length > 0 && it.startMs in 0L until length }
+            ?.let { MixOnBar(it.startMs.toFloat() / length, 1f) }
     }
 
     /** The mirrored device's place now: where its listener is, within the song (the core's clock is elapsedRealtime's). */
@@ -369,7 +371,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     val mixing: StateFlow<Boolean> = _mixing
 
     private val _mixOut = MutableStateFlow<MixOnBar?>(null)
-    /** The mix planned out of this phone's song, for its seek bar; pushed as [mixing] is. */
+    /** The mix planned out of the song shown, for its seek bar; pushed as [mixing] is. */
     val mixOut: StateFlow<MixOnBar?> = _mixOut
 
     /** The player's own place, as the controller runs it on: for the test bridge's traces only. */

@@ -27,6 +27,24 @@ fn shown(p: &mut Player) -> (usize, i64) {
 }
 
 #[test]
+fn the_mix_shows_while_the_skipped_to_stream_opens() {
+    let (mut p, ..) = player(4);
+    p.play_from(0);
+    p.run_for(1_000);
+    p.tracks.slow.push("b".into());
+    p.jump(1, 0);
+    assert_eq!(p.mix_out(0), None);
+    let mark = p.mix_out(1).expect("b has a plan before its first buffer");
+    assert_eq!(mark.start_ms, SONG_MS - 4_000);
+    p.run_for(1_000);
+    assert_eq!(p.mix_out(1), Some(mark));
+    p.seek(10_000);
+    assert_eq!(p.mix_out(1), Some(mark));
+    p.set_prefs(prefs_off());
+    assert_eq!(p.mix_out(1), None, "replanning while opening clears the mark");
+}
+
+#[test]
 fn seek_before_mix_bar_follows() {
     // Seeking to nine seconds before a four-second mix: the ending is held at once, the next song
     // arrives at once, and the mix goes to the output seconds before it is heard. The output's clock

@@ -2801,16 +2801,16 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
     val mix = vm.mixOut.collectAsStateWithLifecycle()
-    val mark = remember { MixMark(mix.value, state.index) }
-    LaunchedEffect(mix.value, state.index) { mark.follow(mix.value, state.index) }
+    val mark = remember { MixMark(mix.value) }
+    LaunchedEffect(mix.value) { mark.follow(mix.value) }
     drawing.look = look
     drawing.length = length
-    drawing.mix = mix.value?.takeIf { mark.shown && mark.song == state.index }
+    drawing.mix = mark.settled
     drawing.rate = if (playing) 1f else 0f
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
     drawing.thickness = with(drawing.density) { SEEK_THICKNESS.dp.toPx() }
-    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
+    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && mark.settled == mix.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
     // Handed back, what the island stepped the pace to is shown here at once.
     val wasApart = remember { booleanArrayOf(false) }
     androidx.compose.runtime.SideEffect {
@@ -2957,7 +2957,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
                     val markAlpha = mark.alpha.value
-                    if (markAlpha > 0f && mark.song == state.index) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to - mark.from.value), h), r, alpha = markAlpha)
+                    if (markAlpha > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to.value - mark.from.value), h), r, alpha = markAlpha)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3639,44 +3639,25 @@ private val EINK_BLOCK_GAP = 3.dp
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
 
-/**
- * The mix mark as the bar draws it, from [start], the mark the bar comes on screen with, drawn where it is:
- * shown once the core's plan is final, it fades in where it is and never slides; gone (another song, a
- * gapless ending) it goes at once. [moving] while it fades in, when the bar is drawn by composition; the
- * island draws it only once it is [shown] in full.
- */
-private class MixMark(start: dev.nori.music.playback.MixOnBar?, song: Int) {
-    val from = Animatable(start?.from ?: 0f)
+/** The island draws the settled range. Compose moves its edges and opacity together,
+ * including when a new plan arrives partway through retracting the old one. */
+private class MixMark(start: dev.nori.music.playback.MixOnBar?) {
+    val from = Animatable(start?.from ?: 1f)
+    val to = Animatable(start?.to ?: 1f)
     val alpha = Animatable(if (start != null) 1f else 0f)
-    var to = start?.to ?: 1f
     var moving by mutableStateOf(false)
-    var shown by mutableStateOf(start != null)
-    /** The song (queue index) the mark is of: another song's first mark fades in too. */
-    var song by mutableIntStateOf(song)
+    var settled by mutableStateOf(start)
 
-    suspend fun follow(target: dev.nori.music.playback.MixOnBar?, of: Int) {
-        if (of != song) {
-            song = of
-            shown = false
-            alpha.snapTo(0f)
-        }
-        if (target == null) {
-            shown = false
-            return alpha.snapTo(0f)
-        }
-        from.snapTo(target.from)
-        to = target.to
-        if (alpha.value == 1f) {
-            shown = true
-            return
-        }
+    suspend fun follow(target: dev.nori.music.playback.MixOnBar?) {
+        if (!moving && target == settled) return
         moving = true
-        try {
-            alpha.animateTo(1f, AppMotion.show())
-            shown = true
-        } finally {
-            moving = false
+        kotlinx.coroutines.coroutineScope {
+            launch { from.animateTo(target?.from ?: 1f, AppMotion.move()) }
+            launch { to.animateTo(target?.to ?: 1f, AppMotion.move()) }
+            alpha.animateTo(if (target != null) 1f else 0f, AppMotion.move())
         }
+        settled = target
+        moving = false
     }
 }
 
