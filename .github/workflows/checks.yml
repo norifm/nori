@@ -96,6 +96,9 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: workspace-test
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - if: github.event_name == 'pull_request'
         run: .github/actions/background.sh wait apt
       - id: producers
@@ -123,9 +126,6 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: plugin-fixture-rust-${{ steps.producers.outputs.target }}-${{ steps.producers.outputs.rust }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
       # Select targets within the same workspace so dependency features match the shared cache.
       # Library tests take about half as long as the binary and integration tests together.
       - env:
@@ -187,8 +187,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: desktop-test
-      - if: github.event_name == 'pull_request'
-        run: .github/actions/background.sh wait apt
       - id: rustc
         run: echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
@@ -201,6 +199,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - if: github.event_name == 'pull_request'
+        run: .github/actions/background.sh wait apt
       - name: Start the X11 and Wayland sessions
         id: sessions
         run: |

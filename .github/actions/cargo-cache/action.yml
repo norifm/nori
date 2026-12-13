@@ -45,6 +45,11 @@ runs:
           ~/.cache/nori-ci-mtimes
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
+    # Unpack target/ while Actions restores the separate Linux registry cache.
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        "$GITHUB_ACTION_PATH/../background.sh" start cargo-target bash "$GITHUB_ACTION_PATH/../../../tools/ci-target.sh" restore
     # Workspace Clippy resolves all targets. Other jobs fetch any additional crates they need.
     - if: runner.os == 'Linux'
       id: registry
@@ -64,7 +69,11 @@ runs:
         TOOLS: ${{ github.action_path }}/../../../tools
       run: |
         python=$(command -v python3 || command -v python)
-        bash "$TOOLS/ci-target.sh" restore
+        if [[ $RUNNER_OS == Linux ]]; then
+          "$GITHUB_ACTION_PATH/../background.sh" wait cargo-target
+        else
+          bash "$TOOLS/ci-target.sh" restore
+        fi
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
         # A fingerprint newer than this was written by this job's build.
         echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"
