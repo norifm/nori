@@ -16,7 +16,13 @@ runs:
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
       run: |
-        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
+        case "$GITHUB_REF" in
+          refs/heads/master|refs/heads/candidate/*) ;;
+          refs/pull/283/merge)
+            [[ "$GITHUB_REPOSITORY" == norifm/nori && "$NORI_CARGO_CACHE_KEY" == cargo-android-debug-Linux-X64-* ]] || exit 0
+            ;;
+          *) exit 0 ;;
+        esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
         if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
           echo "Nothing was compiled; the cache stays as it was."
@@ -26,6 +32,11 @@ runs:
         rm -rf target/doc target/nextest target/cargo-timings target/tmp
         python=$(command -v python3 || command -v python)
         bash "$TOOLS/ci-target.sh" save
+        if [[ "$GITHUB_REF" == refs/pull/283/merge ]]; then
+          size=$(wc -c < "$RUNNER_TEMP/nori-target.tar.zst")
+          echo "Android archive size $size"
+          (( size < 335000000 )) || exit 0
+        fi
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'

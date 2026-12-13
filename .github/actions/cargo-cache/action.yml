@@ -32,8 +32,19 @@ runs:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
+    - id: earlier
+      if: github.repository == 'norifm/nori' && github.ref == 'refs/pull/283/merge' && (inputs.name == 'desktop-test' || inputs.name == 'clippy') && !steps.compiled.outputs.cache-matched-key
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          target
+          !target/plugin-fixture/out
+          !target/test-fixtures/ffmpeg
+          ~/.cache/nori-ci-mtimes
+        key: ${{ env.NORI_CARGO_CACHE_KEY }}
+        restore-keys: ${{ steps.key.outputs.prefix }}-
     # An existing combined archive can seed the split caches on the first run.
-    - if: "!steps.compiled.outputs.cache-matched-key"
+    - if: "!steps.compiled.outputs.cache-matched-key && !steps.earlier.outputs.cache-matched-key"
       uses: actions/cache/restore@v4
       with:
         path: |
