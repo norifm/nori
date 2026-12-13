@@ -4,6 +4,10 @@
 use cfg_aliases::cfg_aliases;
 
 fn main() {
+    // NORI: Cargo already tracks the target and features. Scanning the whole crate can pick a
+    // different newest file on each runner when checkout timestamps tie.
+    println!("cargo:rerun-if-changed=build.rs");
+
     // Setup cfg aliases
     cfg_aliases! {
        skia_backend_opengl: { any(feature = "opengl", not(any(target_vendor = "apple", target_family = "windows", target_arch = "wasm32"))) },

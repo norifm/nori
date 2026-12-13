@@ -1,5 +1,8 @@
 Based on i-slint-renderer-skia 1.19.1 from crates.io. Upstream licenses are in LICENSES.
 
+The build script watches its own source. Restoring identical files in a different directory
+order then reuses the renderer and the generated desktop UI.
+
 Changes marked NORI expose owned Skia image conversion, the wgpu 30 resource-cache budget,
 and rendering offscreen layers through a shared OpenGL context. OpenGL context access supports
 owned cover uploads and GPU mosaics. Custom presentation skips unused native buffer-history queries; swap interval control lets the desktop pace composited X11
