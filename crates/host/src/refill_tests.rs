@@ -356,6 +356,24 @@ fn a_kept_playlist_deletes_what_left_it() {
     s.close();
 }
 
+#[test]
+fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting() {
+    let dir = nori_testdir::TempDir::new("host-album");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, mut songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    songs[0].duration = 6;
+    let path = s.store.as_ref().unwrap().download_path(&s.core.download_name(&ItemKey::own("a")));
+    std::fs::write(path, wav(44_100, &sine(44_100, 220.0, 6.0, 16_000.0))).unwrap();
+    s.play(vec![songs[3].clone(), songs[0].clone(), songs[2].clone()], 1, false, None);
+    assert!(time.until(Duration::from_secs(5), || card.secs() >= 2.0));
+    assert!(s.keep_playing(songs, 0, Some(Fetch::Album("album".into(), None).origin())));
+    assert!(time.until(Duration::from_secs(10), || (card.last_second_hz() - 440.0).abs() <= 1.0), "album track two follows");
+    let heard = card.secs();
+    s.close();
+    assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
+}
+
 /// A radio from the song playing goes on with it where it is; only the songs after it change.
 #[test]
 fn a_radio_from_the_song_playing_keeps_it_playing() {

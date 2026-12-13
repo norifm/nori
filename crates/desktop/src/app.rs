@@ -590,8 +590,6 @@ pub struct App {
     lyric_faces: Option<crate::sung::Faces>,
     /// Id and record of the song being heard.
     heard: Option<nori_core::ItemKey>,
-    /// The song the seek bar shows, by its place and key: another one counts on `mix-song`.
-    bar_song: (Option<usize>, Option<nori_core::ItemKey>),
     song: Option<Song>,
     queue: Option<QueueShown>,
     /// Songs behind the clickable lists: the page's, the Songs view's, the search's.
@@ -890,6 +888,7 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
 /// The player pill's window; its buttons forward to the main window.
 fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) -> Option<PlayerBar> {
     let bar = PlayerBar::new().map_err(|e| nori_core::alog::info(&format!("no player window: {e}"))).ok()?;
+    bar.global::<Motion>().set_move(ui.global::<Motion>().get_move());
     words::bind(bar.global::<crate::L10n>());
     bar.on_art(move |id, size, _rev| art(id, size));
     bar.on_toggle(to_main(ui, |m| m.invoke_toggle()));
@@ -1230,7 +1229,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             art,
             lyric_faces: crate::sung::Faces::inter(),
             heard: None,
-            bar_song: (None, None),
             song: None,
             queue: None,
             page_songs: Vec::new(),
@@ -4528,6 +4526,9 @@ impl App {
         };
         match how {
             -1 if list == 3 => self.on_session(|s| s.jump(i)),
+            -1 if list == 0 && matches!(self.page_fetch, Some(Fetch::Album(..) | Fetch::DownloadedAlbum(..))) => self.on_session(|s| {
+                s.keep_playing(songs, i, origin);
+            }),
             -1 => self.on_session(|s| s.play(songs, i, false, origin)),
             18 => self.edit_playlist(i, PlaylistEdit::Remove),
             20 => self.edit_playlist(i, PlaylistEdit::MoveUp),
@@ -5212,6 +5213,10 @@ impl App {
     /// Seeks to `ms`; the lyrics show that place at once.
     fn seek_to(&mut self, ms: i64) {
         self.on_session(|s| s.seek(ms));
+        // A second wheel event or a timer tick can precede the queued remote notification.
+        if let Playback::There(e) = &mut self.playback {
+            e.sought(ms);
+        }
         self.lyrics_step(true);
     }
 
@@ -7194,7 +7199,6 @@ impl App {
             p.set_duration_ms(ui.get_duration_ms());
             p.set_mix_from(ui.get_mix_from());
             p.set_mix_to(ui.get_mix_to());
-            p.set_mix_song(ui.get_mix_song());
             p.set_live(ui.get_live());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
@@ -8515,11 +8519,6 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
-        let bar_song = (now.index, now.song.as_ref().map(nori_core::Keyed::key));
-        if bar_song != self.bar_song {
-            self.bar_song = bar_song;
-            ui.set_mix_song(ui.get_mix_song().wrapping_add(1));
-        }
         let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
         ui.set_mix_from(mix_from);
         ui.set_mix_to(mix_to);
@@ -10323,41 +10322,54 @@ pub(crate) mod tests {
         assert!(titles.iter().all(|&(_, x)| x == Some(40.0)), "every title at the margin: {titles:?}");
     }
 
-    /// A new song's mix mark fades in where it stands, even when its plan comes with the song: never the
-    /// old song's mark moved or a new one drawn whole at once.
     #[test]
-    fn a_new_songs_mix_mark_fades_in_with_it() {
+    fn both_players_animate_the_mix_mark_even_when_a_skip_interrupts_it() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         )))
         .unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let (ui, bar) = window_and_pill();
         ui.set_view(View::Home);
         ui.set_full_player(true);
         ui.set_now_title("Playing track".into());
-        ui.set_has_song(true);
         ui.set_duration_ms(200_000);
-        ui.set_mix_from(0.5);
-        ui.set_mix_to(0.6);
-        ui.set_mix_song(1);
-        ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap()
+        bar.set_duration_ms(200_000);
+        let mark = |start: f32| {
+            let end = if start > 0.0 { 1.0 } else { 0.0 };
+            ui.set_mix_from(start);
+            ui.set_mix_to(end);
+            bar.set_mix_from(start);
+            bar.set_mix_to(end);
         };
-        settle();
-        let old: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "MixMark").collect();
-        assert!(!old.is_empty(), "the mark shows");
-        ui.set_mix_from(0.7);
-        ui.set_mix_to(0.9);
-        ui.set_mix_song(2);
-        let at_once = ui.window().take_snapshot().unwrap();
-        assert!(old.iter().all(|m| !m.is_valid()), "the old song's mark goes");
-        let settled = settle();
-        assert!(at_once.as_slice() != settled.as_slice(), "the new song's mark fades in");
-        assert_eq!(settle().as_slice(), settled.as_slice(), "and then holds");
+        let frame = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            bar.window().take_snapshot().unwrap();
+        };
+        mark(0.9);
+        frame(0);
+        frame(1000);
+        use i_slint_backend_testing::ElementHandle;
+        let marks = [ElementHandle::find_by_element_type_name(&ui, "MixMark").next().unwrap(), ElementHandle::find_by_element_type_name(&bar, "MixMark").next().unwrap()];
+        let widths = || marks.each_ref().map(|m| m.size().width);
+        let initial = widths();
+        mark(0.0);
+        frame(0);
+        frame(140);
+        let fading = widths();
+        for (i, m) in marks.iter().enumerate() {
+            assert!(m.computed_opacity() > 0.0 && m.computed_opacity() < 1.0);
+            assert!(fading[i] > 0.0 && fading[i] < initial[i]);
+        }
+        mark(0.8);
+        frame(0);
+        assert_eq!(widths(), fading);
+        frame(1000);
+        for (i, m) in marks.iter().enumerate() {
+            assert_eq!(m.computed_opacity(), 1.0);
+            assert!((m.size().width - 2.0 * initial[i]).abs() < 0.1);
+        }
     }
 
     #[test]
@@ -11391,6 +11403,42 @@ pub(crate) mod tests {
         assert_eq!(y(), shown);
         slide(&ui, y, || ui.set_note("".into()), 18);
         assert_eq!(y(), hidden);
+    }
+
+    #[test]
+    fn scrolling_the_queue_stops_at_the_last_song() {
+        use slint::platform::WindowEvent;
+        let ui = testing_window();
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_now_title("Song 1".into());
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen = jumped.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        for full in [false, true] {
+            ui.set_inspector(if full { Panel::None } else { Panel::Queue });
+            ui.set_full_panel(Panel::Queue);
+            ui.set_full_player(full);
+            for count in [40, 4] {
+                let rows = (0..count).map(|i| SongRow { title: format!("Song {}", i + 1).into(), index: i, playing: i == 0, ..Default::default() }).collect::<Vec<_>>();
+                ui.set_queue(ModelRc::new(VecModel::from(rows)));
+                settled(&ui);
+                settled(&ui);
+                let panel = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "QueueView").next().unwrap();
+                let top = panel.absolute_position();
+                let position = slint::LogicalPosition::new(top.x + 120.0, top.y + 200.0);
+                ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -30_000.0 });
+                settled(&ui);
+                let y = if count == 40 { top.y + panel.size().height - 87.0 } else { position.y };
+                press(ui.window(), position.x, y, slint::platform::PointerEventButton::Left);
+                ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 30_000.0 });
+                settled(&ui);
+                press(ui.window(), position.x, position.y, slint::platform::PointerEventButton::Left);
+            }
+        }
+        assert_eq!(*jumped.borrow(), [39, 2, 2, 2, 39, 2, 2, 2]);
     }
 
     #[test]

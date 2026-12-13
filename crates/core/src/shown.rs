@@ -14,9 +14,9 @@ impl Core {
 }
 
 /// The media session's own buttons: the seal and a radio from the song for a library song, shuffle and
-/// repeat always; the seal and shuffle first, in the places other players put them.
+/// repeat always; shuffle on the left and the seal on the right.
 pub fn session_buttons(song: bool, starred: bool, shuffle: bool) -> SessionButtons {
-    let buttons = if song { vec![NoriButton::Favorite, NoriButton::Shuffle, NoriButton::Repeat, NoriButton::Radio] } else { vec![NoriButton::Shuffle, NoriButton::Repeat] };
+    let buttons = if song { vec![NoriButton::Shuffle, NoriButton::Favorite, NoriButton::Repeat, NoriButton::Radio] } else { vec![NoriButton::Shuffle, NoriButton::Repeat] };
     SessionButtons { buttons, starred: song && starred, shuffling: shuffle }
 }
 
@@ -34,7 +34,7 @@ mod tests {
     fn shown() {
         let b = session_buttons(false, true, false);
         assert_eq!((b.buttons, b.starred), (vec![NoriButton::Shuffle, NoriButton::Repeat], false), "no seal or radio without a library song");
-        assert_eq!(session_buttons(true, true, false).buttons, [NoriButton::Favorite, NoriButton::Shuffle, NoriButton::Repeat, NoriButton::Radio]);
+        assert_eq!(session_buttons(true, true, false).buttons, [NoriButton::Shuffle, NoriButton::Favorite, NoriButton::Repeat, NoriButton::Radio]);
 
         // Radio title prefers announcement.
         let s = |v: &str| Some(v.to_string());

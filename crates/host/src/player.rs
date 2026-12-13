@@ -62,7 +62,7 @@ pub struct Now {
     pub fading_until: Option<Moment>,
     pub pace: f32,
     pub mixing: bool,
-    /// The mix planned out of this device's song, for its seek bar.
+    /// The mix planned out of the song shown, for its seek bar.
     pub mix_out: Option<MixSpan>,
     pub buffering: bool,
     pub shuffle: bool,
@@ -112,7 +112,7 @@ impl Now {
             fading_until: None,
             pace: m.rate as f32,
             mixing: m.playing && m.mixing,
-            mix_out: None,
+            mix_out: m.mix_out.map(|r| MixSpan { start_ms: r.start_ms, length_ms: r.length_ms }),
             buffering: m.playing && m.buffering,
             shuffle: m.shuffle,
             repeat: m.repeat,

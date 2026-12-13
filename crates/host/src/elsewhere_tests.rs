@@ -109,6 +109,17 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
 
     let shown = mac.now();
     assert_eq!((shown.state, shown.device.as_deref()), (State::Playing, Some("Phone")), "the player shows the phone playing");
+    assert_eq!(shown.mix_on_bar(), None);
+    let mix_out = Some(nori_remote::wire::MixRange { start_ms: 180_000, length_ms: 15_000 });
+    phone.clone().played(Playing { playing: true, index: Some(0), mix_out, ..Default::default() });
+    while mac.now().mix_on_bar() != Some((0.9, 1.0)) {
+        heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the phone's plan reaches the Mac");
+    }
+    mac.seek(15_000);
+    mac.seek(20_000);
+    let sought = mac.now();
+    assert!((20_000..21_000).contains(&sought.position_now()));
+    assert_eq!(sought.mix_on_bar(), Some((0.9, 1.0)));
     assert_eq!(nori_mpris::Controls::now(&*mac), nori_mpris::Now::default(), "the system is shown nothing playing here");
     mac.close();
     phone.stop();

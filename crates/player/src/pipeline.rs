@@ -589,8 +589,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Starts reading song `i` (opened as `r`) from `from_ms` at `offset_us`, after a flush: now if
-    /// ready, else once it is. False when it failed at once.
-    fn begin(&mut self, i: usize, from_ms: i64, offset_us: i64, mut r: S::Reading) -> bool {
+    /// ready, else once it is.
+    fn begin(&mut self, i: usize, from_ms: i64, offset_us: i64, mut r: S::Reading) {
         self.head = Head::Idle;
         // A seek within the same song keeps its stream's identity.
         let serial = self.serial_for(i);
@@ -600,10 +600,20 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.resumed_at = None;
         self.heard_period = None;
         if r.ready() {
-            return self.start_reading(i, from_ms, offset_us, r);
+            if !self.start_reading(i, from_ms, offset_us, r) {
+                return;
+            }
+        } else {
+            self.head = Head::Opening(Opening { index: i, from_ms, offset_us, r });
         }
-        self.head = Head::Opening(Opening { index: i, from_ms, offset_us, r });
-        true
+        self.set_current(i);
+        // The queue window and stored analyses are ready even if the decoder has no audio yet.
+        if matches!(self.head, Head::Opening(_)) {
+            let stream = StreamId { song: self.id_at(i), seq: self.seq_at(i), serial };
+            self.call(|e, _, a| e.plan_opening(a, stream));
+        } else {
+            self.replan();
+        }
     }
 
     /// Starts reading the opening song once it is ready.
@@ -903,9 +913,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.burst.restart();
         self.sink.flush();
         self.queue.moved_to(i);
-        if self.begin(i, from_ms, offset, r) {
-            self.set_current(i);
-        }
+        self.begin(i, from_ms, offset, r);
     }
 
     /// Plays on. From a pause, like a start, the place is unheard until the output's clock passes it.
@@ -1041,9 +1049,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
         self.sink.flush();
-        if self.begin(i, ms, offset, r) {
-            self.set_current(i);
-        }
+        self.begin(i, ms, offset, r);
     }
 
     /// New chain settings, heard from the first frame the output can still replace.
