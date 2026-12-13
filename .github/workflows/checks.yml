@@ -110,7 +110,10 @@ jobs:
           TESTS: ${{ needs.changes.outputs.tests }}
           TMPDIR: /dev/shm
           PARTITION: hash:${{ matrix.shard }}/${{ strategy.job-total }}
-        run: cargo nextest run --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
+        shell: bash
+        run: |
+          cargo nextest run --cargo-verbose --status-level pass --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"} 2>&1 |
+            grep --line-buffered -Ev '^ +(Fresh |Running `|PASS +\[ +0\.)'
       # Only one runner needs to run doctests or publish the shared caches.
       - if: matrix.shard == 1
         run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
@@ -162,7 +165,10 @@ jobs:
           tool: cargo-nextest
       - env:
           TMPDIR: /dev/shm
-        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
+        shell: bash
+        run: |
+          cargo nextest run --cargo-verbose --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass 2>&1 |
+            grep --line-buffered -Ev '^ +(Fresh |Running `)'
       - name: Check window controls, background playback and touchpad scrolling
         run: |
           cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
