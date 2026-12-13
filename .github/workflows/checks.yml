@@ -91,7 +91,7 @@ jobs:
       # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
       - id: producers
         run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      # Prebuilt test plugin wasm/cwasm and deterministic ffmpeg fixtures; saved on master only, exact key so old hashes never snowball.
+      # Each partition builds different plugin variants and FFmpeg samples.
       - id: fixtures
         uses: actions/cache/restore@v4
         with:
@@ -99,7 +99,7 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
             target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs', 'Cargo.lock') }}
+          key: rust-fixtures-${{ matrix.shard }}-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs', 'Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -110,30 +110,21 @@ jobs:
           TESTS: ${{ needs.changes.outputs.tests }}
           TMPDIR: /dev/shm
           PARTITION: hash:${{ matrix.shard }}/${{ strategy.job-total }}
-        shell: bash
-        run: |
-          fixtures() {
-            find ~/.cache/nori-tests/plugin-fixture/{wasm,cwasm} -type f \( -name '*.cwasm' -o -name '*.wasm' \) -printf '%f\n' 2>/dev/null | sort || true
-          }
-          fixtures > "$RUNNER_TEMP/fixture-list"
-          echo "Restored fixture and native plugin files: $(wc -l < "$RUNNER_TEMP/fixture-list")"
-          cargo nextest run --cargo-verbose --status-level pass --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"} 2>&1 |
-            grep --line-buffered -Ev '^ +(Fresh |Running `|PASS +\[ +0\.)'
-          echo "New fixture and native plugin files"
-          comm -13 "$RUNNER_TEMP/fixture-list" <(fixtures)
-      # Only one runner needs to run doctests or publish the shared caches.
+        run: cargo nextest run --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
+      # Only one runner needs to run doctests or publish the Cargo cache.
       - if: matrix.shard == 1
         run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
       - if: matrix.shard == 1
         uses: ./.github/actions/cargo-cache-save
-      - if: matrix.shard == 1 && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
+      # A focused run would leave a partial, immutable cache for later full runs.
+      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
             target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs', 'Cargo.lock') }}
+          key: ${{ steps.fixtures.outputs.cache-primary-key }}
   # nori-desktop and its 385k-line Slint UI build and test on their own runner, in parallel with `rust`.
   desktop:
     needs: changes
@@ -172,10 +163,7 @@ jobs:
           tool: cargo-nextest
       - env:
           TMPDIR: /dev/shm
-        shell: bash
-        run: |
-          cargo nextest run --cargo-verbose --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass 2>&1 |
-            grep --line-buffered -Ev '^ +(Fresh |Running `)'
+        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         run: |
           cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
