@@ -66,14 +66,14 @@ def newest_fingerprint_ns(root):
     """Newest mtime among Cargo's fingerprints in the restored target folder."""
     target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
     newest = 0
-    # Fingerprints sit at <target>/<profile>/.fingerprint or <target>/<triple>/<profile>/.fingerprint.
-    for folder in [*target.glob("*/.fingerprint"), *target.glob("*/*/.fingerprint")]:
-        for dirpath, _, files in os.walk(folder):
-            for name in files:
-                try:
-                    newest = max(newest, os.stat(os.path.join(dirpath, name), follow_symlinks=False).st_mtime_ns)
-                except OSError:
-                    pass
+    # Cargo 1.100 moved each fingerprint into the build unit's directory.
+    for pattern in ("*/.fingerprint/*/*", "*/*/.fingerprint/*/*",
+                    "*/build/*/*/fingerprint/*", "*/*/build/*/*/fingerprint/*"):
+        for path in target.glob(pattern):
+            try:
+                newest = max(newest, path.lstat().st_mtime_ns)
+            except OSError:
+                pass
     return newest
 
 

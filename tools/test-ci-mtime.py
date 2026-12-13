@@ -48,8 +48,7 @@ class CiMtime(unittest.TestCase):
 
     def test_metadata_round_trip_keeps_cargo_fresh(self):
         self.assertEqual(self.compiled(self.repo), ["a", "b"])
-        deps = self.repo / "target/debug/deps"
-        original = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in deps.glob("*.rmeta")}
+        original = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (self.repo / "target").rglob("*.rmeta")}
         self.assertTrue(original)
         self.run_in(self.repo, sys.executable, RMETA, "pack")
         for path, (data, _) in original.items():

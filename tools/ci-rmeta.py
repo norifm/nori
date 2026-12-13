@@ -44,8 +44,8 @@ def main(mode):
     if mode == "restore" and not index.is_file():
         return
     entries = json.loads(index.read_text()) if mode == "restore" else {}
-    # Native and cross builds put the profile at different depths.
-    for pattern in ("*/deps/*.rlib", "*/*/deps/*.rlib"):
+    # Cargo 1.100 moved outputs from deps to each build unit's out directory.
+    for pattern in ("*/deps/*.rlib", "*/*/deps/*.rlib", "*/build/*/*/out/*.rlib", "*/*/build/*/*/out/*.rlib"):
         for lib in target.glob(pattern):
             if lib.is_symlink():
                 continue
