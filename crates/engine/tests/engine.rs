@@ -111,6 +111,9 @@ struct Server {
     refused: Mutex<Vec<(String, i64)>>,
     /// Songs streamed from another address now (another quality chosen): id, address.
     moved: Mutex<Vec<(String, String)>>,
+    /// URLs answered 403 for good, as YouTube answers the stream URL of a visitor it serves only a
+    /// minute of.
+    forbidden: Mutex<Vec<String>>,
 }
 
 impl Server {
@@ -194,6 +197,10 @@ impl ByteSource for Server {
         if let Some((status, _)) = self.refusing.lock().filter(|r| now_ns < r.1) {
             self.refused.lock().push((url.to_string(), now_ns / 1_000_000));
             return Err(nori_engine::OpenError::Status(status));
+        }
+        if self.forbidden.lock().iter().any(|u| u == url) {
+            self.refused.lock().push((url.to_string(), now_ns / 1_000_000));
+            return Err(nori_engine::OpenError::Status(403));
         }
         let gap = self.gap.lock().iter().find(|(u, ..)| u == url).map(|g| (g.1, g.2));
         let slow = match gap {
@@ -288,6 +295,10 @@ struct Extra {
     /// The device pulls this many frames a period and plays each pull this many µs later, as a cpal
     /// stream does.
     periods: Option<(usize, u64)>,
+    /// A provider resolving the songs' ids, as their addresses, to the URLs the server answers, as a
+    /// plugin's songs are.
+    #[cfg(feature = "core")]
+    resolver: Option<Arc<dyn nori_core::providers::ResolveStream>>,
 }
 
 /// Files each song is cut into with [`Extra::on_disk`].
@@ -295,6 +306,8 @@ const PIECES: usize = 3;
 
 struct Songs {
     server: Arc<Server>,
+    #[cfg(feature = "core")]
+    resolver: Option<Arc<dyn nori_core::providers::ResolveStream>>,
     lengths: Vec<(String, i64)>,
     store: Option<Arc<Store>>,
     pieces: Option<Arc<nori_testdir::TempDir>>,
@@ -308,6 +321,12 @@ impl Library for Songs {
             return Err(format!("{id}: its source is not the profile's"));
         }
         let duration_ms = self.lengths.iter().find(|(i, _)| i == id).map(|s| s.1);
+        #[cfg(feature = "core")]
+        let bytes: Arc<dyn ByteSource> = match &self.resolver {
+            Some(r) => Arc::new(nori_engine::core::Resolving::new(self.server.clone(), r.clone())),
+            None => self.server.clone(),
+        };
+        #[cfg(not(feature = "core"))]
         let bytes: Arc<dyn ByteSource> = self.server.clone();
         let url = self.server.moved.lock().iter().find(|(i, _)| i == id).map_or(id.to_string(), |m| m.1.clone());
         let source = match (&self.store, &self.pieces) {
@@ -582,7 +601,7 @@ impl Rig {
 
     /// Songs as (id, file, length ms).
     fn build(files: Vec<(String, Vec<u8>, i64)>, app: impl App + Send + 'static, settings: Settings, extra: Extra) -> Rig {
-        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, watch: watching, hold_ms, hint, periods } = extra;
+        let Extra { float, skip, server, store, on_disk, idle_release_ms, pace, memory_mb, watch: watching, hold_ms, hint, periods, #[cfg(feature = "core")] resolver } = extra;
         for (id, f, _) in &files {
             server.files.lock().push((id.clone(), Arc::new(f.clone())));
         }
@@ -633,7 +652,7 @@ impl Rig {
         let states = Arc::new(Mutex::new(Vec::new()));
         let (me, said) = (Arc::new(std::sync::OnceLock::<std::sync::Weak<Engine>>::new()), states.clone());
         let reader = me.clone();
-        let library = Songs { server: server.clone(), lengths, store, pieces, hint: hint.unwrap_or("wav") };
+        let library = Songs { server: server.clone(), #[cfg(feature = "core")] resolver, lengths, store, pieces, hint: hint.unwrap_or("wav") };
         let mut config = Config { memory_mb: memory_mb.unwrap_or(256), settings, watch: watching.map(nori_engine::watch::Watcher), ..Config::default() };
         config.idle_release_ms = idle_release_ms.unwrap_or(config.idle_release_ms);
         let engine = Engine::start_on(library, app, queue, Box::new(out), None, config, clock.clone(), move |e| {
@@ -3791,7 +3810,7 @@ fn status_current_on_events() {
     let mut list = Playlist::default();
     list.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
     let queue = TestQueue { list: Arc::new(Mutex::new(list)), skip: Vec::new() };
-    let library = Songs { server, lengths: vec![("a".into(), 4_000), ("b".into(), 4_000)], store: None, pieces: None, hint: "wav" };
+    let library = Songs { server, #[cfg(feature = "core")] resolver: None, lengths: vec![("a".into(), 4_000), ("b".into(), 4_000)], store: None, pieces: None, hint: "wav" };
     let card = common::card::Card::new();
     let clock = Virtual::default();
     let cell: Arc<std::sync::OnceLock<Arc<Engine>>> = Arc::default();
@@ -4579,6 +4598,43 @@ fn gaps(at: &[i64]) -> Vec<i64> {
 fn refused_with_gaps(rig: &Rig, id: &str, want: &[i64], why: &str) {
     let got = gaps(&rig.server.refused_at(id));
     assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= 25), "{why}: {id} refused at gaps of {got:?} ms, not {want:?}");
+}
+
+#[cfg(feature = "core")]
+/// A provider whose song `a` resolves to `a?visitor=<n>`, `n` counting the refusals it was told of plus one:
+/// a new visitor asked for each refused stream, as the YouTube Music plugin does.
+#[derive(Default)]
+struct Visitors(Mutex<u32>);
+
+#[cfg(feature = "core")]
+impl nori_core::providers::ResolveStream for Visitors {
+    fn resolve(&self, address: &str) -> Option<nori_core::client::NetResult<String>> {
+        Some(Ok(format!("{address}?visitor={}", *self.0.lock() + 1)))
+    }
+
+    fn refused(&self, _: &str) {
+        *self.0.lock() += 1;
+    }
+}
+
+/// A provider's stream refused (the 403 YouTube answers a visitor it serves only a minute of) is told
+/// to the provider and asked once more, at the URL the provider resolves next, and plays from there
+/// with nothing said.
+#[cfg(feature = "core")]
+#[test]
+fn a_refused_provider_stream_plays_from_the_url_resolved_next() {
+    let a = music(2.0, 65);
+    let songs = files(&[("a", &a)]);
+    let extra = Extra { resolver: Some(Arc::new(Visitors::default())), ..Extra::default() };
+    extra.server.forbidden.lock().push("a?visitor=1".into());
+    extra.server.files.lock().push(("a?visitor=2".into(), Arc::new(songs[0].1.clone())));
+    let rig = Rig::build(songs, sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize), "{:?}", rig.events.lock());
+    let asked: Vec<String> = rig.server.requests.lock().iter().map(|(u, _)| u.clone()).collect();
+    assert_eq!(asked.first().map(String::as_str), Some("a?visitor=1"), "{asked:?}");
+    assert!(asked.iter().skip(1).all(|u| u == "a?visitor=2") && asked.len() > 1, "asked again at the new URL only: {asked:?}");
+    assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Error { .. })), "nothing said: {:?}", rig.events.lock());
 }
 
 /// A server that answers every stream with an error status: the first song waits for one that may pass
