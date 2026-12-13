@@ -82,6 +82,9 @@ to pass. A skipped job counts only when the change did not require it.
 For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
 workflow edits and changes to the selector run all client checks. A rename counts at both paths.
 Edits confined to Rust integration tests do not rebuild the Android or iPod app.
+When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and Clippy.
+For example, editing `web/compress.sh` runs those checks and the web job. Editing
+`crates/testdir/src/lib.rs` still checks the clients that use the library.
 
 For a full run or a change that reaches `nori-engine`, two runners split the binary and
 integration tests. A third runs the library tests. Check all three results for the total.

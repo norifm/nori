@@ -17,6 +17,8 @@ class BuildSelection(unittest.TestCase):
     def test_selected_clients_and_shared_features(self):
         graph = workspace()
         for path, expected in {
+            "crates/testdir/tests/web_compress.rs": "-p nori-testdir",
+            "crates/testdir/src/lib.rs": "--workspace",
             "crates/cli/src/main.rs": "-p nori-cli -p nori-testdir",
             "crates/desktop/src/main.rs": "-p nori-desktop -p nori-testdir",
             "crates/desktop-ui/ui/app.slint": "-p nori-desktop -p nori-desktop-ui -p nori-testdir",

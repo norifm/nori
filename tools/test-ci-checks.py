@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ci_checks import ALL, CLIENT_JOBS, changed_paths, select
+from ci_checks import ALL, CLIENT_JOBS, changed_paths, runner_jobs, select
 
 
 class Checks(unittest.TestCase):
@@ -15,7 +15,22 @@ class Checks(unittest.TestCase):
         users = {crate: set() for crate in dirs.values()}
         users["nori-engine"] = {"nori-host", "nori-android"}
         users["nori-host"] = {"nori-ios", "nori-desktop", "nori-web"}
+        users["nori-testdir"] = {"nori-engine"}
         return select(paths, dirs, users)
+
+    def test_testdir_checks_do_not_change_its_library(self):
+        test = "crates/testdir/tests/web_compress.rs"
+        self.assertEqual(self.plan(test), ({"rust", "clippy"}, {"nori-testdir"}))
+        self.assertEqual(self.plan(test, "crates/testdir/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan(test, "crates/cli/src/main.rs")[1], {"nori-cli", "nori-testdir"})
+
+    def test_quick_checks_keep_other_clients_and_the_complete_change(self):
+        self.assertEqual(runner_jobs(*self.plan("tools/smoke.sh")), ({"android"}, True))
+        self.assertEqual(runner_jobs(*self.plan("web/compress.sh")), ({"web"}, True))
+        self.assertEqual(runner_jobs(*self.plan("AGENTS.md")), (set(), False))
+        self.assertEqual(runner_jobs(*self.plan("Cargo.lock")), (CLIENT_JOBS, False))
+        jobs = {"rust", "clippy", "web"}
+        self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
     def test_docs_and_forms_do_not_build_clients(self):
         forms = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/pull_request_template.md"]

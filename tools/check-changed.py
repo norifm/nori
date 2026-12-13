@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 
-from affected import ALWAYS, affected, workspace
+from affected import ALWAYS, affected, checkout_only, workspace
 
 
 def build_flags(selected):
@@ -57,10 +57,7 @@ def file_fingerprints(packages, build):
     tree = hashlib.sha256()
     crate_files = {name: hashlib.sha256() for name in packages.values()}
     for path in sorted(set(git_paths("ls-files", "--cached", "--others", "--exclude-standard"))):
-        # Only the checkout tests read these files. Many crates use the testdir library.
-        if (path in ("AGENTS.md", "crates/README.md")
-                or (path.startswith("crates/testdir/tests/") and path.endswith(".rs"))
-                or (path.startswith("docs/developers/") and path.endswith(".md"))):
+        if checkout_only(path):
             add_file(tree, path)
             continue
         crate = next((name for directory, name in packages.items() if path.startswith(directory)), None)

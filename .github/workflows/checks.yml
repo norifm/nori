@@ -53,8 +53,15 @@ jobs:
       - run: python3 tools/test-check-changed.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
+      - name: Test and lint the repository checks
+        if: steps.touched.outputs.repository == 'true'
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo test --locked -p nori-testdir
+          cargo clippy --locked -p nori-testdir --all-targets -- -D warnings
       - name: Check the crate map and links without building the workspace
-        if: "!contains(fromJSON(steps.touched.outputs.jobs), 'rust')"
+        if: steps.touched.outputs.repository == 'false' && !contains(fromJSON(steps.touched.outputs.jobs), 'rust')
         run: |
           rustc --edition 2021 --test crates/testdir/tests/agents_map.rs -o "$RUNNER_TEMP/check-map"
           CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE/crates/testdir" "$RUNNER_TEMP/check-map"

@@ -27,6 +27,13 @@ READ_BY = {
 ALWAYS = "nori-testdir"
 
 
+def checkout_only(path):
+    """Files used only by the repository checks. Many crates depend on the testdir library."""
+    return (path in ("AGENTS.md", "crates/README.md")
+            or (path.startswith("crates/testdir/tests/") and path.endswith(".rs"))
+            or (path.startswith("docs/developers/") and path.endswith(".md")))
+
+
 def workspace():
     """Each member's directory, and who depends on whom: `{name: those depending on it}`."""
     meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version=1", "--no-deps"]))
@@ -47,6 +54,8 @@ def affected(paths, dirs, users):
         return None
     touched = set()
     for path in paths:
+        if checkout_only(path):
+            continue
         touched |= {name for d, name in dirs.items() if path.startswith(d)}
         touched |= {name for prefix, name in READ_BY.items() if path.startswith(prefix)}
     pending, seen = list(touched), set(touched)
