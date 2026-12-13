@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -800,8 +801,8 @@ fun CoverCard(
     Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
         if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
         else Cover(coverUrl, size, radius = Radius.card, mark = mark)
-        Text(
-            title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        RemoteLine(
+            title, remote && subtitle.isBlank(), color = Color.Unspecified,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -819,27 +820,34 @@ fun CoverCard(
 fun RemoteLine(
     text: String, remote: Boolean, style: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    minLines: Int = 1, maxLines: Int = 1,
 ) {
+    if (!remote || text.isBlank()) {
+        Text(text, modifier, minLines = minLines, maxLines = maxLines, overflow = TextOverflow.Ellipsis, style = style, color = color)
+        return
+    }
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (remote) Icon(
-            Iconoir.CloudDownload, say.notInLibraryYet,
-            Modifier.padding(end = if (text.isEmpty()) 0.dp else 4.dp).size(with(LocalDensity.current) { style.fontSize.toDp() } + 1.dp), tint,
-        )
-        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
+        // Keep the cloud on the first line even when an artist card reserves two.
+        val density = LocalDensity.current
+        val line = if (maxLines > 1) Modifier.height(with(density) { style.lineHeight.toDp() }).align(Alignment.Top) else Modifier
+        Box(line.padding(end = 4.dp), contentAlignment = Alignment.Center) {
+            Icon(Iconoir.CloudDownload, say.notInLibraryYet, Modifier.size(with(density) { style.fontSize.toDp() } + 1.dp), tint)
+        }
+        Text(text, minLines = minLines, maxLines = maxLines, overflow = TextOverflow.Ellipsis, style = style, color = color)
     }
 }
 
-/** A round portrait, for artists; [remote] leads the line under it with the cloud, as a [CoverCard]'s. */
+/** A round artist portrait. The cloud leads the subtitle, or the name if there is no subtitle. */
 @Composable
 fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true) {
     Column(modifier.width(size).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(coverUrl, size, radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
         // Always two, so a shelf keeps its height while longer names scroll in.
-        Text(
-            name, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 7.dp),
+        RemoteLine(
+            name, remote && subtitle.isBlank(), minLines = 2, maxLines = 2, color = Color.Unspecified,
+            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), modifier = Modifier.padding(top = 7.dp),
         )
         RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
     }

@@ -153,8 +153,8 @@
                       <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>
-                        <span class="title">{c.name}</span>
-                        <span class="line clip">{#if c.remote}<Icon name="cloud-download" />{/if}{c.line}</span>
+                        <span class="title">{#if c.remote && !c.line}<Icon name="cloud-download" inline />{/if}{c.name}</span>
+                        <span class="line clip">{#if c.remote && c.line}<Icon name="cloud-download" inline />{/if}{c.line}</span>
                         <button
                           class="play"
                           onclick={(e) => {
@@ -176,7 +176,7 @@
                         <li animate:settle in:come out:go inert={v.libraryOnly && !!s.isExternal} class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
                           <button onclick={() => playOne(s)}>
                             <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
-                            <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>
+                            <span class="words"><span class="title clip">{#if s.isExternal && !s.artist}<Icon name="cloud-download" inline />{/if}{s.title}</span><span class="sub clip">{#if s.isExternal && s.artist}<Icon name="cloud-download" inline />{/if}{s.artist}</span></span>
                             <span class="len">{W.time(s.duration * 1000)}</span>
                           </button>
                         </li>
@@ -335,13 +335,6 @@
     margin-top: 2px;
     font-size: 13px;
     color: color-mix(in srgb, var(--ink) 70%, transparent);
-  }
-  .line :global(.icon),
-  .sub :global(.icon) {
-    width: 13px;
-    height: 13px;
-    margin-right: 4px;
-    vertical-align: -2px;
   }
   .play {
     margin-top: auto;

@@ -277,10 +277,10 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
                         remember(t.kind) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
                         color = ink.copy(alpha = 0.65f),
                     )
-                    Text(
-                        top.name, Modifier.padding(top = 6.dp),
+                    RemoteLine(
+                        top.name, top.remote && top.line.isBlank(), modifier = Modifier.padding(top = 6.dp),
                         style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                        color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = ink, maxLines = 2,
                     )
                     RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
                 }
