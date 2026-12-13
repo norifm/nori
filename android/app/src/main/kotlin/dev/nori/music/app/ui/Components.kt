@@ -690,6 +690,7 @@ fun LazyListScope.songRows(
      * song's own.
      */
     lines: List<String>? = null,
+    changedRow: dev.nori.music.app.vm.AlbumPlayingRow? = null,
     /**
      * Rows keyed by song alone (each once in the list) that fade and slide when the list changes under
      * them - a favourite unstarred, a mix drawn again - instead of the rows below jumping up in one frame.
@@ -730,15 +731,17 @@ fun LazyListScope.songRows(
         val at = rows?.get(k)?.toInt() ?: k
         val s = songs[at]
         val key = s.key
+        val stream = changedRow?.takeIf { it.stream.key == playingKey && it.row == key }?.stream
+        val playing = key == playingKey || stream != null
         val moving = animated || appear || keys != null
         val sheet = LocalPlayerSheet.current
         val modifier = if (moving) itemMotion() else Modifier
         val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
         SongRow(
             s, if (numbered) null else remember(s) { cover(s) },
-            onClick = { if (actions.tap(songs, at, from, playing = key == playingKey)) sheet.open() }, onMenu = opened,
+            onClick = { if (actions.tap(songs, at, from, playing = playing, stream = stream)) sheet.open() }, onMenu = opened,
             modifier = if (arrival != null) modifier.arriving(arrival) else modifier,
-            number = if (numbered) s.track.toInt() else null, playing = key == playingKey, downloaded = key in downloaded,
+            number = if (numbered) s.track.toInt() else null, playing = playing, downloaded = key in downloaded,
             selected = key in selected, onLongClick = opened,
             swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
             line = lines?.getOrNull(k) ?: s.line, pageWhole = pageWhole,

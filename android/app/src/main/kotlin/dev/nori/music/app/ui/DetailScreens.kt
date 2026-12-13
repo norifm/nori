@@ -276,6 +276,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     val stars = LocalRules.current.stars
     val list = rememberSongListState(actions)
     val nav = LocalNav.current
+    val changedRow by vm.changedRow.collectAsStateWithLifecycle(initialValue = null)
     val arrival = rememberArrival(detail != null)
     // The list head's year, count, length and quality once the songs are read; until then what the row that opened the page knew.
     val head = remember(detail, album) { detail?.let(say::albumCaption) ?: say.albumHintCaption(album.year.toInt(), album.songCount.toInt(), album.duration.toLong()) }
@@ -322,7 +323,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
                     if (disc.headed) item(key = "disc-$n", contentType = "disc") { SectionTitle(remember(disc) { say.discHeading(disc) }, Modifier.arriving(arrival), compact = true) }
                     songRows(
                         sealed, actions, list,
-                        numbered = true, rows = disc.songs, lines = disc.lines, arrival = arrival, from = from, pageWhole = whole, keys = keys,
+                        numbered = true, rows = disc.songs, lines = disc.lines, changedRow = changedRow, arrival = arrival, from = from, pageWhole = whole, keys = keys,
                     )
                 }
             }
