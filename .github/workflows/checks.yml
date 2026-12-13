@@ -244,7 +244,7 @@ jobs:
             git ls-files --stage -- '*.toml' Cargo.lock .cargo vendor
             cargo metadata --locked --format-version=1 --all-features --no-deps
           } > "$RUNNER_TEMP/graph-inputs"
-          echo "hash=$(sha256sum "$RUNNER_TEMP/graph-inputs" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+          echo "hash=$(sha256sum < "$RUNNER_TEMP/graph-inputs" | cut -c1-32)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: metadata
         with:
