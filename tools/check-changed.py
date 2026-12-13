@@ -12,7 +12,12 @@ import sys
 
 from affected import ALWAYS, affected, workspace
 
-DESKTOP_CRATES = {"nori-host", "nori-cli", "nori-desktop", "nori-desktop-ui", "nori-sign-in-window", "nori-output-cpal"}
+
+def build_flags(selected):
+    # Shared changes use the workspace feature set. A client on its own can reuse its normal build.
+    if selected is None or {"nori-cli", "nori-desktop"} <= selected:
+        return ["--workspace"]
+    return [flag for name in sorted(selected) for flag in ("-p", name)]
 
 
 def git_paths(*args):
@@ -108,10 +113,7 @@ def main():
         if stale:
             print("Regenerated from CHANGELOG.md and Cargo.lock, commit them too: " + " ".join(stale), flush=True)
     selected = affected(changes, packages, users)
-    # Keep the desktop's dependencies on the workspace feature set.
-    build = ["--workspace"]
-    if selected is not None and not selected & DESKTOP_CRATES:
-        build = [flag for name in sorted(selected) for flag in ("-p", name)]
+    build = build_flags(selected)
     selected = set(packages.values()) if selected is None else selected
     cache = Path("build/changed-tests.json")
 

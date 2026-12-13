@@ -1,11 +1,30 @@
 #!/usr/bin/env python3
-"""Check that the changed-test cache follows content through workspace dependencies."""
+"""Check which crates are built and when their cached tests expire."""
 import hashlib
 from pathlib import Path
 import runpy
 import unittest
 
-test_keys = runpy.run_path(str(Path(__file__).with_name("check-changed.py")))["test_keys"]
+from affected import affected, workspace
+
+changed = runpy.run_path(str(Path(__file__).with_name("check-changed.py")))
+test_keys = changed["test_keys"]
+
+
+class BuildSelection(unittest.TestCase):
+    def test_selected_clients_and_shared_features(self):
+        graph = workspace()
+        for path, expected in {
+            "crates/cli/src/main.rs": "-p nori-cli -p nori-testdir",
+            "crates/desktop/src/main.rs": "-p nori-desktop -p nori-testdir",
+            "crates/desktop-ui/ui/app.slint": "-p nori-desktop -p nori-desktop-ui -p nori-testdir",
+            "crates/android/src/lib.rs": "-p nori-android -p nori-testdir",
+            "crates/host/src/lib.rs": "--workspace",
+            "crates/sign-in-window/src/lib.rs": "--workspace",
+            "Cargo.lock": "--workspace",
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(changed["build_flags"](affected([path], *graph)), expected.split())
 
 
 class TestKeys(unittest.TestCase):

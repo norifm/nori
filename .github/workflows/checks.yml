@@ -48,6 +48,7 @@ jobs:
         run: git diff --check HEAD^1 HEAD
       - run: python3 tools/test-ci-checks.py
       - run: python3 tools/test-ci-caches.py
+      - run: python3 tools/test-check-changed.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
       - name: Check the crate map and links without building the workspace

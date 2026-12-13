@@ -38,8 +38,10 @@ an upgrade from the previous release and run each client.
 Use `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` for broad changes
 when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 
-`tools/check.sh changed` reuses passing tests when their crate, its workspace dependencies, and the
-shared build inputs match the last check. Clippy still runs. To run the selected tests again, use
+`tools/check.sh changed` builds just the affected packages and the repository checks for a
+terminal-only or desktop-only edit. Changes that reach both clients use the workspace feature set.
+Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
+match the last check. Clippy still runs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 
 ### Which regression tests to keep
@@ -681,7 +683,7 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
 | `python3 tools/test-release.py` | A release handoff works without a compiler or key, and fails on changed artifacts |
-| `python3 tools/test-check-changed.py` | Changed-crate test results expire when their inputs change |
+| `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |
 | `actionlint .github/workflows/*.yml` | The workflow files |
