@@ -708,7 +708,7 @@ impl Settings {
     /// [`Settings::backed_up`] and the saved profiles in it, read together: the files a backup takes for
     /// them (pictures, certificates) are those it names.
     pub fn backed_up_profiles(&self) -> (serde_json::Map<String, Value>, Vec<crate::settings::SavedServer>) {
-        self.prefs(|p| (save(p).iter().filter(|(k, _)| k.as_str() != "downloadFolders").map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
+        self.prefs(|p| (save(p).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
     }
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
@@ -732,7 +732,7 @@ impl Settings {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, library_pinned_playlists, library_pinned_albums, library_pinned_artists, ..restored };
+        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, library_pinned_playlists, library_pinned_albums, library_pinned_artists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -899,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn download_folders_stay_on_this_device() {
+    fn download_folders_and_local_api_access_stay_on_this_device() {
         let dir = nori_testdir::TempDir::new("download-folders");
         let settings = Settings::new();
         settings.open(&dir.path().join("prefs").to_string_lossy()).unwrap();
@@ -909,8 +909,12 @@ mod tests {
         change(&music);
         change(&card);
         change("");
-        let saved = settings.backed_up();
+        settings.edit_by_name("localApi", "true").unwrap();
+        let mut saved = settings.backed_up();
         assert!(!saved.contains_key("downloadFolders"));
+        assert!(!saved.contains_key("localApi"));
+        settings.edit_by_name("localApi", "false").unwrap();
+        saved.insert("localApi".into(), serde_json::json!({"b":true}));
         assert!(settings.edit_by_name("downloadFolder", "relative").is_none());
         let again = change(&card).prefs;
         assert_eq!(again.download_folders.previous, [music]);

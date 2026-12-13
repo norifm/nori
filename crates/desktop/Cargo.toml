@@ -10,11 +10,11 @@ name = "nori-desktop"
 path = "src/main.rs"
 
 [features]
-test-control = ["dep:serde", "dep:serde_json", "dep:png"]
+test-control = ["dep:png"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 png = { version = "0.18", optional = true }
 # The providers this client offers: a Subsonic server's and its plugins'.
 nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
@@ -86,5 +86,3 @@ nori-testdir = { path = "../testdir" }
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-skia"] }
 # The search page's states saved as pictures (search_tests.rs).
 png = "0.18"
-# The catalog, read by the Spanish screens test (words.rs).
-serde_json = "1"

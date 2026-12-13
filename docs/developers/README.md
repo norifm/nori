@@ -16,6 +16,7 @@ The [crate map](../../crates/README.md) lists the Rust crates and their responsi
 - **Write or port a client.** Read [Architecture](architecture.md), then
   [Writing a client](writing-a-client.md) and [Providers](providers.md).
 - **Change what users see.** Read [Nori Seasons](design.md) first, and check your screens against it.
+- **Control the desktop app from a launcher or script.** See the [local API](local-api.md).
 - **Write a plugin.** Start with [Plugins](plugins.md), build one with the
   [plugin tutorial](plugin-tutorial.md), and look things up in the [plugin reference](plugin-reference.md).
 - **Change the plugin host.** Read [The plugin host](plugin-host.md).

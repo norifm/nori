@@ -6632,6 +6632,10 @@ impl App {
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, i, found) => self.stand_ins_found(serial, i, found),
+            #[cfg(unix)]
+            Msg::PickOutput(id) => self.pick_device(id),
+            #[cfg(unix)]
+            Msg::OutputPicker => self.devices_watched(),
             Msg::Indexed(text) => {
                 self.say(&text, false);
                 self.library_changed();
@@ -7364,6 +7368,8 @@ impl App {
     fn devices_watched(&self) {
         let ui = self.ui();
         let open = devices_open(&ui);
+        #[cfg(unix)]
+        let open = open || self.session.as_ref().and_then(|s| s.local_api.as_ref()).is_some_and(|b| b.picking());
         if let Some(s) = &self.session {
             s.output_picker(open);
         }
@@ -7378,6 +7384,10 @@ impl App {
 
     /// The devices panel's rows: this computer, then the remote's devices, the one playing ticked.
     fn devices_shown(&self) {
+        #[cfg(unix)]
+        if let Some(bridge) = self.session.as_ref().and_then(|s| s.local_api.as_ref()) {
+            bridge.changed(crate::local_api::Watch::Outputs);
+        }
         let ui = self.ui();
         let remote = self.session.as_ref().and_then(|s| s.remote());
         let cast = self.cast();
@@ -7626,6 +7636,13 @@ impl App {
         };
         if changed.is_none() {
             self.say(&format!("{name}: not a setting"), true);
+        }
+        #[cfg(unix)]
+        if name == "localApi" {
+            if let Some(session) = &mut self.session {
+                session.local_api_changed(&self.root);
+                self.devices_watched();
+            }
         }
         if matches!(name, "language" | "trayIcon" | "pluginsOff") {
             self.window_settings();
@@ -8489,6 +8506,10 @@ impl App {
         let Some(s) = &self.session else { return };
         let ui = self.ui();
         let now = s.now();
+        #[cfg(unix)]
+        if let Some(bridge) = &s.local_api {
+            bridge.changed(crate::local_api::Watch::Player);
+        }
         // Copy the queue only when it changed.
         let queue = s.queue_stale(self.queue.as_ref()).then(|| s.queue_shown(self.queue.as_ref()));
         let playing = now.playing;

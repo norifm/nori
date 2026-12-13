@@ -60,6 +60,10 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
+    #[cfg(unix)]
+    PickOutput(String),
+    #[cfg(unix)]
+    OutputPicker,
     Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
@@ -271,6 +275,8 @@ pub fn check_login(root: &nori_host::desktop::Root, draft: SavedServer, how: nor
 
 /// One open server profile; its messages come tagged with its id.
 pub struct Session {
+    #[cfg(unix)]
+    pub local_api: Option<crate::local_api::Bridge>,
     pub id: u64,
     host: nori_host::session::Session,
     tx: Tx,
@@ -310,7 +316,21 @@ impl Session {
             kind: DeviceKind::Desktop,
             out,
         };
-        Ok(Session { id, host: nori_host::desktop::open(o)?, tx })
+        let host = nori_host::desktop::open(o)?;
+        Ok(Session {
+            #[cfg(unix)]
+            local_api: crate::local_api::start(host.clone(), root.plugins().host.clone(), tx.clone(), id),
+            id, host, tx,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn local_api_changed(&mut self, root: &nori_host::desktop::Root) {
+        if root.app.settings.with_prefs(|p| p.local_api) != Some(true) {
+            self.local_api = None;
+        } else if self.local_api.is_none() {
+            self.local_api = crate::local_api::start(self.host.clone(), root.plugins().host.clone(), self.tx.clone(), self.id);
+        }
     }
 
     fn sender(&self) -> impl Fn(Msg) + Send + 'static {

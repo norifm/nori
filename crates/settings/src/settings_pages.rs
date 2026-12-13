@@ -501,6 +501,9 @@ impl Page<'_> {
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
         out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("updateImports")]));
         let mut devices = vec![self.setting("remoteControl")];
+        if cfg!(unix) && self.client == SettingsClient::Desktop {
+            devices.push(self.setting("localApi"));
+        }
         match self.client {
             SettingsClient::Phone => devices.push(self.setting("queueOffer")),
             SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),
@@ -642,7 +645,7 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
         // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's.
-        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon"];
+        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -702,8 +705,11 @@ mod tests {
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
         let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);
         assert!(desktop.iter().any(|n| n == "soundBypass"));
+        assert!(!d.local_api);
+        assert_eq!(desktop.iter().any(|n| n == "localApi"), cfg!(unix));
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Web] {
             let has = names(&every_row(client, &d, &facts()), false);
+            assert!(!has.iter().any(|n| n == "localApi"));
             for window in ["closeKeepsPlaying", "trayIcon"] {
                 assert!(desktop.iter().any(|n| n == window) && !has.iter().any(|n| n == window), "{window} offered by {client:?}");
             }
