@@ -3286,7 +3286,9 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // A drop has landed when the queue is no longer the one it was sent against, or the player has
     // answered the move with the queue as it was. On that frame the rows are laid out where they were
     // already drawn: their shifts go (before this frame is laid out) and they do not also slide there.
-    val landed = drag.landed(state.queue, answered)
+    val displayed = remember(queue, order) { QueueOrder(queue, order) }
+    val landed = drag.landed(displayed, answered)
+    val dragging = drag.from != null
     SideEffect { if (landed) drag.clear() }
     // The last row is cut off dead straight where the list ends, a few pixels above the song's title,
     // and those few pixels are the ones that flickered as a panel came or went: a row half drawn, over
@@ -3332,7 +3334,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 }
             },
         state = list,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = QUEUE_LIFT_ROOM, end = QUEUE_LIFT_ROOM, top = QUEUE_FADE_IN),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = QUEUE_FADE_IN),
     ) {
         keyedItems(
             entries.size,
@@ -3344,7 +3346,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 Caption(
                     say.history,
                     Modifier.animateItem(fadeInSpec = null, placementSpec = if (reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold), fadeOutSpec = null)
-                        .padding(top = 4.dp, bottom = 6.dp),
+                        .padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 4.dp, bottom = 6.dp),
                 )
                 return@keyedItems
             }
@@ -3389,7 +3391,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 Modifier.fillMaxWidth()
                     .animateItem(
                         fadeInSpec = if (back != null) null else AppMotion.fadeIn(),
-                        placementSpec = if (landed || reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
+                        placementSpec = if (dragging || reshuffled) null else AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
                         // A song that left the queue goes at once. Faded out, it stayed behind where it
                         // was when the fade never finished (a queue replaced or refilled under the panel):
                         // a whole old list drawn still over the real one, which scrolled under it.
@@ -3411,20 +3413,16 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         .drawBehind {
                             if (drag.liftKey != key) return@drawBehind
                             val l = drag.lift.floatValue
-                            // A little past the cover and the remove button on either side, its corners round the cover's.
-                            val out = QUEUE_LIFT_ROOM.toPx()
                             val corner = androidx.compose.ui.geometry.CornerRadius((Radius.cover + QUEUE_LIFT_ROOM).toPx())
-                            val at = Offset(-out, 0f)
-                            val area = androidx.compose.ui.geometry.Size(size.width + 2 * out, size.height)
-                            drawRoundRect(look.color(CoverLook.BACKGROUND), at, area, corner, alpha = l)
-                            drawRoundRect(look.color(CoverLook.VEIL_13), at, area, corner, alpha = l)
+                            drawRoundRect(look.color(CoverLook.BACKGROUND), cornerRadius = corner, alpha = l)
+                            drawRoundRect(look.color(CoverLook.VEIL_13), cornerRadius = corner, alpha = l)
                         }
                         .onGloballyPositioned { if (drag.rowHeight == 0f) drag.rowHeight = it.size.height.toFloat() },
                 ) {
                     // The song playing only gives a little and comes back: a swipe does not stop the music
                     // (the × does, on purpose). Leftwards only: rightwards from the edge is the back gesture's.
                     val taken = if (i in kept || !edits) null else take
-                    SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize(), swipeColours, reveal = true, inset = 12.dp)
+                    SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize().padding(horizontal = QUEUE_LIFT_ROOM), swipeColours, reveal = true, inset = 12.dp)
                     val seen = remember { RowPlace() }
                     val links = if (edits) rememberRowLinks() else null
                     val move = if (!reorderable || at <= now) Modifier else {
@@ -3487,7 +3485,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                         // In list order a move changes the songs but leaves the row indexes equal.
                                         // Compose can keep the earlier, equal value in rememberUpdatedState.
                                         if (target != at && rowsNow == rows && queueNow == queue) {
-                                            drag.landing = Pending(queue, vm.move(i, order[target]))
+                                            drag.landing = Pending(displayed, vm.move(i, order[target]))
                                         } else drag.clear()
                                     }
                                 }
@@ -3499,9 +3497,12 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                             .touchedInSight(seen, null)
                             .remoteRow(links, into = i !in kept)
                             .then(if (played) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
-                            .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered).clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } } else Modifier)
+                            .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered)
+                                // The initial press and the lifted row share the same outline.
+                                .clip(RoundedCornerShape(Radius.cover + QUEUE_LIFT_ROOM))
+                                .clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } } else Modifier)
                             .then(move)
-                            .padding(vertical = 6.dp),
+                            .padding(horizontal = QUEUE_LIFT_ROOM, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -3537,7 +3538,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 at == now && at < order.lastIndex,
                 enter = androidx.compose.animation.fadeIn(AppMotion.fadeIn(delayMs = stage.moveMs)),
                 exit = androidx.compose.animation.ExitTransition.None,
-            ) { Caption(say.upNext, Modifier.padding(top = 14.dp, bottom = 6.dp)) }
+            ) { Caption(say.upNext, Modifier.padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 14.dp, bottom = 6.dp)) }
             }
         }
     }

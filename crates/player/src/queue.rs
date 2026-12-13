@@ -30,14 +30,15 @@ pub fn place(n: usize, cur: usize, chosen: impl Fn(usize) -> bool, order: Option
     Placement { at, order: Some(next) }
 }
 
-/// The play order when shuffle is turned on: the current song first, the hand-added run after it in
-/// order, the rest shuffled, the queue's own songs (autofill) after the ones the user chose.
-pub(crate) fn shuffle_around(n: usize, cur: usize, hand: impl Fn(usize) -> Hand, seed: u64) -> Vec<usize> {
+/// Keep history and the hand-added run around the current song. A new queue has no history,
+/// even if its first song was picked from the middle of the list.
+pub(crate) fn shuffle_around(n: usize, cur: usize, history: usize, hand: impl Fn(usize) -> Hand, seed: u64) -> Vec<usize> {
     let run = (cur + 1..n).find(|&i| !hand(i).by_user()).unwrap_or(n);
-    let (mut chosen, mut own): (Vec<usize>, Vec<usize>) = (0..cur).chain(run..n).partition(|&i| hand(i) != Hand::Auto);
+    let (mut chosen, mut own): (Vec<usize>, Vec<usize>) = (history..cur).chain(run..n).partition(|&i| hand(i) != Hand::Auto);
     shuffle(&mut chosen, seed);
     shuffle(&mut own, seed);
     let mut order = Vec::with_capacity(n);
+    order.extend(0..history);
     order.extend((cur..run).chain(chosen).chain(own));
     order
 }
@@ -364,7 +365,7 @@ mod tests {
         assert_eq!(p.order, Some(vec![3, 0, 4, 5, 1, 2]));
 
         // Shuffle keeps current and hand added first.
-        let o = shuffle_around(7, 1, |i| if i == 2 || i == 3 { Hand::Next } else { Hand::No }, 42);
+        let o = shuffle_around(7, 1, 0, |i| if i == 2 || i == 3 { Hand::Next } else { Hand::No }, 42);
         assert_eq!(&o[..3], &[1, 2, 3]);
         let mut rest = o[3..].to_vec();
         rest.sort();

@@ -11466,6 +11466,15 @@ pub(crate) mod tests {
     /// takes its new order, the rows are already where they end, with nothing sliding back.
     #[test]
     fn a_dropped_queue_song_lands_where_it_is_let_go() {
+        check_queue_drop(true, false);
+    }
+
+    #[test]
+    fn a_dropped_queue_song_stays_put_if_the_first_frame_is_late() {
+        check_queue_drop(false, true);
+    }
+
+    fn check_queue_drop(shuffle: bool, late: bool) {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -11475,7 +11484,7 @@ pub(crate) mod tests {
         ui.set_picks_loaded(true);
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
-        ui.set_shuffle(true);
+        ui.set_shuffle(shuffle);
         let row = |i: i32, n: i32| SongRow { title: format!("Song {n}").into(), index: i, playing: i == 0, ..Default::default() };
         let queue = Rc::new(VecModel::from((0..6).map(|i| row(i, i)).collect::<Vec<_>>()));
         ui.set_queue(ModelRc::from(queue.clone()));
@@ -11488,14 +11497,15 @@ pub(crate) mod tests {
             let mut order: Vec<i32> = (0..6).collect();
             let n = order.remove(from as usize);
             order.insert(to as usize, n);
-            for (i, n) in order.into_iter().enumerate() {
-                model.set_row_data(i, row(i as i32, n));
-            }
+            settle(&model, order.into_iter().enumerate().map(|(i, n)| row(if shuffle { n } else { i as i32 }, n)).collect());
         });
         ui.show().unwrap();
-        let pass = |ms: u64| {
+        let advance = |ms: u64| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
             slint::platform::update_timers_and_animations();
+        };
+        let pass = |ms: u64| {
+            advance(ms);
             ui.window().take_snapshot().unwrap()
         };
         pass(1000);
@@ -11511,9 +11521,10 @@ pub(crate) mod tests {
         pointer(PointerReleased { position: at(363.0), button: Left });
         pass(60);
         assert!(moves.borrow().is_empty(), "still gliding into its slot");
-        pass(100);
+        // The event loop can run timers without painting between them.
+        if late { advance(100); } else { pass(100); }
         assert_eq!(*moves.borrow(), [(1, 3)], "Song 1 lands two rows down, once");
-        let landed = pass(1);
+        let landed = pass(if late { 32 } else { 1 });
         let settled = pass(1000);
         assert!(landed.as_slice() == settled.as_slice(), "the rows land in place, without sliding back first");
     }
@@ -11539,7 +11550,7 @@ pub(crate) mod tests {
         let pass = |ms: u64| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
             slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            ui.window().take_snapshot().unwrap()
         };
         pass(1000);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
@@ -11552,7 +11563,8 @@ pub(crate) mod tests {
             pass(16);
         }
         ui.window().dispatch_event(PointerReleased { position: at(662.0), button: Left });
-        pass(16);
+        let landed = pass(32);
+        assert!(landed.as_slice() == pass(300).as_slice(), "lyrics rows still moving after the drop");
         assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
     }
 
@@ -11582,7 +11594,7 @@ pub(crate) mod tests {
         let pass = |ms: u64| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
             slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
+            ui.window().take_snapshot().unwrap()
         };
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         // Up the names' column from the foot of the page: each touch area pressed and dragged 70 px up,
@@ -11594,9 +11606,11 @@ pub(crate) mod tests {
                 ui.window().dispatch_event(PointerPressed { position: at, button: Left });
                 ui.window().dispatch_event(PointerMoved { position: up });
                 pass(16);
+                pass(180);
                 ui.window().dispatch_event(PointerReleased { position: up, button: Left });
-                pass(16);
+                let landed = pass(32);
                 if !moved.borrow().is_empty() {
+                    assert!(landed.as_slice() == pass(300).as_slice(), "ranked rows still moving after the drop");
                     break;
                 }
             }
@@ -11610,6 +11624,14 @@ pub(crate) mod tests {
         pass(1000);
         drag();
         assert!(moved.borrow().is_empty(), "{:?}", moved.borrow());
+
+        // Home uses the same drag on a separate page.
+        ui.set_view(View::HomeRows);
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        ui.set_sub_rows(crate::settings::home_rows(&prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), crate::look::Today { month: 10, day: 19, southern: false }));
+        pass(1000);
+        drag();
+        assert_eq!(moved.borrow().first().map(|m| m.0), Some(crate::settings::HOME_ROW));
     }
 
     /// A profile held over the middle of a row that takes it is dropped on that row once let go, and moves

@@ -885,11 +885,14 @@ if (!only || only.includes("queue")) {
 
   // The pane can still be sliding out when its button turns off.
   await page.waitForSelector("#queue", { hidden: true });
-  // Shuffle puts the playing song first. Follow it only while resting on it.
+  // Shuffle keeps history intact. Follow the playing song only while resting on it.
   await playAlbum(album("Long Album", "Nori E2E"), 4);
   await pane("queue");
   const shuffle = ".modes .mode[aria-label='Shuffle']";
   const playingTop = () => page.$eval("#queue .current", (row) => row.getBoundingClientRect().top);
+  const history = () => page.$$eval("#queue .past .title", (titles) => titles.map((el) => el.textContent).join());
+  const played = await history();
+  expect(played.length > 0, "the album has history before shuffle");
   const top = await playingTop();
   for (const following of [true, false]) {
     if (!following) await page.$eval("#queue", (list) => new Promise((resolve) => {
@@ -900,6 +903,7 @@ if (!only || only.includes("queue")) {
     for (const on of [true, false]) {
       await page.click(shuffle);
       await page.waitForSelector(shuffle + `[aria-pressed='${on}']`, { timeout: 5000 });
+      expect(await history() === played, "Shuffle keeps played songs in order");
       if (following) expect(Math.abs(await playingTop() - top) < 1, "Shuffle keeps the playing row in place");
       else expect(await page.$eval("#queue", (list) => list.scrollTop === 0), "Shuffle keeps the start of the list in view");
     }

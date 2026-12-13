@@ -5986,24 +5986,17 @@ component QueueView inherits Rectangle {
     property <length> drag-start;
     property <bool> dragging: false;
     // Let go: the held row glides into its slot (dropping), then the move is sent and every row is drawn
-    // at its new place at once (landing), so nothing slides back first.
+    // at its new place. A frame may arrive long after the timer fires.
     property <bool> dropping;
-    property <bool> landing;
     Timer {
         interval: Motion.reduced ? 1ms : 120ms;
         running: root.dropping;
         triggered => {
             root.dropping = false;
-            root.landing = true;
             root.move(root.queue[root.drag-from].index, root.queue[root.drag-to].index);
             root.drag-from = -1;
             root.drag-dy = 0;
         }
-    }
-    Timer {
-        interval: 16ms;
-        running: root.landing;
-        triggered => { root.landing = false; }
     }
     // The row of the song playing: songs land after it.
     // Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first).
@@ -6137,6 +6130,9 @@ component QueueView inherits Rectangle {
                 property <length> shift: i == root.drag-from ? root.drag-dy
                     : root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? -54px
                     : root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? 54px : 0;
+                // Once the model has moved, the drag offsets must disappear on the next paint.
+                property <bool> slide: root.drag-from >= 0 && !(i == root.drag-from && root.dragging) && !Motion.reduced;
+                animate shift { duration: i == root.drag-from ? 120ms : 160ms; enabled: self.slide; easing: ease-out; }
                 Timer {
                     interval: 16ms;
                     running: !parent.opened;
@@ -6167,8 +6163,9 @@ component QueueView inherits Rectangle {
                     opacity: root.edge(qrow.top + self.y, self.height);
                 }
                 Rectangle {
-                    y: qrow.caption-h + qrow.shift;
-                    animate y { duration: (i == root.drag-from && root.dragging) || root.landing || Motion.reduced ? 0ms : i == root.drag-from ? 120ms : 160ms; enabled: !((i == root.drag-from && root.dragging) || root.landing || Motion.reduced); easing: ease-out; }
+                    property <length> top-inset: qrow.caption-h;
+                    animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
+                    y: self.top-inset + qrow.shift;
                     height: 54px;
                     // Concentric with the cover: its 8 px corner and the 7 px around it.
                     border-radius: 15px;
@@ -6612,8 +6609,6 @@ global RankDrag {
     in-out property <length> tall;
     in-out property <length> dy;
     in-out property <int> by;
-    // Let go: every row is drawn at its new place at once.
-    in-out property <bool> landing;
     // A profile held over a row that takes it (empty: none).
     in-out property <string> onto;
 }
@@ -6655,7 +6650,7 @@ component RankPlate inherits Rectangle {
     z: root.held ? 1 : 0;
     plate := Rectangle {
         y: root.held ? RankDrag.dy : root.passed-down ? -RankDrag.tall : root.passed-up ? RankDrag.tall : 0;
-        animate y { duration: root.held || RankDrag.landing || Motion.reduced ? 0ms : 160ms; enabled: !(root.held || RankDrag.landing || Motion.reduced); easing: ease-out; }
+        animate y { duration: 160ms; enabled: root.dragging && !root.held && !Motion.reduced; easing: ease-out; }
         height: root.height;
         clip: true;
         // Its part of the group's card, outlined as a [Plate] is: the ends round where the group ends, or
@@ -6685,7 +6680,6 @@ component RankPlate inherits Rectangle {
                     self.dragged = false;
                 }
                 if e.kind == PointerEventKind.up && root.held {
-                    RankDrag.landing = true;
                     if RankDrag.onto != "" {
                         root.dropped(root.item.name, RankDrag.onto);
                     } else if RankDrag.by != 0 {
@@ -6740,11 +6734,6 @@ component RankPlate inherits Rectangle {
             visible: !root.item.last && !root.held;
             background: Theme.hairline;
         }
-    }
-    Timer {
-        interval: 16ms;
-        running: RankDrag.landing;
-        triggered => { RankDrag.landing = false; }
     }
 }
 

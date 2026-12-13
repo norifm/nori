@@ -68,6 +68,24 @@ When requesting a test in review, name the regression and explain why existing c
 Preserve earlier coverage. If a test makes an incorrect assumption, explain the change and
 show how the original case remains covered.
 
+### Check a queue drop
+
+For a drag, check the first frame after the order changes as well as the final order. Advance
+the test clock without drawing a frame between the drop and the update. A 16 ms timer can
+expire before a busy window paints.
+
+For a device check, record one move between two distinct titles with the queue at rest before
+and after. Run the following with the left, top, width and height of the area containing both
+titles in pixels. Keep playback controls and the clock outside that area.
+
+```sh
+python3 tools/check-queue-drop.py drop.mp4 136 460 240 192
+```
+
+The check uses FFmpeg and reports the frame where the titles reached their new order and
+whether they jumped back. Run it separately with shuffle on and off. A clip that includes the
+reverse gesture will look like a jump back.
+
 ### What CI runs
 
 The [Checks workflow](../../.github/workflows/checks.yml) tests the proposed merge for every

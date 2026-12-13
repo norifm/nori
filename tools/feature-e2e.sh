@@ -1969,15 +1969,14 @@ else:
     "$app" do next >/dev/null
     check "the next song starts" wait_until 10 moved_on
     check "the rows under the caption stay where they were" wait_until 5 stays
-    # Scroll back into History. Shuffle removes it, then puts it back above the playing song.
-    # Following that song's key on the second tap would hide History again.
+    # Scroll back into History. Neither shuffle toggle should move it back into Playing next.
     adb shell input swipe "$x" "$y" "$x" "$((y + 3 * step))" 150
     history_first() { queue_panel rows | head -1 | grep -q '^Long Track 01 '; }
     check "scrolled back to the start of History" wait_until 5 history_first
     tapnode content-desc Shuffle
     check "shuffle turns on" wait_for shuffle True 5
     current_first() { queue_panel rows | head -1 | grep -q "^$(field title) "; }
-    check "the order starts with the current song" wait_until 5 current_first
+    check "shuffle keeps played songs in History" wait_until 5 history_first
     tapnode content-desc Shuffle
     check "shuffle turns off again" wait_for shuffle False 5
     check "the queue still shows the start of History" wait_until 5 history_first

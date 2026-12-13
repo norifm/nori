@@ -46,6 +46,9 @@ internal fun reorderShift(at: Int, from: Int, target: Int, offset: Float, rowHei
     else -> 0f
 }
 
+/** A normal move changes the list. A shuffled move changes only the play order. */
+internal data class QueueOrder(val songs: List<*>, val order: List<Int>)
+
 /**
  * The queue panel's drag to reorder. Written by the gesture and read where the rows are drawn
  * ([shift], from a `graphicsLayer`), so a frame of the drag moves layers and recomposes no row.
@@ -66,7 +69,7 @@ internal class QueueDrag {
     /** The highest row a drop may land on: the one after the song playing. */
     var first = 0
     /** The move a drop sent, against the queue it was drawn from: the rows hold their places until it is answered. */
-    var landing by mutableStateOf<Pending<Any>?>(null)
+    var landing by mutableStateOf<Pending<QueueOrder>?>(null)
 
     /** Where the row held would land; null while none is held. */
     fun target(): Int? = from?.let { reorderTarget(it, offset.floatValue, rowHeight, size, first) }
@@ -94,7 +97,7 @@ internal class QueueDrag {
      * Whether a drop has landed: the queue on the page is another than the one it was sent against, or the
      * player has answered the move ([answered], read in the same composition as [queue]) and left it as it was.
      */
-    fun landed(queue: Any, answered: Long): Boolean = landing?.let { it.asked !== queue || it.answeredBy(answered) } == true
+    fun landed(queue: QueueOrder, answered: Long): Boolean = landing?.let { it.asked != queue || it.answeredBy(answered) } == true
 
     fun clear() {
         from = null
