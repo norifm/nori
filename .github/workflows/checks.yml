@@ -196,13 +196,7 @@ jobs:
           tool: cargo-nextest
       - env:
           TMPDIR: /dev/shm
-        run: |
-          if [[ $GITHUB_REF == refs/pull/283/merge ]]; then
-            log="$RUNNER_TEMP/desktop-verbose"
-            cargo test -v --config "$FONTCONFIG_LINKS" -p nori-desktop --no-run 2>"$log" || { grep -v 'Running `' "$log" | tail -70; exit 1; }
-            grep -E '^ *(Dirty|Finished|Compiling) ' "$log"
-          fi
-          cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
+        run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         run: |
           cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
