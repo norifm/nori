@@ -4,9 +4,10 @@
 //! A polyphase Kaiser-windowed sinc: flat to 0.45 of the lower rate, at least 100 dB down past 0.5 of it.
 //! Ratios with at most [`EXACT_PHASES`] steps get a row per output position; others interpolate between
 //! [`PHASES`] rows. Output positions are counted in exact fractions (no drift). The filter is zero-phase and
-//! holds back half its taps of input (under 2 ms). At the same rate only the channels are converted.
+//! holds back half its taps of input (under 2 ms). At the same rate only channels and encoding can change.
 
 use std::sync::Arc;
+use wide::f32x4;
 
 use crate::dither::Dither;
 use crate::pcm::Encoding;
@@ -65,10 +66,10 @@ impl Table {
         let half = taps as f64 / 2.0;
         let i0_beta = bessel_i0(beta);
         let mut coef = vec![0f32; (phases + 1) * taps];
+        let mut h = vec![0f64; taps];
         for p in 0..=phases {
             let frac = p as f64 / phases as f64;
             let row = &mut coef[p * taps..(p + 1) * taps];
-            let mut h = vec![0f64; taps];
             for (k, v) in h.iter_mut().enumerate() {
                 // Tap k reads input sample (i - taps/2 + 1 + k) for an output at i + frac.
                 let t = k as f64 - (half - 1.0) - frac;
@@ -110,22 +111,26 @@ impl Tables {
     }
 }
 
+/// Bound the history allocation independently of the size of the caller's buffers.
+const INPUT_BLOCK: usize = 1024;
+/// Render into a small stack buffer to dither stereo samples in batches.
+const OUTPUT_BLOCK: usize = 64;
+
 pub struct Resampler {
     in_ch: usize,
     out_ch: usize,
     /// Channels the filter runs on: the fewer of the two.
     ch: usize,
-    /// None at the same rate: only the channels change.
+    /// None at the same rate: only channels or encoding can change.
     table: Option<Arc<Table>>,
     /// The ratio in lowest terms: `num` input samples per `den` output samples.
-    num: u64,
-    den: u64,
-    /// The next output's place: input sample `at` (counted from the stream's start) and `frac / den` on.
-    at: i64,
-    frac: u64,
-    /// Input held, `ch` channels interleaved; the first frame is input sample `base` (negative: leading silence).
-    hist: Vec<f32>,
-    base: i64,
+    num: usize,
+    den: usize,
+    /// The first sample held is the first tap of the next output, at phase frac / den.
+    frac: usize,
+    /// Separate channels so four consecutive taps can load four consecutive samples.
+    /// The right channel stays empty for mono.
+    hist: [Vec<f32>; 2],
     dither: Dither,
 }
 
@@ -137,31 +142,33 @@ impl Resampler {
         if !matches!(in_ch, 1 | 2) || !matches!(out_ch, 1 | 2) {
             return None;
         }
-        let g = gcd(in_rate as u64, out_rate as u64);
+        let g = gcd(in_rate as u64, out_rate as u64) as usize;
         let table = (in_rate != out_rate).then(|| tables.get(in_rate as u32, out_rate as u32));
         let ch = in_ch.min(out_ch) as usize;
-        let lead = table.as_ref().map_or(0, |t| t.taps / 2 - 1);
-        Some(Resampler {
+        let taps = table.as_ref().map_or(1, |t| t.taps);
+        let mut r = Resampler {
             in_ch: in_ch as usize,
             out_ch: out_ch as usize,
             ch,
             table,
-            num: in_rate as u64 / g,
-            den: out_rate as u64 / g,
-            at: 0,
+            num: in_rate as usize / g,
+            den: out_rate as usize / g,
             frac: 0,
-            hist: vec![0.0; lead * ch],
-            base: -(lead as i64),
+            hist: std::array::from_fn(|c| if c < ch { Vec::with_capacity(taps + INPUT_BLOCK) } else { Vec::new() }),
             dither: Dither::new(),
-        })
+        };
+        r.reset();
+        Some(r)
     }
 
     /// Back to where [`Resampler::new`] starts, keeping the table and the buffer's memory.
     pub fn reset(&mut self) {
-        let lead = self.table.as_ref().map_or(0, |t| t.taps / 2 - 1);
-        (self.at, self.frac, self.base) = (0, 0, -(lead as i64));
-        self.hist.clear();
-        self.hist.resize(lead * self.ch, 0.0);
+        let lead = self.latency_frames().saturating_sub(1);
+        self.frac = 0;
+        for h in &mut self.hist[..self.ch] {
+            h.clear();
+            h.resize(lead, 0.0);
+        }
         self.dither.reset();
     }
 
@@ -173,134 +180,173 @@ impl Resampler {
     /// Converts all of `input` (interleaved, `in_enc`) into the start of `output`. Returns (consumed, produced)
     /// bytes; None when the output is too small (nothing taken).
     pub fn process(&mut self, input: &[u8], in_enc: Encoding, output: &mut [u8], out_enc: Encoding) -> Option<(usize, usize)> {
-        let (wi, wo) = (in_enc.width(), out_enc.width());
-        let n = input.len() / (wi * self.in_ch);
-        if n == 0 {
-            return Some((0, 0));
+        let (wi, wo) = (in_enc.width() * self.in_ch, out_enc.width() * self.out_ch);
+        let n = input.len() / wi;
+        if self.table.is_none() && self.in_ch == self.out_ch && in_enc == out_enc {
+            let bytes = n * wi;
+            output.get_mut(..bytes)?.copy_from_slice(&input[..bytes]);
+            return Some((bytes, bytes));
         }
-        let cap = output.len() / (wo * self.out_ch);
-        let made = self.can_make(self.base + (self.hist.len() / self.ch) as i64 + n as i64);
-        if made > cap {
+        // Check the whole request before changing any history or dither state. The engine can retry.
+        let made = self.can_make(n)?;
+        if made > output.len() / wo {
             return None;
         }
-        let samples = n * self.in_ch;
-        if wi == 4 {
-            keep(&mut self.hist, &input.as_chunks::<4>().0[..samples], self.in_ch, self.ch, f32::from_le_bytes);
+        let mut output = &mut output[..made * wo];
+        for block in input[..n * wi].chunks(INPUT_BLOCK * wi) {
+            let count = if n <= INPUT_BLOCK { made } else { self.can_make(block.len() / wi)? };
+            match in_enc {
+                Encoding::Float => self.keep(block.as_chunks::<4>().0, f32::from_le_bytes),
+                Encoding::Pcm16 => self.keep(block.as_chunks::<2>().0, |b| i16::from_le_bytes(b) as f32 / 32768.0),
+            }
+            let (dst, rest) = output.split_at_mut(count * wo);
+            self.render(dst, out_enc);
+            output = rest;
+        }
+        Some((n * wi, made * wo))
+    }
+
+    // Output k fits while (frac + k * num) / den is below the number of complete windows.
+    fn can_make(&self, n: usize) -> Option<usize> {
+        let taps = self.table.as_ref().map_or(1, |t| t.taps);
+        let starts = (self.hist[0].len() + n).saturating_sub(taps - 1);
+        (starts as u128 * self.den as u128).saturating_sub(self.frac as u128).div_ceil(self.num as u128).try_into().ok()
+    }
+
+    fn keep<const W: usize>(&mut self, input: &[[u8; W]], load: impl Fn([u8; W]) -> f32) {
+        let [l, r] = &mut self.hist;
+        if self.in_ch == 1 {
+            l.extend(input.iter().map(|&b| load(b)));
+        } else if self.ch == 1 {
+            l.extend(input.as_chunks::<2>().0.iter().map(|f| (load(f[0]) + load(f[1])) * 0.5));
         } else {
-            keep(&mut self.hist, &input.as_chunks::<2>().0[..samples], self.in_ch, self.ch, |b| i16::from_le_bytes(b) as f32 / 32768.0);
-        }
-        let mut out = [0f32; 2];
-        for k in 0..made {
-            self.next(&mut out);
-            for c in 0..self.out_ch {
-                let v = out[c.min(self.ch - 1)];
-                let at = (k * self.out_ch + c) * wo;
-                if wo == 4 {
-                    output[at..at + 4].copy_from_slice(&v.to_le_bytes());
-                } else {
-                    // Mono spread to stereo keeps one dither noise for both sides.
-                    let v = v.clamp(-1.0, 1.0) as f64;
-                    let q = if self.ch < self.out_ch { self.dither.to_i16_linked(c, v) } else { self.dither.to_i16(c, v) };
-                    output[at..at + 2].copy_from_slice(&q.to_le_bytes());
-                }
+            for &[a, b] in input.as_chunks::<2>().0 {
+                l.push(load(a));
+                r.push(load(b));
             }
         }
-        // Drop what no output's taps reach again.
-        let keep_from = match &self.table {
-            Some(t) => self.at - (t.taps / 2 - 1) as i64,
-            None => self.at,
-        };
-        let drop = ((keep_from - self.base).max(0) as usize).min(self.hist.len() / self.ch);
-        if drop > 0 {
-            self.hist.drain(..drop * self.ch);
-            self.base += drop as i64;
-        }
-        Some((n * wi * self.in_ch, made * wo * self.out_ch))
     }
 
-    /// How many outputs the input up to (not including) sample `end` makes from where the converter is.
-    fn can_make(&self, end: i64) -> usize {
-        let ahead = self.table.as_ref().map_or(0, |t| t.taps / 2) as i64;
-        let avail = end - 1 - ahead - self.at;
-        if avail < 0 {
-            return 0;
-        }
-        // Outputs k = 0.. while at + (frac + k·num) / den <= at + avail.
-        let limit = (avail as u128 + 1) * self.den as u128;
-        let from = self.frac as u128;
-        if limit <= from {
-            return 0;
-        }
-        (limit - from).div_ceil(self.num as u128) as usize
-    }
-
-    /// The output at the current place, in the filter's channels; the place moves on one output.
-    #[inline]
-    fn next(&mut self, out: &mut [f32; 2]) {
-        let ch = self.ch;
-        match &self.table {
-            None => {
-                let i = (self.at - self.base) as usize * ch;
-                out[..ch].copy_from_slice(&self.hist[i..i + ch]);
-            }
-            Some(t) => {
-                let start = (self.at - (t.taps / 2 - 1) as i64 - self.base) as usize;
-                let x = &self.hist[start * ch..(start + t.taps) * ch];
-                if t.phases as u64 == self.den {
-                    // A row for this very place.
-                    dot(t.row(self.frac as usize), x, ch, out);
+    fn render(&mut self, output: &mut [u8], enc: Encoding) {
+        let mut start = 0;
+        let (step, rem) = (self.num / self.den, self.num % self.den);
+        let stride = self.out_ch * enc.width();
+        let mut frames = [[0f32; 2]; OUTPUT_BLOCK];
+        for dst in output.chunks_mut(OUTPUT_BLOCK * stride) {
+            let frames = &mut frames[..dst.len() / stride];
+            if let Some(t) = &self.table {
+                let mut next = || {
+                    let pos = (start, self.frac);
+                    start += step;
+                    self.frac += rem;
+                    if self.frac >= self.den {
+                        self.frac -= self.den;
+                        start += 1;
+                    }
+                    pos
+                };
+                if t.phases == self.den {
+                    // Two successive outputs, each with its own exact row.
+                    let (pairs, tail) = frames.as_chunks_mut::<2>();
+                    for pair in pairs {
+                        *pair = t.pair(&self.hist, next(), next());
+                    }
+                    if let [frame] = tail {
+                        let pos = next();
+                        *frame = t.pair(&self.hist, pos, pos)[0];
+                    }
                 } else {
-                    let place = self.frac as f64 * t.phases as f64 / self.den as f64;
-                    let p = place as usize;
-                    let w = (place - p as f64) as f32;
-                    let (mut a, mut b) = ([0f32; 2], [0f32; 2]);
-                    dot(t.row(p), x, ch, &mut a);
-                    dot(t.row(p + 1), x, ch, &mut b);
-                    for c in 0..ch {
-                        out[c] = a[c] + w * (b[c] - a[c]);
+                    // Two adjacent rows over the same input for one interpolated output.
+                    for frame in frames.iter_mut() {
+                        let (i, frac) = next();
+                        let place = frac as f64 * t.phases as f64 / self.den as f64;
+                        let p = place as usize;
+                        let w = (place - p as f64) as f32;
+                        let [a, b] = t.pair(&self.hist, (i, p), (i, p + 1));
+                        *frame = std::array::from_fn(|c| a[c] + w * (b[c] - a[c]));
                     }
                 }
+            } else {
+                for frame in frames.iter_mut() {
+                    frame[0] = self.hist[0][start];
+                    if self.ch == 2 {
+                        frame[1] = self.hist[1][start];
+                    }
+                    start += 1;
+                }
+            }
+            self.write(frames, dst, enc);
+        }
+        // The last step advances by at most one window, leaving fewer than taps samples.
+        for h in &mut self.hist[..self.ch] {
+            h.drain(..start);
+        }
+    }
+
+    fn write(&mut self, frames: &[[f32; 2]], dst: &mut [u8], enc: Encoding) {
+        match (enc, self.ch) {
+            (Encoding::Float, 2) => {
+                for (bytes, sample) in dst.as_chunks_mut::<4>().0.iter_mut().zip(frames.as_flattened()) {
+                    *bytes = sample.to_le_bytes();
+                }
+            }
+            (Encoding::Pcm16, 2) => {
+                let mut pairs = [[0f64; 2]; OUTPUT_BLOCK];
+                for (pair, frame) in pairs.iter_mut().zip(frames) {
+                    *pair = frame.map(|v| v.clamp(-1.0, 1.0) as f64);
+                }
+                self.dither.stereo_to_i16(&pairs[..frames.len()], dst.as_chunks_mut::<2>().0.as_chunks_mut::<2>().0, i16::to_le_bytes);
+            }
+            (Encoding::Float, _) => {
+                for (samples, frame) in dst.as_chunks_mut::<4>().0.chunks_exact_mut(self.out_ch).zip(frames) {
+                    samples.fill(frame[0].to_le_bytes());
+                }
+            }
+            (Encoding::Pcm16, _) => {
+                // Dither once so mono spread to stereo stays identical on both sides.
+                for (samples, frame) in dst.as_chunks_mut::<2>().0.chunks_exact_mut(self.out_ch).zip(frames) {
+                    let q = self.dither.to_i16(0, frame[0].clamp(-1.0, 1.0) as f64);
+                    samples.fill(q.to_le_bytes());
+                }
             }
         }
-        self.frac += self.num;
-        self.at += (self.frac / self.den) as i64;
-        self.frac %= self.den;
     }
 }
 
-/// Appends `input` (`in_ch` channels, each sample's float by `load`) to `hist` as `ch` channels: a stereo
-/// pair averaged for mono, else the first `ch` of each frame.
-fn keep<const W: usize>(hist: &mut Vec<f32>, input: &[[u8; W]], in_ch: usize, ch: usize, load: impl Fn([u8; W]) -> f32) {
-    if in_ch == 2 && ch == 1 {
-        hist.extend(input.as_chunks::<2>().0.iter().map(|f| (load(f[0]) + load(f[1])) * 0.5));
-    } else if in_ch == ch {
-        hist.extend(input.iter().map(|&b| load(b)));
-    } else {
-        hist.extend(input.chunks_exact(in_ch).flat_map(|f| f[..ch].iter().map(|&b| load(b))));
-    }
-}
-
-/// One row of coefficients over `ch`-channel interleaved samples, four taps at a time.
-#[inline]
-fn dot(h: &[f32], x: &[f32], ch: usize, out: &mut [f32; 2]) {
-    if ch == 2 {
-        let (mut l, mut r) = ([0f32; 4], [0f32; 4]);
-        for (hc, xc) in h.as_chunks::<4>().0.iter().zip(x.as_chunks::<8>().0) {
-            for j in 0..4 {
-                l[j] += hc[j] * xc[2 * j];
-                r[j] += hc[j] * xc[2 * j + 1];
+impl Table {
+    /// Evaluate two (input offset, phase) positions together. Independent rows let the CPU
+    /// overlap additions without changing the order of the four running sums in either row.
+    // Inlining lets adjacent phases share input loads and an odd final frame drop the second sum.
+    #[inline(always)]
+    fn pair(&self, [left, right]: &[Vec<f32>; 2], a: (usize, usize), b: (usize, usize)) -> [[f32; 2]; 2] {
+        let window = |(i, p)| {
+            let coef = self.row(p).as_chunks::<4>().0;
+            let l = left[i..i + self.taps].as_chunks::<4>().0;
+            coef.iter().zip(l)
+        };
+        let mut l0 = f32x4::ZERO;
+        let mut l1 = f32x4::ZERO;
+        let mut r0 = f32x4::ZERO;
+        let mut r1 = f32x4::ZERO;
+        if right.is_empty() {
+            for ((&h, &x), (&g, &y)) in window(a).zip(window(b)) {
+                l0 += f32x4::new(h) * f32x4::new(x);
+                l1 += f32x4::new(g) * f32x4::new(y);
+            }
+        } else {
+            let stereo = |pos: (usize, usize)| window(pos).zip(right[pos.0..pos.0 + self.taps].as_chunks::<4>().0);
+            for (((&h, &xl), &xr), ((&g, &yl), &yr)) in stereo(a).zip(stereo(b)) {
+                l0 += f32x4::new(h) * f32x4::new(xl);
+                r0 += f32x4::new(h) * f32x4::new(xr);
+                l1 += f32x4::new(g) * f32x4::new(yl);
+                r1 += f32x4::new(g) * f32x4::new(yr);
             }
         }
-        out[0] = (l[0] + l[1]) + (l[2] + l[3]);
-        out[1] = (r[0] + r[1]) + (r[2] + r[3]);
-    } else {
-        let mut m = [0f32; 4];
-        for (hc, xc) in h.as_chunks::<4>().0.iter().zip(x.as_chunks::<4>().0) {
-            for j in 0..4 {
-                m[j] += hc[j] * xc[j];
-            }
-        }
-        out[0] = (m[0] + m[1]) + (m[2] + m[3]);
+        let sum = |v: f32x4| {
+            let [a, b, c, d] = v.to_array();
+            (a + b) + (c + d)
+        };
+        [[sum(l0), sum(r0)], [sum(l1), sum(r1)]]
     }
 }
 
@@ -403,6 +449,35 @@ mod tests {
             let split = convert(&x, 48000, 44100, chunk);
             assert_eq!(split.len(), whole.len(), "{chunk}");
             assert!(split.iter().zip(&whole).all(|(a, b)| a == b), "in buffers of {chunk} frames: the same samples");
+        }
+    }
+
+    #[test]
+    fn stereo_matches_independent_channels_across_retries() {
+        let (left, right) = (tone(44100, 440.0, 0.1, 0.7), tone(44100, 7777.0, 0.1, 0.3));
+        let input: Vec<u8> = left.iter().zip(&right).flat_map(|(&l, &r)| [l as f32, r as f32]).flat_map(f32::to_le_bytes).collect();
+        for rate in [48000, 47999] {
+            // Reference each side independently, then dither in playback order.
+            let l = convert(&left, 44100, rate, left.len());
+            let r = convert(&right, 44100, rate, right.len());
+            let mut dither = Dither::new();
+            let mut expected = Vec::new();
+            for (a, b) in l.into_iter().zip(r) {
+                expected.push(dither.to_i16(0, a));
+                expected.push(dither.to_i16(1, b));
+            }
+            let mut rs = Resampler::new(&mut Tables::default(), 44100, 2, rate as i32, 2).unwrap();
+            let (lead, rest) = input.split_at(rs.latency_frames() * 8);
+            assert_eq!(rs.process(lead, Encoding::Float, &mut [], Encoding::Pcm16), Some((lead.len(), 0)));
+            let mut out = vec![0; expected.len() * 2];
+            let mut made = 0;
+            for chunk in rest.chunks(1031 * 8) {
+                assert_eq!(rs.process(chunk, Encoding::Float, &mut [], Encoding::Pcm16), None);
+                let (read, written) = rs.process(chunk, Encoding::Float, &mut out[made..], Encoding::Pcm16).unwrap();
+                assert_eq!(read, chunk.len());
+                made += written;
+            }
+            assert_eq!(shorts_of(&out[..made]), expected, "44100 -> {rate}");
         }
     }
 
