@@ -62,7 +62,7 @@ jobs:
   rust:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
-    # Split long runs by test name. Keep focused checks on one runner.
+    # Split long runs by target, then by test name. Keep focused checks on one runner.
     strategy:
       fail-fast: false
       matrix:
@@ -109,17 +109,30 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # Every crate except nori-desktop/nori-desktop-ui (which build and test in parallel in `desktop`), so
-      # dependency features match the cache master saved; only affected crates' tests run. Test directories
-      # live in /dev/shm so file syncs and renames do not hit runner disk.
+      # Select targets within the same workspace so dependency features match the shared cache.
+      # Library tests take about half as long as the binary and integration tests together.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
-          TMPDIR: /dev/shm
-          PARTITION: hash:${{ matrix.shard }}/${{ strategy.job-total }}
-        run: cargo nextest run --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
-      # Only one runner needs to run doctests or publish the Cargo cache.
-      - if: matrix.shard == 1
-        run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
+          targets=()
+          # --lib overrides test = false on the wasm-only library.
+          if [[ $SHARD == 3 ]]; then
+            targets=(--lib --exclude nori-web)
+          elif [[ $SHARDS == 3 ]]; then
+            targets=(--bins --test '*' --partition "hash:$SHARD/2")
+          fi
+          TMPDIR=/dev/shm cargo nextest run "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
+          if [[ $SHARD != 1 ]]; then exit 0; fi
+          # The default build also checks examples. Cache writers need all test binaries too.
+          if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
+            cargo build "${workspace[@]}" --profile test --examples
+          elif [[ $SHARDS == 3 ]]; then
+            cargo test "${workspace[@]}" --no-run
+          fi
+          cargo test "${workspace[@]}" --doc
       - if: matrix.shard == 1
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.

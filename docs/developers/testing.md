@@ -81,8 +81,9 @@ For Rust, `tools/affected.py` selects changed crates and their dependents. Share
 workflow edits and changes to the selector run all client checks. A rename counts at both paths.
 Edits confined to Rust integration tests do not rebuild the Android or iPod app.
 
-For a full run or a change that reaches `nori-engine`, nextest splits the Rust tests across
-three runners. Check all three results for the total. The first runner also runs the doctests.
+For a full run or a change that reaches `nori-engine`, two runners split the binary and
+integration tests. A third runs the library tests. Check all three results for the total.
+The first runner also builds the examples and runs the doctests.
 Linux jobs share Cargo downloads and keep separate build directories.
 
 Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
