@@ -230,6 +230,18 @@ cargo run --release -p nori-desktop
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
 
+For layout and styling edits, build a live preview and run it with a separate data folder.
+
+```sh
+SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -j4 -p nori-desktop \
+  --features slint/live-preview --config profile.dev.package.i-slint-compiler.opt-level=2
+target/debug/nori-desktop --data build/desktop-preview
+```
+
+Save `crates/desktop-ui/ui/app.slint` and the open windows reload. The compiler runs inside the
+preview, so optimizing it speeds up each edit. Rebuild for Rust edits or changes to the properties
+and callbacks Rust uses. Check the result in the regular build before submitting a UI change.
+
 Every app with a disk keeps the core's log in `logs/nori.log` under its data folder (Android's under
 its own files), with local timestamps. It rotates at 1 MB into `nori.log.1`, so it never takes more
 than 2 MB. Android's problem report attaches only its newest 32 KB (`alog_journal`). Beside it, the
