@@ -3264,7 +3264,7 @@ impl Remote {
         }
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
-            for prefix in crate::cache_policy::STAR_PAGES {
+            for prefix in kept.star_pages(mark.kind) {
                 let _ = kept.core.cache_stale(prefix);
             }
             kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);

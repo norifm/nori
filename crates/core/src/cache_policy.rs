@@ -243,13 +243,22 @@ impl SavedPage {
     }
 }
 
-pub(crate) const STAR_PAGES: &[&str] = &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"];
-
 impl Client {
+    /// A plugin may list subscriptions as its artists and saved releases as its albums.
+    /// A heart can therefore change membership as well as the mark on a row.
+    pub(crate) fn star_pages(&self, kind: Starrable) -> &'static [&'static str] {
+        let plugin = || matches!(self.core.provider.read().kind, crate::settings::ServerKind::Plugin { .. });
+        match kind {
+            Starrable::Artist if plugin() => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/", "page:artists"],
+            Starrable::Album if plugin() => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
+            _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
+        }
+    }
+
     /// Prefixes and the exact playlist page affected by a write.
     pub(crate) fn stale(&self, w: &Write) -> (&'static [&'static str], Option<String>) {
         match w {
-            Write::Star { .. } => (STAR_PAGES, None),
+            Write::Star { kind, .. } => (self.star_pages(*kind), None),
             Write::CreatePlaylist { .. } => (&["page:playlists"], None),
             Write::AddToPlaylist { id, .. } | Write::RemoveFromPlaylist { id, .. } | Write::RenamePlaylist { id, .. }
             | Write::ReplacePlaylist { id, .. } | Write::DeletePlaylist { id } => (&["page:playlists"], self.playlist_key(id)),
@@ -777,6 +786,23 @@ mod tests {
 
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":3}]}}}"#;
     const GENRES2: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":1}]}}}"#;
+
+    #[test]
+    fn plugin_favorites_refresh_the_affected_library_list() {
+        let (c, fake) = setup();
+        c.core.provider.write().kind = crate::settings::ServerKind::Plugin { id: "test".into() };
+        let albums = Read::AlbumList { kind: AlbumSort::Newest, size: 20, offset: 0, genre: None };
+        fake.answer(r#"{"subsonic-response":{"status":"ok","artists":{"index":[]}}}"#);
+        block(c.read_fetch(Read::ArtistIndex, None, None)).unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#);
+        block(c.read_fetch(albums.clone(), None, None)).unwrap();
+        for kind in [Starrable::Song, Starrable::Artist, Starrable::Album] {
+            fake.answer(crate::client::tests::OK);
+            block(c.write(Write::Star { kind, id: "id".into(), on: true })).unwrap();
+            assert_eq!(c.read_stored(Read::ArtistIndex).unwrap().fresh, kind == Starrable::Song);
+            assert_eq!(c.read_stored(albums.clone()).unwrap().fresh, kind != Starrable::Album);
+        }
+    }
 
     #[test]
     fn a_read_before_a_star_cannot_restore_its_evicted_cache() {
