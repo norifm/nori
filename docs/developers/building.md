@@ -588,10 +588,15 @@ commit. Only the release page and attached downloads stay in draft.
 ### Short release notes
 
 To enable automatic highlights, add an `OPENAI_API_KEY` repository secret under
-**Settings → Secrets and variables → Actions**. The release workflows send the numbered
-change descriptions to OpenAI once per generation attempt. They use GPT-6.1 Terra, skip
-input over 24,000 bytes and allow up to 700 output tokens. Builds, PR checks and the
-rolling nightly make no API calls.
+**Settings → Secrets and variables → Actions**. For each generation attempt, the workflow
+sends numbered commit titles and up to 800 characters from each matching merged PR description
+to GPT-6.1 Terra. If GitHub cannot supply the descriptions, the titles alone go to OpenAI.
+The script reserves space for every title within 24,000 bytes and allows 700 output tokens.
+Builds, PR checks and the rolling nightly skip generation.
+
+Each highlight has a short label and a sentence. The model identifies the entries it used.
+The script counts the remaining **Fixed** and **Performance** entries for the footer.
+The updater displays the labels and footer as plain text.
 
 For stable releases, **Prepare release** saves up to five highlights above the full list
 in `CHANGELOG.md`. GitHub and the in-app updater show the highlights with a link to the
