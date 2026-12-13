@@ -7,11 +7,11 @@ http: nori-http
 shim: "Audio shim: NoriAudio.m"
 unit: AURemoteIO
 
-ui -> lib: C calls in nori_ios.h
+ui -> lib: C ABI (nori_ios.h)
 lib -> ui: reports, pages, covers
-lib -> host: opens and drives
-host -> core: plays and reads
+lib -> host: opens session
+host -> core: queue and playback
 core -> http: API, covers, audio
 lib -> shim: open, start, stop
-shim -> unit: runs
+shim -> unit: configures
 unit -> lib: render callback

@@ -3,6 +3,8 @@ screen: Client screen {class: you}
 client: "Client (nori-core)"
 provider: The profile's Provider
 subsonic: Subsonic
+local: Local
+index: Local library index
 plugin: PluginProvider
 hosted: HostedProvider
 server: Subsonic server
@@ -10,11 +12,13 @@ wasm: Plugin (wasm)
 jam: Jam host's provider
 
 screen -> client: Read
-client -> screen: kept page, at once
-client -> provider: Read, when stale
+client -> screen: cached page
+client -> provider: refresh if stale
 provider -> subsonic
+provider -> local
+local -> index: SQLite
 provider -> plugin
 provider -> hosted
 subsonic -> server: HTTP
 plugin -> wasm: provider export
-hosted -> jam: LAN door
+hosted -> jam: LAN request

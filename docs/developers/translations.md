@@ -1,9 +1,20 @@
 # Translations
 
-nori keeps every translation in one place under `i18n/<lang>.json` and generates the native files
-each client reads. The Rust core still returns enums and data, never user-facing prose; the core
-owns only the `Language` setting (`crates/settings/src/settings.rs`), locale resolution
-(`Language::resolve`), and CLDR cardinal plural categories (`plural_category`).
+To fix an existing translation, find the English text in `i18n/<lang>.json`, for example
+[the Polish catalog](../../i18n/pl.json). Edit the translated value and keep all placeholders.
+Then regenerate the client files and check your changes.
+
+```sh
+python3 tools/i18n.py generate
+python3 tools/i18n.py check
+```
+
+If the English wording changes, edit the Android resource or the client's translation call
+first. Run `python3 tools/i18n.py extract` before updating translations. Direct edits to
+`i18n/en.json` or the generated client files disappear the next time you run the tools.
+
+Each client formats its own text. The Rust core provides data, enums, the `Language` setting,
+locale resolution (`Language::resolve`) and plural categories (`plural_category`).
 
 ## Catalog format
 
@@ -19,7 +30,7 @@ the same JSON structure:
 - `android_overrides` (optional): per-Android-resource-name override when two Android resources
   share the same English string but need different translations in context.
 
-Keep `nori` lowercase, leave proper nouns (`Automix`, `AutoEQ`, `OpenSubsonic`, `Navidrome`,
+Keep `nori` lowercase, leave proper nouns (`AutoMix`, `AutoEQ`, `OpenSubsonic`, `Navidrome`,
 `octo-fiesta`, `ListenBrainz`, `Libre.fm`, `Last.fm`, `ReplayGain`, `FLAC`, `Opus`, `MP3`, `好`)
 unchanged, and match nori's short, plain tone.
 
@@ -43,16 +54,17 @@ Generated artifacts:
 
 ## Adding a language
 
-1. Add the variant to `Language` in `crates/settings/src/settings.rs`, update `Language::tag` and
-   `Language::resolve`, and add its CLDR plural rule in `plural_category` if needed.
-2. Add the native-name choice label in each client's settings map (`strings.xml`, `SettingsPages.kt`,
-   `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs`, `web/src/words.ts`,
-   `ios/Sources/Say.swift`), add the locale tag to `androidResources.localeFilters` in
-   `android/app/build.gradle.kts`, and add the locale loader entry in `web/src/state/i18n.svelte.ts`.
-3. Add `REQUIRED_PLURALS` for the language in `tools/i18n.py`, create `i18n/<lang>.json`, and run:
-   ```sh
-   python3 tools/i18n.py generate
-   python3 tools/i18n.py check
-   ```
-4. Update `crates/settings/testdata/stored_format.txt` if the stored format changes
-   (`NORI_BLESS=1 cargo test -p nori-settings --test stored_format`).
+1. Update `Language`, `Language::tag` and `Language::resolve` in
+   [settings.rs](../../crates/settings/src/settings.rs). Check whether the language
+   needs a new plural rule in `plural_category`.
+2. Add the language’s native name to each client’s language picker. On Android,
+   update `strings.xml` and `SettingsPages.kt`. For the other clients, use
+   `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs`,
+   `web/src/words.ts` and `ios/Sources/Say.swift`.
+3. Include the locale in `androidResources.localeFilters` in `android/app/build.gradle.kts`
+   and register the web loader in `web/src/state/i18n.svelte.ts`.
+4. Add the required plural forms to `REQUIRED_PLURALS` in `tools/i18n.py` and create
+   `i18n/<lang>.json`. Run `python3 tools/i18n.py generate` and `python3 tools/i18n.py check`.
+5. If adding a language changes the stored format, regenerate the fixture with
+   `NORI_BLESS=1 cargo test -j4 -p nori-settings --test stored_format`. Review the
+   changes to `crates/settings/testdata/stored_format.txt` before committing.

@@ -1,7 +1,13 @@
 # Building
 
-This page shows how to build each nori client from source, and the release, nightly and perf builds.
-Run every command from the repository's root. To run the tests, see [Testing](testing.md).
+Install the [prerequisites](#prerequisites) for your platform. Run the commands from the
+repository root.
+
+- Build a client for [Android](#build-the-android-app), [desktop](#build-the-desktop-app),
+  [terminal](#build-the-terminal-app), [web](#build-the-web-client) or [iPod](#build-the-ipod-app).
+- [Build the Rust workspace](#build-and-test-the-rust-workspace) or [choose a test](testing.md).
+  If you have other builds running, [queue the work](#share-the-machine-with-other-worktrees).
+- [Make a release](#make-a-release) or [check what CI builds](#ci-workflows).
 
 ## Prerequisites
 
@@ -30,8 +36,8 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-On Ubuntu or Debian, the desktop and terminal apps need these packages, the ones that
-`tools/host-release/Dockerfile` installs:
+On Ubuntu or Debian, install the desktop and terminal dependencies from
+[the release Dockerfile](../../tools/host-release/Dockerfile).
 
 ```sh
 sudo apt install build-essential pkg-config clang libasound2-dev libfontconfig1-dev libfreetype6-dev \
@@ -50,15 +56,15 @@ environment. `gradle.properties` keeps four Gradle workers everywhere.
 
 ## Build and test the Rust workspace
 
-```sh
-cargo build --workspace
-cargo test --workspace            # every Rust test, doctests included
-cargo test -p nori-player         # one crate
-```
+To test a change in one crate, run `cargo test -p nori-player` with that crate's name.
+For the full suite, install the WebAssembly target first. The plugin host tests compile a
+test plugin and fail at “the fixture builds” if the target is missing.
 
-The plugin host's tests build a plugin to WebAssembly. Add its target once:
-`rustup target add wasm32-wasip2`. Without it, a test fails with "the fixture builds (rustup target add
-wasm32-wasip2)".
+```sh
+rustup target add wasm32-wasip2
+cargo build --workspace
+cargo test --workspace            # includes doctests
+```
 
 ### Cargo profiles
 
@@ -86,33 +92,32 @@ or `CARGO_PROFILE_DEV_DEBUG=true` for that session.
 
 ### Build the debug APK and install it on the emulator
 
-You need the Android prerequisites and an Android Virtual Device (AVD). `tools/test-avd.sh` makes
-`nori-test`: the plain AOSP image with no Play services, a 720 × 1280 screen, 2 GB and 2 cores.
+Use a test emulator. Run `emulator -list-avds` first. If `nori-test` doesn't exist,
+create it with `tools/test-avd.sh nori-test`. The script **replaces an existing AVD
+with the same name**. It uses an AOSP image with the volume panel and output picker
+needed by the device tests.
 
-1. Start the emulator headless: `tools/emulator.sh nori-test 5554`.
+```sh
+export ANDROID_SERIAL=emulator-5554
+tools/emulator.sh nori-test 5554
+tools/check.sh android
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+tools/app.sh launch
+```
 
-   The script prints `emulator-5554 ready` when the emulator booted. If it says the emulator did not
-   boot, read `build/emulators/emulator-5554.log`.
+Wait for `emulator-5554 ready` and check that nori opens. To browse a test library,
+run `tools/dev-server.sh` and sign in to `http://10.0.2.2:4533` as `admin` with password
+`admin`. See [the local server](testing.md#the-local-server) for fixture details.
 
-2. Build the debug APK: `./gradlew :app:assembleDebug`.
+| Symptom | Next step |
+| --- | --- |
+| Emulator fails to boot | Check `build/emulators/emulator-5554.log`. |
+| SDK location not found | Set `ANDROID_HOME` or `sdk.dir` in `local.properties`. |
+| NDK not found | Point `ANDROID_NDK_HOME` at the NDK directory. |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | The installed app uses a different signing key. Use a fresh test AVD or rebuild with the same key. Uninstalling erases the app's local data. |
 
-   If Gradle says "SDK location not found", set `ANDROID_HOME`, or `sdk.dir` in `local.properties`.
-   If it says "NDK not found", set `ANDROID_NDK_HOME` to the NDK's folder.
-
-3. Install it: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
-
-   If adb says `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, a copy signed with another key is installed. Remove
-   it with `adb uninstall dev.nori.music`, then install again.
-
-4. Open the app: `tools/app.sh launch`.
-
-5. Sign in. For a local server, start `tools/dev-server.sh` and sign in to `http://10.0.2.2:4533` as
-   `admin` with the password `admin`.
-
-A debug build compiles the Rust core for the host's emulator ABI (`arm64-v8a` on arm64 hosts, `x86_64`
-elsewhere), with the `android-dev` Cargo profile. To build through the shared queue instead, run
-`tools/check.sh android`. To check only that the Kotlin compiles, run
-`./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`.
+`tools/check.sh android` queues `./gradlew :app:assembleDebug`. For a Kotlin compile
+check only, run `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`.
 
 ### Start several emulators
 
@@ -139,7 +144,10 @@ These properties change what the Android build makes:
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
-A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
+Debug builds target the host's emulator ABI (`arm64-v8a` on ARM64, `x86_64` elsewhere)
+and use `android-dev`. An empty `BuildConfig.GIT_SHA` keeps Kotlin and Gradle caches
+valid across commits. Release, perf and nightly builds use `arm64-v8a`, `dist` and the
+current commit SHA by default.
 
 Local debug builds reuse Rust's incremental compilation data after edits. For `android-dev`,
 Gradle strips its copy of `libnorimusic.so` before merging native libraries. Use the original
@@ -175,8 +183,9 @@ it with the debug key. That APK cannot update a copy signed with the release key
 
 ### Nightly build
 
-The nightly build is a release build named "nori nightly" (`dev.nori.music.nightly`). It installs beside
-the real app, with its own sign-in, settings and downloads. CI publishes one each night.
+The nightly APK (`dev.nori.music.nightly`) installs alongside the stable app. It has
+separate sign-in credentials, settings and downloads. To build it locally, run the
+following Gradle task.
 
 ```sh
 ./gradlew :app:assembleNightly -PrustTargets=arm64-v8a
@@ -184,19 +193,18 @@ the real app, with its own sign-in, settings and downloads. CI publishes one eac
 
 ### F-Droid build
 
-The F-Droid build is the release itself (`dev.nori.music`), with nothing non-free in it. It leaves out
-Stripe's payment sheet, so Support pays on Stripe's checkout page in the browser. It also leaves out the
-updater: it checks for no updates and asks for no right to install them. The Stripe code lives in
-`src/stripe`, which every other build type gets; `src/fdroid` holds its stand-ins and the manifest change.
+F-Droid uses the release application ID (`dev.nori.music`). Its `src/fdroid` sources
+replace `src/stripe` and adjust the manifest. Support payments open in a browser.
+The app omits update checks and the permission to install APKs.
 
 ```sh
 ./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a
 ```
 
-F-Droid builds each release tag once per ABI and signs the APKs with its own key. An install from
-F-Droid and one from GitHub can't update each other. Each APK has its own versionCode, the release's
-times ten plus the ABI's place (armeabi-v7a 1, arm64-v8a 2, x86_64 3). Gradle sets it for the `fdroid`
-build type when `rustTargets` names one ABI.
+F-Droid signs each APK with a different key from the GitHub release. Android blocks
+updates between the two channels. For each single-ABI build, Gradle computes
+`versionCode` as the release code times ten plus 1 for `armeabi-v7a`, 2 for `arm64-v8a`
+or 3 for `x86_64`.
 
 `packaging/fdroid/dev.nori.music.yml` is the recipe kept in F-Droid's
 [fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/dev.nori.music.yml`. F-Droid's bot adds
@@ -218,9 +226,9 @@ wait for the user too.
 
 ## The perf build
 
-The perf build is a release build with a recorder in it. It measures what the app costs on a real phone
-in real use, with no computer attached. It installs beside the normal app as "nori dev"
-(`dev.nori.music.perf`), with its own sign-in, settings and downloads. Gradle signs it with the debug key.
+Use **nori dev** (`dev.nori.music.perf`) to record playback on an unplugged phone.
+It uses release optimizations and the debug signing key. It installs alongside nori
+with separate profiles, settings and downloads. Choose the build command for your device.
 
 ```sh
 ./gradlew :app:assemblePerf -PrustTargets=arm64-v8a    # for a phone
@@ -253,41 +261,52 @@ Save `crates/desktop-ui/ui/app.slint` and the open windows reload. The compiler 
 preview, so optimizing it speeds up each edit. Rebuild for Rust edits or changes to the properties
 and callbacks Rust uses. Check the result in the regular build before submitting a UI change.
 
-Every app with a disk keeps the core's log in `logs/nori.log` under its data folder (Android's under
-its own files), with local timestamps. It rotates at 1 MB into `nori.log.1`, so it never takes more
-than 2 MB. Android's problem report attaches only its newest 32 KB (`alog_journal`). Beside it, the
-desktop and terminal apps write `logs/nori-crash.log`: predefined events, Rust panic locations and
-stack addresses, and UTC timestamps, which their crash reports quote. Its previous file is
-`nori-crash.log.1`. Run the terminal app with `--debug` to save its more detailed messages too, in
-`nori.log` at the top of its data folder.
+### Logs and crash reports
 
-A crash does not stop the desktop or terminal app for good. On Windows and Linux, and for the
-terminal everywhere, the app runs under a watcher, a second process of the same binary, which starts
-it again after a crash; the terminal's watcher first puts the terminal's settings back. On macOS the
-desktop app starts itself again in its own process, from the crash's signal (`execve`), so Launch
-Services keeps handing it its events. Three crashes within two minutes end the watch. Set
-`NORI_WATCHED=0` to run an app unwatched; a `test-control` build always is. A panic in a window event,
-in a handler the system calls (media keys) or a command the GPU refuses is logged, and the app goes on.
-Steps that can take the process down mark the data folder's `recovery` file while they run
-(`nori_model::recovery`): opening the saved queue (on Android too), the system's media controls and
-their cover, drawing on a GPU with wgpu and with OpenGL (until the first frame), a moving cover's
-decoder. The run after a crash inside one skips it: the saved queue once (it is set aside), the others
-once and, after a second crash in the same version, until the version changes. wgpu draws on the
-lowest-power GPU, then on the other one (a laptop's discrete GPU). Past both, Windows draws with
-OpenGL, then on the CPU (WARP), and macOS on the first GPU again, as it has nothing else; Linux without
-OpenGL on a GPU draws with Mesa's software OpenGL. A GPU wgpu loses (a driver reset, the GPU removed)
-ends the app as a crash in its step, since nothing drawn on it shows again.
+Look in the app's data folder. On Android, the logs are in the app's private files.
 
-The run started again after a crash offers its report: the note's Report, the terminal's `B`. It opens
-a new issue from the repository's bug report form in the browser, filled in by
-`nori_core::report::crash_issue_link`: the version, the platform, what the profile plays from
-(`Core::source_report`, read when the report opens, once the server has answered) and the crashed
-run's lines in the crash journal, its last panic or fault first (`alog::last_run_crash`). Android offers
-it for the process before when Android's exit reasons (API 30+) say it crashed, crashed natively or
-stopped answering, with the trace its uncaught-exception handler kept; each crash once
-(`crash_first_offer`). The web offers it when a worker crashed and another took over, with the panic
-the worker posted before its module aborted. The iPod offers none: iOS 12 tells an app nothing of how
-its last run ended.
+| File | What to look for |
+| --- | --- |
+| `logs/nori.log` | Core events in local time. At 1 MB the log rotates to `nori.log.1`. Android attaches the latest 32 KB to problem reports (`alog_journal`). |
+| `logs/nori-crash.log` | Desktop and terminal crash events in UTC, with panic locations and stack addresses. The previous file ends in `.1`. |
+| `nori.log` | Extra terminal output when you start the terminal app with `--debug`. |
+
+### Reproduce a crash
+
+Set `NORI_WATCHED=0` to keep a desktop or terminal app from restarting under your debugger.
+Builds with `test-control` already run this way. Some failures only produce a log entry, including
+panics in window or media key handlers and rejected GPU commands.
+
+Normally a second process restarts the app after a crash. It restores terminal settings first
+for the terminal client. The macOS desktop app uses `execve` in its signal handler so Launch
+Services can keep delivering events to the same process. Restarts stop after three crashes in
+two minutes.
+
+Check the `recovery` file in the data folder if you can't reproduce a crash on the next launch.
+`nori_model::recovery` records which operation was in progress.
+
+- If restoring the queue crashed the app, nori sets the saved queue aside and skips the restore
+  once. Android also uses this recovery step.
+- For system media controls, cover art, animated cover decoding and drawing the first frame
+  with wgpu or OpenGL, nori skips the failed step once. A second crash in that step disables
+  it for the rest of that version.
+- Losing the active wgpu device counts as a crash because the app can no longer display frames.
+  nori tries the low-power GPU first, then the other GPU if available. Windows can fall back to
+  OpenGL and then WARP. Linux can use Mesa's software OpenGL. macOS retries the first GPU.
+
+### Inspect a report
+
+After a restart, choose **Report** on desktop or press **B** in the terminal.
+`nori_core::report::crash_issue_link` opens the bug report form in a browser. It includes the
+version, platform, music source (`Core::source_report`, read when the form opens after the
+server responds) and the crashed run's journal entries. `alog::last_run_crash` puts the last
+panic or fault first.
+
+Android 11 and later use the previous process's exit reason. For a crash, native crash or
+unresponsive app, `crash_first_offer` offers the report once and includes any trace saved by the
+uncaught exception handler. On web, a replacement worker can report the panic the previous
+worker sent before aborting. The iPod app can't offer a report because iOS 12 doesn't tell it
+how the previous process ended.
 
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
@@ -301,10 +320,13 @@ cargo run --release -p nori-cli
 On a machine without a desktop, build it with `--no-default-features`. That leaves out the
 `sign-in-window` feature, so signing in to a provider takes pasted cookies.
 
-The terminal app keeps its data in `nori-terminal`, beside the desktop app's `nori`: under
-`$XDG_DATA_HOME` if it is set, on Windows too; else `~/.local/share`, or `%LOCALAPPDATA%` on Windows.
-`--data DIR` names another folder, `--script` runs included. One app runs on a folder at a time. Up to
-1.3.0 the terminal used `nori` too; it now starts in its own folder, empty.
+Desktop uses `nori` and terminal uses `nori-terminal` under `$XDG_DATA_HOME`.
+If unset, the base directory is `~/.local/share` or `%LOCALAPPDATA%` on Windows.
+Older terminal versions shared the desktop folder, so a first launch after upgrading
+can open an empty profile.
+
+Only one process can open a data directory at a time. Use `--data DIR` for an isolated
+profile, including with `--script`.
 
 ## Build the web client
 
@@ -328,13 +350,18 @@ and clippy skip it.
 
 ### Build and serve it
 
+For a first build, run these commands from the repository root. Leave the last command
+running and open `http://localhost:8080`. The development server forwards `/rest/` to
+the [test library](testing.md#the-local-server) on port 4533.
+
 ```sh
-web/build.sh                       # everything into web/dist, then a size table
-web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
-web/build.sh --check               # the same compilation and type checks as CI
-tools/dev-server.sh                # the local Navidrome, admin/admin
-python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
+web/build.sh
+tools/dev-server.sh
+python3 web/serve.py
 ```
+
+For later builds, use `web/build.sh --shell` after a Svelte edit or
+`web/build.sh --check` to check Rust and TypeScript changes with CI's build settings.
 
 If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or the Android NDK, or set
 `CC_wasm32_unknown_unknown`.
@@ -350,15 +377,15 @@ reuses an optimized module when the input, output, optimizer and flags match the
 CI and `--check` always run the optimizer. Both full and shell builds keep a Brotli or gzip
 file only if it decodes to the current bytes.
 
-`web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for
-`/rest/`), `--log`, and `--kbps N` and `--files-kbps N` to slow the API or the client's own files.
+The development server accepts `--port`, `--server URL` and `--log`. Use `--kbps N`
+to throttle API traffic or `--files-kbps N` to simulate slow app downloads.
 
-`web/build.sh` builds three wasm modules. `core.wasm` holds sign-in and the library. `player.wasm` holds
-the session and the engine, decoding with WebCodecs. `player-codecs.wasm` is the same with Vorbis, ALAC
-and Opus decoded in Rust, for browsers without them. The page loads a player module at the first Play.
+The initial page loads `core.wasm` for sign-in and library access. On first playback it
+loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
+ALAC and Opus when the browser lacks support.
 
-The glyphs are nori's Iconoir set, in the sprite in `web/index.html`. After you use a new glyph in
-`web/src`, run `python3 tools/glyphs.py <iconoir>/icons` again.
+If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
+`python3 tools/glyphs.py <iconoir>/icons`.
 
 To check that the web crate compiles, without a full build:
 
@@ -439,8 +466,8 @@ detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
 ## Build the iPod app
 
-`tools/ipod.sh build` builds the iPod app in Docker, the only thing the machine needs. With an iPod on
-USB, `tools/ipod.sh` also installs and runs it. [iPod internals](ipod-internals.md) covers the setup.
+Run `tools/ipod.sh build` with Docker. To install and run on a connected iPod, follow
+the [device setup instructions](ipod-internals.md#build-and-install-the-app).
 
 ## Check the crates without `std`
 
@@ -452,13 +479,13 @@ with the `riscv32imafc-unknown-none-elf` target:
 cargo +nightly check -p nori-player -p nori-model -p nori-remote -p nori-sink-protocol --no-default-features --target riscv32imafc-unknown-none-elf
 ```
 
-Without `std`, each crate keeps only part of itself:
+Use this table to check which APIs firmware can depend on.
 
 | Crate | What builds without `std` |
 | --- | --- |
 | nori-player | The sound chain's DSP and the records that set it, with float math from libm |
 | nori-model | The library records and their JSON |
-| nori-remote | The frames (`wire`), what a device admits (`device`) and the LAN's proof |
+| nori-remote | Wire frames, device authorization and LAN authentication |
 | nori-sink-protocol | All of it |
 
 ## Share the machine with other worktrees
@@ -602,12 +629,10 @@ tools/with-resource.py build tools/release.sh --publish  # publish a draft from 
 | `--docker-macos` | Builds the Mac packages in Docker, even on a Mac |
 | `--allow-untested-macos` | On Linux, accepts that the Mac packages cannot run there |
 
-- By default it makes one APK per ABI: `arm64-v8a`, `armeabi-v7a` and `x86_64`.
-- A second run for the same commit keeps what it built and tested, and does only the rest. A desktop
-  platform that failed is added then.
-- Each step logs to `build/release-<version>/logs/<step>.log`.
-- A beta's notes list the changes since the previous beta (`tools/changelog.py`). `CHANGELOG.md` stays
-  unchanged.
+The default build creates separate APKs for `arm64-v8a`, `armeabi-v7a` and `x86_64`.
+If a platform fails, inspect `build/release-<version>/logs/<step>.log` and retry at the
+same commit. Completed builds and tests are reused. For a beta, `tools/changelog.py`
+generates notes since the previous beta without editing `CHANGELOG.md`.
 
 ### Keep the signing key
 
@@ -774,6 +799,8 @@ The workflows are in `.github/workflows/`:
 | Workflow | When it runs | What it does |
 | --- | --- | --- |
 | Checks (`checks.yml`) | PRs into `master`, pushes to `master` and `candidate/*`, or by hand | [Checks for the affected clients](testing.md#what-ci-runs) |
+| Android app tests (`android-tests.yml`) | Called by Checks | Runs the Android checks for the selected revision |
+| Crash reports (`crash-reports.yml`) | New issues with titles starting with `Crash:` | Applies bug and platform labels |
 | Prepare release (`prepare-release.yml`) | By hand or from `tools/release.sh` | Records the version and starts Full release |
 | Full release (`release.yml`) | By hand or from Prepare release | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
@@ -788,16 +815,15 @@ Full release can build any `source` revision for testing. With `publish` on, the
 already be on `master`. Turn off `draft` to make the release public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and
 `NORI_KEYSTORE_PROPERTIES`.
 
-The nightly's version is `<x.y.z>-nightly.<commit time>`, and nori nightly's updater reads it from the
-release title. Stable and beta builds never see it. When a release is published after it, the workflow
-makes the nightly again so it stays first in the list.
+The nightly updater reads `<x.y.z>-nightly.<commit time>` from the release title. Stable
+and beta builds ignore it. After a release, the workflow refreshes the nightly listing
+so it stays first.
 
 ### Mac builds
 
-The Mac builds run on Apple Silicon, on the `macos-26` runner, and CI checks the Intel package under
-Rosetta. Only an app linked against the macOS 26 SDK or newer gets the Liquid Glass window chrome. So a release
-never builds on an older runner. The `macos_on_linux` input builds them on Linux instead, with an
-older SDK and look.
+Release builds use Apple Silicon on `macos-26` and test the Intel package under Rosetta.
+The macOS 26 SDK enables Liquid Glass window controls. The `macos_on_linux` option uses
+an older SDK, so those builds retain the older window controls.
 
 ### Caches
 

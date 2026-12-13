@@ -28,6 +28,15 @@ Give them the rule they need to implement the action.
 > A song can appear twice in the queue. Use the selected entry's queue index to remove the
 > right copy.
 
+For listeners, use the label on the screen. If a button has only an icon, describe it and
+say what changes when you use it.
+
+> Tap **好** next to the song title to add the song to **Favorites**. The square fills in.
+> Tap it again to remove the song from Favorites.
+
+Check the instructions in the client you describe. Try the reverse action too. Update any
+screenshot that shows a different control and keep links to existing sections working.
+
 ## Write commits for review
 
 One commit is fine for a small change. Split larger changes into logical steps when that helps

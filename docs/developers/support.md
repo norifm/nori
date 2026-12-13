@@ -1,10 +1,12 @@
 # Supporting nori
 
-The Support page takes a payment to nori through Stripe, once or every month. It also shows a stamp book:
-one seal for each payment that went through, in the accent of the season it was paid in. The page talks
-to the support service, a Cloudflare Worker over Stripe in `support/worker`. The Worker also draws the
-page in the browser at `https://support.norifm.com`. There a person supports nori without the app, and
-stops monthly support with one tap. The Worker stores nothing. Stripe keeps every record.
+To change the amounts, currency defaults or payment history, start in
+[the Rust core](../../crates/core/src/support.rs). To change how nori talks to Stripe,
+edit the [Cloudflare Worker](../../support/worker/src/index.ts). The Worker also serves
+the [browser version of the Support page](https://support.norifm.com).
+
+Listeners can give once or monthly. Each successful payment adds a stamp to their history.
+The app and website use the same service, but they can have separate Stripe customer records.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/support-payment-dark.svg">
@@ -13,61 +15,59 @@ stops monthly support with one tap. The Worker stores nothing. Stripe keeps ever
 
 ## The parts
 
-- `crates/core/src/support.rs` decides what the page offers and talks to the service. It holds the
-  currencies and their amounts, checks typed amounts, and makes the seals (`support_stamps`). `Client`
-  makes the calls, such as `support_start` and `support_stop`.
-- The `support` setting (`Supporter`) keeps what the app knows. That is its login, when it paid,
-  whether a monthly payment runs, and when one set to stop ends. No settings page shows it, but a backup
-  carries it.
-- `crates/host/src/support.rs` serves the clients that pay in the browser. It writes money and currency
-  names in English, picks the country a choice starts in, and starts a Checkout page (`checkout`).
-- `support/worker/src/index.ts` is the whole service, its page included. `support/worker/wrangler.jsonc`
-  configures its two deployments.
-- `support/worker/src/offered.json` holds what the Worker's page looks up, so no rule is typed twice. It
-  has the currencies and their amounts, the currency of each country and the first amount picked. It also
-  has the day each season starts on either side of the equator, and each season's colors. The core writes it. A test in `crates/core/src/support.rs`
-  (`the_worker_offers_what_the_core_does`) fails when the file is stale, and
-  `NORI_BLESS=1 cargo test -p nori-core worker_offers` writes it again. Do not edit it by hand.
-- Each client draws the page: Android's `SupportScreen.kt`, `web/src/pages/Support.svelte` over
-  `crates/web/src/support.rs`, the iPod's `Support.swift` over `crates/ios/src/support.rs`,
-  `crates/cli/src/support.rs`, and the desktop app.
+| Component | Responsibility |
+| --- | --- |
+| `crates/core/src/support.rs` | Validate amounts, generate stamps (`support_stamps`) and call the service (`support_start`, `support_stop`). |
+| `support` setting (`Supporter`) | Save the login, payment dates, monthly status and cancellation date. Backups include this setting. |
+| `crates/host/src/support.rs` | Format amounts and currency names in English, select a country default and start browser Checkout. |
+| `support/worker/src/index.ts` | Serve the web page and API. `wrangler.jsonc` configures the two deployments. |
 
-Each currency offers five amounts for each cadence, then **Other** for a typed amount. A typed amount
-must lie between the currency's least and most amounts. In a country with its own offered currency, the
-page starts in that currency. In the euro area, it starts in euros, and anywhere else in US dollars.
+The clients render their own screens. See `SupportScreen.kt` on Android, `Support.svelte` and
+`crates/web/src/support.rs` on web, `Support.swift` and `crates/ios/src/support.rs` on iPod,
+`crates/cli/src/support.rs` in the terminal and the desktop UI.
 
-A seal takes the season of its payment date, on the user's side of the equator. Each seal is turned by up
-to 7 degrees. The turn comes from the payment time, so a payment looks the same on every client.
+Each currency has five suggested amounts for each payment frequency. **Other** accepts
+amounts between the minimum and maximum. The default is the local currency if supported,
+euros in the euro area or US dollars elsewhere. A stamp uses the season on the date of the
+payment in the listener's hemisphere. Its timestamp determines the rotation (up to 7°) so
+the stamp looks the same on every device.
+
+The core generates `support/worker/src/offered.json` with the amounts, country defaults,
+season dates and colors. If `the_worker_offers_what_the_core_does` fails after changing these
+values, regenerate the file with `NORI_BLESS=1 cargo test -p nori-core worker_offers`.
 
 ## What the service keeps
 
-The Worker has no storage. It finds everything in Stripe:
+Stripe stores the records. The Worker has no database.
 
-- Each app is a Stripe customer. Its login is `<customer id>.<secret>`. The customer's `nori_key`
-  metadata holds the SHA-256 of the secret, and the Worker checks the login against it.
-- The first payment makes the customer and the login. The core saves the login in the `support` setting.
-- A browser keeps its login in the `nori_login` cookie: `HttpOnly`, `Secure`, `SameSite=Lax`, for 400
-  days. `POST /give` sets it. A cookie with a login Stripe does not know, or a wrong secret, is cleared, and
-  the page shows what it shows a new visitor.
-- When a payment carries an email address and the customer has none, the Worker copies it onto the
-  customer. Stripe's receipts then reach it. Stripe sends a receipt only to an address it has when the
-  payment goes through. The app's sheet gives the email only with the payment, so the first payment had no
-  receipt. While the customer has no email, the Worker sets each payment's `receipt_email` on its charge,
-  and Stripe then sends that payment's receipt. It does this the first time it lists the payments
-  (`/stamps`, or the page). Stripe sends no receipts in test mode.
-- Monthly payments are prices of one product, `nori-support`. The Worker makes it the first time it needs
-  it.
-- The customer portal has three configurations, `manage`, `stop` and `login`, known by their `nori`
-  metadata. The Worker makes each the first time it needs it. `stop` and `login` can cancel a payment,
-  at the end of the month paid for. `login` has Stripe's hosted sign-in page on: a person signs in with
-  the email on their receipt and Stripe sends them a code. It is for an app that no longer has its login.
+- The first payment creates a Stripe customer and a login of the form `<customer id>.<secret>`.
+  The Worker checks the secret against its SHA-256 hash in the customer's `nori_key` metadata.
+- Apps save the login in `support`. In a browser, `POST /give` sets the `nori_login` cookie
+  (`HttpOnly`, `Secure`, `SameSite=Lax`, 400 days). An invalid login clears the cookie and
+  returns the page to its initial state.
+- The Worker creates the `nori-support` product on demand. Monthly amounts are prices for
+  that product. It also creates three portal configurations, identified by `nori` metadata.
+  Both `stop` and `login` allow cancellation at the end of the paid period. The `login`
+  configuration also supports signing in with a receipt email and a code if the saved
+  login is gone. The third configuration, `manage`, opens the customer portal.
+
+### Payment history and receipts
+
+When the browser page or `/stamps` requests the history, `paidBy` lists successful payments,
+skips refunded charges and sorts payment times from oldest to newest.
+
+The first payment can supply a billing email after the customer record was created.
+If the customer had no email when the lookup started, the Worker saves the first billing
+email it finds on the customer. For each eligible charge with a billing email and no
+`receipt_email`, it sets that field to the charge's own email. This requests any missing
+receipts. Test mode doesn't send them.
 
 ## The service's requests
 
-The apps' requests are `POST`s with a JSON body, and the answers are JSON. The page's requests are
-`GET /`, `GET /done` and form `POST`s, which the next section lists.
+Apps send JSON in POST requests and receive JSON responses. Browser redirects use
+`GET /done`. For HTML forms, see [The page](#the-page).
 
-| Request | Body | Answer |
+| Request | Input | Response |
 |---|---|---|
 | `POST /start` | `currency`, `amount`, `monthly`, `login`, `in`, `season` | `login`, and `secret` or `url` |
 | `POST /stamps` | `login` | `paid`, `monthly`, `ends` |
@@ -76,28 +76,25 @@ The apps' requests are `POST`s with a JSON body, and the answers are JSON. The p
 | `POST /keep` | `login` | An empty object |
 | `GET /done` | `paid=1&season=…` or `left=1` in the query | An HTML page |
 
-`/start` takes the amount in minor units. Without a `login`, it makes a customer first. With
-`in: "app"`, it starts a PaymentIntent for one payment, or an incomplete subscription for a monthly one.
-The answer's `secret` is what Stripe's sheet or form in the app needs. With `in: "browser"`, it makes a
-Checkout session and answers its `url`. `season` is the season the payment is stamped in, as the app
-counts it.
+Send `amount` in minor currency units. `/start` creates a customer if you omit `login`.
+Pass the app's `season` for the stamp artwork. Choose `in` according to the payment UI.
 
-`/stamps` lists every payment that went through and was not refunded. The list is in Unix seconds,
-oldest first. The `monthly` field is true while a monthly payment runs and is not set to stop. The
-`ends` field is when one set to stop ends, or null.
+- `app` creates a PaymentIntent for a one-time contribution or an incomplete monthly
+  subscription. Pass the returned `secret` to the Stripe sheet or form.
+- `browser` creates a Checkout session. Open its `url` in a browser. The service sets
+  `managed_payments[enabled]=false` because Managed Payments requires a product tax code.
 
-`/stop` sets the monthly payment to stop at the end of the month paid for. It answers when it ends and
-how many months it paid for, counted from the paid invoices. A request without `in` gets Stripe's portal
-page instead, for builds that do not send it.
+**Payment history.** `/stamps` returns successful, unrefunded payments as Unix timestamps,
+oldest first. `monthly` is true for a renewing subscription. When a cancellation is
+scheduled, `ends` contains the end of the paid period. Otherwise it is null.
 
-`/keep` keeps a monthly payment that is set to stop.
+**Cancellation.** Send `in: "app"` to `/stop` to cancel at the end of the paid period.
+The response includes the end date and the number of paid months, calculated from invoices.
+Older clients omit `in` and receive a portal URL. Call `/keep` to cancel a pending stop.
 
-`/done` is where Checkout and the portal send the browser back. After a payment, it stamps the seal of
-that season and thanks you. If you left Checkout, it shows the seal's empty place. From the portal, it
-shows only the way back to nori. After a payment from the page (`on=page`), it links back to the page.
-
-A Checkout session turns off Stripe's Managed Payments (`managed_payments[enabled]=false`). An account
-has it on by default, and then Checkout refuses a product without a tax code.
+**Return from Stripe.** `/done` displays the season’s stamp after payment, an empty slot
+after an abandoned checkout or a return link after a portal visit. `on=page` sends visitors
+back to the web form.
 
 ### When a request fails
 
@@ -109,95 +106,89 @@ has it on by default, and then Checkout refuses a product without a tax code.
 | 404 | `failed` | No monthly payment to stop or keep |
 | 502 | `failed` | Stripe refused the request |
 
-A 409 comes from `/start`. Stripe holds a customer to one currency while a subscription is open. Before a
-monthly payment starts, the Worker cancels the customer's unpaid subscriptions, for example from a sheet
-closed before paying. A running one in another currency stops the start.
+If `/start` returns 409, check the currency of the active subscription. Stripe restricts
+customers with open subscriptions to one currency. Before starting a subscription, the
+Worker cancels unpaid subscriptions left by earlier attempts.
 
 ## The page
 
-`GET /` is the apps' Support page in HTML, on the paper of the season, light or dark as the system is.
-It shows the stamp book, then the amount, **Every month**, the currency and **Give**. The currency starts as
-the visitor's country (`request.cf.country`), and a seal's season follows the visitor's side of the
-equator (`request.cf.latitude`). With a known login in the cookie, the book holds the browser's payments.
-While a monthly payment runs, the page shows its amount, **Card and receipts** and **Stop**, in Spring's
-rose. While one is set to stop, it shows when it ends and **Keep going**. A row links the `login`
-configuration's sign-in page, for support paid in the app.
+`GET /` renders the stamp book and payment form. The page uses the system color scheme,
+`request.cf.country` for the currency and `request.cf.latitude` for the season.
+A valid cookie loads that browser's payment history. People who paid in the app can use
+the separate portal sign-in link.
 
-The page works without scripts. CSS shows the amounts of the cadence chosen and the words on **Give**. A
-changed currency reloads the page with the choice in the query. A script does it on change, and without
-scripts a **Change currency** button does.
+For active monthly support, show the amount, **Card and receipts** and **Stop**.
+After cancellation, show the end date and **Keep going**.
 
-The page's forms post to these requests:
+CSS switches the suggested amounts and **Give** label when the visitor selects **Every month**.
+Changing currency reloads the page with the currency in the query string. With JavaScript
+disabled, use **Change currency** to submit the selection.
 
-| Request | Form fields | Answer |
+| Request | Form fields | Redirect |
 |---|---|---|
 | `POST /give` | `currency`, `every=month` or none, `once` and `month` (an index or `other`), `other` | 303 to Checkout, with the login cookie |
 | `POST /monthly/stop` | None | 303 to the page |
 | `POST /monthly/keep` | None | 303 to the page |
 | `POST /monthly/card` | None | 303 to Stripe's portal, which returns to the page |
 
-`/give` makes the payment as `/start` with `in: "browser"` does, with the cookie's login or a new one.
-Checkout returns to `/done`, or to the page when you leave it. A typed amount outside the currency's least
-and most, or a refused start, shows the page again with the reason. `/monthly/stop` and `/monthly/keep` are
-`/stop` with `in: "app"` and `/keep`.
+`/give` starts browser checkout using the cookie’s login or a new customer. Successful
+payments return through `/done`. Canceling returns to the form. If the amount falls outside
+the currency’s limits or Checkout fails to start, show the error on the form.
+`/monthly/stop` and `/monthly/keep` use the same operations as the in-app controls.
 
-Each form `POST` must carry an `Origin` header equal to the Worker's own origin, or it gets 403. With
-`SameSite=Lax` on the cookie, this stops another site's form from acting with a visitor's login.
+Form submissions require an `Origin` matching the Worker’s origin. A mismatch or missing
+header returns 403. The login cookie also uses `SameSite=Lax`.
 
 ## How each client pays
 
-Each client pays in one of two ways. The core's `PayIn` says which one.
+The core’s `PayIn` selects the payment flow. Refresh `/stamps` only while the Support page
+is open. If new payments appeared after the page opened, animate the newest stamp once.
 
-| Client | Pays in | After paying |
+| Client | Payment UI | When to refresh |
 |---|---|---|
-| Android | Stripe's PaymentSheet (`paymentsheet`), with Google Pay | Asks when the sheet completes |
-| The web | Stripe's Payment Element under an email field (the Link Authentication Element), in a sheet | A bank's page returns to `#/support/paid` |
-| The desktop app | Checkout in the browser | Asks again when the app is in focus |
-| The terminal app | Checkout in the browser, with the link and a QR code | Asks again when the app is in focus |
-| The iPod app | Checkout in Safari, with a QR code to pay from a phone | Asks again when the app is in focus |
+| Android | Stripe PaymentSheet with Google Pay | When the sheet completes |
+| Web | Link Authentication Element and Payment Element | After payment or a bank redirect to `#/support/paid` |
+| Desktop | Checkout in a browser | When the window regains focus |
+| Terminal | Checkout link and QR code | When the terminal regains focus |
+| iPod | Checkout in Safari or a QR code for another device | When the app returns to the foreground |
 
-The iPod shows the QR code because iOS 12's Safari might be too old for Checkout.
+Keep the iPod QR code available in case Checkout fails in iOS 12 Safari.
 
-Every client asks for the email. Android's sheet always collects it (`BillingDetailsCollectionConfiguration`),
-and Checkout asks while the customer has none. The Payment Element asks only for some methods. So the web
-client puts an email field above it, and passes the email as the payment's billing email.
+Android requires an email through `BillingDetailsCollectionConfiguration`. Checkout asks
+for one if the customer has none. Some Payment Element methods skip email collection, so
+the web client passes the separate email field as the billing email.
 
-While a monthly payment runs or is set to stop, the page offers **Stop**, in Spring's rose, or **Keep
-going**. These call the core's `support_stop` and `support_keep`, and the settings keep the end date
-(`Supporter::ends`).
-
-A client asks the service only while the Support page is open, so the thanks never plays on another
-screen. When the page gets seals it did not show when it opened, it thanks you for the newest one.
+Use `support_stop` for **Stop** and `support_keep` for **Keep going**. Persist the end
+date in `Supporter::ends` so the page can show when support expires.
 
 ## Give a build its Support page
 
-A build has a Support page only when its Rust build gets two environment variables:
+Set both variables before compiling Rust. If either is missing, `support_service()` returns
+`None` and clients hide the page.
 
-- `NORI_SUPPORT_URL`, the Worker's address.
-- `NORI_STRIPE_KEY`, Stripe's publishable key.
+| Variable | Value |
+|---|---|
+| `NORI_SUPPORT_URL` | Worker base URL |
+| `NORI_STRIPE_KEY` | Stripe publishable key. A `pk_test_` key also enables the Google Pay test environment. |
 
-Without them, `support_service()` returns `None`, and no client shows the page. A `pk_test_` key selects
-Stripe's test mode and Google Pay's test environment.
-
-CI takes both from the repository variables of the same names. The nightly, release, host release and web
-workflows put them into every build. `tools/ipod.sh` and `tools/host-release/build.py` pass them into
-Docker. Each workflow fails at its first step when either variable is empty, so no published build lacks
-the page. Gradle lists both as inputs of the Rust build, so it rebuilds the core when they change.
+Nightly, release, host release and web workflows require both repository variables.
+`tools/ipod.sh` and `tools/host-release/build.py` forward them to Docker.
+Gradle tracks both as Rust build inputs, so changing either triggers a rebuild.
 
 ## Deploy the service
 
-The same code runs twice:
+Run Wrangler from `support/worker`. The default deployment, `nori-support`, uses Stripe
+test mode. For a first deployment, set the secret when Wrangler prompts for it.
 
-- `nori-support` uses Stripe's test mode, for development.
-- `nori-support-live` uses live mode. It answers at `https://support.norifm.com`, the address in the
-  repository variable.
+```sh
+cd support/worker
+npx wrangler@4 deploy
+npx wrangler@4 secret put STRIPE_SECRET
+```
 
-To deploy, run Wrangler from the Worker's folder:
-
-1. Go to the folder with `cd support/worker`.
-2. Run `npx wrangler@4 deploy`. Add `--env live` for the live deployment.
-3. The first time, set its Stripe key with `npx wrangler@4 secret put STRIPE_SECRET`. Use the same
-   `--env`.
+For the production service (`nori-support-live` at `https://support.norifm.com`),
+add `--env live` to each Wrangler command. Only set the secret on initial deployment or
+when rotating keys.
 
 The live key is a restricted key. It has write access to Customers, PaymentIntents, Products, Checkout
 Sessions, Customer portal, Prices, Subscriptions and Charges (to send a first payment's receipt). It has

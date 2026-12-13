@@ -1,22 +1,19 @@
 # Nori Seasons: the design language
 
-Nori Seasons is how every nori client looks and behaves. This page holds its rules. Read it before you
-change anything a user sees, on any client, and check each screen against it before you show it.
+Use Android as the reference when you change a screen. Check the labels, controls, navigation
+and what happens when you go back. Keep those consistent on desktop, web, terminal and iPod.
 
-Android is the reference, and the desktop app, the web, the terminal app and the iPod app follow it.
-They make Android's choices: what a screen holds, its pages and sub-pages, its sheets and back steps,
-its flows and its words. They do not flatten, merge or restructure them. Only the layout fits the platform. A wide window
-gets a layout made for it, not a phone screen scaled up. A structure changes only where it plainly works
-better on a big screen, and the change says why.
+Adapt the layout to the available space. On a wide screen, you can show more columns.
+Keep the same pages and steps unless a different structure clearly improves the experience
+on that screen. Explain any exception in the change.
 
-nori has one look. It offers no visual customization, and it adds no option that only a few people would
-use: such options clutter the screen for everyone else. A niche need goes into a plugin. A visual change
-lands only when it is plainly better.
+Keep one visual design across clients. Avoid adding appearance options for individual tastes.
+A plugin can provide specialized controls without adding them to everyone's settings.
 
 ## Tokens
 
-Every size, inset and radius comes from the client's tokens. A value is never typed twice: an inset that
-must line up with another is derived from it, so the two cannot drift apart.
+Use the client's named sizes, insets and radii. Derive related measurements from the same
+token so they stay aligned when it changes.
 
 | Client | Where the tokens live |
 |---|---|
@@ -27,16 +24,14 @@ must line up with another is derived from it, so the two cannot drift apart.
 
 ## Edges and alignment
 
-Misaligned edges are the most common way a screen looks sloppy. Every element in a column ends at the
-same distance from the edge.
+Check two vertical lines down each column. The outside edges of buttons, chips and
+groups should line up with one another. The text inside them should share a second edge.
 
-- Two kinds of edge exist in a column: the outer edge of plates, pills, chips and buttons, and the start
-  of words. Each lines up from the top of the column to the bottom. On Android's sheets the outer edge
-  is `SHEET_SIDE` (6 dp) from the sheet's side, and words start on `Space.gutter` (20 dp).
-- A second row of controls under a first one shares its edges and its width. A pill over another pill
-  has the same edges as the pill under it.
-- A row of choices (chips, a segmented choice) fills the row's width, on one line. A ragged or wrapped
-  row of buttons is wrong. When the choices do not fit, use a list or a picker.
+- On Android sheets, use `SHEET_SIDE` (6 dp) for the outer edge and `Space.gutter` (20 dp)
+  for the start of the text.
+- Give stacked rows of controls the same width and align both ends.
+- Fit a row of choices on one line. If they don't fit, use a list or picker.
+
 - Vertical gaps follow one rhythm per surface: the same gap between blocks, a smaller one between a
   label and what it names.
 - A glyph at a row's end sits at the row's end and is centered on the row vertically, whatever the length
@@ -54,21 +49,24 @@ same distance from the edge.
 
 ## Paper and color
 
-- Every page is its season's paper: Spring, Summer, Autumn or Winter, marked 春 夏 秋 冬, in Day, Night
-  or Midnight. Five roles carry it: page, surface, ink, accent and on. Every other gray is a fixed share
-  of ink.
-- No shadows on chrome. A step of paper and a hairline set surfaces apart.
+Each season (Spring 春, Summer 夏, Autumn 秋 and Winter 冬) defines five color roles.
+Use `page` for the background, `surface` for raised areas, `ink` for text and icons,
+`accent` for active controls and `on` for content on the accent. The background and
+surfaces form the season's “paper”. Derive grays from ink.
+
+- Separate surfaces with a change in background color and a hairline. Avoid shadows.
+
 - Appearance has four modes: System, Day, Night and Midnight (`ThemeMode`). Midnight is true black and
   turns cover colors off. Cover colors are otherwise always on. There is no separate pure-black or
   cover-colors setting.
 - A theme or appearance switch repaints every surface, open sheets and the full player included.
-- One accent, only for "you, now": the current tab, the song playing, a lit shuffle or repeat, a liked
-  seal, a focused field. A selected row is raised, never filled with the accent. Another device playing
-  is ink, not the accent.
-- A neutral main action (Copy link, Pair) is the ink plate. Stopping something you pay for (Stop monthly
-  support) is Spring's rose in every season: its words, glyph and a faint plate.
-- Quiet glyphs in one place share one gray. A glyph takes the ink of the row it sits in. The seal is ink
-  beside the full player's title, and quiet in the mini player and the bar.
+- Use the accent for the current tab, the song playing here, active shuffle or repeat,
+  a filled Favorite button and a focused field. Raise the background of selected rows.
+  Show playback on another device in ink.
+- Use ink for neutral primary actions like **Copy link** and **Pair**. For **Stop monthly
+  support**, use Spring's rose for the text and icon with a faint rose background in every season.
+- Use the same gray for secondary icons in a row. The inactive Favorite button uses ink beside
+  the full player's title and a quieter gray in the mini player and playback bar.
 
 ## Shapes and parts
 
@@ -77,8 +75,9 @@ same distance from the edge.
 - Screens are built from the client's own parts (`ui/Design.kt` on Android). No raw Material widgets
   (`Button`, `FilterChip`, `OutlinedTextField`, `Divider`), no ripple press circle, no stock-looking
   button. On Android, no liquid-glass imitation. Measure before adding blur or a per-frame effect.
-- A favorite is the seal 好, never a heart.
-- Inter for everything. Literata only for what a page is called.
+- Use the square **好** seal for Favorite. Show an outline for a song the listener can add
+  and fill it in when the song is in Favorites.
+- Use Literata for page titles and Inter for everything else.
 - Fonts render the same in every toolkit: the same face and weight, with the blur where the design has
   one.
 
@@ -94,108 +93,100 @@ same distance from the edge.
   left margin, below the window controls when they occupy that corner.
 - When another device plays, keep the artist and album links in the wide player. The device button
   names the output.
-- The transport is ink. Secondary words and controls that are off are the quiet ink.
-- The seek bar is a 22 % ink track, an ink fill and an accent playhead. The mix out of the song, once
-  planned, is 45 % ink on the track.
-- The side panel (devices, lyrics, queue) is a sidebar at the window's right edge, from top to bottom.
-  It is on the page's paper, with a hairline for its edge. Its tabs are level with the top pill. It shows from a window
-  1000 px wide, the desktop's least. It slides in from the edge, and the page's column narrows with it.
-  The pills slide along to stay centered on the page, all on one curve. The pills fold by their own width:
-  the tabs' names, the search field and the volume go first. A narrower browser window floats the panel
-  over the page as a sheet, and a press on the page closes it. Esc closes it either way.
-- Other panels float as sheets over the page. Settings of something listed in the side panel open in a
-  centered dialog, not inside the panel.
-- A shelf that scrolls sideways shows whole cards only on a wide window, as many as fit between the
-  gutters.
-- A wide Settings has a rail of categories beside the page, and every sub-page keeps it. As the
-  sidebar takes that room, the settings slide across and the categories wrap under the title.
-- A wide page is not a phone list stretched: track lists keep a reading width, and covers stay in
-  proportion to the window.
+- Use ink for playback controls and a muted shade for secondary labels and inactive controls.
+- Draw the seek bar track at 22% ink, the played portion in ink and the playhead in the accent.
+  Once a transition is planned, mark its range at 45% ink.
+- At widths of 1000 px or more, open devices, lyrics and queue in a full-height sidebar on
+  the right. Use the page background and a hairline border. Align its tabs with the top pill.
+  As the panel slides in, narrow the page and recenter the pills with the same easing.
+  Collapse tab labels, search and volume first when a pill runs out of space.
+- In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.
+  Esc closes both layouts.
 
-## Nothing moves under you
+- Use sheets for other panels. Open settings for an item in the sidebar in a centered dialog.
+- Fit whole cards between the gutters on wide horizontally scrolling shelves.
+- Keep the category rail visible on Settings subpages. When the sidebar leaves too little
+  room for the rail, wrap the categories below the page title.
+- Limit the width of track lists on large displays and scale covers with the window.
 
-- Controls people press all the time stay in place when panels open, data arrives or a text is long:
-  the transport, the top bar, search and shuffle.
-- A line that can be missing keeps its room with real content, not an empty spacer. A song with no album
-  shows "Single", which opens that release.
-- A list item reserves its height. A two-line name does not push the rows under it.
-- A control that comes and goes with a device (a plugin's headphone button) does not move its neighbors.
-- A sheet or a dialog opens at its final size. It never grows and then shrinks to its content.
-- A page reached from a tile opens on what the tile showed: its cover, even at a low resolution, and its
-  title.
-- Coming back to the app shows the current state at once, with no catch-up animation.
+<a id="nothing-moves-under-you"></a>
 
-## Values arrive whole
+## Keep controls in place
 
-- A value that arrives in steps (a mix being planned, a page filling, a list's length) shows once it is
-  final and then stays. Nothing half-done flashes first, and nothing shows for a moment and goes away.
-- The one stand-in is the `sketch` placeholder: quiet ink, shaped as the items it stands for. It
-  shimmers only with Motion Full, and only while a page reads past the core's quick-load time. The
-  answer fades in over it.
-- A slow job shows that it is working, with a bar, and the time left when it is long.
+- Keep playback controls, the top bar, search and shuffle in place as panels open, data
+  loads and long titles wrap. Reserve room for device-specific controls like a plugin's
+  headphone button.
+- Reserve a consistent row height for two-line names. For a song without an album, show
+  **Single** and link it to the release.
+- Open sheets and dialogs at their final size.
+- When opening a page from a tile, show its title and cover immediately, even if the image
+  is low resolution. When resuming the app, show the current state without replaying animations.
+
+<a id="values-arrive-whole"></a>
+
+## Loading states
+
+- Wait for a final value before displaying a list count or a planned mix. A temporary zero
+  can make a populated library look empty.
+- Use `sketch` placeholders shaped like the missing items. Enable shimmer only with Motion
+  set to Full and only after the core's quick-load threshold. Fade in the loaded content.
+- For slow operations show a progress bar. Include the estimated time left for long jobs.
 
 ## Motion
 
-- Nothing animates unless the user touched it. The exception is a page's newer answer replacing what it
-  showed, such as its saved copy or a refresh. Its items move to their places, come and go (`itemMotion`).
-- A move the user starts always plays the same way. A cover change always shrinks, slides and grows.
-- An action shows its feedback before its surface closes: a seal set from a menu animates before the
-  menu goes.
-- nori's Motion setting, not the system's, turns flourishes into direct changes.
+- Animate user actions and changes to a cached or refreshed page. Use `itemMotion` to move,
+  insert and remove items when a new result arrives.
+- Use the same motion for repeated actions. For example, a cover shrinks, slides and grows
+  when the listener changes songs.
+- Show the result before closing a menu. When someone adds a favorite, let the button fill
+  in before dismissing the menu.
+- Use nori's Motion setting to decide when to skip animations.
 
 ## Sheets, dialogs and notices
 
-- Menus and dialogs draw above the blur under them, and the blur stays.
-- An action that destroys something or reaches far asks first, in a dialog. The dialog says what happens
-  and what does not ("removes it from this device only").
-- A flow that needs one choice (a new playlist's name, a jam's invite setting) gets a short dialog with a
-  sensible default filled in.
-- Direct manipulation beats a dialog: profiles go into a group by dragging, with no group editor.
-- Rare options sit behind an **Advanced** entry. An option with fields of its own (a proxy) is a row that
-  opens its own dialog.
-- A secondary setup (which Home rows show, in what order) is a sub-page, as on Android, not rows spread
-  through Settings.
-- A notice carries no buttons. Its action lives where the thing is managed. One event gives one notice.
-- Nothing is hidden behind a "…" menu to save room. A crowded row loses what few people use, or the
-  layout changes. Holding an item does what its "…" button does.
+- Keep the background blurred while a menu or dialog is open.
+- Confirm destructive actions in a dialog. Explain the scope, for example “Remove from
+  this device only”.
+- For a single choice, such as a playlist name or jam invite setting, use a short dialog
+  with a useful default. Let people drag profiles into a group directly.
+- Put uncommon options under **Advanced**. For a setting with several fields like a proxy,
+  open a dialog from its row. Use a subpage for longer tasks like arranging Home rows.
+- Show one notice per event. Put actions on the relevant screen and keep notices button-free.
+- If a row is crowded, simplify the layout or remove a rarely used action. Long press and
+  **⋯** should open the same menu.
 
 ## Lists and items
 
-- Song and content lists are rows on the page's paper, with no hairline between song rows. Rows grouped
-  on a plate are only for settings-like pages.
-- The same object has the same interactions everywhere: every cover, card, header and row of an album,
-  artist or song opens the same menu.
-- An item names its source with the profile's picture in the corner of its cover, not with a text label.
-  A remote item shows only the cloud.
-- An item that cannot be used here is grayed out, not hidden.
-- A filter or a toggle does not make content blink away. What it removes leaves with `itemMotion`, and
-  what stays moves to its place. A choice between two states is one switch, not two chips.
-- A user's order is never reshuffled by use. Profiles move only by drag.
-- Catalogs are grouped by kind for browsing. What is installed is one plain list.
-- No screen is empty. Home fills from what the source offers. A page with nothing on it offers the next
-  step (Import playlist on an empty Playlists page).
-- Nothing repeats what the page already says. An artist's album cards show the year, not the artist. A
-  song's menu does not offer the page it is on.
+- Place song rows directly on the page without separators. Reserve grouped plates for settings.
+- Give an album, artist or song the same menu on its card, cover, header and list row.
+- Show the profile picture in the corner of the cover. For remote items, use the cloud icon alone.
+- Dim unavailable items so people can still find them.
+- Use `itemMotion` to animate removals and reposition remaining rows after filtering.
+  Use a single switch for a binary choice.
+- Preserve the user's order. Only dragging a profile should change its position.
+- Group catalogs by type. Keep installed items in a single list.
+- Build Home from content the source provides. Give empty pages a next step, such as
+  **Import playlist** on an empty Playlists page.
+- Remove redundant information. Artist pages already identify the artist, so show the
+  year on album cards. Omit links to the current page from song menus.
 
 ## Words
 
-- Short and plain. A title names the thing, and a control says what it does.
-- A page's title stands alone: no line of explanation or reassurance under it, on any page, the first run
-  included.
-- Settings say only what is not obvious from their name (a state, a cost), never what the setting does.
-- A failure says why, in plain words, from a reason the core gives: not reachable, timed out, refused.
-  Never a bare "failed".
-- A secret (a password) is masked.
-- Formats are written as the album page writes them, not in capitals.
-- The core returns data and enums. The words live in each client (see [Translations](translations.md)).
+- Name the page in its title and use verbs for actions. Omit subtitles under page
+  titles, including during setup.
+- Use secondary text in Settings for a value, a state or a cost the label leaves out.
+- Show the specific error the core reported. “The server refused the connection”
+  gives someone a place to start. “Failed” doesn't.
+- Mask passwords and other secrets.
+- Match the album page's capitalization for audio formats.
+- Translate enums in the client. Keep display strings out of the core. See [Translations](translations.md).
 
 ## Showing UI work
 
-- Before a change to what users see lands, show screenshots of every client it reaches, Android's first,
-  and mp4 recordings where it moves. Combine them into one labeled image where you can, scrolled far
-  enough to show the whole page. Say which shot is which.
-- Use the change before you show it: click through its flows and back steps on a real build.
-- Desktop and web checks run headless on the Linux test machine, never on the development Mac's screen.
-- A client nobody could run gets no screenshot, never another client's in its place.
-- Before a redesign, look at how the big music apps solve it, and stop short of clutter on either side.
-- Once a design is chosen, the code of the other options goes.
+- Before redesigning a control, check how other music apps handle the same task.
+  Remove unused alternatives after choosing the layout.
+- Exercise the complete flow in a real build, including closing, reopening and going back.
+  Run desktop and web checks headlessly on the Linux test machine.
+- Show labeled before and after screenshots for each affected client, Android first.
+  Capture enough of the page to show the change and include an MP4 for motion.
+  If a client was unavailable, say which one and leave its screenshot out.

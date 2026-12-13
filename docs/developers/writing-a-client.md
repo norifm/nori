@@ -1,92 +1,81 @@
 # Writing a client
 
-A nori client links the Rust core and writes only what its platform forces on it: drawing, words and the
-operating system's hooks. This page says what the core already does, what every client still builds,
-and how to call the core cheaply.
+Start with `nori-host` if you're adding a client. It handles playback and session state.
+Your client supplies the interface, translations and platform services. Check
+[Architecture](architecture.md#rules-that-hold) before implementing a rule that other clients
+might need.
 
-It covers every client:
-
-- Android: `android/app/`, `android/core/` and `crates/android`.
-- The desktop app: `crates/desktop` and `crates/desktop-ui`.
-- The terminal app: `crates/cli`.
-- The iPod app: `crates/ios` and `ios/`.
-- The web client, in development: `crates/web` and `web/`.
-
-The [rules that hold](architecture.md#rules-that-hold) in Architecture hold for every client. Read them
-first. Before you write logic in a client, look for it in `crates/host` or the core. If another client
-would need it too, it belongs in Rust.
+- To integrate a platform, start with [networking](#network), [audio output](#sound)
+  and [storage](#disk).
+- For a screen or control, see [the UI contract](#the-interface) and
+  [which API to call](#what-the-core-decides-at-each-moment).
+- To add a binding, see [FFI and error handling](#calling-the-core-cheaply).
+- To compare existing implementations, see [the platform table](#the-clients-today).
 
 ## Start from nori-host
 
-`nori-host` (`crates/host`) is the session that the desktop app, the terminal app and the iPod app
-share. Each of them is an interface over its `Session` (`crates/host/src/session.rs`). The web client
-runs the same session in a browser worker with `Session::open_driven`, where the caller turns the engine
-instead of a thread. Android does the same work through the core directly and is moving onto
-`nori-host`.
+Desktop, terminal and iPod all use `Session` in `crates/host/src/session.rs`.
+The web worker calls `Session::open_driven` to drive the engine from its event loop.
+Android calls the core and engine directly from Kotlin.
 
-`Session::open` takes an `Open` with what only the platform can give:
+Pass the platform resources to `Session::open` in an `Open` value.
 
-- The data directory, for `nori.db`, the stream cache, downloads and covers.
-- Its HTTP (`Net`): a `Transport` for the API and covers, and a `ByteSource` for audio.
-- The sound card (an `AudioOutput`) and the volume.
-- Its mDNS and media controls, when it has them, and its own decoders.
-- The profile kinds it opens (`Kinds`, see [Providers](providers.md)).
+- Provide a data directory for `nori.db`, the stream cache, downloads and covers.
+- Construct `Net` with a `Transport` for API requests and covers and a `ByteSource` for audio.
+- Supply an `AudioOutput`, initial volume and any platform decoders.
+- Register mDNS and media controls where available.
+- List supported [profile types](providers.md) in `Kinds`.
 
-`memory_mb` bounds the audio held ahead. The engine holds a quarter of it, at least 16 MB and at most
-48 MB (`nori_player::transport::load_control`). It is 256 on the desktop, 96 on the iPod and 128 on the
-web.
+Set `memory_mb` to the client’s memory budget. Desktop uses 256, iPod 96 and web 128.
+`nori_player::transport::load_control` reserves a quarter for buffered audio, with a
+minimum of 16 MB and a maximum of 48 MB.
 
 ### What the session does
 
-Once open, the session does this work for the client:
+Use `Handle` for commands. The session owns queue playback, transitions, per-device audio,
+AutoMix analysis, stream caching, downloads and search. It also manages remote control and jams.
+A LAN guest can use the host's provider without installing a plugin locally.
 
-- It plays the core's queue through `nori-engine`, with the core's transition planner, settings, stream
-  addresses, per-device sound (`CoreApp::per_device`) and AutoMix measuring (`CoreApp::measuring`).
-- It keeps the stream cache and downloads (`Store`, `Downloader`), the cover loader and search.
-- It runs the core's rules at each moment, as
-  [What the core decides at each moment](#what-the-core-decides-at-each-moment) lists them.
-- It reads pages (`crates/host/src/pages.rs`). Home comes whole from what the device keeps
-  (`Client::home_kept`, no request), then each shelf's server answer (`Client::read_refreshed`), so a
-  client draws Home's first frame from one read.
-- It says what the player shows (`crates/host/src/player.rs`: `Now`, `QueueShown`, `Playback`). The
-  answer is the same for every client and for the system's media controls.
-- It runs remote control and jams while they are on (`crates/host/src/remote.rs`), and joins a jam as a
-  guest. A LAN jam's guest searches and streams through its host, so any native client joins any LAN
-  jam, with or without plugins.
-- It looks for the account's device that plays while the client says it is in sight (`in_sight`).
+For the first frame of Home, read the cached data with `Client::home_kept`. Refresh sections
+individually with `Client::read_refreshed`. See `crates/host/src/pages.rs`. The player and
+system media controls share `Now`, `QueueShown` and `Playback` from `crates/host/src/player.rs`.
 
-The session reports through `Said`, from any thread, and the client words each report. After
-`Said::Working`, the client reads `progress` once a second until it answers `None`. A client that
-replaces its session calls `close_for` with the profile that takes over.
+The session can deliver `Said` events on any thread. Dispatch UI updates to the platform's
+UI thread. After `Said::Working`, read `progress` once per second until it returns `None`.
+Report visibility with `in_sight` so the session knows when to discover devices.
+When switching profiles, pass the next profile to `close_for`.
 
 ### The desktop feature
 
-The `desktop` feature of `nori-host` is on by default. The iPod app and the web client turn it off. It
-adds what the terminal app and the desktop app share:
+The default `desktop` feature of `nori-host` supplies the services shared by the desktop and
+terminal apps. Disable it for iPod and web.
 
-- the cpal sound card (`nori-output-cpal`) and ureq's HTTP (`nori-http`)
-- MPRIS on Linux and Now Playing on macOS (`nori-mpris`)
-- mdns-sd, the plugin host, and Bluetooth on Linux and macOS
-- `nori_host::desktop::Root`, which logs in, removes profiles, installs plugins and makes backups
-- `nori_host::desktop::folder`, each client's own data folder: `nori` for the desktop app and
-  `nori-terminal` for the terminal app, under `$XDG_DATA_HOME` if it is set, on every system, Windows
-  too; else `~/.local/share`, or `%LOCALAPPDATA%` on Windows. `--data` names another, used as it is.
-  Up to 1.3.0 both clients used `nori`; the terminal now starts in its own folder, empty, and the
-  user signs in again.
-- `nori_host::desktop::instance`, one app per data folder. Each client takes the folder's one lock
-  before it opens anything there, and writes beside it which client it is. A later desktop launch on
-  the same folder asks a running desktop app to show its window over a loopback port, then exits. It
-  hands over its activation token (`XDG_ACTIVATION_TOKEN`), which Wayland needs to bring a window
-  forward. A launch that finds the other client there says so and exits. An error taking the lock ends
-  the launch.
+- Use `nori-output-cpal` for audio and `nori-http` for HTTP.
+- `nori-mpris` integrates with MPRIS on Linux, Now Playing on macOS and system media
+  controls on Windows. The desktop feature also provides mDNS, the plugin host and
+  Bluetooth on supported platforms.
+- `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
+
+### Data folders and single instances
+
+Use `nori_host::desktop::folder` to resolve the data directory. An explicit `--data` path
+takes precedence. Otherwise use `$XDG_DATA_HOME` on any system, falling back to
+`%LOCALAPPDATA%` on Windows or `~/.local/share` elsewhere.
+
+Desktop uses `nori` and terminal uses `nori-terminal`. Through 1.3.0 both used `nori`.
+After upgrading, terminal users may need to sign in again.
+
+Acquire the folder lock through `nori_host::desktop::instance` before opening the data.
+Record the client type beside the lock. A second desktop launch asks the existing window
+to come forward over a loopback connection, passes `XDG_ACTIVATION_TOKEN` for Wayland
+and exits. If a different client owns the lock, tell the user and exit. Abort startup on a
+lock error.
 
 ## What the core already does
 
-Link the core's crates and call them. Never write them again in a client. `nori-core` re-exports every
-domain crate by module name: `nori_core::playlist` is `nori_queue::playlist`.
-[Architecture](architecture.md#the-parts) says what each crate owns.
-
-The core also owns the parts a client is most tempted to write itself:
+`nori-core` re-exports domain modules. For example, `nori_core::playlist` refers to
+`nori_queue::playlist`. Check the [crate map](../../crates/README.md) before duplicating any
+of the following logic in a client.
 
 - What each page shows, as data: `nori-library` (`pages`, `rows`, `menus`, `car`).
 - Numbers for display: `nori_model::numbers`.
@@ -99,29 +88,28 @@ The core also owns the parts a client is most tempted to write itself:
 
 ### Network
 
-- **HTTP.** Implement `Transport` (`crates/net/src/transport.rs`) and the engine's `ByteSource`, or link
-  `nori-http`, which is ureq over rustls with webpki roots. `Transport::send` carries a third party's
-  headers and body as given, for lyrics services and Apple's catalog.
-- **Time limits.** A request with its own `timeout_ms` gets that long in all. One without waits
-  `net_policy().read_timeout_ms` at most for the answer and for each next part of the body, so a stalled
-  server fails the request instead of holding a page. Audio is never limited in all: the engine's stall
-  watch (`Waits::stall_ms`) fails only a song whose bytes stop coming.
-- **Server headers.** `ServerHosts::policy(url)` says whether a request goes to the music server. Such
-  a request carries the profile's headers and its TLS exceptions, and it may be limited to an unmetered
-  network. See [The profile's connection options](#the-profiles-connection-options).
-- **The profile's proxy.** `SavedServer::proxy` is a SOCKS5 proxy (`nori_core::proxy`). See
-  [The profile's proxy](#the-profiles-proxy).
-- **One connection pool** serves the API, covers and audio, so the radio wakes once. With `nori-http`,
-  each profile has its own pool.
-- **A connection keeps its network.** A pooled connection made on another network is not reused: a
-  request on it would still go out over that network, or wait out its timeout on one that is gone.
-  `nori-http` compares the connection's own address with the one the server is reached from now (a
-  connected UDP socket's, which sends nothing) when the pool takes the connection back and before it
-  reuses it. Nothing watches the network in between.
-  Android hears the default network change (`registerDefaultNetworkCallback`) and makes its OkHttp
-  clients anew with a `Dns` of that network: OkHttp reuses a connection only for a client with an
-  equal `Dns`, so one busy at the change is never taken again once it is done.
-- **Network state.** `Transport::network` answers whether the network is metered.
+Implement `Transport` (`crates/net/src/transport.rs`) for API requests and `ByteSource`
+for audio. Native clients can reuse `nori-http`, which uses ureq, rustls and webpki roots.
+Preserve third-party headers and bodies in `Transport::send`. Report metered connections
+through `Transport::network`.
+
+**Timeouts.** An explicit `timeout_ms` covers the entire request. Otherwise apply
+`net_policy().read_timeout_ms` to the initial response and each subsequent read.
+Audio streams have no overall deadline. `Waits::stall_ms` detects a stalled transfer.
+
+**Routing.** Check `ServerHosts::policy(url)` before applying a profile's server headers,
+TLS exceptions or network restrictions. See [connection options](#the-profiles-connection-options)
+and [SOCKS5](#the-profiles-proxy).
+
+**Connection reuse.** Share a pool across API requests, covers and audio. `nori-http` keeps
+one pool per profile. Never reuse connections from a previous network. A request might use
+the wrong interface or time out after the old interface disappears.
+
+- `nori-http` compares the connection's local address with the current route at check-in and
+  checkout. A connected UDP socket provides that address without sending a packet.
+- Android observes `registerDefaultNetworkCallback` and rebuilds OkHttp clients with a
+  network-specific `Dns`. Connections still in use during the switch no longer match the new
+  client's DNS configuration when they return to the pool.
 
 ### Provider sign-in
 
@@ -134,122 +122,109 @@ the client offers cookie paste and keeps the original sign-in URL available to c
 
 ### The profile's connection options
 
-A profile's form lists its fields in `ProviderInfo::fields`, each plain or folded under the form's
-advanced part. A client draws what `form_fields(info, platform, profile, adding)` returns, in that
-order, and keeps no list of its own. `form_fields` leaves out these fields:
+Render `form_fields(info, platform, profile, adding)` in order. It reads
+`ProviderInfo::fields` and omits fields the user doesn't need.
 
-- Wi-Fi only on `Platform::Computer` and `Platform::Ipod`. The desktop and terminal apps say every
-  network is unmetered, and the iPod has only Wi-Fi.
-- The user and password, while an API key is given.
-- The name, when the form edits a saved profile. A saved profile is renamed from its menu.
+- Hide Wi-Fi only on `Platform::Computer` and `Platform::Ipod`. Desktop and terminal treat
+  every network as unmetered. The iPod has only Wi-Fi.
+- Hide the user and password while an API key is present.
+- Hide the name when editing an existing profile. Use the profile menu to rename it.
 
-A saved profile's form opens its advanced part when `advanced_shown` says one of its fields has a value.
-On Save, `form_taken` lays the fields shown over the saved profile, so a value the form
-does not show stays.
+Open **Advanced** when `advanced_shown` indicates an existing value. On save, use
+`form_taken` to update only the visible fields. Preserve values hidden by the form.
 
-Each field is one of three kinds of line. A text is typed, the extra headers as one line each. A switch
-turns legacy authentication, a self-signed certificate or Wi-Fi only. An entry shows what is set and
-opens a sheet: the client certificate and the proxy.
-
-The options act in these places:
+Use a text field for credentials and one line per HTTP header. Use switches for legacy
+authentication, self-signed certificates and Wi-Fi only. For a client certificate or proxy,
+show the current selection in a row and open a sheet to edit it.
 
 | Option | Where it acts |
 | --- | --- |
-| Second address | The core: `Client::choose_address` after a failed request, on the second address once the device's networks change, and `login_check` when signing in |
-| API key, legacy authentication | The core's request signing (`ServerConfig`) |
-| Extra headers | The transport, on requests that `ServerHosts::policy` calls the server's |
-| Self-signed certificate | The transport: no certificate check on the server's requests |
-| Client certificate | The transport: the PKCS#12 file at `<data>/certs/<client_cert>`, sent to the server; one the transport can't take is left out, the profile opens without it. A backup holds the file |
-| Wi-Fi only | Android's transport, which refuses the server's requests on a metered network |
+| Second address | `login_check` during sign-in and `Client::choose_address` after failures or network changes |
+| API key, legacy authentication | `ServerConfig` selects how the core signs requests |
+| Extra headers | The transport attaches them only to requests that match `ServerHosts::policy` |
+| Self-signed certificate | The transport skips certificate verification for the configured server |
+| Client certificate | Load PKCS#12 from `<data>/certs/<client_cert>`. If the transport cannot load it, the profile opens without it. Include the file in backups. |
+| Wi-Fi only | Android blocks server requests on metered networks |
 
-Each transport decides again at every hop of a redirect whether a request is the server's. A hop to
-the server gets the headers and the TLS exceptions, and a hop to another host gets neither:
+Recheck the destination after **every redirect**. Apply custom headers and TLS exceptions
+only to hops that match the server. A redirect to a cover CDN, for example, must never
+forward the server’s extra headers.
 
 - `nori-http` (`Http::for_profile(profile, data)`) follows redirects itself. The server's hops go over an
   agent with the profile's TLS config, built once per profile, and every other hop over a plain agent.
 - Android's OkHttp adds the headers in a network interceptor, which runs at each hop. Its trust manager
   and key manager ask `ServerHosts` about the host of each TLS handshake.
 
-A group has no server, so it has no options of its own: each member's requests go out with that member's.
-A request by its URL, such as a cover or a song, takes those of the member whose server it is at
-(`MemberHosts::at`; of several members at one address, the one whose account the URL is signed for, its
-`u` or `apiKey`, else the first). Each member's core also gets a door of
-its own (`Open::member_net`, handed to `Core::open_source`): through it, the member's server's requests
-take that member's options even where another member is at the same address, and a third party's request
-takes its proxy. `nori-http` makes both with `Http::in_use(profile, saved, data)` and
-`Http::member_net`. Android's `Http.kt` keeps each member's clients over the one pool, and `transportOf`
-is a member's door.
+Groups inherit connection settings from their members. For a cover or stream URL,
+`MemberHosts::at` matches the server address. If several profiles use the same address,
+match the signed `u` or `apiKey` parameter, falling back to the first match.
+
+Give each member its own transport through `Open::member_net` and `Core::open_source`.
+That preserves account-specific headers and TLS settings even on a shared server, and routes
+third-party requests through the correct proxy. Native clients use `Http::in_use` and
+`Http::member_net`. Android's `Http.kt` uses `transportOf` with a shared pool.
 
 `nori-cert` reads the `.p12` file and checks its MAC first. It reads bags in the clear, PBES2 with AES
 (OpenSSL 3), and PKCS#12's 3DES and RC2 with SHA-1 (older exports). Every client calls it:
 
 | Function | What it does |
 | --- | --- |
-| `import_client_cert` | Checks a file with its password, or gives a `CertError`. Keeps it as `<profile id>-<hash>.p12`, so the file of the saved profile stays until Save |
-| `client_identity` | Gives the key and chain a transport sends |
-| `forget_unused_client_certs` | Removes the files that no saved profile uses. A client calls it as it starts, before a form can import a file |
+| `import_client_cert` | Validate the file and password or return `CertError`. Name the copy `<profile id>-<hash>.p12` to preserve the original until the user saves the profile. |
+| `client_identity` | Return the key and certificate chain for the transport. |
+| `forget_unused_client_certs` | Delete files unreferenced by saved profiles. Call at startup before opening an import form. |
 
 ### The profile's proxy
 
-`SavedServer::proxy` is a SOCKS5 proxy, with an optional login (RFC 1929). The proxy looks up the
-names, so nori never looks up a name to decide where a connection goes.
+`SavedServer::proxy` stores a SOCKS5 proxy with optional RFC 1929 credentials. Let the
+proxy resolve hostnames. Resolving names locally before routing can send DNS requests
+outside the configured proxy.
 
-Every kind's form has the proxy as one advanced field, `FormField::Proxy` (`PROXY_FIELD`). A client
-draws it as an entry under the form's advanced part. The entry shows `proxy_address`, or a word for
-none. It opens a sheet with the proxy's address, user and password. The sheet hides the password as
-the form hides the profile's own. On Save, the client calls `proxy_from_form`. The sheet stays open
-and shows a `ProxyError` in the client's words, or closes and keeps the proxy for the form to send. An
-empty address gives no proxy, so the sheet's Remove and an emptied address do the same.
+**Edit the proxy.** Render `FormField::Proxy` under **Advanced**. Show `proxy_address`
+or an empty state. Edit the address, username and masked password in a sheet. On save,
+call `proxy_from_form`. Keep the sheet open and translate `ProxyError` on failure.
+An empty address and **Remove** both clear the proxy.
 
-A saved profile's form opens its advanced part when one of the advanced fields that the client draws
-has a value (`advanced_shown`).
+**Route connections.** Call `skips_proxy(host)` before connecting. Local devices need
+direct access for remote control and jams.
 
-`skips_proxy(host)` decides which connections go around the proxy. A proxy elsewhere cannot reach the
-user's own network, so local remote control and jams would break through it.
-
-| Destination | Goes |
+| Destination | Route |
 | --- | --- |
-| `localhost`, and a `.local` name (mDNS) | Directly |
-| A loopback, private (RFC 1918), shared (RFC 6598, `100.64.0.0/10`), link-local or unique-local address, IPv4 or IPv6 | Directly |
-| Any other address | Through the proxy |
-| Any other name | Through the proxy, which looks it up |
+| `localhost` or `.local` hostname | Direct |
+| Loopback, private, shared (`100.64.0.0/10`), link-local or IPv6 unique-local address | Direct |
+| Other IP addresses and hostnames | SOCKS5 proxy, including name resolution |
 
-The clients apply the rule as follows:
+`Http::for_profile` configures the `nori-http` connector. Its
+[SOCKS5 implementation](../../crates/http/src/socks.rs) applies the same bypass rules
+to a proxy from the environment. Android uses an OkHttp `ProxySelector` and registers
+a process-wide Java `Authenticator` only for configured SOCKS credentials.
+Use `Http.transportOf` for a different profile.
 
-- `Http::for_profile` makes `nori-http`'s agent for a profile. Its connector asks `skips_proxy`, and
-  does the SOCKS5 handshake itself (`crates/http/src/socks.rs`). It applies the rule to a SOCKS5 proxy
-  from the environment too.
-- Android gives OkHttp a `ProxySelector` that asks `skips_proxy`. Java signs in to a SOCKS proxy only
-  through the process's one `Authenticator`. So `Http` sets one when it first builds a client with a
-  proxy that has a login, and it answers those proxies alone. The account of another profile, looked at
-  apart, has a client of its own (`Http.transportOf`).
-- Android's sign-in page goes through the proxy with androidx.webkit's `ProxyController`, without the
-  login, and bypasses `proxy_bypass_rules()`. The desktop and terminal apps pass the proxy to the
-  sign-in window, where wry gives it to WebKitGTK and WebView2 without a bypass list. Sign-in pages are
-  public pages, so the bypass does not matter there.
-- No web view there takes the proxy's login, and WKWebView takes a proxy at all only from macOS 14,
-  while the desktop app runs from macOS 11. So a profile whose proxy has a login, and on macOS any
-  profile with a proxy, opens no sign-in window: `SignInWindow::open` returns
-  `NoWindow::ProxyUnsupported`, and the client says that the account signs in by pasting.
-- WebKitGTK takes TLS from GIO's glib-networking module. Where GIO can't find it (not installed, or
-  `GIO_MODULE_DIR` pointing elsewhere), every https page shows only "TLS support is not available".
-  The window checks before it opens and the client gets `NoWindow::NoTls`, saying what to install,
-  with pasting below.
-- What reaches the web outside a session goes over the active profile's connections too: a jam joined
-  (`Root::http` on the desktop and terminal apps, the session's `Client::transport` on the iPod), and
-  plugins' requests before a session opens.
-- A browser's `fetch` takes no proxy, so the web client has no proxy fields.
+**Handle browser sign-in separately.** An embedded sign-in page may lack proxy support
+even when the API works.
 
-Plugins' sockets, the cast sinks, the LAN door and mDNS never use the proxy: they open their own
-sockets. Plugins' HTTP requests, remote-control polls, a provider's streams and a moving cover use the
-profile's transport, so the rule above applies to them. One instance of a plugin serves every profile
-of its kind, a group's members and an account looked at apart among them: each call a provider makes
-opens its own profile in the instance first when another was open (`Worker::serving`), and the call's
-requests go through that profile's own connections (`Worker::through`). A check of another profile
-(`check_profile`) goes through that profile's connections alone. What else a plugin does (its other
-extension points) goes over the open profile's transport.
+| Platform | Behavior |
+| --- | --- |
+| Android | Configure AndroidX WebKit `ProxyController` and `proxy_bypass_rules()`. WebView can't supply proxy credentials. |
+| Linux and Windows | wry forwards the proxy to WebKitGTK or WebView2 without a bypass list. Authenticated proxies return `NoWindow::ProxyUnsupported`. |
+| macOS | The minimum supported macOS version predates WKWebView proxy support. Return `NoWindow::ProxyUnsupported` for any configured proxy. |
+| Web | Browser `fetch` uses browser networking. Omit proxy fields. |
 
-A proxy's failure has a `FailureKind` of its own, which each client words:
+Offer the alternative sign-in method if the window can't open. On Linux, `NoWindow::NoTls`
+means GIO couldn't load TLS. Check `glib-networking` and `GIO_MODULE_DIR`.
+
+Use the active profile's transport even outside a session, including for jam joins
+(`Root::http` or iPod's `Client::transport`) and early plugin requests.
+
+Raw plugin sockets, cast connections, the LAN server and mDNS bypass the proxy.
+HTTP requests from plugins, remote control polls, provider streams and animated covers use the
+profile's transport.
+
+A single plugin instance can serve multiple profiles. `Worker::serving` switches the active
+provider account before a call. `Worker::through` routes requests through the corresponding
+transport. `check_profile` uses the profile being checked. Other extension points use the
+currently open profile.
+
+Translate each proxy `FailureKind` into a message that explains which connection failed.
 
 | Kind | When |
 | --- | --- |
@@ -257,10 +232,10 @@ A proxy's failure has a `FailureKind` of its own, which each client words:
 | `ProxyLogin` | The proxy refuses the login, or asks for one it was not given |
 | `ProxyNoRoute` | The proxy cannot connect to the server |
 
-`nori-http` returns these kinds from its connector. On Android, OkHttp reports each failure of a
-connection through the proxy to `EventListener.connectFailed`, and only those become a
-`ProxyFailureException`. Java's SOCKS client throws all of them as a plain `SocketException`, so
-`Http.kt`'s `proxyFailure` tells the login and the proxy's reply apart by their texts.
+`nori-http` classifies failures in its connector. On Android, only wrap proxy connection
+failures from `EventListener.connectFailed` in `ProxyFailureException`. Java exposes several
+SOCKS errors as `SocketException`, so `Http.kt` uses `proxyFailure` to distinguish
+authentication failures from routing errors by message.
 
 ### Sound
 
@@ -269,55 +244,46 @@ The output pulls from the engine's `Feed`, which is lock-free and does not alloc
 
 | Method | What the output does |
 |---|---|
-| `open` | Opens the device in the format closest to the one asked for |
-| `start`, `pause`, `resume`, `close` | Pulls from the `Feed` on its own thread, or stops pulling |
-| `latency_us` | How long until a sample pulled now is heard |
-| `mixed_us` | Of that latency, what the device has mixed already (Bluetooth) |
-| `takes_float`, `float` | Whether it plays float, for high quality output |
-| `watch` | Tells the engine which device the music goes to (`DeviceWatch`), for per-device sound |
-| `shallow` | Holds only a fraction of a second while a sound page is tuned |
-| `failed` | Says that the device stopped and would not reopen |
-| `ramp`, `flush`, `holding`, `bursts` | Only for a device that holds seconds, such as Android's AudioTrack |
+| `open` | Choose the closest supported format to the requested one |
+| `start`, `pause`, `resume`, `close` | Start or stop reading `Feed` on the audio thread |
+| `latency_us` | Report the delay before a sample read now becomes audible |
+| `mixed_us` | Report the portion of that delay already mixed by the device, such as Bluetooth latency |
+| `takes_float`, `float` | Negotiate floating-point audio for high quality output |
+| `watch` | Report the active output to `DeviceWatch` for per-device settings |
+| `shallow` | Reduce buffer depth during live sound adjustments |
+| `failed` | Report an output that stopped and failed to reopen |
+| `ramp`, `flush`, `holding`, `bursts` | Manage deep buffers such as Android’s AudioTrack |
 
-Three more parts are off unless the client gives them:
+Add these capabilities only on supported platforms.
 
-- `OffloadOutput` is a device that decodes compressed songs itself. The engine uses it only when nothing
-  touches the samples (`nori_player::policy`).
-- Bit-perfect output is `Engine::set_output` with `OutputFacts::bit_perfect`.
-- Platform decoders are `Platform::aac` for HE-AAC (Android lends MediaCodec) and `Platform::later` for
-  a decoder that answers later (a browser's WebCodecs). Without one, HE-AAC plays its AAC-LC core.
+- Implement `OffloadOutput` for hardware decoding. `nori_player::policy` disallows
+  offload on USB and when the engine must process samples.
+- For bit-perfect output, call `Engine::set_output` with `OutputFacts::bit_perfect`.
+- Supply `Platform::aac` for HE-AAC (Android MediaCodec) or `Platform::later` for an
+  asynchronous decoder (WebCodecs). The fallback decodes only the AAC-LC core.
 
 ### Disk
 
-The client opens the settings with `Settings::open` before anything else touches `nori.db`. A damaged
-file is repaired as they open ([The app database](architecture.md#the-app-database)). The client then
-says `Settings::repair` in its own words, as soon as it has a screen, over every screen, the first run's
-too. The notice shows whole, in a place of its own that passing messages don't take, until the user
-closes it. Only closing it calls `Settings::repair_said`; until then each start says it again. A
-profile's core can repair the file as it opens, or copy it into memory for the run while another
-connection holds it, so the client reads `Settings::repair` again each time a profile opens, from the
-live settings, and keeps what it shows through a screen being built again.
+Open `Settings::open` before any other access to `nori.db` so the
+[database recovery checks](architecture.md#the-app-database) run first.
+Read `Settings::repair` at startup and after every profile opens. Show any recovery notice
+even during onboarding, preserve it across screen recreation, and call `Settings::repair_said`
+only after the user dismisses it.
 
-Nothing is removed for not being named in the settings while they may not be the saved ones
-(`Settings::saved`): a copy in memory of a database that wouldn't open, or settings a repair lost, can
-lack profiles the saved ones still have. A cleanup by the profile list asks `Settings::saved_servers`,
-None then, as the client certificates' does on every client; the core's own (waiting scrobbles) asks
-`Settings::saved`.
+Before removing files or queued work, check `Settings::saved`. A temporary database or partial
+recovery can omit profiles that still exist on disk. Use `Settings::saved_servers` for
+profile-based cleanup such as client certificates. A `None` result means skip cleanup.
 
-A client on `nori-host` tells its session when the app leaves sight (`Session::in_sight`) and calls
-`Root::closed` as it quits: both move the database's log into its file. A client without the host
-calls `Settings::checkpoint` when it leaves sight, as Android does in `onStop`.
+Report background transitions with `Session::in_sight(false)` and shutdown with `Root::closed`.
+Without the host, request `Settings::checkpoint` on background entry, as Android does in `onStop`.
 
-The client gives `nori_engine::Store` a directory for the stream cache and downloads. The core holds
-the stream cache to the `cache_mb` setting, in its own eviction order. A browser keeps no files
-(`keeps_music: false`).
+Give `nori_engine::Store` a directory for downloads and the stream cache. The core applies
+`cache_mb` and decides which cached tracks to evict. The web client sets `keeps_music: false`.
 
-A download's file is named by its row, not by the profile that looks at it. `Core::download_name` gives
-the name: the song's id and the id of the profile whose rows hold it, the same from that profile and
-from every group it is a member of. A row from before 1.3 keeps the name its file has, the song's id
-alone or the name a group gave it. `Downloader::new` finds which one `Store` holds as a profile opens.
-A client that keeps downloads elsewhere does the same with `Core::download_names_unsettled` and
-`Core::download_names_settled`, as Android does for media3's cache.
+Use `Core::download_name` for filenames. It combines the song ID with the owning profile ID,
+so groups see the same file as their members. Preserve legacy filenames from before 1.3.
+`Downloader::new` checks the store on startup. Clients with separate storage, such as Android's
+Media3 cache, use `Core::download_names_unsettled` and `Core::download_names_settled`.
 
 ### Media controls
 
@@ -342,59 +308,60 @@ pause, skip tracks and quit.
 Changing the language rebuilds the menu. On Linux, turning the icon off closes its session bus
 connection, which removes the icon.
 
-While another device plays, MPRIS, Now Playing and the iPod's lock screen show nothing
-(`Playback::shown_to_system`). The system takes them for sound that comes out of this device, and it
-tells Bluetooth headsets so. A headset joined to both devices would then pause and resume this device,
-when the presses belong to the other one. Android instead shows the other device as remote playback
-(media3 `DeviceInfo.PLAYBACK_TYPE_REMOTE`, `remote/RemoteDevicePlayer.kt`), and its own player is
-released meanwhile, with its audio focus. Closing the app (its task removed) while nothing plays from the
-phone ends the playback service, and with it the session and the phone's remote presence
-(`Remote::serve(false)`). A device that serves no more, with nothing in sight, follows no other device.
+When another device plays, hide the local session from MPRIS, Now Playing and the iPod
+lock screen (`Playback::shown_to_system`). Otherwise a Bluetooth headset connected to both
+devices may send play or pause to the wrong one.
+
+On Android, report remote playback with Media3's `DeviceInfo.PLAYBACK_TYPE_REMOTE`
+(`remote/RemoteDevicePlayer.kt`). Release the local player and audio focus. If the user
+dismisses the app while the phone is idle, stop the playback service, end the media session
+and call `Remote::serve(false)`. A background device that stops serving also stops following
+its peer.
 
 ### Audio focus and the system's events
 
-The client notices the event. The engine and the core decide what follows.
+Forward platform events to the shared engine and core.
 
-- **Audio focus.** Forward each focus change to `Engine::focus` (`nori_player::focus`). The engine pauses
-  and resumes, asks a plugin (`audio-focus`), and sends `Event::Focus`. A platform with a focus to
-  request, such as Android, gives the engine a `FocusRequest`.
-- **Headphones pulled out and route changes.** The engine and the core answer with `pause`,
-  `pause_now`, or the device's sound profile.
+- **Audio focus.** Call `Engine::focus` on each change. The engine consults the
+  `audio-focus` plugin hook, handles pause and resume, then emits `Event::Focus`.
+  On platforms that require an explicit request, supply `FocusRequest`.
+- **Disconnection or route change.** Apply the returned `pause` or `pause_now` action
+  or switch to the new device's sound profile.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
-- **A long pause.** The engine releases its output and sends `Event::LongPause`; play opens it again.
-  The paused song keeps its media session and notification until the user closes them. Paused that
-  long with the app out of sight, the core's `Remote` stops polling the relay (the LAN door stays open);
-  playing, or the app coming on screen, polls again. The client tells it only what it already does:
-  `played` and `sight`.
+- **A long pause.** The engine releases the output and sends `Event::LongPause`. Playback
+  reopens the output. Keep the media session and notification until the user closes them.
+  If the app is in the background, `Remote` stops polling the relay but keeps the LAN listener
+  open. Polling resumes when playback starts or the app returns to the foreground. The client
+  reports those changes through `played` and `sight`.
 
 A feature only one platform can have, such as Android Auto, widgets or the iPod's lock screen, may live
 wholly in its client. What it shows still comes from the core.
 
 ### Covers
 
-- Ask the `nori-covers` `Loader` for a cover at the view's pixel size, and draw what comes back. `Paint`
-  says what a decoded cover becomes: tight RGBA (`Loader::new`) or a platform picture
-  (`Loader::with_paint`). Dropping the `Ticket` cancels a request.
-- The server is asked for two renditions only, 320 and 800 px (`cover_rendition`). So every view of a
-  cover shares one download. A cover that is a provider's URL takes the smallest size its image
-  server keeps ready at least each rendition (`Provider::cover_sizes`).
-- A page's head shows the tile's picture while its larger rendition comes. `Loader::request_standing_in`,
-  given the core's `cover_addresses`, answers with the smaller rendition first, from memory or the disk,
-  then with the larger one. On `nori-host`, `Handle::cover` does this and sends page colors with each
-  picture. When the larger picture's colors are alike the smaller one's (`CoverColours::alike`), it
-  sends the smaller one's again, so the page changes color once. A client that keeps the pictures
-  itself, as Android keeps Bitmaps, asks `nori_covers::stand_in` which of them stands in.
-- The covers of downloads are kept apart from the disk cache, so its limit and a platform clearing its
-  cache leave them. Give the `Loader` a `kept_dir` in the app's data, and call `Loader::keep_only` with
-  the core's `download_covers` on a background thread when a profile opens, when downloads are queued
-  and when they are removed. On `nori-host`, the session does this.
-- A page opened from a tile shows what the tile knew (its title, cover, colors and counts) until the page
-  is read. The client keeps the last few tiles opened, as Android's `Nav` does.
-- An album's, artist's or playlist's page keeps the colors of the first cover it showed, even when its
-  answer names the cover by another id (`nori_look::cover::page_tint`); a mix's or a list's follows its cover.
-- Page colors come from `nori_look::cover::derive` (`nori_host::derive` on `nori-host`). Draw them and
-  never compute them again.
-- nori does not decode HEIF or AVIF. The view keeps its placeholder.
+When opening a page from a tile, show the tile's title, cover, colors and counts while
+the page loads. Keep a few recently opened tiles, as Android's `Nav` does.
+
+1. Request the view's pixel size from the `nori-covers` `Loader`. Use `Loader::new` for
+   tightly packed RGBA or `Loader::with_paint` with a custom `Paint` for platform images.
+   Drop the `Ticket` to cancel a request.
+2. Share downloads between views. `cover_rendition` requests only 320 and 800 px.
+   For a provider URL, use `Provider::cover_sizes` to find the smallest available image
+   large enough for each size.
+3. Pass the core's `cover_addresses` to `Loader::request_standing_in`. It returns a smaller
+   cached image first, then the larger one. If the client manages its own images, as Android
+   does with Bitmaps, choose the temporary image with `nori_covers::stand_in`.
+4. Use `nori_look::cover::derive` for page colors. On `nori-host`, `Handle::cover` supplies
+   the colors with the image and reuses the first palette if `CoverColours::alike` matches.
+   Keep the first tint for an album, artist or playlist even if the page returns a new cover
+   ID. Mixes and lists follow the current cover (`nori_look::cover::page_tint`).
+
+Keep the placeholder for HEIF or AVIF images. nori can't decode those formats.
+
+Store artwork for downloads outside the disk cache so clearing it doesn't remove offline
+covers. Set `kept_dir` under app data. Pass `download_covers` to `Loader::keep_only` on a
+background thread when a profile opens and when downloads are queued or removed.
+The `nori-host` session handles this for its clients.
 
 ### Editing a playlist
 
@@ -412,53 +379,41 @@ the picture. Refresh the playlist and its cards after a save.
 
 ### The interface
 
-- **Screens** take each page's contents from the core as data.
-- **Words** are the client's: labels, counts and plurals, times, sizes. The core hands over counts,
-  seconds and kinds (`PlaybackError`, `SongAction`, `ReleaseKind` and the like). Each client's words
-  file is listed under [Rules that hold](architecture.md#rules-that-hold).
-- **Settings.** `settings_pages` gives a client (`SettingsClient`) its pages, sections and rows, each
-  with its spec, its value, and whether it shows and is enabled. The client words and draws them, and
-  changes a setting by name (`setting_set`). It applies the `SettingChange` that answers to the engine
-  (`Session::setting` does this on `nori-host`).
-- **Backup.** The client picks the file and asks for the password. `backup_make` gives the sealed bytes,
-  and `backup_restore` answers a `SettingChange` to apply, as a setting does. Backups need the `plugins`
-  feature of `nori-core`, so the iPod app and the web client have none.
-- **Motion.** The `motion` setting is Full, Reduced or E-ink, and nori's choice wins over the system's.
-  The durations and curves of moves, fades and the page stack are the core's `Stage`. A gesture's feel
-  is the client's.
-- **A page that is still loading.** `sketch` gives the parts a loading page shows: a head, shelves, a
-  grid or rows, each with the shape of its pictures. The client draws them where the real items will
-  stand, in the look's `SKETCH` color. It shows them only after the read takes longer than the `Stage`'s
-  `quick_load_ms`. With Motion Full, a band in `SKETCH_SHEEN` crosses each placeholder every `sheen_ms`.
-  When the answer comes, it fades in over the placeholders in `fade_ms`. With Reduced or E-ink motion,
-  the placeholders stay still and the answer replaces them directly. A page with a saved copy shows that
-  copy at once, with no placeholders.
-- **Appearance.** The `theme` setting is a `ThemeMode` and the `season` setting a `ThemeSeason`.
-  `theme_palette` gives the palette for the date, and `covers_tint_pages` is false only for Midnight.
-  The client resolves System from the OS. The iPod has no system scheme, so the iPod app reads System as
-  Night.
-- **Drawing cost.** Redraw only when something visible changes. A paused player draws nothing.
-- **A perf recorder** is optional. It reads the platform's counters into `nori-perf` (the perf build in
-  [Building](building.md)).
+Render the core's page data. Format counts, plurals, times and sizes locally. Map enums
+such as `PlaybackError`, `SongAction` and `ReleaseKind` to [translated labels](translations.md).
+
+- **Settings** — Render `settings_pages` for the appropriate `SettingsClient`. Respect the
+  visibility and enabled flags. Call `setting_set` with the setting name and apply the returned
+  `SettingChange`. `Session::setting` handles both steps on `nori-host`.
+- **Backups** — The client picks a file and prompts for a password. Save the encrypted bytes
+  from `backup_make`. Apply the `SettingChange` from `backup_restore`. These APIs require the
+  core's `plugins` feature, unavailable on iPod and web.
+- **Loading** — Show a cached page immediately. Otherwise wait `Stage::quick_load_ms` before
+  drawing `sketch` placeholders in `SKETCH`. With Full motion, animate `SKETCH_SHEEN` every
+  `sheen_ms` and fade in the result over `fade_ms`. Reduced and E-ink modes replace static
+  placeholders directly. Use nori's motion setting for these transitions.
+- **Appearance** — Resolve System using the OS theme, or Night on iOS 12. Use `theme_palette`
+  with `ThemeMode`, `ThemeSeason` and the current date. Midnight disables `covers_tint_pages`.
+- **Rendering** — Redraw only when visible state changes. A paused player needs no frame loop.
+  For profiling, send platform counters to `nori-perf` as in the [perf build](building.md#the-perf-build).
 
 ## What the core decides at each moment
 
-The client notices the moment, asks the core, and does what the core answers. On `nori-host` the
-session does all of this. Android calls the same functions from Kotlin.
+Use the host API where available. Android invokes the corresponding core APIs from Kotlin.
 
-| Moment | The core's answer | On `nori-host` |
+| Event or action | Core API | Host API |
 |---|---|---|
 | A song arrives | `queue::Session::song_arrived` gives `SongSteps`: save, autofill, bridge, measure | The session |
 | The sleep timer | `queue::Session::sleep_pick`, `sleep_due`, `sleep_stopped` | `Handle::sleep_pick` |
 | Where the music plays | `destination` gives one `Destination` | `Handle::destination` |
 | The songs to fetch ahead | `Client::precache_targets` | The engine |
 | A new output | `Core::device_arrive`, then `Client::device_curve` for AutoEQ | `Session::curve_answer` |
-| A sound page in sight | `tuning::SoundTuning` gives the buffer depth | `Session::sound_page` |
+| Equalizer visibility changes | `tuning::SoundTuning` gives the buffer depth | `Session::sound_page` |
 | The queue to save | `rules::queue_keep(QueueMoment)` | The session |
-| A song the network would not bring | `Core::bridge_take` gives a `BridgeTake` | The session |
+| Network failure during playback | `Core::bridge_take` gives a `BridgeTake` | The session |
 | A song removed or the queue cleared | `undo::UNDO_MS`, `playlist_restore`, `playlist_restore_all` | `Session::put_back`, `put_back_cleared` |
 | The queue's own actions | `menus::queue_actions` | The same |
-| A screen's read | `Client::read_cached(read, PageShown)` | `crates/host/src/pages.rs` |
+| Load a page | `Client::read_cached(read, PageShown)` | `crates/host/src/pages.rs` |
 | A list read a page at a time | `paged::Paged` | The same |
 | An artist page's about part, read after the page | `Read::ArtistAbout`, then `pages::ArtistAbout::of` | `PageAsk::ArtistAbout` |
 | An artist page's top songs | `library::artist_top_songs` | Android only |
@@ -471,46 +426,47 @@ session does all of this. Android calls the same functions from Kotlin.
 | Lyrics for the song heard | `Client::lyrics_for`, `lyrics_follow::LyricsHeard` | `Handle::lyrics_heard`, `Said::Lyrics` |
 | Adding a profile, signing in | `providers::flow`: `AddFlow`, `SignInFlow` | `Account::signed_in` |
 | The first run | `providers::flow::WelcomeFlow`, then `setup::setup_steps`, `setup_answers`, `setup_settings` and `setup_covers` | The client |
-| A favorite | `Client::star` | The same |
+| Change a favorite | `Client::star_in` | `Handle::star`, `Handle::star_song` |
 | **Library › All** | `Core::library_list` sorts by last play or name and keeps `Core::pin_to_library` items first. | `PageAsk::Library { sort, reversed }` |
-| A playlist kept downloaded | `Core::download_playlist`, `Client::kept_playlists_sync` | `Handle::download_playlist` |
+| Keep a playlist downloaded | `Core::download_playlist`, `Client::kept_playlists_sync` | `Handle::download_playlist` |
 
-These rules hold behind the answers:
+### Refresh pages and search results
 
-- **A read shows the stored answer first.** The server's answer replaces it only when it differs. A
-  failure is an error only when nothing was stored.
-- **A paged list has one page on its way at a time.** A page that failed is read again on the next ask,
-  so the list does not end.
-- **A search asks the server once typing pauses.** Each keystroke is answered from the offline index,
-  and an ask that newer typing replaced drops its request. `SearchSession::ask_each` searches the
-  profile's sources and playlists together. Show the first matches while the rest load. The complete
-  answer replaces them in profile order.
-- **An octo-ytmusic profile can request early matches.** Set `X-Nori-Search: octo-ytmusic` in the
-  profile's extra headers only when octo-fiesta uses that bridge. The core sends a second
-  `search3` query prefixed with `nori-preview:` alongside the ordinary one. Stock octo-fiesta
-  forwards the prefix to the bridge. Only the ordinary response can update the index.
-- **A search becomes a recent search only when it is used.** Enter sends it, or the user opens or plays
-  one of its results. A typing pause is neither.
-- **A song found by search plays alone.** The search's results are no album. `Handle::play` with a
-  `Search` origin queues only that song.
-- **The core lays out a search's results.** On All: the top result, the best few songs beside it, then
-  a row of albums, artists and playlists. A kind chip shows that kind whole, in place; a new query starts
-  on All. A client draws the layout and keeps no order of its own.
-- **An undo lasts `UNDO_MS`.** A client that offers the undo shows it for that long. After that,
-  `playlist_restore` refuses.
-- **A favorite marks at once.** `Client::star_in` marks the item and tells the client
-  (`StarsShown::moved`) before it asks the item's source, and puts the old mark back if the source
-  refuses. A client keeps no marks: it asks the core for a seal (`Core::starred_in`, or `Core::seals`
-  for a list) and asks again whenever it is told the marks moved. Where the account cannot keep
-  favorites, the core keeps them on this device ([Providers](providers.md)).
-- **A restored queue is sealed as its sources list it now.** After restoring the queue, a client calls
-  `Client::queue_favourites`; the host does. It corrects the queued records of the songs sealed or
-  unsealed elsewhere since they were queued, then tells the client the marks moved. The client asks
-  its seals again, and the player's from the queue's record, not from a copy it kept.
-- **Only the device that plays looks lyrics up.** It hears the song to time them against. A device that
-  shows another device's playback shows the lyrics that device sends.
-- **Keeping a playlist deletes only what keeping brought.** A song that no kept playlist holds, and that
-  keeping downloaded, is deleted.
+Display cached data immediately. Replace it only if the server response differs. Report an
+error when neither source can supply a page. For paginated lists, allow only one outstanding
+request. Retry a failed page on the next request so the list doesn't end prematurely.
+
+`SearchSession::ask_each` searches sources and playlists together. Show local matches on each
+keystroke, query the server after typing pauses and cancel superseded requests. Replace partial
+results with the complete result in profile order. Use the core's layout for **All** and the
+individual filters. A new query starts on **All**.
+
+Record a recent search only on submission or when the user opens or plays a result. Playing
+a song from search queues only that song. Pass `Search` as the origin to `Handle::play`.
+
+For an octo-fiesta profile using the octo-ytmusic bridge, `X-Nori-Search: octo-ytmusic` enables
+early matches. The core sends a second `search3` request prefixed with `nori-preview:`.
+Only the ordinary response can update the index.
+
+### Keep favorites consistent
+
+Call `Client::star_in` with the item's source. The core updates the UI through `StarsShown::moved`
+before sending the change. If the source rejects it, the core restores the previous state and
+sends a second notification. Read `Core::starred_in` for one item or `Core::seals` for a list
+after each notification. A client-side copy could hide the rollback.
+
+After restoring the queue, call `Client::queue_favourites` unless the host already does it.
+Read the current queue record when redrawing the player. A song's favorite status may have
+changed on another device. [Providers](providers.md#favorite-marks) explains how partial lists
+and multiple accounts affect reconciliation.
+
+### Playback and onboarding
+
+- Offer undo for `UNDO_MS`. After that interval `playlist_restore` rejects the request.
+- Only the playing device looks up and synchronizes lyrics. Remote clients display the lyrics it sends.
+- When removing a song from a downloaded playlist, delete its offline copy only if playlist sync
+  downloaded it and no other downloaded playlist needs it.
+
 - **The first run starts with no profile.** The welcome lists the client's sources and the provider
   plugins its repos offer. Users can choose several. nori installs and enables the plugins they choose
   without opening each plugin's sheet. One source opens its own sign-in page. Several open a list.
@@ -527,13 +483,13 @@ These rules hold behind the answers:
 
 ## The clients today
 
-Each client fills the same parts with its platform's pieces:
+Compare the platform implementations before choosing a backend.
 
 | Client | Session | Sound | HTTP | Media controls | Covers |
 |---|---|---|---|---|---|
 | Android | The core and `nori-engine`, from Kotlin | AudioTrack, MediaCodec, offload, bit-perfect USB | OkHttp through media3 | media3 session, Android Auto, widget | Bitmaps (`CoverPixels`) |
 | The terminal app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing | RGBA, through ratatui-image |
-| The desktop app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing | RGBA, in Slint |
+| The desktop app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing, Windows SMTC | RGBA, in Slint |
 | The iPod app | `nori-host`, behind a C ABI | AURemoteIO | `nori-http` | `MPRemoteCommandCenter` | RGBA, into `CGImage` |
 | The web client | `nori-host`, its engine driven by a worker | AudioWorklet, WebCodecs | `fetch` | The Media Session API | The browser, from addresses |
 
@@ -555,73 +511,66 @@ Around the engine, Android keeps these in Kotlin:
 | The offline bridge's network watch | `OfflineBridge.kt` |
 | A media3 player that mirrors the core's queue for the session | `EnginePlayer` in `RustPlayer.kt` |
 
-Every queue edit goes through the core first. The mirror then applies what the core answers.
+Apply queue edits in Rust first, then update the Media3 mirror from the result.
 
-The profile's core opens off the main thread (`Nori.core`, `Nori.client`). Code on the main thread reads
-`Nori.coreNow` and `Nori.clientNow`, which are null until it is open and never wait. A profile whose
-rows can't be read does not open: `Nori.unopened` holds why, the app shows it with Try again in place of
-its screens, and `Nori.retryOpen` opens it, also as the app comes back to the front.
+Open the profile off the main thread with `Nori.core` and `Nori.client`. UI code uses
+`Nori.coreNow` and `Nori.clientNow`, which return null until the profile opens.
+If storage is unreadable, display `Nori.unopened` with **Try Again**. Call `Nori.retryOpen`
+on retry and when the app returns to the foreground.
 
 ## Calling the core cheaply
 
-Calls are coarse: one response or one page per call. Each client crosses the boundary its own way:
+Pass a response or page per call. Keep per-frame and per-buffer operations on the fast path.
 
-- **Rust clients** call the crates directly. Depend on `nori-core` with `default-features = false`, so
-  no uniffi is built. Add the `plugins` feature for plugins' providers.
-- **Android** uses uniffi's JNI generator (`uniffi-bindgen-kotlin-jni`), not JNA, which costs far more
-  per call and leaves garbage. `crates/android/build.rs` generates the scaffolding, and
-  `cargo run -p uniffi-bindgen -- bindings src:nori-android <dir>` writes the Kotlin.
-- **Android's raw JNI doors** are for anything called per frame, per buffer or per list row. They take
-  and return primitives, and they do not allocate. They are registered with `RegisterNatives` in
-  `crates/android/src/lib.rs`, never exported by a `Java_` name. A primitive-only door is
-  `@CriticalNative` (no env, no class). A short door over arrays or direct buffers that calls nothing
-  back is `@FastNative`. The Kotlin `external fun` and the Rust function must agree. Every raw pointer
-  is checked for null and length before a slice is made of it. Doors only convert.
-- **The iPod app** calls a hand-written C ABI (`crates/ios/src/lib.rs`, `ios/Sources/nori_ios.h`). Coarse
-  calls answer JSON. Per-buffer work is the render callback.
-- **The web client** calls wasm-bindgen exports that answer JSON.
+| Client | Binding |
+|---|---|
+| Rust | Depend on `nori-core` with `default-features = false`. Enable `plugins` for plugin providers. |
+| Android | Generate Kotlin bindings with UniFFI. Use direct JNI methods for per-frame, per-buffer and per-row operations. |
+| iPod | Declare the C ABI in `ios/Sources/nori_ios.h`. Use JSON for page data and a render callback for audio. |
+| Web | Export functions through wasm-bindgen and return JSON for page data. |
 
-A panic must not unwind out of a raw JNI door or a C ABI function: Rust then aborts the app. Each one's
-body runs in `nori_core::door::door` (or `door_or` where zero means something), which answers zero, false
-or null instead; the panic hook has logged it. An Android door that answers names that value with
-`door_or`: its failure value, the one it answers when it can't (a handle let go), which Kotlin takes as a
-failure (-1 for no slot or no change, NaN for no progress, null for none). `crates/testdir/tests/doors.rs`
-checks every door does.
-uniffi calls catch panics themselves and throw `uniffi.InternalException` in Kotlin.
+### Android bindings
 
-The other way, a Kotlin callback the core calls (a uniffi callback interface) that throws is a failure
-the core handles, not a panic. A method that answers nothing logs it and returns. One that answers has an
-error type that takes `UnexpectedUniFFICallbackError`, so the exception is its error value (`BtFailure`,
-`DeviceMusicFailure`), unless Kotlin answers every platform failure itself (`KOTLIN_ANSWERS` in
-`crates/android/build.rs`). That build script rewrites uniffi's generated scaffolding to do so, and fails
-the build for a new callback method that would still panic. A Kotlin thread of the platform's (a socket's
-reader, a Bluetooth or NSD callback) that calls the core catches what it throws, as nothing else would.
+`crates/android/build.rs` generates UniFFI scaffolding. Run
+`cargo run -p uniffi-bindgen -- bindings src:nori-android <dir>` to generate Kotlin.
+
+Register raw methods with `RegisterNatives` in `crates/android/src/lib.rs`. Match the Kotlin
+`external fun` signature and annotations. Use `@CriticalNative` for primitive-only methods
+without an environment or class parameter. Use `@FastNative` for short operations on arrays
+or direct buffers without callbacks. Validate pointers and lengths before creating Rust slices.
+Keep conversion code allocation-free and put business logic in the core.
+
+### Failures across bindings
+
+A Rust panic unwinding across JNI or C can abort the process. Wrap raw entry points with
+`nori_core::door::door` or `door_or`. Choose a failure value the caller can distinguish from
+success, such as `-1` for a missing slot or `NaN` for unavailable progress. See
+`crates/testdir/tests/doors.rs`. UniFFI maps panics to Kotlin's `uniffi.InternalException`.
+
+Handle Kotlin exceptions in the other direction too. Void callbacks log the exception and
+return. Fallible callbacks convert `UnexpectedUniFFICallbackError` to an error such as
+`BtFailure` or `DeviceMusicFailure`. `crates/android/build.rs` patches the scaffolding and
+rejects unhandled callbacks. `KOTLIN_ANSWERS` lists methods that already handle platform
+failures. Socket readers, Bluetooth and NSD callbacks must catch exceptions on their own threads.
 
 ## What stays in the client
 
-Work that a crossing would make slower stays in the client. Moving it needs a measurement that shows the
-crossing is at least as fast. The `bench` test command of the Android debug build prints what each kind
-of crossing costs. It also prints the same work in Kotlin. [Building](building.md) shows how to run it.
+Keep frame-by-frame work local unless a benchmark shows the binding call is fast enough.
+The Android debug build's `bench` command compares binding calls with equivalent Kotlin code.
 
-- **Gestures and per-frame animation math**: drags, springs, easing, flick velocity, and the decision a
-  gesture ends in.
-- **What a gesture drew ahead of its answer**, such as a row swiped away. The client holds it until the
-  player answered the command, whatever the outcome, and never for a guessed time. On Android each
-  skip, move and removal gets a ticket (`PlayerConnection.ticket`), and `data/Pending.kt` lets it go
-  once the state shows its outcome.
-- **Drawing**: layout, text measurement, glyph caches, bitmaps, the lyrics' fill and glow. When the page
-  redraws and how far the singing is are the core's (`LyricClock`).
-- **Glue around platform objects**: the media session, the HTTP client's TLS setup, the network monitor,
-  notifications and the Bitmap memory cache. Sorting the platform's errors into the core's kinds is glue
-  too.
+- Handle gestures, spring animations, text layout, glyph caches, bitmaps and lyric rendering
+  in the client. Use `LyricClock` for timing.
+- Keep optimistic UI state until the player acknowledges the action. On Android,
+  `PlayerConnection.ticket` and `data/Pending.kt` track skips, moves and removals.
+  A timeout cannot tell whether the command succeeded.
+- Integrate media sessions, TLS configuration, network monitoring and notifications with
+  platform APIs. Convert platform errors into core error types.
 
 ### Twins of Kotlin logic
 
-Android keeps some logic in Kotlin for speed. For each such piece, the core carries a twin with the
-same answers, so the other clients get the rule without a port. Test vectors hold each twin to its original:
+For performance-sensitive operations that run in Kotlin on Android and Rust elsewhere,
+use the same inputs to verify both implementations.
 
-1. The originals are copied into `crates/core/testdata/twins/CoreTwins.kt`.
-2. `tools/twins.sh` runs them on the JVM and writes `core_twins.tsv`.
-3. `crates/core/tests/twins.rs` must match every row.
-
-When an original changes, copy it again and run `tools/twins.sh`.
+1. When the Kotlin code changes, copy the updated functions to `crates/core/testdata/twins/CoreTwins.kt`.
+2. Run `tools/twins.sh` to generate `core_twins.tsv` on the JVM.
+3. Run `cargo test -j4 -p nori-core --test core twins::`. The Rust output must match every row.

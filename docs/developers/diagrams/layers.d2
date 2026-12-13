@@ -1,19 +1,19 @@
 direction: down
 android: Android {class: you}
 others: Desktop, terminal, iPod, web
-host: "nori-host: the session"
+host: "nori-host: session"
 core: "nori-core: profiles, library, queue"
-engine: "nori-engine: the player thread"
-player: "nori-player: decode, sound chain"
+engine: "nori-engine: playback"
+player: "nori-player: decoding and effects"
 output: Platform audio output
-source: Server or plugin
+source: Server, local files or plugin
 
-android -> core: uniffi calls
-android -> engine: JNI doors
-others -> host: Handle calls
+android -> core: UniFFI
+android -> engine: JNI methods
+others -> host: Session and Handle
 host -> core: reads, queue edits
 host -> engine: commands
 engine -> core: queue, settings, stream addresses
 engine -> player: runs
-engine -> output: samples, through a ring
-core -> source: HTTP
+engine -> output: PCM ring buffer
+core -> source: provider requests

@@ -1,45 +1,52 @@
-# nori developer docs
+# nori developer guides
 
-These pages explain how nori is built, for people who change its code or write plugins for it. They
-describe the code on `master`. The user docs, for listeners, are at
-[norifm.com/docs](https://norifm.com/docs/), from `src/content/docs/docs/` in the website's repository,
-`norifm/norifm.com`.
+For installation and playback help, use the [listener guides](https://norifm.com/docs/).
+These pages describe the code on `master`.
 
-The [crate map](../../crates/README.md) lists the Rust crates and their responsibilities.
-[AGENTS.md](../../AGENTS.md) gives instructions for coding agents.
-[Contributing](contributing.md) explains how to prepare and review a pull request.
+<a id="where-to-start"></a>
 
-## Where to start
+## Make your first change
 
-- **Fix a bug or add a feature.** Read [Architecture](architecture.md), then [Building](building.md)
-  and [Testing](testing.md).
-- **Write or port a client.** Read [Architecture](architecture.md), then
-  [Writing a client](writing-a-client.md) and [Providers](providers.md).
-- **Change what users see.** Read [Nori Seasons](design.md) first, and check your screens against it.
-- **Control the desktop app from a launcher or script.** See the [local API](local-api.md).
-- **Write a plugin.** Start with [Plugins](plugins.md), build one with the
-  [plugin tutorial](plugin-tutorial.md), and look things up in the [plugin reference](plugin-reference.md).
-- **Change the plugin host.** Read [The plugin host](plugin-host.md).
-- **Make nori faster or lighter.** Read [Performance](perf.md). For the desktop app, also read
-  [Desktop profiling](desktop-performance.md).
+1. [Build the client you're working on](building.md#prerequisites). Each platform has its own instructions.
+2. Find the code in the [crate map](../../crates/README.md) or
+   [trace a song from a click to the audio output](architecture.md#how-playing-a-song-moves-through-it).
+3. [Choose a focused test](testing.md#which-tests-to-run) and check the behavior on the affected client.
+4. Read [Contributing](contributing.md) before opening a pull request.
 
-## The pages
+<a id="the-pages"></a>
 
-| Page | For | What it holds |
-|---|---|---|
-| [Architecture](architecture.md) | Every contributor | The layers, the crates, one song traced end to end, the rules that hold |
-| [Building](building.md) | Every contributor | Setup, builds for each platform, the perf build, releases |
-| [Testing](testing.md) | Every contributor | The test tiers, the local server, device checks |
-| [Contributing](contributing.md) | Every contributor | Scope, verification, commits and review |
-| [Nori Seasons](design.md) | Anyone changing a screen | The design language: tokens, edges, motion, words, how UI work is shown |
-| [Writing a client](writing-a-client.md) | Client authors | What the core does, what a client builds, how to call the core |
-| [Translations](translations.md) | Every contributor | The `i18n/` catalog, generator, and adding a language |
-| [Providers](providers.md) | Client and core authors | Where a profile's music comes from, and how to add a source |
-| [Plugins](plugins.md) | Plugin authors | What a plugin can do, and how it runs |
-| [Plugin tutorial](plugin-tutorial.md) | Plugin authors | A first plugin, built step by step |
-| [Plugin reference](plugin-reference.md) | Plugin authors | The manifest, the API, the extension points |
-| [The plugin host](plugin-host.md) | Core authors | How nori installs, compiles and runs plugins |
-| [Performance](perf.md) | Performance work | How nori is measured, and the benches |
-| [Desktop profiling](desktop-performance.md) | Performance work | Profiling the desktop app on Linux and macOS |
-| [iPod internals](ipod-internals.md) | iPod work | The iPod app: its build, its audio, its limits |
-| [Supporting nori](support.md) | Support page work | The Support page and its payment service |
+## Find the right guide
+
+| I want to… | Start here |
+|---|---|
+| Change playback, the queue or storage | [Architecture](architecture.md) |
+| Connect a client to the Rust session or add a setting | [Writing a client](writing-a-client.md) |
+| Change a screen or interaction | [Nori Seasons](design.md) |
+| Translate the app | [Translations](translations.md) |
+| Add a music source or fix search and favorites | [Providers](providers.md) |
+| Control the desktop app from a launcher or script | [Local API](local-api.md) |
+| Work on the iPod touch port | [iPod internals](ipod-internals.md) |
+| Diagnose CPU use or audio wakeups | [Performance](perf.md) and [Desktop profiling](desktop-performance.md) |
+| Work on payments | [Support nori](support.md) |
+
+## Write a plugin
+
+Start with [what plugins can do](plugins.md) or [build a working effect](plugin-tutorial.md).
+Use the [API reference](plugin-reference.md) for permissions, interfaces and limits.
+If you're changing how nori loads or runs plugins, read [The plugin host](plugin-host.md).
+
+## Update documentation
+
+Edit developer guides here. The user guides live in `src/content/docs/` in
+[norifm/norifm.com](https://github.com/norifm/norifm.com). Explain the behavior a contributor
+needs to preserve and link to the code that implements it. When you change a diagram, edit its
+`.d2` source in `diagrams/` and regenerate both color schemes.
+
+```sh
+cd tools/diagrams
+npm ci
+npm run draw
+npm run check
+```
+
+[AGENTS.md](../../AGENTS.md) describes the repository's rules for coding agents.
