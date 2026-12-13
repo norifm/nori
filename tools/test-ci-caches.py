@@ -18,7 +18,9 @@ class CacheRetention(unittest.TestCase):
         caches = [
             entry("nix-nori-cli-old", 4),
             entry("registry-X64-old", 4),
+            entry("nextest-windows-old", 5),
             entry("plugin-fixture-rust-1-rustc-old", 4),
+            entry("nextest-windows-new", 3),
             entry("plugin-fixture-rust-1-rustc-new", 2),
             entry("plugin-fixture-rust-2-rustc-old", 6),
             entry("nix-nori-desktop-old", 6),
@@ -27,7 +29,7 @@ class CacheRetention(unittest.TestCase):
             entry("registry-ARM64-old", 6),
             entry("nix-nori-cli-old", 8, "refs/pull/42/merge"),
         ]
-        self.assertCountEqual(stale(caches, now), caches[:3])
+        self.assertCountEqual(stale(caches, now), caches[:4])
 
 
 if __name__ == "__main__":

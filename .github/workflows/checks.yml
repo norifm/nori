@@ -233,8 +233,27 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # nextest requests the entire workspace graph, unpacking even the unused clients' sources.
+      # Cargo's local metadata also catches new implicit targets, like files under tests/.
+      - id: graph
+        run: |
+          {
+            rustc -vV
+            cargo -vV
+            printf '%s\n' "$HOME" "${CARGO_HOME:-}"
+            git ls-files --stage -- '*.toml' Cargo.lock .cargo vendor
+            cargo metadata --locked --format-version=1 --all-features --no-deps
+          } > "$RUNNER_TEMP/graph-inputs"
+          echo "hash=$(sha256sum "$RUNNER_TEMP/graph-inputs" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: metadata
+        with:
+          key: nextest-windows-${{ steps.graph.outputs.hash }}
+          path: ${{ runner.temp }}/cargo-metadata.json
+      - if: steps.metadata.outputs.cache-hit != 'true'
+        run: cargo metadata --locked --format-version=1 --all-features --filter-platform "$(rustc --print host-tuple)" > "$RUNNER_TEMP/cargo-metadata.json"
       # Unified build avoids compiling the windows crate twice with different feature sets.
-      - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
+      - run: cargo nextest run --cargo-metadata "$RUNNER_TEMP/cargo-metadata.json" --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
   web:
     needs: changes

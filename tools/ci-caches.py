@@ -24,11 +24,11 @@ MASTER_UNUSED = timedelta(days=7)
 def family(key):
     """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
     environment and lockfile hashes. cargo-cache ends with the Rust version hash and commit.
-    Registry, Nix package and fixture keys end with a single hash."""
+    Registry, test graph, Nix package and fixture keys end with a single hash."""
     parts = key.split("-")
     if key.startswith(("v0-rust-", "cargo-")):
         return "-".join(parts[:-2])
-    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-", "plugin-fixture-", "registry-", "nix-")):
+    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-", "plugin-fixture-", "registry-", "nix-", "nextest-")):
         return "-".join(parts[:-1])
     return None
 
