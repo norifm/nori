@@ -777,7 +777,7 @@ unchanged files and directories so Cargo can reuse build scripts that watch a wh
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
+The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
 `caches.yml` keeps the newest cache for each job or package separately on master, candidate
 branches and each open PR. Caches expire after a week of inactivity on master and a day
@@ -790,8 +790,11 @@ that workspace so Cargo resolves dependencies with the same features. The runner
 the cache builds every test binary.
 
 The integration test runners share one cache of FFmpeg samples. The library runner skips FFmpeg
-and reuses Clippy's system packages. Each runner caches its own plugin variants. Only a full test
-run can populate those fixture caches, so a focused run can't leave them incomplete.
+and reuses Clippy's system packages. Only a full run can populate the fixture caches.
+Each runner can save its small plugin archive on a PR. If the workspace lockfile changes,
+the same runner can reuse the archive when the Rust version, plugin inputs and plugin
+lockfile still match. The test host checks Wasmtime compatibility for each compiled copy.
+
 The Rust, desktop and Windows jobs select tests by workspace package, binary and test name.
 `cargo metadata --no-deps` lists those targets for nextest without unpacking other clients'
 dependencies. Cargo still resolves and builds the dependencies of the selected crates.

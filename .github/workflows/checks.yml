@@ -104,14 +104,16 @@ jobs:
       - id: producers
         env:
           SHARD: ${{ matrix.shard }}
+          PLUGIN_INPUTS: &plugin-inputs ${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**') }}
         run: |
-          echo "rust=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          rust=$(rustc -vV | sha256sum | cut -c1-16)
           if [[ $SHARD == 3 ]]; then
-            echo "target=lib" >> "$GITHUB_OUTPUT"
+            target=lib
           else
-            echo "target=tests-$SHARD" >> "$GITHUB_OUTPUT"
+            target=tests-$SHARD
             echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
           fi
+          echo "plugins=plugin-fixture-rust-$target-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       # Only integration tests generate audio samples.
       - id: audio
         if: matrix.shard != 3
@@ -119,13 +121,16 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs') }}
+      # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
+      # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
         uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-          key: plugin-fixture-rust-${{ steps.producers.outputs.target }}-${{ steps.producers.outputs.rust }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
+          key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.producers.outputs.plugins || '' }}
       # Select targets within the same workspace so dependency features match the shared cache.
       # Library tests take about half as long as the binary and integration tests together.
       - env:
@@ -158,7 +163,7 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugins.outputs.cache-hit != 'true'
+      - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v4
         with:
           path: |
@@ -187,15 +192,18 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: desktop-test
-      - id: rustc
-        run: echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: plugin-key
+        env:
+          PLUGIN_INPUTS: *plugin-inputs
+        run: echo "prefix=plugin-fixture-$(rustc -vV | sha256sum | cut -c1-16)-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
         uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-          key: plugin-fixture-${{ steps.rustc.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
+          key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.plugin-key.outputs.prefix || '' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -215,13 +223,13 @@ jobs:
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
       - uses: ./.github/actions/cargo-cache-save
-      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
+      - if: steps.plugin-fixture.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-          key: plugin-fixture-${{ steps.rustc.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
+          key: ${{ steps.plugin-fixture.outputs.cache-primary-key }}
   clippy:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'clippy')
