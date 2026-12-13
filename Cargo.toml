@@ -229,8 +229,8 @@ opt-level = 1
 [profile.dev.package.regalloc2]
 opt-level = 1
 
-# UniFFI reads Rust source for both Kotlin bindings and JNI scaffolding.
-[profile.dev.package.syn]
+# UniFFI parses Rust with syn 2 for both Kotlin bindings and JNI scaffolding.
+[profile.dev.package."syn:2"]
 opt-level = 1
 
 [profile.dev.package.uniffi_parse_rs]
