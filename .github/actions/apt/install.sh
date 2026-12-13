@@ -9,9 +9,9 @@ case "$RUNNER_ARCH" in
   *) archive=http://archive.ubuntu.com/ubuntu/ offsite=http://mirrors.edge.kernel.org/ubuntu/ ;;
 esac
 # Use a private Ubuntu source so an unrelated runner feed cannot break apt update.
-dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
-chmod 755 "$dir"
+# APT includes the mirror file's absolute path in its index filenames.
+dir="$RUNNER_TEMP/nori-apt"
+mkdir -p "$dir/lists/partial"
 # Keep the runner's regional mirrors when present, with a fallback outside ubuntu.com.
 list=$(grep -rhoE 'mirror\+file:[^[:space:]]+' "${sources[@]}" | head -1 | sed 's/^mirror+file://' || true)
 if [ -f "$list" ]; then
@@ -37,9 +37,17 @@ EOF
 debs="$HOME/apt-debs"
 mkdir -p "$debs/partial"
 apt=(sudo apt-get -o Dir::Etc::sourcelist="$dir/ubuntu.sources" -o Dir::Etc::sourceparts=-
-     -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Dir::Cache::Archives="$debs")
-"${apt[@]}" --no-list-cleanup update
+     -o Dir::State::lists="$dir/lists" -o Dir::Cache::Archives="$debs"
+     -o Acquire::Retries=2 -o Acquire::http::Timeout=10)
 read -ra requested <<< "$PACKAGES"
+if [[ "${WARM:-}" == true ]]; then
+  if "${apt[@]}" --no-download install -y --no-install-recommends "${requested[@]}"; then
+    echo "Installed from cached Ubuntu indexes and packages"
+    exit 0
+  fi
+  echo "Incomplete package cache. Refreshing Ubuntu indexes."
+fi
+"${apt[@]}" -o APT::Update::Error-Mode=any update
 "${apt[@]}" install -y --no-install-recommends "${requested[@]}"
 if [[ "$GITHUB_REF" == refs/heads/master ]]; then
   "${apt[@]}" autoclean

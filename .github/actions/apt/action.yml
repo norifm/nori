@@ -1,10 +1,10 @@
 name: Apt packages
-description: Installs Debian packages with their .debs cached per OS and package list, so apt downloads only what changed; downloads retry and fall back to the main Ubuntu archive, then to a mirror off ubuntu.com.
+description: Install Ubuntu packages from cached archives, with a shared daily index for parallel checks.
 inputs:
   packages:
     required: true
   parallel:
-    description: On pull requests the caller waits for apt after restoring its build cache.
+    description: Overlap installation with the build cache. The caller waits when NORI_APT_PENDING is true.
     default: 'false'
 runs:
   using: composite
@@ -13,7 +13,18 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
-      run: echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$(echo "$PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$(echo "$PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        echo "index=apt-index-$ImageOS-$RUNNER_ARCH-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+    # Share one daily Ubuntu index across all three package sets in Checks.
+    - id: index
+      if: inputs.parallel == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ runner.temp }}/nori-apt/lists/*_InRelease
+          ${{ runner.temp }}/nori-apt/lists/*_Packages*
+        key: ${{ steps.key.outputs.index }}
     - id: cache
       uses: actions/cache/restore@v4
       with:
@@ -24,15 +35,24 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
+        WARM: ${{ steps.index.outputs.cache-hit == 'true' && steps.cache.outputs.cache-matched-key != '' }}
         PARALLEL: ${{ inputs.parallel }}
         PREFIX: ${{ steps.key.outputs.prefix }}
       run: |
-        if [[ "$PARALLEL" == true && "$GITHUB_EVENT_NAME" == pull_request ]]; then
-          "$GITHUB_ACTION_PATH/../background.sh" start apt bash "$GITHUB_ACTION_PATH/install.sh"
+        if [[ "$PARALLEL" == true && ( "$GITHUB_EVENT_NAME" == pull_request || "$WARM" == true ) ]]; then
+          echo "NORI_APT_PENDING=true" >> "$GITHUB_ENV"
+          GITHUB_OUTPUT=/dev/null "$GITHUB_ACTION_PATH/../background.sh" start apt bash "$GITHUB_ACTION_PATH/install.sh"
         else
           bash "$GITHUB_ACTION_PATH/install.sh"
         fi
-    - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
+    - if: github.ref == 'refs/heads/master' && inputs.parallel == 'true' && steps.index.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ runner.temp }}/nori-apt/lists/*_InRelease
+          ${{ runner.temp }}/nori-apt/lists/*_Packages*
+        key: ${{ steps.key.outputs.index }}
+    - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != '' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
       uses: actions/cache/save@v4
       with:
         path: ~/apt-debs/*.deb

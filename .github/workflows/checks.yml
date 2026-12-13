@@ -100,7 +100,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - if: github.event_name == 'pull_request'
+      - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - id: producers
         env:
@@ -208,7 +208,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - if: github.event_name == 'pull_request'
+      - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - name: Start the X11 and Wayland sessions
         id: sessions
@@ -251,7 +251,7 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: clippy
-      - if: github.event_name == 'pull_request'
+      - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
