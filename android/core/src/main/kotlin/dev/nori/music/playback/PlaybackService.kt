@@ -1004,7 +1004,7 @@ class PlaybackService : MediaLibraryService() {
                 player.playOrderChanged()
             }
         }
-        /** Shuffle on: the playing song first, the songs added by hand after it, the rest shuffled. */
+        /** Shuffle keeps history, the current song and the hand-added run after it in place. */
         override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
             nori.session.playlistShuffle(shuffleModeEnabled)
             super.setShuffleModeEnabled(shuffleModeEnabled)

@@ -275,7 +275,7 @@ impl Playlist {
             }
             (_, None) => Some(0),
         };
-        self.order = self.cur.filter(|_| shuffling).map(|c| shuffle_around(n, c, |_| Hand::No, seed));
+        self.order = self.cur.filter(|_| shuffling).map(|c| shuffle_around(n, c, 0, |_| Hand::No, seed));
         self.rev += 1;
         self.cur
     }
@@ -518,7 +518,7 @@ impl Playlist {
             return;
         }
         self.order = match (on && !self.ids.is_empty(), self.cur) {
-            (true, Some(c)) => Some(shuffle_around(self.ids.len(), c, |i| self.hand[i], seed)),
+            (true, Some(c)) => Some(shuffle_around(self.ids.len(), c, c, |i| self.hand[i], seed)),
             (true, None) => {
                 let mut all: Vec<usize> = (0..self.ids.len()).collect();
                 shuffle(&mut all, seed);
@@ -905,15 +905,21 @@ mod tests {
     }
 
     #[test]
-    fn shuffle_starts_on_current() {
+    fn shuffle_only_reorders_upcoming_songs() {
         let mut p = Playlist::default();
         p.set(ids(&["a", "b", "c", "d", "e"]), Some(2), false, 0);
         p.set_shuffle(true, 7);
-        assert_eq!(played(&p)[0], "c");
-        assert_eq!(p.songs_after(), 4);
+        assert_eq!(played(&p)[..3], ["a", "b", "c"]);
+        assert_eq!(p.songs_after(), 2);
+        assert_eq!(p.previous_of(2, REPEAT_OFF), Some(1));
         p.set_shuffle(false, 0);
         assert_eq!(played(&p), ["a", "b", "c", "d", "e"]);
         assert!(!p.lit());
+
+        p.set(ids(&["a", "b", "a"]), Some(2), false, 0);
+        p.set_shuffle(true, 7);
+        assert_eq!(p.play_order().collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(p.next(), None, "shuffle at the end must not replay history");
 
         // Shuffled start picks first song.
         let mut p = Playlist::default();
@@ -985,7 +991,7 @@ mod tests {
             p.take(10, ids(&["f1", "f2", "f3"]), &[Hand::Auto; 3]);
             p.set_shuffle(true, seed);
             let order = played(&p);
-            assert_eq!(order[0], "t8");
+            assert_eq!(order[8], "t8");
             assert!(order[..10].iter().all(|id| id.starts_with('t')), "seed {seed}: {order:?}");
         }
     }

@@ -54,10 +54,10 @@ pub fn button_act(press: Press) -> ButtonAct {
     }
 }
 
-/// Whether `order` is a permutation of `0..n` that starts where `nori`'s does (the song playing).
-fn fits_shuffle(order: &[u32], nori: &[u32]) -> bool {
+/// Whether `order` is a permutation of `0..n` that preserves history and the current song.
+fn fits_shuffle(order: &[u32], nori: &[u32], fixed: usize) -> bool {
     let mut seen = vec![false; nori.len()];
-    order.len() == nori.len() && order.first() == nori.first() && order.iter().all(|&i| (i as usize) < seen.len() && !std::mem::replace(&mut seen[i as usize], true))
+    order.len() == nori.len() && order.starts_with(&nori[..fixed]) && order.iter().all(|&i| (i as usize) < seen.len() && !std::mem::replace(&mut seen[i as usize], true))
 }
 
 impl Session {
@@ -71,12 +71,17 @@ impl Session {
         self.deciders.lock().clone().filter(|d| d.deciding())
     }
 
-    /// Shuffling has started: a plugin may order it instead, from the same first song.
+    /// Shuffling has started: a plugin may reorder the songs still to come.
     pub(crate) fn decide_shuffle(&self) {
         let Some(d) = self.deciders() else { return };
-        let Some((ids, nori, rev)) = self.playlist(|p| p.shuffle_order().map(|o| (p.ids().to_vec(), o.iter().map(|&i| i as u32).collect::<Vec<_>>(), p.rev()))) else { return };
+        let Some((ids, nori, fixed, rev)) = self.playlist(|p| {
+            let order = p.shuffle_order()?;
+            let current = p.current()?;
+            let fixed = order.iter().position(|&i| i == current)? + 1;
+            Some((p.ids().to_vec(), order.iter().map(|&i| i as u32).collect::<Vec<_>>(), fixed, p.rev()))
+        }) else { return };
         let songs: Vec<Song> = ids.iter().map(|id| self.song(id).unwrap_or_else(|| Song::only_key(id.clone()))).collect();
-        let Some(order) = d.shuffle(&songs, &nori, &|o| fits_shuffle(o, &nori)) else { return };
+        let Some(order) = d.shuffle(&songs, &nori, &|o| fits_shuffle(o, &nori, fixed)) else { return };
         let mut q = self.queue.lock();
         // Changed meanwhile: nori's order stands.
         if q.list.rev() == rev {
@@ -239,18 +244,18 @@ mod tests {
 
     #[test]
     fn a_shuffle_decided_is_kept_only_when_it_fits() {
-        // From the song playing (index 1), each index once.
+        // History and the song playing (index 1) stay put, each index once.
         let s = queued(4, 1);
-        deciding(&s, Fake { on: true, order: Some(vec![1, 3, 2, 0]), ..Default::default() });
+        deciding(&s, Fake { on: true, order: Some(vec![0, 1, 3, 2]), ..Default::default() });
         s.shuffle(true);
-        assert_eq!(s.playlist(|p| p.shuffle_order().unwrap().to_vec()), [1, 3, 2, 0]);
-        for wrong in [vec![0, 1, 2, 3], vec![1, 3, 3, 0], vec![1, 2, 3]] {
+        assert_eq!(s.playlist(|p| p.shuffle_order().unwrap().to_vec()), [0, 1, 3, 2]);
+        for wrong in [vec![1, 3, 2, 0], vec![0, 3, 1, 2], vec![0, 1, 3, 3], vec![0, 1, 2]] {
             let s = queued(4, 1);
             deciding(&s, Fake { on: true, order: Some(wrong.clone()), ..Default::default() });
             s.shuffle(true);
             let o = s.playlist(|p| p.shuffle_order().unwrap().iter().map(|&i| i as u32).collect::<Vec<_>>());
             assert_ne!(o, wrong, "nori's order stands");
-            assert_eq!(o[0], 1);
+            assert_eq!(o[..2], [0, 1]);
         }
     }
 
