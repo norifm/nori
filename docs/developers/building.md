@@ -544,25 +544,54 @@ tools/check.sh bazel test //crates/...
 
 ## Make a release
 
-`tools/release.sh` builds and publishes a release from this machine. It builds the signed APKs, the iPod
-app, and the macOS and Linux desktop and terminal packages for both architectures. Publishing needs GitHub CLI
-authentication and a clean tree. It does not build Windows.
+Run `tools/release.sh` with GitHub CLI signed in. Choose a stable version or beta, review the
+notes, then choose draft, live or stop. The preview runs in a temporary worktree at
+`origin/master`. Local edits and unpublished commits stay out of the release.
+
+You can also run **Actions → Prepare release** on `master`. Enter a version such as `1.4.0`
+or `1.4.0-beta.1` and leave **Draft** checked to review the release before publication.
+The release app records the version files in one commit on `master`. No release PR is needed.
+If `master` moves before the commit, start again to review the new changes.
+
+**Full release** builds and tags that exact commit. If the build fails after the version commit,
+rerun Full release with the commit SHA shown in the Prepare release summary and **Publish**
+enabled. Reuse the same version. A default draft still creates a Git tag and a public version
+commit. Only the release page and attached downloads stay in draft.
+
+### Set up the release app once
+
+1. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   for the repository owner. Use the repository URL as its homepage, disable webhooks and grant
+   **Contents → Read and write**. Install it only on this repository.
+2. In **Settings → Environments**, create `release-bot`. Restrict deployments to the branch
+   `master`. Add the app’s **Client ID** as the environment variable `RELEASE_APP_CLIENT_ID`.
+   Generate a private key in the app settings. Store the complete PEM file contents as the
+   environment secret `RELEASE_APP_PRIVATE_KEY`.
+3. In the ruleset requiring PRs and CI on `master`, add the installed app under **Bypass list**
+   with **Always allow**. Keep force-push and deletion blocks in a separate active ruleset with
+   no bypass so they apply to the app too.
+
+Only the job that records the version uses the app token. It receives generated files without
+checking out or running the project. The build jobs use the existing signing setup. GitHub Actions
+publishes the tag and assets with its own token.
+
+### Build or publish locally
+
+A local build produces signed APKs, the iPod app and the macOS and Linux desktop and terminal packages.
+Use Full release for Windows. To publish locally, check out the release app’s commit with a clean tree
+and the release signing key.
 
 ```sh
-tools/release.sh                                                       # guided: asks the version, then does every step
-tools/with-resource.py build tools/release.sh --build                  # build and check everything, publish nothing
-tools/with-resource.py build tools/release.sh --publish --beta --live  # publish the source's version as a public beta
+tools/with-resource.py build tools/release.sh --build    # build and check without publishing
+tools/with-resource.py build tools/release.sh --publish  # publish a draft from this revision
 ```
-
-The guided release can also push the release commit and leave the build to the Full release workflow
-(`release.yml`), which builds Windows too.
 
 | Option | Effect |
 | --- | --- |
 | `--build` | Builds into `build/release-<version>/`, and publishes nothing |
 | `--publish` | Builds and publishes without questions, as a draft unless `--live` |
 | `--live` | With `--publish`, publishes the release instead of a draft |
-| `--beta` | Makes a GitHub prerelease, offered only to users with beta updates on |
+| `--beta` | Selects a beta in the guided release. A beta version publishes as a prerelease |
 | `--from DIR` | Verifies and publishes artifacts that release workers built |
 | `--abi arm64-v8a` | Builds the APK for one ABI only |
 | `--jni-libs DIR` | Builds the APK around a core already built, in `DIR/<abi>/` |
@@ -687,8 +716,11 @@ Nothing needs running by hand: `tools/changelog.py --release` and `--retitle` sy
 `tools/check.sh changed` regenerates both files when a change touches `CHANGELOG.md` or `Cargo.lock`
 (commit what it names). The release workflow builds the commit it is given and can't change it, so its first job
 (`tools/release.sh --check-notes`) stops a stable release whose Flatpak files don't match
-`CHANGELOG.md` and `Cargo.lock`. Once a stable release is tagged, `tools/release.sh --publish` runs
-`--stamp` on master and pushes it, so the manifest there always builds the latest release.
+`CHANGELOG.md` and `Cargo.lock`. The release app sets the source tag and screenshot URLs. The release commit
+cannot contain its own hash, so the publisher adds the exact commit to a copy of the manifest
+in `nori-flatpak-source-<version>.zip`. The archive includes `cargo-sources.json` and `flathub.json`
+from that same revision. Verify it against `SHA256SUMS` and extract it for a pinned source build.
+To install the application directly, use the `.flatpak` file for your architecture.
 
 To build and verify locally with `flatpak-builder`:
 
@@ -742,7 +774,8 @@ The workflows are in `.github/workflows/`:
 | Workflow | When it runs | What it does |
 | --- | --- | --- |
 | Checks (`checks.yml`) | PRs into `master`, pushes to `master` and `candidate/*`, or by hand | [Checks for the affected clients](testing.md#what-ci-runs) |
-| Full release (`release.yml`) | By hand | Every platform from a chosen revision, published or as an artifact |
+| Prepare release (`prepare-release.yml`) | By hand or from `tools/release.sh` | Records the version and starts Full release |
+| Full release (`release.yml`) | By hand or from Prepare release | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
@@ -751,8 +784,8 @@ The workflows are in `.github/workflows/`:
 | Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
-The Full release workflow takes a `source` revision. With `publish` on, it creates the GitHub release,
-and `draft` off makes it public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and
+Full release can build any `source` revision for testing. With `publish` on, the source must
+already be on `master`. Turn off `draft` to make the release public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and
 `NORI_KEYSTORE_PROPERTIES`.
 
 The nightly's version is `<x.y.z>-nightly.<commit time>`, and nori nightly's updater reads it from the
