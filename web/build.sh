@@ -37,11 +37,17 @@ export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -USQLIT
   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_EXPR_DEPTH=0 -Oz"
 
 previous=
-if $shell_only; then
-  [ -f "$dist/pkg/player.wasm" ] || { echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2; exit 1; }
+if $shell_only && [ ! -f "$dist/pkg/player.wasm" ]; then
+  echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2
+  exit 1
+fi
+trap 'wait; if [[ -n $previous ]]; then rm -rf "$previous"; fi' EXIT
+if ! $check_only && [ -d "$dist" ]; then
   previous=$(mktemp -d)
-  trap 'rm -rf "$previous"' EXIT
   if [ -d "$dist/assets" ]; then mv "$dist/assets" "$previous/"; fi
+  if ! $shell_only && [ -d "$dist/pkg" ]; then mv "$dist/pkg" "$previous/"; fi
+fi
+if $shell_only; then
   find "$dist" -mindepth 1 -maxdepth 1 ! -name pkg -exec rm -rf {} +
 else
   rm -rf "$dist"
@@ -53,14 +59,10 @@ module() {
   local name="$1"; shift
   python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
   local wasm="$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
-  if $check_only; then
-    # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
-    cp "$wasm" "$dist/pkg/$name.wasm"
-    bind_module "$name" "$dist/pkg/$name.wasm" &
-    jobs+=("$!")
-  else
-    bind_module "$name" "$wasm"
-  fi
+  # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
+  cp "$wasm" "$dist/pkg/$name.wasm"
+  bind_module "$name" "$dist/pkg/$name.wasm" &
+  jobs+=("$!")
 }
 
 bind_module() {
@@ -74,7 +76,9 @@ bind_module() {
   wasm-opt "$level" --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
     "$dist/pkg/${name}_bg.wasm" -o "$dist/pkg/$name.wasm"
   rm "$dist/pkg/${name}_bg.wasm"
-  sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js" && rm "$dist/pkg/$name.js.bak"
+  sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js"
+  rm "$dist/pkg/$name.js.bak"
+  if ! $check_only; then "$here/compress.sh" "$dist" "$previous" "./pkg/$name.wasm"; fi
 }
 
 typecheck() (
@@ -93,8 +97,6 @@ build_shell() (
   if $shell_only; then
     typecheck &
     checker=$!
-  elif ! $check_only; then
-    typecheck
   fi
   ./node_modules/.bin/vite build --mode decoder --logLevel warn &
   decoder=$!
@@ -107,24 +109,20 @@ if $check_only; then
   export CARGO_PROFILE_WEB_LTO="${CARGO_PROFILE_WEB_LTO:-off}"
   export CARGO_PROFILE_WEB_OPT_LEVEL="${CARGO_PROFILE_WEB_OPT_LEVEL:-0}"
   export CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}"
+fi
+
+if $shell_only; then
+  build_shell
+else
   # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
-  trap 'wait' EXIT
   build_shell &
   jobs=("$!")
-fi
-
-if ! $shell_only; then
-  module core --no-default-features
-  module player
+  # Let the largest module optimize and compress while Cargo builds the smaller ones.
   module player-codecs --features rust-codecs
-fi
-
-if $check_only; then
+  module player
+  module core --no-default-features
   for job in "${jobs[@]}"; do wait "$job"; done
-  trap - EXIT
   typecheck
-else
-  build_shell
 fi
 
 # The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under

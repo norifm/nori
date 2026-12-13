@@ -14,10 +14,10 @@ fn fake(bin: &Path, tool: &str, ext: &str, works: bool) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn compress(dist: &Path, bin: &Path) -> bool {
+fn compress(dist: &Path, bin: &Path, previous: Option<&Path>) -> bool {
     let script = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../web/compress.sh");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    Command::new("bash").arg(script).arg(dist).env("PATH", path).status().unwrap().success()
+    Command::new("bash").arg(script).arg(dist).args(previous).env("PATH", path).status().unwrap().success()
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn compression_fails_when_either_compressor_does() {
         fs::write(dist.join("app.js"), "let a = 1;").unwrap();
         fake(&bin, "brotli", "br", brotli);
         fake(&bin, "gzip", "gz", gzip);
-        let success = compress(&dist, &bin);
+        let success = compress(&dist, &bin, None);
         assert_eq!(success, brotli && gzip, "brotli works: {brotli}, gzip works: {gzip}");
         if success {
             assert!(dist.join("app.js.br").is_file() && dist.join("app.js.gz").is_file());
@@ -47,10 +47,28 @@ fn reuse_depends_on_the_decoded_bytes() {
     }
     fake(&bin, "brotli", "br", false);
     fake(&bin, "gzip", "gz", false);
-    assert!(compress(&dist, &bin), "the compressors preserved the source timestamp");
+    assert!(compress(&dist, &bin, None), "the compressors preserved the source timestamp");
 
     fs::write(dist.join("core.wasm.br"), "bad").unwrap();
     fake(&bin, "brotli", "br", true);
-    assert!(compress(&dist, &bin), "only the damaged copy needs replacing");
+    assert!(compress(&dist, &bin, None), "only the damaged copy needs replacing");
     assert_eq!(fs::read(dist.join("core.wasm.br")).unwrap(), b"old");
+}
+
+#[test]
+fn reuse_only_matching_encodings_from_a_previous_build() {
+    let dist = nori_testdir::TempDir::new("web-dist");
+    let previous = nori_testdir::TempDir::new("web-previous");
+    let bin = nori_testdir::TempDir::new("web-tools");
+    fs::create_dir(dist.join("pkg")).unwrap();
+    fs::create_dir(previous.join("pkg")).unwrap();
+    fs::write(dist.join("pkg/player.wasm"), "new").unwrap();
+    fs::write(previous.join("pkg/player.wasm.br"), "new").unwrap();
+    fs::write(previous.join("pkg/player.wasm.gz"), "old").unwrap();
+    fake(&bin, "brotli", "br", false);
+    fake(&bin, "gzip", "gz", true);
+    assert!(compress(&dist, &bin, Some(&previous)));
+    for ext in ["br", "gz"] {
+        assert_eq!(fs::read(dist.join(format!("pkg/player.wasm.{ext}"))).unwrap(), b"new");
+    }
 }
