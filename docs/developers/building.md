@@ -689,6 +689,9 @@ nix flake check                                  # build and run install checks
 ```
 
 Both packages read the workspace version directly from `Cargo.toml` and crates.io dependencies from `Cargo.lock`.
+Each includes the workspace crates its client can use, including optional dependencies. Cargo also
+needs the manifests and crate roots of the other members to resolve the workspace.
+
 `packaging/nix/sources.json` pins the two inputs Nix cannot infer from `Cargo.lock` alone: the NAR hash of git
 dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-binaries` tarballs supplied through
 `SKIA_BINARIES_URL`.

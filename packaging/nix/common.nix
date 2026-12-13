@@ -1,7 +1,30 @@
-{ lib }:
+{ lib, client }:
 let
   cargoToml = builtins.fromTOML (builtins.readFile ../../Cargo.toml);
   sources = builtins.fromJSON (builtins.readFile ./sources.json);
+
+  # Cargo.lock includes optional and platform-specific dependencies. Keep every local crate
+  # reachable from this client, including those needed by non-default feature combinations.
+  lock = builtins.fromTOML (builtins.readFile ../../Cargo.lock);
+  local = lib.filter (p: !(p ? source)) lock.package;
+  deps = lib.listToAttrs (map (p: lib.nameValuePair p.name (p.dependencies or [ ])) local);
+  needed = map (p: p.key) (builtins.genericClosure {
+    startSet = [ { key = client; } ];
+    operator = p:
+      let
+        names = map (dep: builtins.head (lib.splitString " " dep)) deps.${p.key};
+      in
+      map (key: { inherit key; }) (lib.filter (name: builtins.hasAttr name deps) names);
+  });
+
+  # Cargo discovers every workspace member's targets while loading the manifests.
+  memberFiles = member:
+    let
+      dir = ../../. + "/${member}";
+      manifest = builtins.fromTOML (builtins.readFile (dir + "/Cargo.toml"));
+    in
+    if builtins.elem manifest.package.name needed then dir
+    else lib.fileset.fileFilter (f: builtins.elem f.name [ "Cargo.toml" "lib.rs" "main.rs" ]) dir;
 in
 {
   version = cargoToml.workspace.package.version;
@@ -15,7 +38,7 @@ in
       ../../Cargo.toml
       ../../Cargo.lock
       ../../LICENSE
-      ../../crates
+      (lib.fileset.unions (map memberFiles cargoToml.workspace.members))
       ../../vendor
       ../../wit
       ../../docs/brand/nori-macos.png
