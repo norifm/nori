@@ -39,7 +39,7 @@ const PLAYED: &str = "JOIN (SELECT so.album_id AS a, max(s.last_played_ms) AS la
   JOIN items so ON so.server=s.server AND so.kind=2 AND so.id=s.song_id WHERE s.server=sid() GROUP BY so.album_id) p ON p.a=i.id";
 
 /// `read`'s page from the index of `core`, whose profile reads `folders`; None for a read it has nothing for.
-pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
+pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
     let c = core.db.lock();
     let c = &*c;
     let page = match read {
