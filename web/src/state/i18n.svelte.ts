@@ -12,6 +12,8 @@ export type LocaleBundle = {
 const loaders: Record<string, () => Promise<{ default: LocaleBundle }>> = {
   es: () => import("../i18n/es.json") as Promise<{ default: LocaleBundle }>,
   pl: () => import("../i18n/pl.json") as Promise<{ default: LocaleBundle }>,
+  "zh-Hans": () => import("../i18n/zh-Hans.json") as Promise<{ default: LocaleBundle }>,
+  "zh-Hant": () => import("../i18n/zh-Hant.json") as Promise<{ default: LocaleBundle }>,
 };
 
 /** The core's answer for the language spoken (crates/web `language`). */

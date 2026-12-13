@@ -189,6 +189,8 @@ pub enum Language {
     English,
     Spanish,
     Polish,
+    ChineseSimplified,
+    ChineseTraditional,
 }
 
 impl Language {
@@ -199,22 +201,29 @@ impl Language {
             Language::English => Some("en"),
             Language::Spanish => Some("es"),
             Language::Polish => Some("pl"),
+            Language::ChineseSimplified => Some("zh-Hans"),
+            Language::ChineseTraditional => Some("zh-Hant"),
         }
     }
 
-    /// Resolves this setting against an OS or browser locale tag (`en-US`, `es_ES.UTF-8`, `pl`, ...).
+    /// Resolves this setting against an OS or browser locale tag (`en-US`, `es_ES.UTF-8`, `zh-Hant-TW`, ...).
     pub fn resolve(self, system_locale: &str) -> &'static str {
         if let Some(tag) = self.tag() {
             return tag;
         }
-        let primary = system_locale
-            .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or("");
+        // The encoding (`.UTF-8`) and modifier (`@euro`) are not part of the language.
+        let locale = system_locale.split(['.', '@']).next().unwrap_or("");
+        let mut subtags = locale.split(['-', '_']);
+        let primary = subtags.next().unwrap_or("");
         if primary.eq_ignore_ascii_case("es") {
             "es"
         } else if primary.eq_ignore_ascii_case("pl") {
             "pl"
+        } else if primary.eq_ignore_ascii_case("zh") {
+            // The script decides when it is given; otherwise Taiwan, Hong Kong and Macau write Traditional.
+            let rest: Vec<&str> = subtags.collect();
+            let has = |tags: &[&str]| rest.iter().any(|s| tags.iter().any(|t| s.eq_ignore_ascii_case(t)));
+            if has(&["Hant"]) || (!has(&["Hans"]) && has(&["TW", "HK", "MO"])) { "zh-Hant" } else { "zh-Hans" }
         } else {
             "en"
         }
@@ -236,10 +245,13 @@ pub enum PluralCategory {
     Other,
 }
 
-/// CLDR cardinal plural category for `count` in language `lang` (primary tag such as `"en"`, `"es"`, `"pl"`).
+/// CLDR cardinal plural category for `count` in language `lang` (a tag such as `"en"`, `"pl"`, `"zh-Hans"`).
 pub fn plural_category(lang: &str, count: u64) -> PluralCategory {
     let primary = lang.split(['-', '_', '.', '@']).next().unwrap_or("en");
-    if primary.eq_ignore_ascii_case("pl") {
+    if primary.eq_ignore_ascii_case("zh") {
+        // Chinese counts with a measure word and never inflects for number.
+        PluralCategory::Other
+    } else if primary.eq_ignore_ascii_case("pl") {
         let mod10 = count % 10;
         let mod100 = count % 100;
         if count == 1 {
@@ -4240,12 +4252,28 @@ mod tests {
         assert_eq!(Language::English.resolve("pl_PL.UTF-8"), "en");
         assert_eq!(Language::Spanish.resolve("en-US"), "es");
         assert_eq!(Language::Polish.resolve("en-US"), "pl");
+        for (locale, tag) in [
+            ("zh", "zh-Hans"),
+            ("zh-CN", "zh-Hans"),
+            ("zh_SG.UTF-8", "zh-Hans"),
+            ("zh-Hans-HK", "zh-Hans"),
+            ("zh-TW", "zh-Hant"),
+            ("zh_HK.UTF-8", "zh-Hant"),
+            ("zh-MO", "zh-Hant"),
+            ("zh-Hant", "zh-Hant"),
+            ("zh-Hant-CN", "zh-Hant"),
+        ] {
+            assert_eq!(Language::System.resolve(locale), tag, "{locale}");
+        }
+        assert_eq!(Language::ChineseTraditional.resolve("zh-CN"), "zh-Hant");
+        assert_eq!(set_by_name(&StoredPrefs::default(), "language", "CHINESE_SIMPLIFIED").map(|c| c.prefs.language), Some(Language::ChineseSimplified));
         assert_eq!(set_by_name(&StoredPrefs::default(), "language", "SPANISH").map(|c| c.prefs.language), Some(Language::Spanish));
 
         use PluralCategory::*;
         assert_eq!([0, 1, 2, 5].map(|n| plural_category("en", n)), [Other, One, Other, Other]);
         assert_eq!([0, 1, 2, 5].map(|n| plural_category("es", n)), [Other, One, Other, Other]);
         assert_eq!([0, 1, 2, 3, 4, 5, 11, 12, 14, 21, 22, 24, 25, 112, 122].map(|n| plural_category("pl", n)), [Many, One, Few, Few, Few, Many, Many, Many, Many, Many, Few, Few, Many, Many, Few]);
+        assert_eq!([0, 1, 2, 5].map(|n| plural_category("zh-Hant", n)), [Other, Other, Other, Other]);
     }
 
     /// An item shows its source's mark only in a group in use that doesn't hide them; a group keeps hiding

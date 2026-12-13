@@ -109,9 +109,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Ya está incluida</string>
+      <string>La tiene</string>
       <key>other</key>
-      <string>Incluye las %d canciones</string>
+      <string>Tiene las %d</string>
     </dict>
   </dict>
   <key>playlists</key>
@@ -125,9 +125,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>1 lista</string>
+      <string>1 playlist</string>
       <key>other</key>
-      <string>%d listas</string>
+      <string>%d playlists</string>
     </dict>
   </dict>
   <key>plugins_repo_count</key>
@@ -141,9 +141,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$d complemento</string>
+      <string>%1$d plugin</string>
       <key>other</key>
-      <string>%1$d complementos</string>
+      <string>%1$d plugins</string>
     </dict>
   </dict>
   <key>processing_analysing</key>
@@ -173,9 +173,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%d por detectar el ritmo</string>
+      <string>%d para detectar el ritmo</string>
       <key>other</key>
-      <string>%d por detectar el ritmo</string>
+      <string>%d para detectar el ritmo</string>
     </dict>
   </dict>
   <key>queue_cleared</key>
@@ -221,9 +221,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%d canción sonará a continuación</string>
+      <string>%d canción suena a continuación</string>
       <key>other</key>
-      <string>%d canciones sonarán a continuación</string>
+      <string>%d canciones suenan a continuación</string>
     </dict>
   </dict>
   <key>releases</key>
@@ -253,9 +253,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Ya no se podrá reproducir sin conexión.</string>
+      <string>Ya no sonará sin conexión.</string>
       <key>other</key>
-      <string>Ya no se podrán reproducir sin conexión.</string>
+      <string>Ya no sonarán sin conexión.</string>
     </dict>
   </dict>
   <key>remove_downloads_title</key>
@@ -445,9 +445,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$d que el servidor rechazó</string>
+      <string>%1$d que el servidor no aceptó</string>
       <key>other</key>
-      <string>%1$d que el servidor rechazó</string>
+      <string>%1$d que el servidor no aceptó</string>
     </dict>
   </dict>
   <key>settings_unsent_waiting</key>
@@ -461,9 +461,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$d pendiente de envío</string>
+      <string>%1$d esperando al servidor</string>
       <key>other</key>
-      <string>%1$d pendientes de envío</string>
+      <string>%1$d esperando al servidor</string>
     </dict>
   </dict>
   <key>sleep_minutes</key>
@@ -493,9 +493,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Después de 1 canción</string>
+      <string>Tras 1 canción</string>
       <key>other</key>
-      <string>Después de %d canciones</string>
+      <string>Tras %d canciones</string>
     </dict>
   </dict>
   <key>songs</key>
@@ -525,9 +525,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>Se quitará de la cola %d canción que aún se está descargando. Las descargas completas se conservan.</string>
+      <string>%d canción sin terminar de descargar sale de la cola. Las ya descargadas se quedan.</string>
       <key>other</key>
-      <string>Se quitarán de la cola %d canciones que aún se están descargando. Las descargas completas se conservan.</string>
+      <string>%d canciones sin terminar de descargar salen de la cola. Las ya descargadas se quedan.</string>
     </dict>
   </dict>
   <key>summary_analysing</key>
@@ -607,7 +607,7 @@
       <key>one</key>
       <string>Buscando la letra de %d canción…</string>
       <key>other</key>
-      <string>Buscando la letra de %d canciones…</string>
+      <string>Buscando las letras de %d canciones…</string>
     </dict>
   </dict>
   <key>support_thanks_months</key>
