@@ -765,8 +765,9 @@ in the rest of the workspace. Its runners split [test targets](testing.md#what-c
 that workspace so Cargo resolves dependencies with the same features. The runner that publishes
 the cache builds every test binary.
 
-The Rust test partitions share one cache of FFmpeg samples. Each caches its own plugin variants.
-Only a full test run can populate those caches, so a focused run can't leave them incomplete.
+The integration test runners share one cache of FFmpeg samples. The library runner skips FFmpeg
+and reuses Clippy's system packages. Each runner caches its own plugin variants. Only a full test
+run can populate those fixture caches, so a focused run can't leave them incomplete.
 On Windows, nextest reuses Cargo's dependency graph across source edits. A change to the
 toolchain, manifests, lockfile, vendored code or list of test targets invalidates it.
 
