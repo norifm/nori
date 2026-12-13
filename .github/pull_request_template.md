@@ -37,4 +37,7 @@ Identify any results or screenshots from older commits.
 
 ## Screenshots or recordings
 
-<!-- Include before and after images for each visible change. Add a short clip for motion or timing. -->
+<!--
+Attach before and after screenshots for each affected client. Add a short clip for motion
+or timing. Upload the files directly to GitHub and embed them here. Keep them out of Git.
+-->
