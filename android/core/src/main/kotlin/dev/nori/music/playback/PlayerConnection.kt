@@ -251,7 +251,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     }
 
     /**
-     * The service's own player, while the controller is not connected and this is the main thread: it
+     * The service's own player on the main thread: it
      * lives in this process, on this thread, and answers at once. The controller is let go of while the
      * app is hidden (MainActivity.onStop) and connected again only after the first frame is out, and
      * connecting takes a moment more, in which the screen come back would otherwise show the song from
@@ -670,7 +670,12 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             if (a != null && b != null) press(m, Press.Move(a, b))
             return@with
         }
-        c.moveMediaItem(from, to)
+        // The controller can acknowledge its optimistic timeline before the service edits the
+        // core queue. Apply the move on the same main thread and publish it before ticket() answers.
+        val session = local()
+        if (session == null) return@with c.moveMediaItem(from, to)
+        session.moveMediaItem(from, to)
+        publish(c, queueChanged = true)
     }
     fun clear() = with { it.clearMediaItems() }
 

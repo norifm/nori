@@ -56,11 +56,13 @@ class QueueEditsTest {
         d.from = 0
         d.offset.floatValue = 200f
         assertEquals(2, d.target())
-        val queue = listOf("a", "b", "c", "d")
+        val queue = QueueOrder(listOf("a", "b", "c", "d"), listOf(0, 1, 2, 3))
         d.landing = dev.nori.music.data.Pending(queue, ticket = 7)
         assertFalse(d.landed(queue, answered = 6))
         assertEquals(-100f, d.step(1), 0f)
-        assertTrue(d.landed(listOf("b", "c", "a", "d"), answered = 6))
+        assertTrue(d.landed(queue.copy(songs = listOf("b", "c", "a", "d")), answered = 6))
+        assertTrue("shuffle changes only the order before the answer arrives",
+            d.landed(queue.copy(order = listOf(1, 2, 0, 3)), answered = 6))
         assertTrue("answered, the queue as it was", d.landed(queue, answered = 7))
         d.clear()
         assertNull(d.from)
