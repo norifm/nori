@@ -149,14 +149,20 @@ fn browse_sorts_filters_decades() {
     assert_eq!((d[0].start, d[0].song_count, d[1].start, d[1].song_count), (2000, 1, 1990, 2));
 }
 
+#[cfg(feature = "neural-beats")]
 #[test]
-fn opening_places_the_beat_model() {
-    // The beat model has its folder once a database on disk is opened: without one it never downloads.
-    let dir = nori_testdir::TempDir::new("models-home");
+fn opening_keeps_unrelated_models() {
+    let dir = nori_testdir::TempDir::new("other-models");
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let weights = models.join("beat-this-small0.weights");
+    let other = models.join("other");
+    std::fs::File::create(&weights).unwrap().set_len(4_229_216).unwrap();
+    std::fs::write(&other, b"keep").unwrap();
     let db = dir.path().join("nori.db");
-    let session: Arc<nori_queue::Session> = Default::default();
-    let _core = Core::new(db.to_string_lossy().into(), "t".into(), session.clone()).unwrap();
-    assert_eq!(session.settings.model.dir(), Some(dir.path().join("models")));
+    let _core = Core::new(db.to_string_lossy().into(), "t".into(), Default::default()).unwrap();
+    assert_eq!(std::fs::metadata(weights).unwrap().len(), 4_229_216);
+    assert_eq!(std::fs::read(other).unwrap(), b"keep");
 }
 
 /// Keys of the profile's own songs `ids`.

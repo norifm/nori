@@ -39,13 +39,6 @@
     <string name="settings_automix_smooth">Płynnie</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Zużywa więcej baterii podczas pomiaru utworów</string>
-    <string name="settings_beat_model_downloading">Pobieranie modelu rytmu (około %1$d MB)…</string>
-    <string name="settings_beat_model_network">błąd sieci</string>
-    <string name="settings_beat_model_http">serwer odrzucił pobieranie</string>
-    <string name="settings_beat_model_invalid_response">serwer zwrócił nieprawidłową odpowiedź</string>
-    <string name="settings_beat_model_wrong_file">pobrano niewłaściwy plik</string>
-    <string name="settings_beat_model_storage">nie udało się zapisać</string>
-    <string name="settings_beat_model_failed">Nie udało się pobrać modelu rytmu (%1$s). nori spróbuje ponownie przy następnym utworze.</string>
     <string name="settings_keep_albums">Odtwarzaj albumy bez przerw</string>
     <string name="settings_skip_explicit">Pomijaj utwory z oznaczeniem treści dla dorosłych</string>
     <string name="queue_autoplay">Autoplay</string>

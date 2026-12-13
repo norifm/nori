@@ -240,8 +240,8 @@ impl Ends {
 
 /// Beat This! over one end of a song: `x` (mono at `rate`, cut by [`window`]) starts `from_ms` into the file.
 #[cfg(feature = "neural-beats")]
-pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> Result<Option<EndGrid>, String> {
-    let mut t = model.track_window(x, rate, end == MixEnd::Intro).map_err(|e| format!("running the beat model: {e}"))?;
+pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> Option<EndGrid> {
+    let mut t = model.track_window(x, rate, end == MixEnd::Intro);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
@@ -255,7 +255,7 @@ pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, 
         });
         g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(&f.onset, f.fps, f.t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
     };
-    Ok(super::neural::grid(&t, end == MixEnd::Outro, heard).map(|g| EndGrid {
+    super::neural::grid(&t, end == MixEnd::Outro, heard).map(|g| EndGrid {
         bpm: g.bpm,
         offset_ms: g.offset_s * 1000.0,
         confidence: g.confidence,
@@ -265,7 +265,7 @@ pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, 
         other_phase: g.other_phase,
         anchor_ms: g.anchor_s * 1000.0,
         span_ms: g.span_s.map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
-    }))
+    })
 }
 
 #[cfg(test)]

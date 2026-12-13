@@ -19,9 +19,8 @@ std = ["dep:nori-time", "dep:rustfft", "dep:nori-stretch", "dep:symphonia", "ser
 rust-codecs = ["std", "dep:opus-rs", "symphonia/vorbis", "symphonia/alac"]
 # Synthetic tracks with a known tempo and structure, and the simulated player in `sim`, for tests.
 synth = ["std"]
-# The optional neural beat tracker, Beat This! through tract (automix/neural.rs).
-# Without it nothing of tract is compiled or linked; nori-engine's feature of the same name turns it on.
-neural-beats = ["std", "dep:tract-onnx", "dep:prost"]
+# The Beat This! runner and its bundled weights. Off unless the client requests it.
+neural-beats = ["std", "dep:half", "dep:matrixmultiply", "dep:wide"]
 
 [dependencies]
 # Time, read the same way natively and in a browser.
@@ -29,12 +28,10 @@ nori-time = { path = "../time", optional = true }
 # AutoMix: the analysis FFT, and Signalsmith Stretch (MIT, ported to Rust in crates/stretch) for tempo changes.
 rustfft = { version = "6", optional = true }
 nori-stretch = { path = "../stretch", optional = true }
-# The neural beat tracker's runtime: tract, a pure-Rust ONNX runtime (MIT/Apache-2.0). Its default
-# "transformers" feature is what runs the model's attention as flash attention (a fifth of the memory);
-# neural.rs keeps that on the calling thread, so rayon's pool, which comes with it, is never started.
-tract-onnx = { version = "0.23", optional = true }
-# The graph's protobuf, read to fill in its weights (automix/weights.rs); the version tract-onnx reads it with.
-prost = { version = "0.14", optional = true }
+# Beat This! uses half precision for storage and single precision for inference.
+half = { version = "2", optional = true }
+matrixmultiply = { version = "0.3.11", optional = true }
+wide = { version = "1.7.1", optional = true }
 # Decoding: pure Rust codecs only (no containers - the platform's extractor hands in packets).
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "pcm"], optional = true }
 # Opus, which symphonia does not decode: a pure Rust port of libopus (BSD-3).
@@ -45,9 +42,13 @@ libm = "0.2"
 
 
 [dev-dependencies]
+# Exercise the runner in the ordinary library tests without enabling it in every client.
+half = "2"
+matrixmultiply = "0.3.11"
+wide = "1.7.1"
 # BS.1770 / EBU R128 loudness, the reference automix/loudness.rs is checked against.
 ebur128 = "0.1.10"
-# The beat model's weights, checked against their pin in a test (the core checks them the same way).
+# Check the embedded model against the exporter's digest.
 sha2 = "0.10"
 # tests/neural_memory.rs hands freed memory back to the system, as nori-engine's measurer does after a model run.
 libc = "0.2"

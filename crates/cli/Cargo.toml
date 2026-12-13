@@ -14,8 +14,7 @@ default = ["sign-in-window"]
 # The provider's sign-in page in a window (the system's web view: WebKitGTK on Linux), from this program.
 # Off for a machine without a desktop: signing in then takes pasted cookies.
 sign-in-window = ["dep:nori-sign-in-window"]
-# The beat model for AutoMix: the measurer runs Beat This! through tract (nori-engine's feature). Off unless asked
-# for, so a plain build links nothing of it.
+# Include the offline Beat This! model for AutoMix when requested.
 neural-beats = ["nori-engine/neural-beats"]
 
 [dependencies]
@@ -58,7 +57,7 @@ nori-windows-res = { path = "../windows-res" }
 nori-testdir = { path = "../testdir" }
 # The test plugin (a music source), for the login's kinds.
 nori-plugins = { path = "../plugins", features = ["testing"] }
-# tests/beat_model.rs loads the model it made.
+# Check the bundled model and its credits.
 nori-player = { path = "../player" }
 # The jam invite's QR code, read back from the drawn screen. MIT or Apache-2.0, and ISC.
 rqrr = { version = "0.11", default-features = false }

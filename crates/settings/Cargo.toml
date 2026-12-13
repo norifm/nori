@@ -11,7 +11,7 @@ name = "nori_settings"
 [features]
 # The uniffi exports the Android app's Kotlin bindings are generated from. A Rust client links the
 # crate without them.
-ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi", "nori-automix/ffi"]
+ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi"]
 
 [dependencies]
 # Time, read the same way natively and in a browser.
@@ -23,8 +23,6 @@ parking_lot = "0.12"
 thiserror = "2"
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
-# A change reaches the transition planner by itself.
-nori-automix = { path = "../automix" }
 nori-player = { path = "../player" }
 nori-look = { path = "../look" }
 # The settings table, read off `StoredPrefs`' fields.

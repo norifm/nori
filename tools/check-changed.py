@@ -86,9 +86,6 @@ def file_fingerprints(packages, build):
     invocation = {"CODEX_TOOL_CALL_ID", "SHLVL", "XPC_SERVICE_NAME"}
     environment = sorted((k, v) for k, v in os.environ.items() if k not in invocation)
     shared.update(json.dumps([build, environment]).encode())
-    for variable in ("NORI_BEAT_THIS", "NORI_BEAT_THIS_CKPT"):
-        if os.getenv(variable):
-            add_file(shared, os.environ[variable])
     return shared, tree, crate_files
 
 

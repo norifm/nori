@@ -8,11 +8,12 @@ use nori_settings::credits::{credited_crates, CreditClient};
 
 /// Each client's package, the target its tree is read for, and the features its builds turn on: Android's
 /// beat model (android/core/build.gradle.kts), the web's codecs module (web/build.sh).
+const BEATS: &str = if nori_player::automix::beats::AVAILABLE { "neural-beats" } else { "" };
 const BUILDS: [(CreditClient, &str, &str, &str); 5] = [
     (CreditClient::Android, "nori-android", "aarch64-linux-android", "neural-beats"),
     (CreditClient::Web, "nori-web", "wasm32-unknown-unknown", "rust-codecs"),
     (CreditClient::Desktop, "nori-desktop", "x86_64-unknown-linux-gnu", ""),
-    (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", ""),
+    (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", BEATS),
     (CreditClient::Ipod, "nori-ios", "aarch64-apple-ios", ""),
 ];
 

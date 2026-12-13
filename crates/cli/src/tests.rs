@@ -1007,8 +1007,8 @@ fn about_credits_the_libraries_and_data() {
     for credit in ["rusqlite", "ratatui and crossterm", "cpal", "Wasmtime and Cranelift", "AutoEQ", "LRCLIB"] {
         assert!(s.contains(credit), "{credit} not credited:\n{s}");
     }
-    // Nor what the terminal doesn't ship: the beat model's runtime, a window's toolkit.
-    for absent in ["Literata", "Shippori Mincho", "Iconoir", "Beat This!", "Slint"] {
+    assert_eq!(s.contains("Beat This!"), nori_player::automix::beats::AVAILABLE);
+    for absent in ["Literata", "Shippori Mincho", "Iconoir", "Slint"] {
         assert!(!s.contains(absent), "{absent} credited in a terminal:\n{s}");
     }
 }

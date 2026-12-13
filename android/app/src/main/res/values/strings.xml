@@ -53,15 +53,7 @@
     <string name="settings_automix">Automix</string>
     <string name="settings_automix_smooth">Smooth</string>
     <string name="settings_automix_dj">DJ</string>
-    <!-- Under Automix while on: the beat model it downloads once and runs on the upcoming songs. -->
     <string name="settings_beat_model_cost">Uses more battery while songs are measured</string>
-    <string name="settings_beat_model_downloading">Downloading the beat model (about %1$d MB)…</string>
-    <string name="settings_beat_model_network">the network failed</string>
-    <string name="settings_beat_model_http">the server refused the download</string>
-    <string name="settings_beat_model_invalid_response">the server returned an invalid response</string>
-    <string name="settings_beat_model_wrong_file">the file that arrived was not the right one</string>
-    <string name="settings_beat_model_storage">it could not be saved</string>
-    <string name="settings_beat_model_failed">The beat model\'s download didn\'t work (%1$s). It tries again at the next song.</string>
     <string name="settings_keep_albums">Keep albums gapless</string>
     <string name="settings_skip_explicit">Skip explicit songs</string>
     <string name="queue_autoplay">Autoplay</string>

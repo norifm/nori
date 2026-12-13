@@ -1,7 +1,7 @@
 //! AutoMix: DJ-style transitions.
 //!
 //! - `analysis`, `tempo`, `structure`, `loudness`: one streamed pass over a track's PCM gives a `TrackAnalysis`.
-//! - `beats` (+ `neural`, `weights`, `checkpoint` with `neural-beats`): the optional Beat This! tracker, whose
+//! - `beats` (+ `neural` with `neural-beats`): the optional Beat This! tracker, whose
 //!   grids replace the classical intro and outro grids where it is sure.
 //! - `plan`: two analyses and the settings to a `TransitionPlan`.
 //! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan.
@@ -10,11 +10,9 @@
 
 pub mod analysis;
 pub mod beats;
-#[cfg(any(test, feature = "neural-beats"))]
-pub mod checkpoint;
 pub mod loudness;
 pub mod mixer;
-#[cfg(feature = "neural-beats")]
+#[cfg(any(test, feature = "neural-beats"))]
 pub mod neural;
 pub mod plan;
 pub mod resample;
@@ -22,8 +20,6 @@ pub mod stretch;
 pub mod structure;
 pub mod tempo;
 pub mod vocal;
-#[cfg(feature = "neural-beats")]
-pub mod weights;
 
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;

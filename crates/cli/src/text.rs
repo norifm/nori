@@ -1490,18 +1490,6 @@ pub fn update_failed(e: &NetError) -> String {
     tr("Could not check for updates. {why}").replace("{why}", why)
 }
 
-pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
-    use nori_core::beat_model::BeatFailure as E;
-    let why = match why {
-        E::Network => tr("The download server could not be reached."),
-        E::Http => tr("The download server refused the request."),
-        E::InvalidResponse => tr("The download server sent an unexpected reply."),
-        E::WrongFile => tr("The downloaded file did not pass verification."),
-        E::Storage => tr("The file could not be saved."),
-    };
-    tr("Could not download the Automix beat model. {why} nori will try again at the next song.").replace("{why}", why)
-}
-
 /// A server or network failure in actionable words.
 pub fn net_error(e: &NetError) -> String {
     let said = match e {

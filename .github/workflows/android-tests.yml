@@ -57,10 +57,6 @@ jobs:
           if [[ "${NORI_NDK_PENDING:-}" == true ]]; then
             .github/actions/background.sh wait ndk
           fi
-          # Only this disposable APK. The smoke tests link the beat model but never run inference.
-          for crate in tract-core tract-linalg tract-transformers tract-data tract-hir tract-onnx-opl; do
-            printf '\n[profile.android-dev.package.%s]\nopt-level = 0\n' "$crate" >> .cargo/config.toml
-          done
           nice -n 10 tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
           wait "$server"
       - name: Check startup, search and playback on the test emulator

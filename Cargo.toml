@@ -211,26 +211,8 @@ opt-level = 2
 [profile.dev.package.ring]
 opt-level = 2
 
-# The neural beat model's runtime: at opt-level 0 a debug build takes over a minute of CPU per song.
-[profile.dev.package.tract-linalg]
-opt-level = 2
-
-[profile.dev.package.tract-core]
-opt-level = 2
-
-[profile.dev.package.tract-transformers]
-opt-level = 2
-
-[profile.dev.package.tract-data]
-opt-level = 2
-
-[profile.dev.package.tract-hir]
-opt-level = 2
-
-[profile.dev.package.tract-onnx-opl]
-opt-level = 2
-
-[profile.dev.package.ndarray]
+# The compute kernels used for AutoMix analysis also run in debug builds.
+[profile.dev.package.wide]
 opt-level = 2
 
 [profile.dev.package.matrixmultiply]
@@ -389,6 +371,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dist.package.rustfft]
+opt-level = 3
+
+[profile.dist.package.matrixmultiply]
+opt-level = 3
+
+[profile.dist.package.wide]
 opt-level = 3
 
 [profile.dist.package.primal-check]

@@ -5,7 +5,7 @@ use crate::i18n_gen::{tr, tr_plural};
 use std::collections::{HashMap, HashSet};
 use nori_core::numbers::{self, POINT};
 use nori_core::settings::{season_follow_value, season_of, EqLevel, Level, StoredPrefs, ThemeSeason};
-use nori_core::settings_model::{self, BeatModel, EqStatus, KeyAction, SettingKind, SettingsState};
+use nori_core::settings_model::{self, EqStatus, KeyAction, SettingKind, SettingsState};
 use nori_core::settings_pages::{self, PageFacts, RowItem, SectionId, SettingsAction, SettingsClient, SettingsLink, SettingsNote, SettingsPage, SettingsRow};
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -426,13 +426,8 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
     let (title, detail) = match name {
         "crossfadeSec" => (tr("Crossfade"), ""),
         "autoMix" => {
-            let detail = match &s.beat_model {
-                BeatModel::Unavailable | BeatModel::Unused => String::new(),
-                BeatModel::Downloading => tr("Downloading the beat model (about {name} MB)…").replace("{name}", &s.beat_model_mb.to_string()),
-                BeatModel::Failed { why } => words::beat_failure(*why),
-                BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
-            };
-            return ("Automix".into(), detail);
+            let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
+            return ("Automix".into(), detail.into());
         }
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
@@ -860,8 +855,8 @@ fn service(id: &str) -> Option<(&'static str, &'static str)> {
 
 /// The groups of settings page `page`: each section's title and rows, with the desktop's own: the output
 /// device on Sound, About's facts.
-fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: SettingsPage, today: Today) -> Vec<(String, Vec<Row>)> {
-    let s = settings_model::state(p, settings_model::Output::default(), model);
+fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: SettingsPage, today: Today) -> Vec<(String, Vec<Row>)> {
+    let s = settings_model::state(p, settings_model::Output::default());
     let facts = PageFacts {
         parts: f.rules.settings.clone(),
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
@@ -1011,19 +1006,19 @@ fn licence_text(file: &str) -> Option<&'static str> {
 }
 
 /// Rows of settings tab `tab`: each group's heading, then its rows with first and last marked.
-pub fn rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i32, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(model, p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
+pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i32, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
 }
 
 /// Home's rows' page, opened from Look.
-pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
+pub fn home_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
 }
 
 /// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as choice rows
 /// in Settings' words, `on` while each is lit.
 pub fn queue_settings(p: StoredPrefs, elsewhere: bool) -> ModelRc<SettingRow> {
-    let state = settings_model::state(&p, settings_model::Output::default(), &Default::default());
+    let state = settings_model::state(&p, settings_model::Output::default());
     let rows: Vec<SettingRow> = settings_model::queue_settings(p, elsewhere)
         .into_iter()
         .map(|q| {
@@ -1043,8 +1038,8 @@ pub fn queue_settings(p: StoredPrefs, elsewhere: bool) -> ModelRc<SettingRow> {
 }
 
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
-pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)
+pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    let look = groups(p, f, kinds, plugged, SettingsPage::Look, today)
         .into_iter()
         .filter_map(|(title, rows)| {
             let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
@@ -1055,8 +1050,8 @@ pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs
 }
 
 /// The first run's online lookups: each one's own switch, as Settings draws it.
-pub fn setup_online_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(model, p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
+pub fn setup_online_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
 }
 
 /// `groups` as the page draws them: each heading, then its rows with first and last marked.
@@ -2274,7 +2269,7 @@ mod tests {
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Lyrics)).unwrap() as i32;
         let today = Today { month: 10, day: 19, southern: false };
         let source = |p: &StoredPrefs, id: &str| {
-            let rows = rows(&Default::default(), p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
+            let rows = rows(p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
             let r = slint::Model::iter(&rows).find(|r| r.kind == RANKED && r.name == id).unwrap();
             (r.button.to_string(), r.keyed)
         };
@@ -2295,10 +2290,10 @@ mod tests {
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
         let p = StoredPrefs { home_rows: vec![HomeRow::TopSongs, HomeRow::Recent], ..StoredPrefs::default() };
         let today = Today { month: 10, day: 19, southern: false };
-        let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
+        let look = rows(&p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
         assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::HomeRows)));
         assert!(!slint::Model::iter(&look).any(|r| r.kind == HOME_ROW), "none on Look itself");
-        let rows = home_rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let rows = home_rows(&p, &facts, &Kinds::builtin(), &Plugged::default(), today);
         let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == HOME_ROW).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
         assert_eq!(shown, [("TOP_SONGS".to_string(), 0, true), ("RECENT".to_string(), 1, true)]);
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "homeRow:RANDOM" && !r.on), "a row not shown");
@@ -2316,7 +2311,7 @@ mod tests {
         };
         let p = StoredPrefs { servers: vec![SavedServer { id: "a".into(), name: "Home".into(), ..Default::default() }], active_server_id: "a".into(), ..Default::default() };
         let today = Today { month: 10, day: 19, southern: false };
-        let usage = |f: &Facts| (0..8).flat_map(|tab| groups(&Default::default(), &p, f, &Kinds::builtin(), &Plugged::default(), tab_page(f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.kind == USAGE).unwrap();
+        let usage = |f: &Facts| (0..8).flat_map(|tab| groups(&p, f, &Kinds::builtin(), &Plugged::default(), tab_page(f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.kind == USAGE).unwrap();
         let both = usage(&facts(vec![("a".into(), 2 << 20), ("gone".into(), 1 << 20)]));
         assert_eq!(both.options[1].0, "5 downloads · 3.0 MB");
         assert_eq!(both.breakdown, ["Home · 2.0 MB", "A removed profile · 1.0 MB"]);
@@ -2364,7 +2359,7 @@ mod tests {
         let prefs = StoredPrefs { servers: vec![home, saved("a"), local, saved("c")], ..Default::default() };
         let listed = |folded: &[&str]| {
             let facts = Facts { rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
-            groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
+            groups(&prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
                 .into_iter()
                 .flat_map(|(_, rs)| rs)
                 .filter(|r| r.kind == SERVER || r.kind == BUTTON)
@@ -2399,7 +2394,7 @@ mod tests {
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
-        let page = |page| groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER);
+        let page = |page| groups(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER);
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
@@ -2433,7 +2428,7 @@ mod tests {
     #[test]
     fn about_holds_the_version_updates_and_licenses() {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
-        let about = groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::About, OCTOBER);
+        let about = groups(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::About, OCTOBER);
         let titles: Vec<&str> = about.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(titles, ["nori", "Updates", words::under_the_hood(), words::open_source()]);
         let version = &about[0].1[0];
@@ -2482,7 +2477,7 @@ mod tests {
         use slint::Model;
         let facts = Facts::default();
         let look = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).map_or(0, |i| i as i32);
-        let rows = rows(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), look, OCTOBER);
+        let rows = rows(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), look, OCTOBER);
         let kinds: Vec<_> = rows.iter().map(|r| r.kind).collect();
         let at = kinds.iter().position(|k| *k == SEASONS).expect("a season row");
         assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, APPEARANCE_ROW], "the season under its heading, then the theme's");
@@ -2516,7 +2511,7 @@ mod tests {
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Servers)).unwrap() as i32;
         let toggles = || {
             let p = store.current().unwrap();
-            rows(&store.model, &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, OCTOBER)
+            rows(&p, &facts, &Kinds::builtin(), &Plugged::default(), tab, OCTOBER)
                 .iter()
                 .filter(|r| r.kind == TOGGLE)
                 .map(|r| (r.title.to_string(), r.name.to_string(), r.on, r.enabled))
@@ -2539,11 +2534,11 @@ mod tests {
         let f = Facts::default();
         let specs: Vec<String> = settings_model::specs().into_iter().map(|s| s.name).collect();
         for tab in 0..7 {
-            for (_, rows) in groups(&Default::default(), &p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
+            for (_, rows) in groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
                 for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE && r.name != DOWNLOAD_FOLDER) {
                     let name = toggled(&r.name, r.on).0;
                     assert!(specs.iter().any(|s| s == name), "{name} is not a core setting");
-                    assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default(), &Default::default())).0.eq(name), "{name} has no words");
+                    assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default())).0.eq(name), "{name} has no words");
                 }
                 for r in rows.iter().filter(|r| r.kind == SLIDER) {
                     assert!(level_of(&r.name).is_some(), "{}", r.name);

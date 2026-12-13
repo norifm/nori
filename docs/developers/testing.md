@@ -26,6 +26,7 @@ Choose the checks that exercise the change.
 | Change | Focused check | Additional coverage |
 | --- | --- | --- |
 | Rust | `cargo test -p <crate>` | `tools/check.sh changed` tests affected crates and runs Clippy |
+| [AutoMix beat model](../../crates/player/models/README.md) | `cargo test -p nori-player --lib automix::neural` checks scores and downbeats | `cargo test -p nori-player --features neural-beats --test neural_memory -- --nocapture` measures peak heap and checks that the worker releases its buffers |
 | Shared code used by web or iPod | `tools/check.sh web` or `tools/check.sh ipod` | Check both builds if both use the change |
 | Web client | `tools/check.sh web` | [Browser checks](#test-the-web-client) for the affected flow |
 | Desktop input or window behavior | [Desktop tests](#test-the-desktop-app) | `tools/desktop-window-check.sh` for X11 and Wayland |

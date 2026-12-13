@@ -17,6 +17,29 @@ pub use nori_automix::*;
 #[cfg(test)]
 mod tests;
 
+/// Retire the copy stored beside the database before small0 shipped with the app.
+/// Only the exact weights downloaded by nori belong to this migration.
+#[cfg(feature = "neural-beats")]
+pub(crate) fn remove_downloaded_weights(db_path: &str) {
+    use sha2::{Digest, Sha256};
+    let Some(parent) = std::path::Path::new(db_path).parent() else { return };
+    let dir = parent.join("models");
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let path = dir.join("beat-this-small0.weights");
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 4_229_216) {
+        return;
+    }
+    let Ok(mut file) = std::fs::File::open(&path) else { return };
+    let mut sha = Sha256::new();
+    if std::io::copy(&mut file, &mut sha).is_ok() && format!("{:x}", sha.finalize()) == "e9349da04b9da4ad41c5e416c71a9471af3a416249e7addef0101b3d569df5a7" {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Why downloaded songs are offered an analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]

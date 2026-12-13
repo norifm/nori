@@ -10,8 +10,7 @@ crate-type = ["cdylib"]
 name = "norimusic"
 
 [features]
-# Beat This! beat detection through tract (nori-engine's feature). On in debug and perf builds, off in release
-# unless asked (android/core/build.gradle.kts): it adds 15.5 MB to the arm64 library.
+# Android includes the offline model by default (android/core/build.gradle.kts).
 neural-beats = ["nori-engine/neural-beats"]
 
 [dependencies]
@@ -21,7 +20,6 @@ nori-model = { path = "../model", features = ["ffi"] }
 nori-db = { path = "../db", features = ["ffi"] }
 nori-net = { path = "../net", features = ["ffi"] }
 nori-library = { path = "../library", features = ["ffi"] }
-nori-automix = { path = "../automix", features = ["ffi"] }
 nori-settings = { path = "../settings", features = ["ffi"] }
 nori-lyrics = { path = "../lyrics", features = ["ffi"] }
 nori-devices = { path = "../devices", features = ["ffi"] }

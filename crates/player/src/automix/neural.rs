@@ -1,17 +1,13 @@
-//! Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT) through tract, behind `neural-beats`: the model's
-//! log-mel input as trained (torchaudio settings), one pass over a 30 s window padded by its border, the paper's
-//! minimal peak picking, and a grid fitted to the result.
-//!
-//! The app's graph expresses attention as ONNX `Attention` nodes (tools/beat-this/export.py), which tract runs as
-//! flash attention: about 100 MB held instead of 700 MB for MatMul/Softmax/MatMul. It runs on the calling thread
-//! (`TRACT_FLASH_SDPA_ST`). Memory: tests/neural_memory.rs.
+//! Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024). Convert a song's end to the
+//! log-mel input used in training, run small0 on the analysis thread and fit a beat grid.
+//! The network and compact weights are included only with `neural-beats`.
 
-use std::path::Path;
+mod network;
+
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
-use tract_onnx::prelude::*;
 
 use super::tempo;
 
@@ -129,11 +125,8 @@ pub(crate) fn decimate(x: &[f32], rate: u32) -> (Vec<f32>, f64) {
     (x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect(), rate as f64 / k as f64)
 }
 
-/// The model, loaded and optimised for chunks of `chunk` frames.
-pub struct BeatThis {
-    model: Arc<TypedRunnableModel>,
-    chunk: usize,
-}
+/// The small0 model, expanded once for the lifetime of an analysis worker.
+pub struct BeatThis(Box<network::Network>);
 
 /// Chunk starts over `n` frames, as beat_this's `split_piece`: overlapping by twice the border, from a border
 /// before the stretch to a border after it.
@@ -175,57 +168,32 @@ fn peaks(logits: &[f32]) -> Vec<f64> {
 }
 
 impl BeatThis {
-    pub fn load(path: &Path) -> TractResult<Self> {
-        Self::load_chunked(path, CHUNK)
-    }
-
-    /// With chunks of `chunk` frames (more than twice the border), for evaluation.
-    pub fn load_chunked(path: &Path, chunk: usize) -> TractResult<Self> {
-        Self::prepare(tract_onnx::onnx().model_for_path(path)?, chunk)
-    }
-
-    /// From an ONNX file with its weights.
-    pub fn from_bytes(bytes: &[u8]) -> TractResult<Self> {
-        Self::prepare(tract_onnx::onnx().model_for_read(&mut std::io::Cursor::new(bytes))?, CHUNK)
-    }
-
-    /// The app's graph filled with the weights file (`weights::convert`).
-    pub fn from_weights(weights: &[u8]) -> TractResult<Self> {
-        let proto = super::weights::assemble(weights).map_err(|e| tract_onnx::prelude::TractError::msg(e))?;
-        Self::prepare(tract_onnx::onnx().model_for_proto_model(&proto)?, CHUNK)
-    }
-
-    fn prepare(model: InferenceModel, chunk: usize) -> TractResult<Self> {
-        // Flash attention on this thread, not rayon's pool, so the caller's low priority holds.
-        let _ = tract_onnx::prelude::tract_data::knobs::set_str("TRACT_FLASH_SDPA_ST", "true");
-        let model = model
-            .with_input_fact(0, f32::fact([1, chunk, MELS]).into())?
-            .into_optimized()?
-            .into_runnable()?;
-        Ok(BeatThis { model, chunk })
+    pub fn bundled() -> Self {
+        Self(Box::new(network::Network::load()))
     }
 
     /// Beat and downbeat logits per frame of `mel`, from the first chunk answering for each; outside is silence.
-    pub fn logits(&self, mel: &[[f32; MELS]]) -> TractResult<(Vec<f32>, Vec<f32>)> {
-        let (n, c) = (mel.len(), self.chunk);
+    pub fn logits(&self, mel: &[[f32; MELS]]) -> (Vec<f32>, Vec<f32>) {
+        let (n, c) = (mel.len(), CHUNK);
+        if n == 0 {
+            return (Vec::new(), Vec::new());
+        }
         let mut beat = vec![f32::NAN; n];
         let mut down = vec![f32::NAN; n];
         for s in chunk_starts(n, c) {
             let mut input = vec![0f32; c * MELS];
-            for (k, row) in input.chunks_exact_mut(MELS).enumerate() {
+            for (k, row) in input.as_chunks_mut::<MELS>().0.iter_mut().enumerate() {
                 let t = s + k as isize;
                 if t >= 0 && (t as usize) < n {
                     row.copy_from_slice(&mel[t as usize]);
                 }
             }
-            let input: Tensor = tract_ndarray::Array3::from_shape_vec((1, c, MELS), input)?.into();
-            let out = self.model.run(tvec!(input.into()))?;
-            let (b, d) = (out[0].to_plain_array_view::<f32>()?, out[1].to_plain_array_view::<f32>()?);
-            for (k, (bv, dv)) in b.iter().zip(d.iter()).enumerate().take(c - BORDER).skip(BORDER) {
+            let out = self.0.run(input);
+            for (k, pair) in out.as_chunks::<2>().0.iter().enumerate().take(c - BORDER).skip(BORDER) {
                 let t = s + k as isize;
                 if t >= 0 && (t as usize) < n && beat[t as usize].is_nan() {
-                    beat[t as usize] = *bv;
-                    down[t as usize] = *dv;
+                    beat[t as usize] = pair[0];
+                    down[t as usize] = pair[1];
                 }
             }
         }
@@ -234,13 +202,13 @@ impl BeatThis {
                 *v = -1000.0;
             }
         }
-        Ok((beat, down))
+        (beat, down)
     }
 
     /// Beats and downbeats of one window; border frames are dropped unless at the song's edge. Downbeats snap to
     /// the nearest beat.
-    pub fn track(&self, mel: &[[f32; MELS]], song_start: bool, song_end: bool) -> TractResult<Tracked> {
-        let (mut beat, mut down) = self.logits(mel)?;
+    pub fn track(&self, mel: &[[f32; MELS]], song_start: bool, song_end: bool) -> Tracked {
+        let (mut beat, mut down) = self.logits(mel);
         let n = beat.len();
         for i in 0..n {
             if (!song_start && i < BORDER) || (!song_end && i + BORDER >= n) {
@@ -254,21 +222,24 @@ impl BeatThis {
             .filter_map(|d| beats.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())))
             .collect();
         downbeats.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-        Ok(Tracked { beats, downbeats })
+        Tracked { beats, downbeats }
     }
 
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
     /// `WINDOW` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
-    pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> TractResult<Tracked> {
+    pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
+        if rate < FPS as u32 || x.is_empty() {
+            return Tracked::default();
+        }
         let (y, sr) = decimate(x, rate);
         let mel = LogMel::new(sr).frames(&y);
         let n = mel.len();
         let from = if intro { 0 } else { n.saturating_sub(WINDOW) };
         let whole = n <= WINDOW;
-        let mut t = self.track(&mel[from..(from + WINDOW).min(n)], intro || whole, !intro || whole)?;
+        let mut t = self.track(&mel[from..(from + WINDOW).min(n)], intro || whole, !intro || whole);
         let shift = from as f64 / FPS;
         t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += shift);
-        Ok(t)
+        t
     }
 }
 
@@ -317,7 +288,7 @@ fn grid_of(beats: &[f64], downbeats: &[f64]) -> Option<NeuralGrid> {
     ibi.sort_unstable_by(|a, b| a.total_cmp(b));
     let median = ibi[ibi.len() / 2];
     let (a, period, rms) = tempo::fit_grid(beats, median);
-    if !(period > 0.0) {
+    if period.is_nan() || period <= 0.0 {
         return None;
     }
     let offset = a.rem_euclid(period);
@@ -373,6 +344,31 @@ mod tests {
         assert_eq!(LogMel::new(24000.0).frames(&vec![0.0; 24000]).len(), 51);
     }
 
+    #[test]
+    fn bundled_model_matches_small0_on_a_four_beat_pattern() {
+        // Two-frame bass pulses at 120 BPM. Alternate a snare and accent every fourth pulse.
+        let mut mel = vec![[0.; MELS]; WINDOW];
+        for frame in (0..WINDOW).step_by(25) {
+            for row in &mut mel[frame..frame + 2] {
+                row[..16].fill(6.);
+                if frame % 50 == 25 {
+                    row[50..104].fill(4.);
+                }
+                if frame % 100 == 0 {
+                    row[104..].fill(5.);
+                }
+            }
+        }
+        let (beat, down) = BeatThis::bundled().logits(&mel);
+        // Reference scores from small0's ONNX graph. Allow for different SIMD rounding.
+        for (frame, b, d) in [(1, 3.93641, -7.34186), (51, 5.99198, 6.06261), (751, 7.26486, 6.78040), (1475, 2.91920, -7.43014)] {
+            assert!((beat[frame] - b).abs() < 0.001, "beat at {frame}: {}", beat[frame]);
+            assert!((down[frame] - d).abs() < 0.001, "downbeat at {frame}: {}", down[frame]);
+        }
+        let expected: Vec<_> = (51..WINDOW).step_by(100).map(|i| i as f64 / FPS).collect();
+        assert_eq!(peaks(&down), expected);
+    }
+
     /// As beat_this's split_piece; every frame of any stretch is answered for.
     #[test]
     fn chunks_cover_window() {
@@ -411,9 +407,16 @@ mod tests {
     /// later run for an ending. A steady window has no span.
     #[test]
     fn a_loose_window_grids_its_steady_run() {
-        let loose = |i: usize| if i % 2 == 0 { 0.07 } else { -0.06 };
-        let beats: Vec<f64> = (0..60).map(|i| 0.3 + i as f64 * 0.5 + if (10..14).contains(&i) || i >= 44 { loose(i) } else { 0.0 }).collect();
-        let t = Tracked { downbeats: beats.iter().step_by(4).copied().collect(), beats: beats.clone() };
+        let loose = |i: usize| if i.is_multiple_of(2) { 0.07 } else { -0.06 };
+        let track = |start: usize| {
+            let beats: Vec<f64> = (0..60).map(|i| 0.3 + i as f64 * 0.5 + if (start..14).contains(&i) || i >= 44 { loose(i) } else { 0.0 }).collect();
+            Tracked { downbeats: beats.iter().step_by(4).copied().collect(), beats }
+        };
+        // A minority of misplaced beats is rejected by the robust fit. In that case the
+        // grid still holds for the whole song and the onset check need not run.
+        assert_eq!(grid(&track(10), true, |_| panic!("stable grid")).unwrap().span_s, None);
+        let t = track(0);
+        let beats = &t.beats;
         let g = grid(&t, true, |_| true).unwrap();
         assert!(g.stability >= crate::automix::plan::MIN_STABILITY && (g.bpm - 120.0).abs() < 0.1, "{g:?}");
         assert_eq!(g.span_s, Some((beats[14], beats[43])), "{g:?}");

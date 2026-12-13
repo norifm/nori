@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use nori_automix::beat_model;
 use nori_player::automix::beats;
 
 use crate::lyrics_sources;
@@ -128,21 +127,6 @@ fn lyrics_source(s: lyrics_sources::LyricsService, on: bool, p: &StoredPrefs) ->
     LyricsSource { id: s.name().into(), on, needs_key: s.needs_key(), key_set, key, asks_key_on_enable: s.needs_key() && !key_set }
 }
 
-/// The beat model's download state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum BeatModel {
-    /// Not in this build.
-    Unavailable,
-    /// AutoMix is off: the model does not run.
-    Unused,
-    /// Not downloaded yet; fetched the next time AutoMix measures a song.
-    Absent,
-    Downloading,
-    Ready,
-    Failed { why: nori_automix::beat_model::BeatFailure },
-}
-
 /// Settings screen state derived by the core's rules.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -157,9 +141,8 @@ pub struct SettingsState {
     pub offload_paused: bool,
     /// Every lyrics service in rank order.
     pub lyrics_sources: Vec<LyricsSource>,
-    pub beat_model: BeatModel,
-    /// Approximate beat model download size, MB.
-    pub beat_model_mb: u32,
+    /// AutoMix uses the bundled model while it measures upcoming songs.
+    pub uses_beat_model: bool,
 }
 
 /// What the equalizer's settings row says of the sound chain.
@@ -193,25 +176,8 @@ pub struct Output {
     pub usb: bool,
 }
 
-fn beat_model_now(p: &StoredPrefs, model: &beat_model::ModelFile) -> BeatModel {
-    if !beats::AVAILABLE {
-        return BeatModel::Unavailable;
-    }
-    if !p.auto_mix.on() {
-        return BeatModel::Unused;
-    }
-    match model.state() {
-        beat_model::State::Absent => BeatModel::Absent,
-        beat_model::State::Downloading => BeatModel::Downloading,
-        // Ready only while the file is there.
-        beat_model::State::Ready if model.ready().is_some() => BeatModel::Ready,
-        beat_model::State::Ready => BeatModel::Absent,
-        beat_model::State::Failed(why) => BeatModel::Failed { why },
-    }
-}
-
 /// [`SettingsState`] for these settings and this output.
-pub fn state(p: &StoredPrefs, out: Output, model: &beat_model::ModelFile) -> SettingsState {
+pub fn state(p: &StoredPrefs, out: Output) -> SettingsState {
     let dsp = p.sound_chain_on();
     let prefs = nori_model::AudioPrefs {
         dsp,
@@ -237,8 +203,7 @@ pub fn state(p: &StoredPrefs, out: Output, model: &beat_model::ModelFile) -> Set
         eq_status: eq_status(p, out.dac_bit_perfect),
         offload_paused: !out.usb && p.offload && !policy.offload,
         lyrics_sources,
-        beat_model: beat_model_now(p, model),
-        beat_model_mb: beat_model::SIZE_MB,
+        uses_beat_model: beats::AVAILABLE && p.auto_mix.on(),
     }
 }
 
@@ -287,7 +252,7 @@ impl Settings {
 
     /// [`SettingsState`] for the live settings and the platform's output.
     pub fn settings_state(&self, dac_bit_perfect: bool, usb: bool) -> SettingsState {
-        state(&self.current().unwrap_or_default(), Output { dac_bit_perfect, usb }, &self.model)
+        state(&self.current().unwrap_or_default(), Output { dac_bit_perfect, usb })
     }
 
     /// A change by name kept in the live settings (`Settings::edit_by_name`).
@@ -428,10 +393,9 @@ mod tests {
     #[test]
     fn automix_runs_the_beat_model() {
         use crate::settings::AutoMixMode::*;
-        for (auto_mix, want) in [(Off, BeatModel::Unused), (Smooth, BeatModel::Absent), (Dj, BeatModel::Absent)] {
+        for (auto_mix, want) in [(Off, false), (Smooth, beats::AVAILABLE), (Dj, beats::AVAILABLE)] {
             let p = StoredPrefs { auto_mix, ..StoredPrefs::default() };
-            let want = if beats::AVAILABLE { want } else { BeatModel::Unavailable };
-            assert_eq!(state(&p, Output::default(), &Default::default()).beat_model, want, "{auto_mix:?}");
+            assert_eq!(state(&p, Output::default()).uses_beat_model, want, "{auto_mix:?}");
         }
     }
 
@@ -570,18 +534,18 @@ mod tests {
     #[test]
     fn state_rules() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default(), &beat_model::ModelFile::default());
+        let s = state(&d, Output::default());
         assert!(!s.untouched && !s.sound_chain_on && !s.offload_paused);
         assert_eq!(s.values["crossfadeSec"], d.crossfade_sec.to_string());
-        assert!(!state(&StoredPrefs { hi_res: true, ..d.clone() }, Output::default(), &beat_model::ModelFile::default()).untouched, "high quality output keeps the chain");
-        assert!(state(&d, Output { dac_bit_perfect: true, usb: true }, &beat_model::ModelFile::default()).untouched);
-        assert!(state(&StoredPrefs { mono: true, ..d.clone() }, Output::default(), &beat_model::ModelFile::default()).sound_chain_on);
+        assert!(!state(&StoredPrefs { hi_res: true, ..d.clone() }, Output::default()).untouched, "high quality output keeps the chain");
+        assert!(state(&d, Output { dac_bit_perfect: true, usb: true }).untouched);
+        assert!(state(&StoredPrefs { mono: true, ..d.clone() }, Output::default()).sound_chain_on);
         // The battery saver stands down while an effect is on, but not over USB, where it is not offered.
         let eq = StoredPrefs { eq_enabled: true, offload: true, ..d.clone() };
-        assert!(state(&eq, Output::default(), &beat_model::ModelFile::default()).offload_paused);
-        assert!(!state(&eq, Output { dac_bit_perfect: false, usb: true }, &beat_model::ModelFile::default()).offload_paused);
+        assert!(state(&eq, Output::default()).offload_paused);
+        assert!(!state(&eq, Output { dac_bit_perfect: false, usb: true }).offload_paused);
         // No processing on this output: the effects are kept but out of the path, so offload comes back.
-        let none = state(&StoredPrefs { sound_bypass: true, ..eq.clone() }, Output::default(), &beat_model::ModelFile::default());
+        let none = state(&StoredPrefs { sound_bypass: true, ..eq.clone() }, Output::default());
         assert!(!none.sound_chain_on && !none.offload_paused);
         // Every lyrics service, in the order they are asked, each on or off where it stands.
         let order: Vec<&str> = d.lyrics_order.iter().map(|s| s.name()).collect();
@@ -590,9 +554,8 @@ mod tests {
         let defaults: Vec<&str> = crate::lyrics_sources::default_on().iter().map(|s| s.name()).collect();
         assert_eq!(on, defaults, "the default services on");
         let off = set_by_name(&d, "lyricsService:BINILYRICS", "false").unwrap().prefs;
-        let s2 = state(&off, Output::default(), &beat_model::ModelFile::default());
+        let s2 = state(&off, Output::default());
         assert_eq!(s2.lyrics_sources[5], LyricsSource { id: "BINILYRICS".into(), on: false, needs_key: false, key_set: false, key: KeyAction::None, asks_key_on_enable: false }, "switched off where it stands");
         assert!(s.lyrics_sources.iter().any(|l| l.needs_key));
-        assert_eq!(s.beat_model == BeatModel::Unavailable, !beats::AVAILABLE);
     }
 }
