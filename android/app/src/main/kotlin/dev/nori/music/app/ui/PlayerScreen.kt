@@ -735,8 +735,10 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         }
                     }
                 }
-                state.error?.let { Text(say.playbackError(it), Modifier.padding(horizontal = PLAYER_GUTTER), color = scheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (state.bridging || state.waiting) LookText(
+                // The seek bar's times say an error or a wait in their centre slot, so nothing above the bar moves;
+                // a live stream has no times, so it says them here.
+                if (radio) state.error?.let { Text(say.playbackError(it), Modifier.padding(horizontal = PLAYER_GUTTER), color = scheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (radio && (state.bridging || state.waiting)) LookText(
                     if (state.bridging) say.bridging else say.waitingForServer, { live.color(CoverLook.ON_55) },
                     Modifier.padding(horizontal = PLAYER_GUTTER, vertical = 2.dp),
                     style = MaterialTheme.typography.bodySmall,
@@ -2964,7 +2966,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                 },
         )
         val mixing = vm.mixing.collectAsStateWithLifecycle()
-        SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
+        SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
     }
 }
 
@@ -2978,7 +2980,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
 private fun SeekTimes(
     times: androidx.compose.runtime.LongState, fadingFrom: androidx.compose.runtime.LongState, fade: androidx.compose.runtime.FloatState,
     dragging: androidx.compose.runtime.State<Boolean>, drag: androidx.compose.runtime.FloatState, held: androidx.compose.runtime.State<Long?>,
-    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>,
+    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, waiting: String?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>,
     glyphs: TimeGlyphs, island: IslandSlot, onLeft: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit, onRight: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
 ) {
     val look = LocalLook.current
@@ -3007,7 +3009,7 @@ private fun SeekTimes(
             LookTime({ gone().let { if (it < 0) "" else duration(it ushr 32) } }, duration(longest), quiet, style, end = false, modifier = outAlpha, glyphs = glyphs)
             LookTime({ duration(now() ushr 32) }, duration(longest), quiet, style, end = false, modifier = inAlpha.onGloballyPositioned(onLeft), glyphs = glyphs)
         }
-        // The centre slot carries whatever needs saying: an error, or the sleep timer. Empty the
+        // The centre slot carries whatever needs saying: an error, a wait for the server, or the sleep timer. Empty the
         // rest of the time, holding its space so the two times either side never move.
         // While a timer is set the times are read here, so it recomposes this once a second and
         // keeps the minutes current; otherwise nothing here reads them. How the timer reads is
@@ -3017,7 +3019,7 @@ private fun SeekTimes(
         // and subtracting one from the other gives a number about fifty years wide, which the
         // rounding then turned into a cheerful "1 min" for every timer ever set.
         if (sleepAt > 0) times.longValue
-        val centre = error?.let(say::playbackError) ?: if (sleepAtEndOfTrack || sleepAt > 0) say.sleep(sleepAtEndOfTrack, if (sleepAt > 0) sleepAt - android.os.SystemClock.elapsedRealtime() else 0) else ""
+        val centre = error?.let(say::playbackError) ?: waiting ?: if (sleepAtEndOfTrack || sleepAt > 0) say.sleep(sleepAtEndOfTrack, if (sleepAt > 0) sleepAt - android.os.SystemClock.elapsedRealtime() else 0) else ""
         val errorColour = MaterialTheme.colorScheme.error
         Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
             LookText(
@@ -3027,7 +3029,7 @@ private fun SeekTimes(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            // An error or the sleep timer has the slot to itself.
+            // An error, a wait or the sleep timer has the slot to itself.
             MixingLabel(mixing, free = centre.isEmpty(), quiet)
         }
         if (still) LookTime({ if (durationMs > 0) duration(longest) else "" }, duration(longest), quiet, style, end = true)

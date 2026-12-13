@@ -67,14 +67,16 @@ impl Marks {
         self.get(kind, id) != Some(false)
     }
 
-    /// The songs this session starred, by id.
-    pub fn songs_starred(&self) -> impl Iterator<Item = &String> {
-        self.songs.iter().filter(|(_, on)| **on).map(|(id, _)| id)
+    /// The items of `kind` this session starred, by id, in id order.
+    pub fn starred_ids(&self, kind: Starrable) -> Vec<&String> {
+        let mut ids: Vec<&String> = self.of(kind).iter().filter(|(_, on)| **on).map(|(id, _)| id).collect();
+        ids.sort();
+        ids
     }
 
     /// The favourites without what this session unstarred.
     pub fn overlay(&self, starred: Starred) -> Starred {
-        let artists: Vec<Artist> = starred.artists.into_iter().filter(|a| self.kept(Starrable::Artist, &a.id)).collect();
+        let artists = self.overlay_artists(starred.artists);
         let songs: Vec<Song> = starred.songs.into_iter().filter(|s| self.kept(Starrable::Song, &s.id)).collect();
         Starred::new(artists, self.overlay_albums(starred.albums), songs)
     }
@@ -82,6 +84,11 @@ impl Marks {
     /// Albums without those this session unstarred (the home page's favourites shelf).
     pub fn overlay_albums(&self, albums: Vec<Album>) -> Vec<Album> {
         albums.into_iter().filter(|a| self.kept(Starrable::Album, &a.id)).collect()
+    }
+
+    /// Artists without those this session unstarred.
+    pub fn overlay_artists(&self, artists: Vec<Artist>) -> Vec<Artist> {
+        artists.into_iter().filter(|a| self.kept(Starrable::Artist, &a.id)).collect()
     }
 }
 
