@@ -102,15 +102,12 @@ use std::io::ErrorKind;
 use std::process::Command;
 
 mod bindgen_paths;
-pub mod bindings;
 mod global_config;
 pub mod interface;
 mod loader;
 pub mod macro_metadata;
 pub mod pipeline;
 pub mod scaffolding;
-#[cfg(feature = "test-util")]
-pub mod test_util;
 
 #[cfg(feature = "cargo-metadata")]
 pub mod cargo_metadata;
