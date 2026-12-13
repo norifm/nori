@@ -1,4 +1,4 @@
-//! Private, session-scoped socket for the Raycast development build.
+//! Local API for desktop integrations. See docs/developers/local-api.md.
 use std::collections::{hash_map::RandomState, HashMap};
 use std::hash::BuildHasher;
 use std::io::{self, BufRead, BufReader, Read as _, Write};
@@ -65,15 +65,19 @@ impl Drop for Bridge {
         self.closed.store(true, Ordering::Release);
         self.subscriptions.clients.lock().clear();
         let _ = UnixStream::connect(&self.path);
+        let active = self.path.with_file_name("active");
+        if std::fs::read_link(&active).as_ref().ok() == Some(&self.path) {
+            let _ = std::fs::remove_file(active);
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 pub fn start(h: Handle, plugins: Arc<nori_plugins::Plugins>, tx: Tx, id: u64) -> Option<Bridge> {
-    if !h.core.session.settings.in_effect(|p| p.remote_control) {
+    if h.core.session.settings.with_prefs(|p| p.local_api) != Some(true) {
         return None;
     }
-    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".nori-raycast");
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".nori-api");
     let server = Server {
         h,
         plugins,
@@ -87,7 +91,7 @@ pub fn start(h: Handle, plugins: Arc<nori_plugins::Plugins>, tx: Tx, id: u64) ->
     match server.listen() {
         Ok(b) => Some(b),
         Err(e) => {
-            eprintln!("Raycast: {e}");
+            eprintln!("Local API: {e}");
             None
         }
     }
@@ -201,7 +205,7 @@ impl Server {
         let meta = dir.symlink_metadata()?;
         if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
             return Err(io::Error::other(
-                "Expected a private directory at ~/.nori-raycast",
+                "Expected a private directory at ~/.nori-api",
             ));
         }
         let path = dir.join(format!("{}-{}.sock", std::process::id(), self.id));
@@ -217,7 +221,7 @@ impl Server {
         };
         let server = Arc::new(self);
         std::thread::Builder::new()
-            .name("nori-raycast".into())
+            .name("nori-api".into())
             .spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else { break };
@@ -429,15 +433,7 @@ impl Server {
             .stats_page(StatsPeriod::Week, StatsSource::Device, 0)
             .map_err(|_| READ)?
             .stats;
-        let tracks: Vec<_> = stats
-            .top_songs
-            .iter()
-            .map(|t| json!({"song":self.song(&t.song),"plays":t.plays}))
-            .collect();
-        Ok(
-            json!({"ms":stats.listened_ms,"plays":stats.plays,"artists":stats.distinct_artists,
-            "weekdays":stats.plays_per_weekday,"top":stats.top_artists.first().map(|t|&t.name),"tracks":tracks}),
-        )
+        Ok(json!({"ms":stats.listened_ms,"plays":stats.plays}))
     }
 
     fn history(&self, after: Option<(i64, i64)>) -> Answer {
@@ -746,6 +742,10 @@ mod tests {
             socket.shutdown(std::net::Shutdown::Write).unwrap();
             serde_json::from_reader::<_, Value>(socket).unwrap()
         };
+        assert_eq!(
+            ask(json!({"op":"week"})),
+            json!({"data":{"ms":0,"plays":0}})
+        );
         let queue = ask(json!({"op":"queue"}));
         let edit =
             json!({"op":"edit","action":"remove","index":2,"revision":queue["data"]["revision"]});
@@ -769,6 +769,7 @@ mod tests {
         rx.recv_timeout(nori_testdir::STUCK).unwrap();
         assert!(!bridge.picking());
         drop(bridge);
+        assert!(!dir.join("active").is_symlink());
         assert!(UnixStream::connect(dir.join("active")).is_err());
     }
 

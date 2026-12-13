@@ -117,6 +117,7 @@ fn sample() -> StoredPrefs {
         update_check: false,
         update_beta: true,
         remote_control: false,
+        local_api: true,
         plugins_off: true,
         profile_per_output: false,
         auto_eq_auto: true,

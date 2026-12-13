@@ -33,7 +33,7 @@ for how the crates work together and [where to change things](../docs/developers
 | uniffi-jni-runtime, uniffi-bindgen | JNI runtime and Kotlin binding generator |
 | http, output-cpal, mpris | Desktop transport, audio output, media controls and tray |
 | cli | Terminal app and ratatui screens |
-| desktop, desktop-ui | Desktop app and Slint interface |
+| desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
 | sign-in-window | Provider sign-in in a separate desktop web view |
 | web | Worker and AudioWorklet for the Svelte client in `web/src/` |
 | ios | C interface for the Swift iPod app in `ios/Sources/` |
