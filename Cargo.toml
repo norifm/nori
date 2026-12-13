@@ -24,6 +24,13 @@ incremental = true
 [profile.dev.package."*"]
 incremental = false
 
+# The two large client binaries rebuild faster after edits with fewer codegen units.
+[profile.dev.package.nori-cli]
+codegen-units = 32
+
+[profile.dev.package.nori-desktop]
+codegen-units = 32
+
 # Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
 # stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
 # profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
