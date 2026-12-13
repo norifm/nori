@@ -120,6 +120,11 @@ For visible changes, capture before and after screenshots for each affected clie
 clip for motion or timing. When authorized to publish, attach them directly to the PR
 (`--attach` in GitHub CLI). Never commit PR screenshots or recordings on any branch.
 
+Use Markdown links or images for local attachment paths. The CLI leaves bare paths in the
+description. Put each uploaded video URL on its own line under the matching label. After
+publishing or editing, read the saved description back from GitHub. Verify that each attachment
+opens under the right label and that no local paths or duplicate links remain.
+
 Use `Fixes` or `Closes` only with evidence that the final revision resolves the reported case.
 Use `Refs` for partial or unverified fixes. Label earlier evidence with its revision. Without
 permission to edit a PR, provide the revised description here.
