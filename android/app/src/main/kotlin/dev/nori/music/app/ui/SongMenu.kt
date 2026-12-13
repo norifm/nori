@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -496,47 +498,53 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
 }
 
 /**
- * Adding [songs] to a playlist, a sheet's content: New playlist, which turns into the new one's name in
- * place, then the playlists the account may change, each saying what it has of them already (the core's
- * `playlist_choices`). One that has them all is checked and takes nothing.
+ * Search the playlists that can take [songs], or use the search as the name of a new one.
+ * A playlist that already has them all is checked and takes nothing.
  */
 @Composable
 fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> Unit) {
     var choices by remember { mutableStateOf<List<dev.nori.music.ffi.library.PlaylistChoice>?>(null) }
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone() }
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(songs) { choices = actions.playlistChoices(songs) ?: return@LaunchedEffect onDone() }
     val create = { if (name.isNotBlank()) { actions.addToNewPlaylist(name.trim(), songs); onDone() } }
-    Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom).imePadding()) {
-        SheetTitle(say.addToPlaylist)
+    val list = rememberLazyListState()
+    Column(Modifier.nestedScroll(KeepUpwardDrags).windowInsetsPadding(gestureBarRoom).imePadding()) {
+        SheetTitle(if (naming) say.newPlaylist else say.addToPlaylist)
         SheetGroup {
-            if (naming) NameLine(name, { name = it }, create) else Item(say.newPlaylist, Iconoir.Plus, divider = false) { naming = true }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (!naming) Icon(Iconoir.Search, null, Modifier.padding(start = GROUP_INSET).size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.weight(1f)) {
+                    if (naming) GroupField(name, { name = it }, placeholder = say.playlistName, divider = false, autofocus = true, onDone = create)
+                    else GroupField(query, { query = it; list.requestScrollToItem(0) }, placeholder = say.search, divider = false)
+                }
+                if (naming) TextAction(say.create, create, enabled = name.isNotBlank())
+                else TextAction(say.newPlaylist, { name = query.trim(); naming = true })
+            }
         }
-        val listed = choices.orEmpty()
-        if (choices == null) LoadingDots(Modifier.fillMaxWidth().padding(vertical = 16.dp).wrapContentWidth())
-        if (listed.isNotEmpty()) SheetGroup {
-            listed.forEachIndexed { n, c -> PlaylistChoiceRow(c, songs.size, actions, divider = n < listed.lastIndex) { actions.addToPlaylist(c); onDone() } }
+        if (naming) {
+            androidx.activity.compose.BackHandler { naming = false }
+            return@Column
         }
-    }
-}
-
-/** New playlist turned into the new one's name, in the line's place: its glyph, the field, and Create. */
-@Composable
-private fun NameLine(name: String, onName: (String) -> Unit, create: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().heightIn(min = SHEET_ROW).padding(start = GROUP_INSET), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Icon(Iconoir.Plus, null, Modifier.size(20.dp), tint = scheme.onSurface)
-        Box(Modifier.weight(1f).padding(start = GROUP_INSET)) {
-            if (name.isEmpty()) Text(say.playlistName, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
-            androidx.compose.foundation.text.BasicTextField(
-                name, onName, Modifier.fillMaxWidth().keyboardOnSelect().takesFocus(), singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { create() }),
-            )
+        val all = choices
+        if (all == null) {
+            LoadingDots(Modifier.fillMaxWidth().padding(vertical = 16.dp).wrapContentWidth())
+        } else if (all.isNotEmpty()) {
+            val names = remember(all) { all.map { it.playlist.name } }
+            val shown = remember(names, query) { dev.nori.music.ffi.library.matchingChoices(names, query) }
+            SheetGroup {
+                LazyColumn(Modifier.remoteRestores().heightIn(max = 360.dp), state = list) {
+                    if (shown.isEmpty()) item { Text(say.nothingMatches, Modifier.padding(GROUP_INSET), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    keyedItems(shown.size, key = { shown[it].toInt() }) { n ->
+                        val choice = all[shown[n].toInt()]
+                        Box(itemMotion()) {
+                            PlaylistChoiceRow(choice, songs.size, actions, divider = n < shown.lastIndex) { actions.addToPlaylist(choice); onDone() }
+                        }
+                    }
+                }
+            }
         }
-        TextAction(say.create, create, enabled = name.isNotBlank())
     }
 }
 

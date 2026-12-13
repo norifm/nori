@@ -3040,7 +3040,9 @@ fn the_menu_lists_what_the_core_offers() {
     let before = a.cmds.len();
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.len() == before && matches!(a.overlay, Some(Overlay::Picker { .. })), "a playlist that has it takes nothing");
-    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Char('/'));
+    key(&mut a, KeyCode::Char('A'));
+    key(&mut a, KeyCode::Char('I'));
     key(&mut a, KeyCode::Enter);
     let rain = nori_core::Playlist { id: "pl-1".into(), name: "Rain".into(), song_count: 3, ..Default::default() };
     assert_eq!(a.cmds.last(), Some(&Cmd::AddToPlaylist { playlist: rain, songs: vec![one.clone()] }));

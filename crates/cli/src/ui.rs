@@ -3061,13 +3061,19 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let note = matches!(target, Target::MoveDownloads(_)).then(|| {
                 tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")
             });
-            let search_bar = match target {
+            let search_bar = match &*target {
+                Target::Playlist { query, searching, .. } => Some((query.as_str(), *searching)),
                 crate::app::Target::FilterValue { query, searching, .. } | crate::app::Target::Plugin { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
                     Some((query.as_str(), *searching))
                 }
                 _ => None,
             };
-            let w = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::filter_values().width() + 4) as u16 + 8;
+            let opts: Vec<String> = visible.iter().map(|(label, value)| match &*target {
+                Target::Playlist { query, .. } if value.is_empty() && !query.trim().is_empty() => format!("{label} “{}”", query.trim()),
+                _ => label.clone(),
+            }).collect();
+            let widest = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::filter_values().width() + 4);
+            let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             let w = if note.is_some() { w.max(64) } else { w }.min(area.width);
             let rows = visible.len().max(1) as u16;
             let max_h = area.height.saturating_sub(4);
@@ -3099,7 +3105,6 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             if visible.is_empty() {
                 put(f, Paragraph::new(Line::from(Span::styled(format!(" {}", tr("Nothing matches")), t.dim()))), row_of(list_area, 0));
             } else {
-                let opts: Vec<String> = visible.iter().map(|o| o.0.clone()).collect();
                 list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
             }
         }

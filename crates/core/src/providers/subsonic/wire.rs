@@ -412,11 +412,11 @@ impl PlaylistWire {
     /// Until Navidrome computes a content hash it sends the same bare artwork ID for successive
     /// pictures. Its timestamp suffix keeps those pictures apart in every client's cover cache.
     fn with_cover(mut self, kind: &str) -> Self {
+        self.playlist.changed_ms = self.changed.as_str().map(crate::db::iso_ms).filter(|&ms| ms > 0);
         if kind.eq_ignore_ascii_case("navidrome") {
             if let Some(art) = &mut self.playlist.cover_art {
                 if art.strip_prefix("pl-") == Some(&self.playlist.id) {
-                    let ms = self.changed.as_str().map(crate::db::iso_ms).unwrap_or_default();
-                    if ms > 0 {
+                    if let Some(ms) = self.playlist.changed_ms {
                         art.push_str(&format!("_{ms:x}"));
                     }
                 }

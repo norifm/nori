@@ -183,50 +183,41 @@ enum SongMenu {
         }
     }
 
-    /// The playlists, a new one first; the song goes into the one picked.
-    static func pickPlaylist(token: UInt64, index: Int, from host: UIViewController) {
-        pickPlaylist(token: token, index: Int32(index), from: host, add: { nori_ios_playlist_add(token, Int32(index), $0) }, create: { nori_ios_playlist_create(token, Int32(index), $0) })
-    }
-
-    /// The playlists, a new one first; the whole queue goes into the one picked.
     static func pickPlaylistForQueue(from host: UIViewController) {
-        pickPlaylist(token: 0, index: -1, from: host, add: { nori_ios_queue_playlist_add($0) }, create: { nori_ios_queue_playlist_create($0) })
+        off({ nori_ios_keep_queue() }) { [weak host] token in
+            guard let host, token != 0 else { return }
+            pickPlaylist(token: token, index: -1, from: host)
+        }
     }
 
-    /// The playlists, a new one first: `add` puts what was asked about into the playlist whose `ref` it is
-    /// given, and `create` into a new one of the name it is given.
-    private static func pickPlaylist(token: UInt64, index: Int32, from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
-        // The sheet opens at once and the playlists fill it once read, as on Android.
-        let sheet = Sheet(Say.addToPlaylist)
-        let fill = { (playlists: [Item], quiet: String?) in
-            sheet.add(Say.newPlaylist) { newPlaylist(from: host, create: create) }
-            if let quiet { sheet.add(quiet, enabled: false) {} }
-            for p in playlists {
-                sheet.add(p.title) {
-                    off({ p.ref.withCString { takeAction(add($0)) } }) { (result: Result<Bool, BridgeFailure>) in
-                        switch result {
-                        case .success(true): Toast.show(Say.addedToPlaylist(p.title))
-                        case .success(false): Toast.show(Say.takesOnlyItsSongs(p.title, on: p.on))
-                        case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotAddToPlaylist))
-                        }
-                    }
+    /// The song at `index`, or all the songs for a negative index.
+    static func pickPlaylist(token: UInt64, index: Int, from host: UIViewController) {
+        let sheet = PlaylistSheet(Say.addToPlaylist)
+        let at = Int32(index)
+        sheet.create = { name in newPlaylist(name, from: host, create: { nori_ios_playlist_create(token, at, $0) }) }
+        sheet.addSongs = { choice, p in
+            off({ choice.withCString { takeAction(nori_ios_playlist_add(token, at, $0)) } }) { (result: Result<Bool, BridgeFailure>) in
+                switch result {
+                case .success(true): Toast.show(Say.addedToPlaylist(p.title))
+                case .success(false): Toast.show(Say.takesOnlyItsSongs(p.title, on: p.on))
+                case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotAddToPlaylist))
                 }
             }
         }
-        fill([], "…")
         sheet.show(from: host)
-        off({ takeAction(nori_ios_playlist_choices(token, index)) }) { (result: Result<[[String: Any]], BridgeFailure>) in
+        off({ takeAction(nori_ios_playlist_choices(token, at)) }) { (result: Result<[[String: Any]], BridgeFailure>) in
             switch result {
-            case .success(let rows): sheet.refill { fill(rows.map(Item.init), nil) }
-            case .failure(let error): sheet.refill { fill([], error.code.map { Say.failure($0, error.detail) } ?? Say.failed) }
+            case .success(let rows): sheet.showRows(rows)
+            case .failure(let error): sheet.refill { sheet.add(error.code.map { Say.failure($0, error.detail) } ?? Say.failed, enabled: false) {} }
             }
         }
     }
 
-    private static func newPlaylist(from host: UIViewController, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
+    private static func newPlaylist(_ typed: String, from host: UIViewController, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
         let ask = UIAlertController(title: Say.newPlaylist, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
+            field.text = typed
             field.autocapitalizationType = .sentences
             field.returnKeyType = .done
         }
@@ -294,5 +285,74 @@ enum SleepTimer {
             }
         }
         sheet.show(from: host)
+    }
+}
+
+private final class PlaylistSheet: Sheet {
+    var create: (String) -> Void = { _ in }
+    var addSongs: (String, Item) -> Void = { _, _ in }
+    private let search = UITextField()
+    private var choices: [(String, Item)] = []
+    private var labels = "[]"
+
+    override func viewDidLoad() {
+        search.placeholder = Say.search
+        search.accessibilityLabel = Say.search
+        search.font = Fonts.font(16)
+        search.textColor = Theme.label
+        search.tintColor = Theme.accent
+        search.keyboardAppearance = Theme.keyboard
+        search.autocorrectionType = .no
+        search.clearButtonMode = .whileEditing
+        search.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        search.addTarget(self, action: #selector(filterRows), for: .editingChanged)
+        search.addTarget(self, action: #selector(done), for: .editingDidEndOnExit)
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let make = TextAction(Say.newPlaylist) { [weak self] in
+            guard let self else { return }
+            let name = self.query
+            self.close { [create = self.create] in create(name) }
+        }
+        let row = UIStackView(arrangedSubviews: [search, make])
+        row.alignment = .center
+        row.spacing = 6
+        names = [row]
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+
+    @objc private func keyboard(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let overlap = view.bounds.height - view.convert(frame, from: nil).minY
+        additionalSafeAreaInsets.bottom = max(0, overlap - (view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom))
+    }
+
+    @objc private func done() { search.resignFirstResponder() }
+
+    func showRows(_ rows: [[String: Any]]) {
+        choices = rows.compactMap { row in
+            guard let choice = row["choice"] as? String else { return nil }
+            return (choice, Item(row))
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: choices.map { $0.1.title }) {
+            labels = String(decoding: data, as: UTF8.self)
+        }
+        filterRows()
+    }
+
+    private var query: String { search.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+
+    @objc private func filterRows() {
+        let query = self.query
+        let positions = query.isEmpty ? Array(choices.indices) : labels.withCString { names in
+            query.withCString { takenJSON(nori_ios_playlist_matches(names, $0)) as? [Int] ?? [] }
+        }
+        refill {
+            if positions.isEmpty && !choices.isEmpty { add(Say.nothingMatches, enabled: false) {} }
+            for i in positions where choices.indices.contains(i) {
+                let (choice, p) = choices[i]
+                add(p.title, checked: p.disabled, enabled: !p.disabled) { [addSongs] in addSongs(choice, p) }
+            }
+        }
     }
 }

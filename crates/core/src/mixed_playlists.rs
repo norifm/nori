@@ -23,11 +23,13 @@ impl Core {
     /// nori's own playlist `id` with its songs; None when there is none.
     pub fn mixed_playlist(&self, id: String) -> Result<Option<PlaylistDetail>> {
         let c = self.db.lock();
-        let Some(name) = c.prepare_cached("SELECT name FROM mixed_playlists WHERE server=sid() AND id=?1")?.query_row([&id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
+        let mut st = c.prepare_cached("SELECT name, changed_ms FROM mixed_playlists WHERE server=sid() AND id=?1")?;
+        let Some((name, changed_ms)) = st.query_row([&id], |r| Ok((r.get(0)?, r.get(1)?))).optional()? else { return Ok(None) };
         let songs = songs_of(&c, &id)?;
         let playlist = Playlist {
             id,
             name,
+            changed_ms: Some(changed_ms),
             song_count: songs.len() as u32,
             duration: songs.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: songs.iter().find_map(|s| s.cover_art.clone()),

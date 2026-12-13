@@ -678,6 +678,23 @@ impl Core {
         Ok(())
     }
 
+    /// Invalidate just this playlist. Keep the edit time for sources without their own.
+    pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
+        let c = self.db.lock();
+        let edit = format!("edited:{key}");
+        if deleted {
+            db::kv_delete(&c, &edit)?;
+        } else {
+            db::kv_put(&c, &edit, &db::now_ms().to_string())?;
+        }
+        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
+        if let Some(kept) = self.kept.lock().get_mut(key) {
+            kept.at = 0;
+        }
+        self.cache_revision.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub(crate) fn cache_drop(&self, key: &str) -> Result<()> {
         self.db.lock().execute("DELETE FROM cache WHERE server=sid() AND key=?1", [key])?;
         Ok(())

@@ -855,6 +855,12 @@ fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
 /// Every item's right press (`Go.card-menu`): a song card opens its song's menu, as a row's (list 5), any
 /// other card its own.
 fn card_menus(ui: &AppWindow, h: &AppHandle) {
+    ui.on_trimmed(|s| s.trim().into());
+    ui.on_filter_playlists(|choices, query| {
+        let names = choices.iter().map(|c| c.title.to_string()).collect();
+        let indices = nori_core::browse::matching_choices(names, &query);
+        ModelRc::new(VecModel::from(indices.into_iter().map(|i| i as i32).collect::<Vec<_>>()))
+    });
     let (main, app) = (ui.as_weak(), h.clone());
     ui.global::<crate::Go>().on_card_menu(move |card, picture, x, y| {
         let Some(m) = main.upgrade() else { return };
@@ -4746,7 +4752,7 @@ impl App {
         session.playlist_choices(songs.clone());
         self.picking = songs;
         let ui = self.ui();
-        ui.set_picker_name("".into());
+        ui.set_picker_query("".into());
         ui.set_picker_naming(false);
         ui.set_picker_loading(true);
         ui.set_picker_open(true);
@@ -14087,21 +14093,32 @@ pub(crate) mod tests {
         ui.set_picker_choices(ModelRc::new(VecModel::from(vec![choice("Road trip", true), choice("Rain", false)])));
         ui.set_picker_loading(false);
         settle();
-        // The sheet's rows under its title: New playlist, then the playlists; one that has the song takes nothing.
-        // Placed from the sheet's top: it stands in the middle of the window.
-        let below = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Dialog").next().map(|d| d.query_descendants().match_inherits("MenuSheet").find_first().unwrap().absolute_position().y).expect("the sheet") - 80.0;
-        let (new, full, other) = (151.0, 215.0, 263.0);
-        tap(600.0, full + below());
-        tap(600.0, other + below());
-        tap(600.0, new + below());
+        let tap_label = |label| {
+            let (x, y) = middle(&ui, label).expect("picker row");
+            tap(x, y);
+        };
+        tap_label("Road trip");
+        ui.set_picker_query("AI".into());
+        settle();
+        assert!(middle(&ui, "Road trip").is_none());
+        tap_label("Rain");
+        ui.set_picker_query("  Summer  ".into());
+        settle();
+        tap_label("New playlist");
+        assert_eq!(ui.get_picker_query().as_str(), "Summer");
+        tap_label("Create");
+        ui.set_picker_naming(false);
+        ui.set_picker_query("".into());
+        settle();
+        tap_label("New playlist");
         assert!(ui.get_picker_naming(), "New playlist turns into its name's field");
         for key in ["R", "a", "i", "n"] {
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
         }
         settle();
-        tap(780.0, new + below());
-        assert_eq!(*did.borrow(), ["add 1", "new Rain"]);
+        tap_label("Create");
+        assert_eq!(*did.borrow(), ["add 1", "new Summer", "new Rain"]);
     }
 
 
