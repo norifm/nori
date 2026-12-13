@@ -788,6 +788,8 @@ pub struct App {
     note_asks: std::cell::Cell<Option<Asked>>,
     /// Follows what the downloads are doing, each second while they do something.
     work: Timer,
+    /// Follows the library's sync, each second while it runs.
+    sync: Timer,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -1346,6 +1348,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note: Timer::default(),
             note_asks: Default::default(),
             work: Timer::default(),
+            sync: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
             jam_hosting: false,
@@ -1411,6 +1414,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 s.in_sight(shown);
             }
             a.follow_work();
+            a.follow_sync();
             a.follow();
         }));
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -6232,6 +6236,26 @@ impl App {
         saved || self.identities.iter().any(|i| i.picture.as_deref() == Some(id))
     }
 
+    /// A sync of the library started or ended ([`Msg::Syncing`]): followed, and once it ends the index's
+    /// counts read again.
+    fn sync_said(&mut self) {
+        self.follow_sync();
+        if !self.facts.syncing {
+            self.on_session(|s| s.facts());
+        }
+    }
+
+    /// Whether the library's sync runs and how far it is, on Settings, each second while it runs.
+    fn follow_sync(&mut self) {
+        let (syncing, sync) = self.session.as_ref().map_or((false, None), |s| (s.syncing(), s.sync_progress()));
+        let me = self.me.clone();
+        progress_timer(&self.sync, !self.hidden, syncing, move || me.with(App::follow_sync));
+        if (self.facts.syncing, self.facts.sync) != (syncing, sync) {
+            (self.facts.syncing, self.facts.sync) = (syncing, sync);
+            self.settings_shown();
+        }
+    }
+
     fn follow_work(&mut self) {
         if !self.hidden {
             self.work_shown();
@@ -6621,8 +6645,8 @@ impl App {
             }
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
-                // The folders shut are the view's own.
-                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), ..*f };
+                // The folders shut, and the sync, are followed here.
+                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..*f };
                 self.settings_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
@@ -6747,6 +6771,7 @@ impl App {
                 self.repaint();
             }
             Msg::Rules => self.account_changed(),
+            Msg::Syncing => self.sync_said(),
             Msg::Pictured => {
                 self.profiles_shown();
                 self.settings_shown();

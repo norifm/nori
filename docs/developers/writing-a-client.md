@@ -42,6 +42,10 @@ system media controls share `Now`, `QueueShown` and `Playback` from `crates/host
 
 The session can deliver `Said` events on any thread. Dispatch UI updates to the platform's
 UI thread. After `Said::Working`, read `progress` once per second until it returns `None`.
+After `Said::Syncing`, a library sync has started or ended: while `syncing` returns true, read
+`sync_progress` once per second and show it under Offline search (the files a scan has read, or
+the songs a server sync has listed out of the server's total). When it ends, read the index
+counts again.
 Report visibility with `in_sight` so the session knows when to discover devices.
 When switching profiles, pass the next profile to `close_for`.
 

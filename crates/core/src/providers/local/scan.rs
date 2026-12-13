@@ -97,7 +97,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let of = plan.to_read() as u32;
     let mut read = 0;
     let mut skipped_files = 0;
-    progress(Some(SyncProgress { read, of }));
+    progress(Some(SyncProgress { read, of, unit: super::SyncUnit::Files }));
     let mut batch = Vec::new();
     let changed = std::mem::take(&mut plan.changed);
     for (row, found) in changed {
@@ -159,7 +159,7 @@ fn flush(core: &Core, batch: &mut Vec<Kept>, read: u32, of: u32, progress: &mut 
     if batch.len() >= BATCH {
         keep(core, std::mem::take(batch))?;
     }
-    progress(Some(SyncProgress { read, of }));
+    progress(Some(SyncProgress { read, of, unit: super::SyncUnit::Files }));
     Ok(())
 }
 

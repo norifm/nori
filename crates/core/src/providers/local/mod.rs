@@ -104,12 +104,36 @@ impl SongFile {
     }
 }
 
-/// How far a library's sync is: the files read of those it reads.
+/// How far a library's sync is: what it read of what there is to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SyncProgress {
     pub read: u32,
     pub of: u32,
+    pub unit: SyncUnit,
+}
+
+/// What a sync counts as it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SyncUnit {
+    /// A library of files: the files it reads.
+    Files,
+    /// A server's library: the songs it lists, of those the server says it has.
+    Songs,
+}
+
+impl SyncProgress {
+    /// The share read, in whole percent: 0 only before one is read, 100 only once all are.
+    pub fn percent(&self) -> u32 {
+        if self.of == 0 || self.read == 0 {
+            return 0;
+        }
+        if self.read >= self.of {
+            return 100;
+        }
+        ((u64::from(self.read) * 100 + u64::from(self.of) / 2) / u64::from(self.of)).clamp(1, 99) as u32
+    }
 }
 
 /// The rules of a local profile.
@@ -327,6 +351,12 @@ mod tests {
     fn song(c: &Client, title: &str) -> crate::Song {
         let Page::Found { v } = read(c, Read::Search { query: title.into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
         v.songs.into_iter().find(|s| s.title == title).unwrap_or_else(|| panic!("{title} is found"))
+    }
+
+    #[test]
+    fn a_scans_share_is_whole_and_never_rounds_to_none_or_all() {
+        let share = |read, of| SyncProgress { read, of, unit: SyncUnit::Files }.percent();
+        assert_eq!([share(0, 10), share(1, 1000), share(500, 1000), share(999, 1000), share(1000, 1000), share(0, 0)], [0, 1, 50, 99, 100, 0]);
     }
 
     #[test]

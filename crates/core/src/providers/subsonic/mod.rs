@@ -17,6 +17,7 @@ use crate::settings::{SavedServer, ServerKind};
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
+use crate::providers::local::SyncProgress;
 
 pub use server::login_check;
 
@@ -26,6 +27,10 @@ const NOT_FOUND: i32 = 70;
 #[derive(Default)]
 pub(crate) struct Subsonic {
     stock_octo_previews: AtomicBool,
+    /// How many songs the server last said it has ([`Provider::library_state`]).
+    songs: parking_lot::Mutex<Option<u32>>,
+    /// How far the sync running is; None while none runs.
+    progress: parking_lot::Mutex<Option<SyncProgress>>,
 }
 
 #[async_trait::async_trait]
@@ -137,11 +142,20 @@ impl Provider for Subsonic {
     }
 
     async fn sync(&self, client: &Client) -> NetResult<crate::IngestStats> {
-        client.subsonic_sync().await
+        let songs = *self.songs.lock();
+        let synced = client.subsonic_sync(songs, &|p| *self.progress.lock() = p).await;
+        *self.progress.lock() = None;
+        synced
+    }
+
+    fn sync_progress(&self) -> Option<SyncProgress> {
+        *self.progress.lock()
     }
 
     async fn library_state(&self, client: &Client) -> NetResult<Option<crate::providers::LibraryState>> {
-        client.subsonic_library_state().await.map(Some)
+        let (state, songs) = client.subsonic_library_state().await?;
+        *self.songs.lock() = songs;
+        Ok(Some(state))
     }
 
     fn stream(&self, client: &Client, id: String, q: StreamQuality) -> Stream {

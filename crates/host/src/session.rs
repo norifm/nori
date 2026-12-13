@@ -76,6 +76,9 @@ pub enum Said {
     /// The profile's rules came after it opened (its provider answered late): the client follows them
     /// ([`Handle::account_changed`]).
     Rules,
+    /// A sync of the library started or ended: the client follows [`Handle::syncing`] and
+    /// [`Handle::sync_progress`] until it ends, then reads the index's counts again.
+    Syncing,
 }
 
 /// What an update check found that is worth saying: a newer release always, the rest only when the
@@ -383,6 +386,8 @@ pub struct Parts {
     rules_shown: parking_lot::Mutex<ProfileRules>,
     /// The app is in sight ([`Handle::in_sight`]); a remote made later starts from it.
     seen: std::sync::atomic::AtomicBool,
+    /// The library's syncs running ([`Handle::syncing`]).
+    syncs: std::sync::atomic::AtomicU32,
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
@@ -601,6 +606,7 @@ impl Session {
             reopening,
             rules_shown: parking_lot::Mutex::new(rules),
             seen: true.into(),
+            syncs: Default::default(),
             discovery: o.discovery,
             curve: Default::default(),
             tuning: Default::default(),
@@ -828,14 +834,21 @@ impl Handle {
         self.sync_saying(self.core.index_size().map_or(true, |s| s.songs == 0));
     }
 
-    /// [`Session::sync`], its start and end said or not.
+    /// [`Session::sync`], its start and end noted or not; followed either way ([`Said::Syncing`]).
     fn sync_saying(&self, said: bool) {
-        let (client, out) = (self.client.clone(), self.out.clone());
+        use std::sync::atomic::Ordering;
+        self.syncs.fetch_add(1, Ordering::AcqRel);
+        (self.out)(Said::Syncing);
+        let me = self.clone();
         crate::spawn("nori-sync", move || {
+            let out = me.out.clone();
             if said {
                 out(Said::Note(Note::Indexing));
             }
-            match block_on(client.sync_library()) {
+            let synced = block_on(me.client.sync_library());
+            me.syncs.fetch_sub(1, Ordering::AcqRel);
+            out(Said::Syncing);
+            match synced {
                 Ok(total) if said => out(Said::Note(Note::Indexed(total))),
                 Ok(_) => {}
                 Err(e) => out(Said::Note(Note::IndexStopped(e))),
@@ -846,6 +859,11 @@ impl Handle {
     /// How far the library's sync is, when it can say: the files read of a library of files.
     pub fn sync_progress(&self) -> Option<nori_core::providers::local::SyncProgress> {
         self.client.sync_progress()
+    }
+
+    /// Whether a sync of the library runs ([`Said::Syncing`]).
+    pub fn syncing(&self) -> bool {
+        self.syncs.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
     /// Restores the saved queue, paused at its position, shuffled, repeating and with the songs added by
@@ -2557,6 +2575,47 @@ mod tests {
         release.send(()).unwrap();
         rules_said.recv_timeout(nori_testdir::STUCK).expect("told of the plugin's rules");
         assert!(s.rules().feed, "the plugin's own rules");
+    }
+
+    /// A sync is said as it starts and as it ends, and runs in between: a client follows it by that.
+    #[test]
+    fn a_sync_is_said_as_it_starts_and_ends() {
+        let dir = nori_testdir::TempDir::new("host-sync-said");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        // A server that takes every request and answers none until it is let go.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let (let_go, held) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut taken = Vec::new();
+            server.set_nonblocking(true).unwrap();
+            while held.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                match server.accept() {
+                    Ok((c, _)) => taken.push(c),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        });
+        let (told, said) = mpsc::channel();
+        let out: Out = Arc::new(move |s| {
+            if matches!(s, Said::Syncing) {
+                let _ = told.send(());
+            }
+        });
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let profile = SavedServer { id: "t".into(), url, user: "Ann".into(), password: "p".into(), ..Default::default() };
+        let output = Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0));
+        let s = Session::open(Open { out, ..test_open(queue, dir.path(), profile, output) }).unwrap();
+        while said.try_recv().is_ok() {}
+        s.sync();
+        said.recv_timeout(nori_testdir::STUCK).expect("its start said");
+        assert!(s.syncing(), "running while the server keeps it waiting");
+        let_go.send(()).unwrap();
+        said.recv_timeout(nori_testdir::STUCK).expect("its end said");
+        assert!(!s.syncing());
     }
 
     /// What the app wrote is in the database's file, without its log, once the app leaves sight.

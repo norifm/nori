@@ -2102,6 +2102,8 @@ pub struct App {
     /// What the downloads are doing, for the line along the bottom, and when to read it again.
     pub work: Option<Box<nori_core::transfers::Progress>>,
     pub work_at: Option<Instant>,
+    /// When to read again how far the library's sync is, while one runs.
+    pub sync_at: Option<Instant>,
     pub settings: SettingsView,
     pub eq_sel: Sel,
     pub support: crate::support::Support,
@@ -2973,6 +2975,7 @@ impl App {
             }
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => self.cmds.push(Cmd::Load(Req::Work)),
+            Msg::Reload(Req::Sync) => self.cmds.push(Cmd::Load(Req::Sync)),
             Msg::Reload(Req::Playlists) => {
                 if self.view == View::All {
                     self.read_rows(View::All);
@@ -3417,6 +3420,14 @@ impl App {
                 self.work_at = w.is_some().then(|| Instant::now() + WORK_EVERY);
                 self.work = w;
             }
+            // Followed while it runs; once it ends, the index's counts read again.
+            (Req::Sync, Ok(Data::Sync(syncing, sync))) => {
+                self.sync_at = syncing.then(|| Instant::now() + WORK_EVERY);
+                if !syncing {
+                    self.cmds.push(Cmd::Load(Req::Facts));
+                }
+                self.settings.synced(syncing, sync);
+            }
             (Req::Facts, Ok(Data::Facts(f))) => self.settings.set_facts(*f),
             (Req::Facts, Err(_)) => {}
             (Req::Row { row, offset }, r) => {
@@ -3528,6 +3539,9 @@ impl App {
         if let Some(t) = self.work_at.filter(|_| self.in_sight) {
             sooner(t);
         }
+        if let Some(t) = self.sync_at.filter(|_| self.in_sight) {
+            sooner(t);
+        }
         if let Some((_, since)) = self.flash {
             sooner(since + FLASH);
         }
@@ -3567,6 +3581,10 @@ impl App {
         if self.work_at.is_some_and(|t| t <= now) {
             self.work_at = None;
             self.cmds.push(Cmd::Load(Req::Work));
+        }
+        if self.sync_at.is_some_and(|t| t <= now) {
+            self.sync_at = None;
+            self.cmds.push(Cmd::Load(Req::Sync));
         }
         if self.downloads_at.is_some_and(|t| t <= now) {
             self.downloads_at = None;

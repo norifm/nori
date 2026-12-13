@@ -8,6 +8,7 @@ use rusqlite::params;
 use super::wire;
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
+use crate::providers::local::{SyncProgress, SyncUnit};
 use crate::providers::LibraryState;
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
@@ -254,7 +255,10 @@ impl Core {
 impl Client {
     /// Walks the whole library into the offline index, a search3 page at a time, then drops what the
     /// server no longer lists; how many of each it listed. A page with nothing new ends the walk.
-    pub(crate) async fn subsonic_sync(&self) -> NetResult<IngestStats> {
+    pub(crate) async fn subsonic_sync(&self, songs: Option<u32>, progress: &(dyn Fn(Option<SyncProgress>) + Sync)) -> NetResult<IngestStats> {
+        // How many songs it listed of those the server said it has, where it said.
+        let read = |n: u32| songs.map(|of| SyncProgress { read: n.min(of), of, unit: SyncUnit::Songs });
+        progress(read(0));
         let page = crate::browse::library_sizes().sync_page;
         let n = page.to_string();
         let mut total = IngestStats::default();
@@ -281,6 +285,7 @@ impl Client {
                 return Ok(total);
             }
             total = IngestStats { artists: total.artists + seen.artists, albums: total.albums + seen.albums, songs: total.songs + seen.songs, ..Default::default() };
+            progress(read(total.songs));
             kept.extend(rows);
             offset += page;
         }
@@ -289,10 +294,10 @@ impl Client {
     /// The server's library now: its scan status, and the newest album. gonic dates an album by its
     /// files' creation, so files copied in or moved from another disk make a new newest album where the
     /// count of songs stays the same; a folder moved within one disk keeps its date and goes unseen.
-    pub(crate) async fn subsonic_library_state(&self) -> NetResult<LibraryState> {
-        let Some(scan) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok(LibraryState::Scanning) };
+    pub(crate) async fn subsonic_library_state(&self) -> NetResult<(LibraryState, Option<u32>)> {
+        let Some((scan, songs)) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok((LibraryState::Scanning, None)) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
-        Ok(LibraryState::At(format!("{scan} {newest}")))
+        Ok((LibraryState::At(format!("{scan} {newest}")), u32::try_from(songs).ok().filter(|&n| n > 0)))
     }
 
     /// `params` plus the music folders, for endpoints that take them.
@@ -977,6 +982,27 @@ mod tests {
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
         assert_eq!(asked.len(), 2);
+    }
+
+    /// A sync says how many songs it listed of those the server said it has, page by page; nothing where
+    /// the server said no count.
+    #[test]
+    fn a_sync_says_how_many_songs_it_listed() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let page = |ids: &[&str]| {
+            let songs: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{}]}}}}}}"#, songs.join(","))
+        };
+        let said = |songs| {
+            let heard = parking_lot::Mutex::new(Vec::new());
+            fake.answer(&page(&["a", "b"]));
+            fake.answer(EMPTY_PAGE);
+            block(c.subsonic_sync(songs, &|p| heard.lock().push(p.map(|p| (p.read, p.of, p.unit))))).unwrap();
+            heard.into_inner()
+        };
+        assert_eq!(said(Some(3)), [Some((0, 3, SyncUnit::Songs)), Some((2, 3, SyncUnit::Songs))]);
+        assert_eq!(said(Some(1)), [Some((0, 1, SyncUnit::Songs)), Some((1, 1, SyncUnit::Songs))], "never more than the server said");
+        assert_eq!(said(None), [None, None]);
     }
 
     #[test]

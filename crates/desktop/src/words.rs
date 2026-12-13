@@ -1089,6 +1089,16 @@ pub fn quality(s: &Song) -> Option<String> {
     numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate)
 }
 
+/// How far a sync of the library is: "Reading files: 21250 of 92925 (23%)" for a library of files,
+/// "Updating the offline index: 12500 of 87431 songs (14%)" for a server's.
+pub fn sync_line(p: nori_core::providers::local::SyncProgress) -> String {
+    let template = match p.unit {
+        nori_core::providers::local::SyncUnit::Files => tr("Reading files: {read} of {of} ({percent}%)"),
+        nori_core::providers::local::SyncUnit::Songs => tr("Updating the offline index: {read} of {of} songs ({percent}%)"),
+    };
+    message(template, &[("read", p.read.to_string()), ("of", p.of.to_string()), ("percent", p.percent().to_string())])
+}
+
 /// The song waits for the server, which playback keeps asking.
 pub fn waiting_for_server() -> &'static str {
     tr("Waiting for the server…")

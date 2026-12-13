@@ -163,6 +163,8 @@ pub enum Msg {
     Overridden,
     /// The profile's rules came after it opened.
     Rules,
+    /// A sync of the library started or ended.
+    Syncing,
     /// Those the signed-in account may act as, its own first; empty when it is only itself or they could
     /// not be read.
     Identities(Vec<nori_core::providers::Identity>),
@@ -431,6 +433,7 @@ impl Session {
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
+                sync: None,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
                 folded: Vec::new(),
@@ -467,6 +470,7 @@ fn worded(s: Said) -> Msg {
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
+        Said::Syncing => Msg::Syncing,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),
