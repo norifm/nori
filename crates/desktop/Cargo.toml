@@ -10,6 +10,7 @@ name = "nori-desktop"
 path = "src/main.rs"
 
 [features]
+raycast = ["dep:serde", "dep:serde_json"]
 test-control = ["dep:serde", "dep:serde_json", "dep:png"]
 
 [dependencies]

@@ -60,6 +60,10 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
+    #[cfg(all(unix, feature = "raycast"))]
+    PickOutput(String),
+    #[cfg(all(unix, feature = "raycast"))]
+    OutputPicker,
     Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
@@ -271,6 +275,8 @@ pub fn check_login(root: &nori_host::desktop::Root, draft: SavedServer, how: nor
 
 /// One open server profile; its messages come tagged with its id.
 pub struct Session {
+    #[cfg(all(unix, feature = "raycast"))]
+    pub raycast: Option<crate::raycast::Bridge>,
     pub id: u64,
     host: nori_host::session::Session,
     tx: Tx,
@@ -310,7 +316,21 @@ impl Session {
             kind: DeviceKind::Desktop,
             out,
         };
-        Ok(Session { id, host: nori_host::desktop::open(o)?, tx })
+        let host = nori_host::desktop::open(o)?;
+        Ok(Session {
+            #[cfg(all(unix, feature = "raycast"))]
+            raycast: crate::raycast::start(host.clone(), root.plugins().host.clone(), tx.clone(), id),
+            id, host, tx,
+        })
+    }
+
+    #[cfg(all(unix, feature = "raycast"))]
+    pub fn remote_changed(&mut self, root: &nori_host::desktop::Root) {
+        if !root.app.settings.in_effect(|p| p.remote_control) {
+            self.raycast = None;
+        } else if self.raycast.is_none() {
+            self.raycast = crate::raycast::start(self.host.clone(), root.plugins().host.clone(), self.tx.clone(), self.id);
+        }
     }
 
     fn sender(&self) -> impl Fn(Msg) + Send + 'static {

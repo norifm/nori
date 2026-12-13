@@ -16,6 +16,8 @@ mod look;
 mod lyrics;
 mod menu;
 mod motion;
+#[cfg(all(unix, feature = "raycast"))]
+mod raycast;
 mod session;
 mod settings;
 mod setup;

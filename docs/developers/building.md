@@ -241,6 +241,19 @@ cargo run --release -p nori-desktop
 This covers Windows, macOS and Linux. On Linux, install the packages in [Prerequisites](#prerequisites)
 first.
 
+To use the nori extension in Raycast on macOS, quit any other copy of nori using the same
+profile and run the desktop app with the optional bridge.
+
+```sh
+tools/with-resource.py build cargo build -j4 -p nori-desktop --features raycast
+target/debug/nori-desktop
+```
+
+Open your music profile and enable **Remote control and jams**. In Raycast, run **Search Music**
+and search for a song from your library. The extension uses the desktop session. Other programs
+running as your user can also control that session through `~/.nori-raycast/active`. Turn off
+**Remote control and jams** or quit nori to disconnect them.
+
 For layout and styling edits, build a live preview and run it with a separate data folder.
 
 ```sh
