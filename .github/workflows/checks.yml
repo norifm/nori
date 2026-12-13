@@ -122,12 +122,12 @@ jobs:
       - if: matrix.shard == 1
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.
-      - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
+      - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/pull/283/merge' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugins.outputs.cache-hit != 'true'
+      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/pull/283/merge' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugins.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |

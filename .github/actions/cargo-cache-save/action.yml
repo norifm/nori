@@ -16,7 +16,11 @@ runs:
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
       run: |
-        case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
+        case "$GITHUB_REF" in
+          refs/heads/master|refs/heads/candidate/*) ;;
+          refs/pull/283/merge) [[ "$NORI_CARGO_CACHE_KEY" == cargo-workspace-test-* ]] || exit 0 ;;
+          *) exit 0 ;;
+        esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
         if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
           echo "Nothing was compiled; the cache stays as it was."
@@ -33,6 +37,24 @@ runs:
           bash "$TOOLS/ci-target.sh" save
         fi
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
+        if [[ "$GITHUB_REF" == refs/pull/283/merge ]]; then
+          bytes=$(stat -c %s "$RUNNER_TEMP/nori-target.tar.zst")
+          echo "Compressed workspace target: $bytes bytes"
+          # The repository already has several temporary caches. Keep large probes on this runner.
+          if (( bytes > 490000000 )); then
+            mv target "$RUNNER_TEMP/before-restore"
+            time bash "$TOOLS/ci-target.sh" restore
+            if [[ -d "$RUNNER_TEMP/before-restore/test-fixtures/ffmpeg" ]]; then
+              mkdir -p target/test-fixtures
+              mv "$RUNNER_TEMP/before-restore/test-fixtures/ffmpeg" target/test-fixtures/
+            fi
+            git ls-files -z | xargs -0 touch -h --
+            find crates wit -type d -exec touch {} +
+            "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
+            time cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-run
+            exit 0
+          fi
+        fi
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
       uses: actions/cache/save@v4
