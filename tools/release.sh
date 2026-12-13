@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Makes a release: a signed APK, the iPod's .ipa, checksums and notes, put on GitHub.
 #
-#   tools/release.sh                    prepare a version PR
-#   tools/release.sh --from-pr NUMBER   run Full release on the merged PR, as a draft unless --live
+#   tools/release.sh                    review the notes and start a draft or live release
 #   tools/release.sh --build            only build, into build/release-<version>/, nothing leaves the machine
 #   tools/release.sh --publish          build this version and publish it, no questions (for scripts)
-#   tools/release.sh --live             with --publish or --from-pr: published rather than a draft
+#   tools/release.sh --live             with --publish: published rather than a draft
 #   tools/release.sh --from DIR         publish verified artifacts built by release workers
 #   tools/release.sh --abi arm64-v8a    the phones' APK alone
 #   tools/release.sh --jni-libs DIR     the APK around a core already built, DIR/<abi>/ (the release workflow)
@@ -21,9 +20,9 @@
 #                                       written by tools/changelog.py; CHANGELOG.md is left alone, so the
 #                                       release after it lists everything its betas had.
 #
-# The guided release prepares a PR from origin/master in a temporary worktree. After squash
-# merge, --from-pr builds that commit on GitHub Actions. To publish locally, check out the
-# merged commit and use --publish. Stable releases include a pinned Flatpak source manifest.
+# The guided release previews origin/master in a temporary worktree. The release app
+# writes one version commit on master. Full release builds that exact commit.
+# Stable releases include a pinned Flatpak source manifest.
 #
 # By default there is one APK per ABI, each carrying only its own Rust core (a fraction of the size of
 # one carrying them all): arm64-v8a is every phone of the last decade, armeabi-v7a is the 32-bit ones
@@ -51,7 +50,6 @@ set -euo pipefail
 tooling="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${NORI_RELEASE_WORKSPACE:-$tooling}"
 
-ARG_COUNT=$#
 ABI=arm64-v8a,armeabi-v7a,x86_64
 RUN_TESTS=1
 IPOD=1
@@ -61,7 +59,6 @@ GUIDED=1
 DRAFT=--draft
 BETA=0
 FROM=""
-FROM_PR=""
 CHECK_NOTES=0
 JNI_LIBS=()
 HOST_FLAGS=()
@@ -76,7 +73,6 @@ while [ $# -gt 0 ]; do
     --publish) PUBLISH=1; GUIDED=0 ;;
     --live) DRAFT="" ;;
     --beta) BETA=1 ;;
-    --from-pr) FROM_PR="${2:?expected a release PR number}"; shift ;;
     --from) FROM="$2"; shift ;;
     --check-notes) CHECK_NOTES=1 ;;
     --allow-untested-macos) HOST_FLAGS+=(--allow-untested-macos) ;;
@@ -125,18 +121,6 @@ write one, or generate it:  tools/changelog.py --update && tools/changelog.py --
   python3 tools/fdroid.py --check-changelogs >/dev/null ||
     die "F-Droid's notes are out of date: python3 tools/fdroid.py --sync-changelogs, and commit"
 }
-if [ -n "$FROM_PR" ]; then
-  [[ "$ARG_COUNT" = 2 || ( "$ARG_COUNT" = 3 && -z "$DRAFT" ) ]] || die "usage: tools/release.sh --from-pr NUMBER [--live]"
-  [[ "$FROM_PR" =~ ^[1-9][0-9]*$ ]] || die "expected a release PR number"
-  sha=$(gh pr view "$FROM_PR" --json state,baseRefName,headRefName,mergeCommit --jq '
-    select(.state == "MERGED" and .baseRefName == "master" and (.headRefName | startswith("release/v"))) | .mergeCommit.oid')
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "expected a release PR merged into master"
-  draft=true
-  [ -n "$DRAFT" ] || draft=false
-  gh workflow run release.yml --ref master -f source="$sha" -f publish=true -f draft="$draft"
-  echo "Full release requested for $sha (draft=$draft)"
-  exit 0
-fi
 if [ "$CHECK_NOTES" = 1 ]; then
   notes_ready "$(code_version)"
   exit 0
@@ -158,25 +142,6 @@ start_worktree() {
 
 remove_worktree() {
   cd "$original" && git worktree remove --force "$scratch"
-}
-
-open_release_pr() {
-  local branch="release/v$1" title="build: release $1" remote url
-  remote=$(git -C "$original" ls-remote origin "refs/heads/$branch")
-  if [ -n "$remote" ]; then
-    git -C "$original" fetch -q --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch"
-    git diff --quiet "origin/$branch" -- || die "$branch already has different changes. Review it before retrying."
-  else
-    git commit -qam "$title"
-    git -C "$original" push origin "$(git rev-parse HEAD):refs/heads/$branch"
-  fi
-  url=$(gh pr list --base master --head "$branch" --state open --json url --jq '.[0].url // empty')
-  if [ -z "$url" ]; then
-    url=$(gh pr create --base master --head "$branch" --title "$title" --body \
-      "Prepare $1 for publication. Review the version and release notes, then squash after CI passes. The release will build the merged commit.")
-  fi
-  echo "$url"
-  echo "After squash merge, run tools/release.sh --from-pr ${url##*/} for a draft, or add --live to publish."
 }
 
 # --- the guided release ------------------------------------------------------------
@@ -240,51 +205,41 @@ if [ "$GUIDED" = 1 ]; then
   [ -z "$latest" ] || newer "$new" "$latest" || die "$new is not after the latest release, $latest"
   ! gh release view "v$new" >/dev/null 2>&1 || die "a release v$new already exists on GitHub"
 
-  [ "$new" = "$current" ] || tools/bump-version.sh "$new"
-  # The version in the code never went out, and this one replaces it: its notes are this release's.
-  if ! is_beta "$new" && [ "$new" != "$current" ] && ! gh release view "v$current" >/dev/null 2>&1 &&
-     tools/changelog.py --notes "$current" >/dev/null 2>&1; then
-    tools/changelog.py --retitle "$current" "$new"
-    extra=$(tools/changelog.py 2>/dev/null)
-    if [ "$extra" != "_Nothing user-visible._" ]; then
-      echo "also since then, not yet in the notes - add what matters when you edit:"
-      echo "$extra"
-    fi
-  fi
-  if is_beta "$new"; then
-    echo
-    echo "---- beta notes for $new (the changes since the previous beta or release) ----"
-    tools/changelog.py --beta "$new"
-    echo "--------------------------------"
+  sha=$(git rev-parse HEAD)
+  if [ "$new" = "$current" ]; then
+    # A previous attempt may have recorded the version before a build failed.
+    sha=$(git log -1 --format=%H -G 'versionName = "' -- android/app/build.gradle.kts)
+    [ "$(git log -1 --format=%s "$sha")" = "build: release $new" ] ||
+      die "use Full release with the exact source commit to retry this version"
+    echo "retrying the recorded release commit $sha"
   else
-    if ! tools/changelog.py --notes "$new" >/dev/null 2>&1; then
-      tools/changelog.py --update
-      tools/changelog.py --release "$new"
+    python3 tools/prepare-release.py "$new"
+    if is_beta "$new"; then
+      tools/changelog.py --beta "$new"
+    else
+      tools/changelog.py --notes "$new" > "$scratch/notes.md"
+      cat "$scratch/notes.md"
+      read -erp "edit these release notes first? [y/N] " a
+      if [[ "$a" =~ ^[Yy]$ ]]; then
+        "${EDITOR:-nano}" "$scratch/notes.md"
+        [ -s "$scratch/notes.md" ] || die "release notes are empty"
+      fi
     fi
-    echo
-    echo "---- release notes for $new ----"
-    tools/changelog.py --notes "$new"
-    echo "--------------------------------"
-    read -erp "edit them first? [y/N] " a
-    if [[ "$a" =~ ^[Yy] ]]; then
-      "${EDITOR:-nano}" CHANGELOG.md
-      tools/changelog.py --notes "$new" >/dev/null || die "CHANGELOG.md lost its [$new] section"
-    fi
-    python3 tools/flatpak.py --sync-metainfo --generate-sources --release-tag "v$new"
-    python3 tools/fdroid.py --sync-changelogs
-    python3 tools/nix.py --check || die "packaging/nix/sources.json is out of sync; run python3 tools/nix.py --update"
   fi
-  if [ -z "$(git status --porcelain)" ]; then
-    echo "$new is already prepared on master. Run tools/release.sh --from-pr NUMBER with its merged release PR."
-    exit 0
+  read -erp "release $new as a (d)raft, (l)ive, or (s)top? [d/l/s] " a
+  case "$a" in
+    l|L) draft=false ;;
+    d|D|"") draft=true ;;
+    *) exit 0 ;;
+  esac
+  if [ "$new" = "$current" ]; then
+    gh workflow run release.yml --ref master -f source="$sha" -f publish=true -f draft="$draft"
+  else
+    fields=(-f version="$new" -f base="$sha" -f draft="$draft")
+    if ! is_beta "$new"; then fields+=(-F "notes=@$scratch/notes.md"); fi
+    gh workflow run prepare-release.yml --ref master "${fields[@]}"
   fi
-  read -erp "push release/v$new and open a PR for $new? [y/N] " a
-  [[ "$a" =~ ^[Yy]$ ]] || exit 0
-  # Keep the edited notes recoverable if the commit or push fails.
-  trap 'echo "Release preparation failed. Your files are in $scratch" >&2' EXIT
-  git add fastlane/metadata/android/en-US/changelogs
-  open_release_pr "$new"
-  trap remove_worktree EXIT
+  echo "Release requested for $new (draft=$draft). Follow it in GitHub Actions."
   exit 0
 fi
 

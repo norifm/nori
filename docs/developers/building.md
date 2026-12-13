@@ -544,26 +544,41 @@ tools/check.sh bazel test //crates/...
 
 ## Make a release
 
-Run `tools/release.sh` with GitHub CLI signed in. Choose a stable version or beta and review the
-notes. The script starts from `origin/master` in a temporary worktree, so local commits and edits
-stay out of the release. Confirm the push to open a `release/v<version>` PR. Stopping here leaves
-the version unpublished.
+Run `tools/release.sh` with GitHub CLI signed in. Choose a stable version or beta, review the
+notes, then choose draft, live or stop. The preview runs in a temporary worktree at
+`origin/master`. Local edits and unpublished commits stay out of the release.
 
-Squash the version PR after CI passes. Use its number to run **Full release** on the exact merge
-commit, even if `master` has moved. For example, if the PR was #42, run one of these commands.
+You can also run **Actions → Prepare release** on `master`. Enter a version such as `1.4.0`
+or `1.4.0-beta.1` and leave **Draft** checked to review the release before publication.
+The release app records the version files in one commit on `master`. No release PR is needed.
+If `master` moves before the commit, start again to review the new changes.
 
-```sh
-tools/release.sh --from-pr 42         # create a draft for review
-tools/release.sh --from-pr 42 --live  # publish as soon as the release jobs pass
-```
+**Full release** builds and tags that exact commit. If the build fails after the version commit,
+rerun Full release with the commit SHA shown in the Prepare release summary and **Publish**
+enabled. Reuse the same version. A default draft still creates a Git tag and a public version
+commit. Only the release page and attached downloads stay in draft.
 
-A stable release includes a [Flatpak source recipe](#flathub-flatpak) alongside the installable
-packages. The workflow publishes the tag and assets without writing another commit to `master`.
+### Set up the release app once
+
+1. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   for the repository owner. Use the repository URL as its homepage, disable webhooks and grant
+   **Contents → Read and write**. Install it only on this repository.
+2. In **Settings → Environments**, create `release-bot`. Restrict deployments to the branch
+   `master`. Add the app’s **Client ID** as the environment variable `RELEASE_APP_CLIENT_ID`.
+   Generate a private key in the app settings. Store the complete PEM file contents as the
+   environment secret `RELEASE_APP_PRIVATE_KEY`.
+3. In the ruleset requiring PRs and CI on `master`, add the installed app under **Bypass list**
+   with **Always allow**. Keep force-push and deletion blocks in a separate active ruleset with
+   no bypass so they apply to the app too.
+
+Only the job that records the version uses the app token. It receives generated files without
+checking out or running the project. The build jobs use the existing signing setup. GitHub Actions
+publishes the tag and assets with its own token.
 
 ### Build or publish locally
 
 A local build produces signed APKs, the iPod app and the macOS and Linux desktop and terminal packages.
-Use Full release for Windows. To publish locally, check out the merged release commit with a clean tree
+Use Full release for Windows. To publish locally, check out the release app’s commit with a clean tree
 and the release signing key.
 
 ```sh
@@ -701,7 +716,7 @@ Nothing needs running by hand: `tools/changelog.py --release` and `--retitle` sy
 `tools/check.sh changed` regenerates both files when a change touches `CHANGELOG.md` or `Cargo.lock`
 (commit what it names). The release workflow builds the commit it is given and can't change it, so its first job
 (`tools/release.sh --check-notes`) stops a stable release whose Flatpak files don't match
-`CHANGELOG.md` and `Cargo.lock`. The version PR sets the source tag and screenshot URLs. The release commit
+`CHANGELOG.md` and `Cargo.lock`. The release app sets the source tag and screenshot URLs. The release commit
 cannot contain its own hash, so the publisher adds the exact commit to a copy of the manifest
 in `nori-flatpak-source-<version>.zip`. The archive includes `cargo-sources.json` and `flathub.json`
 from that same revision. Verify it against `SHA256SUMS` and extract it for a pinned source build.
@@ -759,7 +774,8 @@ The workflows are in `.github/workflows/`:
 | Workflow | When it runs | What it does |
 | --- | --- | --- |
 | Checks (`checks.yml`) | PRs into `master`, pushes to `master` and `candidate/*`, or by hand | [Checks for the affected clients](testing.md#what-ci-runs) |
-| Full release (`release.yml`) | By hand | Every platform from a chosen revision, published or as an artifact |
+| Prepare release (`prepare-release.yml`) | By hand or from `tools/release.sh` | Records the version and starts Full release |
+| Full release (`release.yml`) | By hand or from Prepare release | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |

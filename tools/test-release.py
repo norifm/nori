@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Check artifact handoff and checksum failures without building or publishing."""
+import base64
+from contextlib import chdir
 import hashlib
 import os
 import runpy
@@ -89,9 +91,7 @@ echo "$*" >> "$CALLS"
 case "$1 $2" in
   'auth status') ;;
   'release view') [ "$#" -gt 3 ] || exit 1 ;;
-  'release create'|'workflow run'|'pr list') ;;
-  'pr create') echo https://github.com/norifm/nori/pull/42 ;;
-  'pr view') echo "$MERGED" ;;
+  'release create') ;;
   *) exit 99 ;;
 esac
 """)
@@ -194,22 +194,34 @@ esac
         self.assertIn("v" + VERSION, result.stderr)
         self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
 
-    def test_dispatch_uses_merge_commit_and_defaults_to_draft(self):
-        self.env["MERGED"] = ""
-        self.assertNotEqual(self.release("--from-pr", "42").returncode, 0)
-        self.assertNotIn("workflow run", self.calls.read_text())
-        self.env["MERGED"] = self.base
-        self.assertNotEqual(self.release("--from-pr", "42", "--build").returncode, 0)
-        self.assertNotIn("workflow run", self.calls.read_text())
-        result = self.release("--from-pr", "42")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.calls.read_text()
-        self.assertIn("workflow run release.yml --ref master", calls)
-        self.assertIn("source=" + self.base, calls)
-        self.assertIn("draft=true", calls)
-        result = self.release("--from-pr", "42", "--live")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("draft=false", self.calls.read_text())
+    def test_bot_sends_version_files_and_obsolete_note_deletions_only(self):
+        prepare = runpy.run_path(str(ROOT / "tools/prepare-release.py"))
+        logs = Path("fastlane/metadata/android/en-US/changelogs")
+        (self.root / logs).mkdir(parents=True)
+        old = logs / "123.txt"
+        (self.root / old).write_text("previous")
+        self.git("add", ".")
+        self.git("commit", "-qm", "seed old notes")
+        (self.root / old).unlink()
+        new = logs / "456.txt"
+        (self.root / new).write_text("updated")
+        self.version.write_text('versionName = "1.2.3"\n')
+        with chdir(self.root):
+            changes = prepare["file_changes"]()
+            contents = {f["path"]: base64.b64decode(f["contents"]) for f in changes["additions"]}
+            self.assertEqual(contents, {str(new): b"updated", "android/app/build.gradle.kts": self.version.read_bytes()})
+            self.assertEqual(changes["deletions"], [{"path": str(old)}])
+            Path("tools/release.sh").write_text("unrelated change")
+            with self.assertRaisesRegex(ValueError, "unexpected release change"):
+                prepare["file_changes"]()
+
+    def test_bot_rejects_repeated_or_older_versions_before_editing(self):
+        prepare = runpy.run_path(str(ROOT / "tools/prepare-release.py"))
+        with chdir(self.root):
+            for version in (VERSION, "1.2.3-beta.3", "1.2.2", "1.3.0-beta.99", "master"):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    prepare["prepare"](version, "")
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
 
 class EmulatedSandbox(unittest.TestCase):

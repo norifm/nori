@@ -1,0 +1,110 @@
+name: Prepare release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable or beta version, without the v
+        required: true
+      base:
+        description: Reviewed master commit (leave empty to use the selected master revision)
+      notes:
+        description: Stable release notes (leave empty to generate from commits)
+      draft:
+        description: Leave the release as a draft
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check the reviewed revision
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          if [[ -n "$BASE" && "$BASE" != "$GITHUB_SHA" ]]; then
+            echo "::error::master moved. Review the new release notes before retrying."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate and check the version files
+        env:
+          VERSION: ${{ inputs.version }}
+          NORI_RELEASE_NOTES: ${{ inputs.notes }}
+          RUSTC_WRAPPER: ''
+        run: python3 tools/prepare-release.py --output "$RUNNER_TEMP/changes.json" -- "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/changes.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  # Only this job can use the release app. Never check out or execute project code here.
+  record:
+    needs: prepare
+    environment: release-bot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files
+      - name: Prepare the commit for the reviewed master revision
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          jq -n --slurpfile files changes.json --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" --arg version "$VERSION" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: "master"},
+                expectedHeadOid: $sha, message: {headline: ("build: release " + $version)},
+                fileChanges: $files[0]
+              }}
+            }' > request.json
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - id: commit
+        name: Commit as the release app only if master has not moved
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          sha=$(gh api graphql --input request.json --jq '.data.createCommitOnBranch.commit.oid')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release commit: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start Full release on the bot commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.record.outputs.sha }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref master \
+            -f source="$SOURCE" -f publish=true -f draft="$DRAFT"
