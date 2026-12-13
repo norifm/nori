@@ -25,7 +25,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.semantics
@@ -3115,12 +3117,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     val state by vm.state.collectAsStateWithLifecycle()
     // The player's answers to the moves and removals made here, read with [state].
     val answered by vm.answered.collectAsStateWithLifecycle()
-    // In the order the songs will play, which under shuffle is not the order of the list itself. A drag
-    // moves a song within the list, so reordering is offered only when the two are the same.
-    // Which order, whether a drag may reorder it, which rows a swipe leaves and which have played are the
-    // core's (`queue_rows`).
     val rows = remember(state.order, state.queue, state.shuffle, state.index) {
-        vm.queueRows(state.queue, state.shuffle, state.index)
+        vm.queueRows(state.queue, state.index)
     }
     val order = remember(rows) { rows.order.map { it.toInt() } }
     val kept = remember(rows) { rows.kept.map { it.toInt() }.toSet() }
@@ -3231,6 +3229,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         }
     // A jam admin moves songs in the host's queue (the songs it plays next).
     val reorderable = rows.reorderable && (edits || state.offersReorder)
+    val rowsNow by rememberUpdatedState(rows)
     val queueNow by rememberUpdatedState(state.queue)
     drag.size = state.queue.size
     // A song is dropped only among those still to come: not above the song playing, nor into what has played.
@@ -3412,7 +3411,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         .drawBehind {
                             if (drag.liftKey != key) return@drawBehind
                             val l = drag.lift.floatValue
-                            // A little past the cover and the handle on either side, its corners round the cover's.
+                            // A little past the cover and the remove button on either side, its corners round the cover's.
                             val out = QUEUE_LIFT_ROOM.toPx()
                             val corner = androidx.compose.ui.geometry.CornerRadius((Radius.cover + QUEUE_LIFT_ROOM).toPx())
                             val at = Offset(-out, 0f)
@@ -3428,12 +3427,80 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     SwipeBackdrop(swipe, null, taken, Modifier.matchParentSize(), swipeColours, reveal = true, inset = 12.dp)
                     val seen = remember { RowPlace() }
                     val links = if (edits) rememberRowLinks() else null
+                    val move = if (!reorderable || at <= now) Modifier else {
+                        val up = say.moveUp
+                        val down = say.moveDown
+                        Modifier.semantics {
+                            customActions = buildList {
+                                if (at > now + 1) add(CustomAccessibilityAction(up) { vm.move(i, order[at - 1]); true })
+                                if (at < order.lastIndex) add(CustomAccessibilityAction(down) { vm.move(i, order[at + 1]); true })
+                            }
+                        }.pointerInput(queue, rows, plain) {
+                            awaitEachGesture {
+                                // A press on Remove is already consumed by its button. A scroll or
+                                // sideways swipe before the hold wins, even at the end of the list.
+                                val press = awaitFirstDown()
+                                if (drag.from != null || list.isScrollInProgress) return@awaitEachGesture
+                                val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    do {
+                                        val c = awaitPointerEvent().changes.singleOrNull()
+                                    } while (c != null && c.id == press.id && c.pressed && !c.isConsumed &&
+                                        (c.position - press.position).getDistance() <= viewConfiguration.touchSlop)
+                                    true
+                                }
+                                if (released == true) return@awaitEachGesture
+                                drag.from = at
+                                drag.liftKey = key
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val lift = scope.launch {
+                                    if (plain) drag.lift.floatValue = 1f
+                                    else androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ -> drag.lift.floatValue = v }
+                                }
+                                var target = at
+                                try {
+                                    while (true) {
+                                        val c = awaitPointerEvent().changes.singleOrNull() ?: break
+                                        if (c.id != press.id || c.isConsumed) break
+                                        val dy = c.positionChange().y
+                                        c.consume()
+                                        if (!c.pressed) {
+                                            target = drag.target() ?: at
+                                            break
+                                        }
+                                        if (drag.moveBy(dy)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                } finally {
+                                    scope.launch {
+                                        val rest = (target - at) * drag.rowHeight
+                                        lift.cancel()
+                                        if (!plain) {
+                                            val start = drag.offset.floatValue
+                                            val height = drag.lift.floatValue
+                                            androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ ->
+                                                drag.offset.floatValue = start + (rest - start) * v
+                                                drag.lift.floatValue = height * (1f - v)
+                                            }
+                                        }
+                                        drag.offset.floatValue = rest
+                                        drag.lift.floatValue = 0f
+                                        drag.liftKey = null
+                                        // In list order a move changes the songs but leaves the row indexes equal.
+                                        // Compose can keep the earlier, equal value in rememberUpdatedState.
+                                        if (target != at && rowsNow == rows && queueNow == queue) {
+                                            drag.landing = Pending(queue, vm.move(i, order[target]))
+                                        } else drag.clear()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth()
                             .touchedInSight(seen, null)
                             .remoteRow(links, into = i !in kept)
                             .then(if (played) Modifier.graphicsLayer { alpha = QUEUE_PLAYED_ALPHA } else Modifier)
                             .then(if (edits) Modifier.swipeable(swipe, null, taken, null, gone = true, resist = i in kept, shown = { seen.inSight(null) }, answered = answered).clickable { if (i == state.index) showPlayer() else { tapped = key; vm.skipTo(i) } } else Modifier)
+                            .then(move)
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -3463,60 +3530,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp).remoteRowControls(links)) {
                             LookIcon(Iconoir.Xmark, say.remove, Modifier.size(19.dp), quiet)
                         }
-                        // The handle's room is kept on every row while the list can be reordered, so every ×
-                        // stands in one column; only the rows still to come show a handle in it.
-                        androidx.compose.animation.AnimatedVisibility(
-                            reorderable,
-                            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandHorizontally(),
-                            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkHorizontally(),
-                        ) { Box(Modifier.size(44.dp)) { androidx.compose.animation.AnimatedVisibility(
-                            at > now,
-                            enter = androidx.compose.animation.fadeIn(),
-                            exit = androidx.compose.animation.fadeOut(),
-                        ) { LookIcon(
-                            Iconoir.Menu, say.reorder,
-                            tint = { if (drag.liftKey == key) androidx.compose.ui.graphics.lerp(quiet(), ink(), drag.lift.floatValue) else quiet() },
-                            modifier = Modifier.size(44.dp).padding(11.dp).pointerInput(Unit) {
-                                var lifting: kotlinx.coroutines.Job? = null
-                                fun lift(to: Float) {
-                                    lifting?.cancel()
-                                    lifting = scope.launch {
-                                        if (plain) drag.lift.floatValue = to
-                                        else androidx.compose.animation.core.animate(drag.lift.floatValue, to, animationSpec = AppMotion.settle()) { v, _ -> drag.lift.floatValue = v }
-                                        if (to == 0f && drag.liftKey == key) drag.liftKey = null
-                                    }
-                                }
-                                // Let go: the row settles into the slot it is over, and only then is the move
-                                // sent; the rows stay drawn where they are until the queue has changed.
-                                fun drop(send: Boolean) {
-                                    val from = drag.from ?: return
-                                    val to = if (send) drag.target() ?: from else from
-                                    val h = drag.rowHeight
-                                    scope.launch {
-                                        val rest = (to - from) * h
-                                        if (plain) drag.offset.floatValue = rest
-                                        else androidx.compose.animation.core.animate(drag.offset.floatValue, rest, animationSpec = AppMotion.settle()) { v, _ -> drag.offset.floatValue = v }
-                                        lift(0f)
-                                        if (to == from || drag.from != from) { if (drag.from == from) drag.clear(); return@launch }
-                                        drag.landing = Pending(queueNow, vm.move(from, to))
-                                    }
-                                }
-                                detectDragGestures(
-                                    onDragStart = {
-                                        drag.clear()
-                                        drag.from = place
-                                        drag.liftKey = key
-                                        lift(1f)
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onDragEnd = { drop(send = true) },
-                                    onDragCancel = { drop(send = false) },
-                                ) { change, d ->
-                                    change.consume()
-                                    if (drag.moveBy(d.y)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                            },
-                        ) } } }
                     }
                 }
             // Faded in once the row has slid to its new place, so it never shows over a row it passes.

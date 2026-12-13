@@ -445,12 +445,13 @@ impl Session {
         self.restore_all_at((self.clock)())
     }
 
+    /// True when media3 must also move the items in its list. Otherwise only play order changed.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_move"))]
-    pub fn move_range(&self, from: u32, to: u32, new_index: u32) -> QueueChange {
-        self.edit(|p| {
-            p.move_range(from as usize, to as usize, new_index as usize);
-            p.current()
-        })
+    pub fn move_range(&self, from: u32, to: u32, new_index: u32) -> bool {
+        let mut q = self.queue.lock();
+        let before = q.list.list_rev();
+        q.list.move_range(from as usize, to as usize, new_index as usize);
+        q.list.list_rev() != before
     }
 
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_shuffle"))]
@@ -755,6 +756,24 @@ pub(crate) mod tests {
         s.remove_at(0, 1, NOW);
         s.set(ids(&["n1", "p1"]), Some(0), false, None);
         assert_eq!(s.restore_at(&ItemKey::own("p1"), NOW).at, None, "a new queue forgets it");
+    }
+
+    #[test]
+    fn moving_a_shuffled_song_edits_only_play_order() {
+        let s = session(&[], 0);
+        s.set_shuffled(ids(&["a", "b", "a", "c", "d"]), vec![3, 2, 4, 0, 1], None, None);
+        s.moved_to(2);
+        let before = s.view(0);
+        assert!(!s.move_range(1, 2, 4));
+        let after = s.view(before.list_rev);
+        assert_eq!(after.order, [3, 2, 1, 4, 0]);
+        assert_eq!(after.index, 2);
+        assert!(after.shuffle && after.rev != before.rev && after.list_rev == before.list_rev);
+        assert_eq!(s.playlist(|p| p.next()), Some(1));
+        s.move_range(1, 2, 0);
+        assert_eq!(s.view(0).order, before.order);
+        s.shuffle(false);
+        assert_eq!(s.playlist(|p| p.ids().to_vec()), ids(&["a", "b", "a", "c", "d"]));
     }
 
     #[test]

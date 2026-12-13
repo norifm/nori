@@ -24,8 +24,6 @@ enum Glyph {
     static let queue = draw(Iconoir.playlist, 24)
     /// A jam: someone listens (lit) or no one yet.
     static let jam = draw(Iconoir.community, 22)
-    /// A queue row's handle: hold and drag it to move the song.
-    static let grip = draw(Iconoir.menu, 22)
     /// A favorite and not one: the seal in the player's title row, the size of its more.
     static let sealed = draw(Iconoir.seal, 28)
     static let seal = draw(Iconoir.sealOutline, 28)

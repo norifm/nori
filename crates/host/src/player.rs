@@ -251,7 +251,7 @@ impl Handle {
             Playback::Jam(Some(e)) => QueueShown::mirrored(&e, true, by),
             Playback::Jam(None) => {
                 let view = PlaylistView { songs: Vec::new(), len: 0, list_rev: 0, order: Vec::new(), queued: Vec::new(), index: -1, shuffle: false, repeat: 0, bridging: false, rev: 0 };
-                QueueShown { view, songs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), false, -1), by, mirrored: true, jam: true }
+                QueueShown { view, songs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true }
             }
             Playback::Here => {
                 let mut view = self.core.session.view(before.map_or(u64::MAX, |q| q.view.list_rev));
@@ -259,7 +259,7 @@ impl Handle {
                     Some(b) if view.songs.is_empty() && view.len > 0 => b.songs.clone(),
                     _ => std::mem::take(&mut view.songs).into(),
                 };
-                let rows = self.core.queue_rows(view.len, view.shuffle, self.heard_index(view.index));
+                let rows = self.core.queue_rows(view.len, self.heard_index(view.index));
                 QueueShown { view, songs, rows, by, mirrored: false, jam: false }
             }
         }

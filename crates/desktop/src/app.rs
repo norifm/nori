@@ -11463,6 +11463,7 @@ pub(crate) mod tests {
         ui.set_picks_loaded(true);
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
+        ui.set_shuffle(true);
         let row = |i: i32, n: i32| SongRow { title: format!("Song {n}").into(), index: i, playing: i == 0, ..Default::default() };
         let queue = Rc::new(VecModel::from((0..6).map(|i| row(i, i)).collect::<Vec<_>>()));
         ui.set_queue(ModelRc::from(queue.clone()));

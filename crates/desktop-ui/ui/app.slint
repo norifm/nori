@@ -5953,8 +5953,6 @@ component QueueView inherits Rectangle {
     in property <int> repeat;
     callback toggle-shuffle;
     callback cycle-repeat;
-    // Rows move up and down: the list plays in its order (not shuffled).
-    in property <bool> movable;
     // "Removed “Song”" or "Cleared 3 songs" for a few seconds after, with Undo beside it.
     in property <string> undo-text;
     pure callback art(string, int, int) -> image;
@@ -6189,7 +6187,7 @@ component QueueView inherits Rectangle {
                             if e.button != PointerEventButton.left {
                                 return;
                             }
-                            if e.kind == PointerEventKind.down && root.editable && root.movable && !root.dropping && !s.played && !s.playing {
+                            if e.kind == PointerEventKind.down && root.editable && !root.dropping && !s.played && !s.playing {
                                 root.drag-from = i;
                                 root.drag-dy = 0;
                                 root.dragging = false;
@@ -14265,7 +14263,6 @@ export component AppWindow inherits Window {
                     next: root.queue-next;
                     covers-rev: root.covers-rev;
                     editable: !Jam.guest;
-                    movable: !root.shuffle;
                     undo-text: root.queue-undo;
                     art(a, s, r) => { return root.art(a, s, r); }
                     jump(i) => { root.jump(i); }
@@ -14988,7 +14985,6 @@ export component AppWindow inherits Window {
                 next: root.queue-next;
                 covers-rev: root.covers-rev;
                 editable: !Jam.guest;
-                movable: !root.shuffle;
                 undo-text: root.queue-undo;
                 art(a, s, r) => { return root.art(a, s, r); }
                 jump(i) => { root.jump(i); }

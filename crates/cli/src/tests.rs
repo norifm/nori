@@ -1215,6 +1215,11 @@ fn queue_panel_editing() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Jump(1)));
     key(&mut a, KeyCode::Char('s'));
     assert_eq!(a.cmds.last(), Some(&Cmd::Shuffle(true)));
+    let q = a.queue.as_mut().unwrap();
+    q.shuffle = true;
+    q.order = vec![1, 4, 0, 3, 2];
+    key(&mut a, KeyCode::Char('J'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Move(4, 0)));
     key(&mut a, KeyCode::Char('r'));
     assert_eq!(a.cmds.last(), Some(&Cmd::CycleRepeat));
     // Q again goes back to the page, which has the keys.

@@ -2,7 +2,7 @@ import UIKit
 
 /// The queue in the artwork's place on the player, as Android's: the song playing at the top as it opens, what has played above it under
 /// "History", what plays next under "Playing next". Shuffle and repeat stay pinned beside the title.
-/// Hold a row and drag to move it (when the play order is the list's), swipe to remove, tap to play.
+/// Hold a row and drag to move it, swipe to remove, tap to play.
 /// The rows, their order and what may move or go are the core's (`queue_rows`). A jam guest's is the
 /// host's queue, read only, under the jam: its host and listeners, Listen Here, Leave, and the songs it
 /// asked for.
@@ -381,9 +381,9 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         let cell = tableView.dequeueReusableCell(withIdentifier: QueueCell.id, for: indexPath) as! QueueCell
         let item = items(indexPath.section)[indexPath.row]
         if part == .asked {
-            cell.show(item, played: false, playing: false, movable: false, note: Say.waitingFor(jam?.host ?? ""))
+            cell.show(item, played: false, playing: false, note: Say.waitingFor(jam?.host ?? ""))
         } else {
-            cell.show(item, played: part == .history, playing: part == .now, movable: part == .next && reorderable)
+            cell.show(item, played: part == .history, playing: part == .now)
         }
         return cell
     }
@@ -512,8 +512,6 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
 
     func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
         guard source != destination else { return }
-        // In list order (the play order, when moving is offered): the song lands where the row it
-        // displaced was.
         let from = upcoming[source.row].index
         let to = upcoming[destination.row].index
         upcoming.insert(upcoming.remove(at: source.row), at: destination.row)
@@ -522,13 +520,12 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
     }
 }
 
-/// A queue row: cover, title, artist; quieter once played, in the accent while playing, a handle when it can move.
+/// A queue row: cover, title, artist; quieter once played, in the accent while playing.
 final class QueueCell: UITableViewCell {
     static let id = "queue"
     private let cover = CoverView()
     private let title = UILabel()
     private let detail = UILabel()
-    private let grip = UIImageView(image: Glyph.grip)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -538,11 +535,10 @@ final class QueueCell: UITableViewCell {
         title.adjustsFontForContentSizeCategory = true
         detail.font = Fonts.font(13, .regular, .footnote)
         detail.adjustsFontForContentSizeCategory = true
-        grip.setContentHuggingPriority(.required, for: .horizontal)
         let text = UIStackView(arrangedSubviews: [title, detail])
         text.axis = .vertical
         text.spacing = 2
-        for v in [cover, text, grip] {
+        for v in [cover, text] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
@@ -553,16 +549,14 @@ final class QueueCell: UITableViewCell {
             cover.heightAnchor.constraint(equalToConstant: 44),
             text.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 12),
             text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            text.trailingAnchor.constraint(equalTo: grip.leadingAnchor, constant: -8),
-            grip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Space.gutter),
-            grip.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Space.gutter),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     /// `note` in place of the artist; who asked for a jam's song after it.
-    func show(_ item: Item, played: Bool, playing: Bool, movable: Bool, note: String? = nil) {
+    func show(_ item: Item, played: Bool, playing: Bool, note: String? = nil) {
         cover.show(item.cover, points: 44)
         cover.showSource(item.mark)
         title.text = item.title.isEmpty ? item.id : item.title
@@ -570,9 +564,7 @@ final class QueueCell: UITableViewCell {
         title.font = Fonts.font(16, playing ? .semibold : .regular)
         title.textColor = playing ? Theme.Card.accent : Theme.Card.label.withAlphaComponent(played ? 0.45 : 1)
         selectedBackgroundView?.backgroundColor = Theme.Card.track
-        grip.tintColor = Theme.Card.dim
         detail.textColor = Theme.Card.secondary.withAlphaComponent(played ? 0.6 : 1)
         cover.alpha = played ? 0.5 : 1
-        grip.isHidden = !movable
     }
 }
