@@ -145,7 +145,14 @@ Local debug builds reuse Rust's incremental compilation data after edits. The Ch
 disables incremental compilation with `CARGO_INCREMENTAL=0`. Use `tools/check.sh android --profile`
 to see which Gradle tasks run after an edit.
 
-Gradle caches the native library and the generated bindings. The native inputs are `nativeCrates` and the binding inputs are `bindingCrates` in `android/core/build.gradle.kts` (checked by nori-testdir's `android_native_crates_cover_all_android_dependencies` test): add a crate there when `nori-android` depends on it or exports its FFI interface.
+Gradle caches the native library and Kotlin bindings separately. Editing a hand-written JNI module
+such as `crates/android/src/player.rs` rebuilds the library and reuses the bindings. Keep UniFFI
+exports in the domain crates. The Android crate supplies the namespace.
+
+Add new native dependencies to `nativeCrates` in `android/core/build.gradle.kts`.
+The `android_native_crates_cover_all_android_dependencies` test checks that list.
+For a crate with UniFFI exports, also update `bindingCrates` and the source list in
+`crates/android/build.rs` so Kotlin and Rust regenerate together.
 
 ### Release APK
 

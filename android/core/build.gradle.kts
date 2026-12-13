@@ -140,11 +140,12 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
 }
 // The plugin bindings read wit/ and the patched codecs live in vendor/. Slint is desktop only.
 val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-core/**", "i-slint-renderer-skia/**") })
-// Source bindings read the exported crates, their configuration and the generator.
-val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
+// Match the API crates in crates/android/build.rs. The android modules implement hand-written JNI.
+// Keep the crate root and its config for UniFFI's namespace.
+val bindingCrates = listOf("core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
     bindingCrates.forEach { include("$it/src/**", "$it/Cargo.toml", "$it/uniffi.toml", "$it/build.rs") }
-    include("*/Cargo.toml")
+    include("*/Cargo.toml", "android/src/lib.rs", "android/uniffi.toml", "android/build.rs")
 }
 
 val cargoNdkBuild = tasks.register<CargoNdkTask>("cargoNdkBuild") {
