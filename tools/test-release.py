@@ -27,7 +27,7 @@ VERSION = "1.2.3-beta.4"
 class ReleaseHighlights(unittest.TestCase):
     def setUp(self):
         self.notes = "### Added\n\n- Pick a download folder\n\n### Fixed\n\n- Android starts again\n"
-        self.item = {"sentence": "Choose where to save downloads.", "sources": [1]}
+        self.item = {"label": "Download folder", "sentence": "Choose where to save downloads.", "sources": [1]}
         self.url = "https://github.com/norifm/nori"
 
     def test_request_limits_and_valid_response(self):
@@ -37,7 +37,7 @@ class ReleaseHighlights(unittest.TestCase):
         ]}
         with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(response).encode())) as send:
             summary = release_highlights.summarize(self.notes, "fixture")
-        self.assertEqual(summary, "- Choose where to save downloads.\n")
+        self.assertEqual(summary, "- **Download folder.** Choose where to save downloads.\n\n**Plus 1 more bug fix.**\n")
         send.assert_called_once()
         request = send.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
@@ -46,6 +46,50 @@ class ReleaseHighlights(unittest.TestCase):
         self.assertEqual(body["max_output_tokens"], 700)
         self.assertEqual(body["input"], "1. Pick a download folder\n2. Android starts again")
         self.assertNotIn("fixture", body["input"])
+
+    def test_grouped_sources_do_not_inflate_footer(self):
+        notes = self.notes + "- Android opens playlists\n### Performance\n- Faster startup\n- Faster search\n"
+        with patch.object(release_highlights, "request_highlights", return_value=[
+            dict(self.item, label="Android startup", sentence="The app opens again.", sources=[2, 4]),
+        ]):
+            self.assertEqual(release_highlights.summarize(notes, "fixture"),
+                             "- **Android startup.** The app opens again.\n\n**Plus 2 more bug fixes and performance improvements.**\n")
+        changes = [("Added", ""), ("Fixed", ""), ("Performance", ""), ("Performance", "")]
+        self.assertEqual(release_highlights.footer(changes, {2}), "Plus 2 more performance improvements.")
+        self.assertEqual(release_highlights.footer(changes, {2, 3}), "Plus 1 more performance improvement.")
+        self.assertEqual(release_highlights.footer(changes, {2, 3, 4}), "")
+
+    def test_merged_pr_context_is_bounded_and_excludes_test_sections(self):
+        notes = "### Added\n- Edit playlists (fixes #42) (#43)\n- A second change (#44)\n- No PR\n"
+        pulls = {"p43": {"merged": True, "body": "## Change\nPick a [cover](https://example.com).\n"
+                        "<!-- internal -->\n## Verification\nLogs and attachments"},
+                 "p44": {"merged": False, "body": "Not merged"}}
+        github = io.BytesIO(json.dumps({"data": {"repository": pulls}}).encode())
+        with patch("urllib.request.urlopen", return_value=github) as send, \
+                patch.object(release_highlights, "request_highlights", return_value=[self.item]) as generate:
+            release_highlights.summarize(notes, "model-key", repository="org/repo", token="github-key")
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.github.com/graphql")
+        self.assertEqual(request.headers["Authorization"], "Bearer github-key")
+        query = json.loads(request.data)
+        self.assertEqual(query["variables"], {"owner": "org", "name": "repo"})
+        self.assertIn("pullRequest(number:43)", query["query"])
+        self.assertNotIn("number:42", query["query"])
+        generate.assert_called_once_with("1. Edit playlists (fixes #42) (#43)\n  ## Change Pick a cover.\n"
+                                         "2. A second change (#44)\n3. No PR", "model-key")
+
+    def test_titles_take_priority_and_github_failure_is_optional(self):
+        changes = [("Fixed", f"Song {i} (#{i})") for i in range(1, 101)]
+        with patch.object(release_highlights, "pull_requests", return_value={i: "歌" * 800 for i in range(1, 101)}):
+            numbered = release_highlights.numbered_changes(changes, "org/repo", "fixture")
+        self.assertLessEqual(len(numbered.encode()), 24000)
+        self.assertIn("100. Song 100 (#100)", numbered)
+        self.assertIn("歌", numbered)
+        with patch.object(release_highlights, "pull_requests", side_effect=TimeoutError("fixture")), \
+                patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(release_highlights.numbered_changes(changes[:1], "org/repo", "fixture"), "1. Song 1 (#1)")
+            self.assertNotIn("fixture", errors.getvalue())
 
     def test_skip_missing_key_breaking_and_oversize(self):
         with patch("urllib.request.urlopen") as send:
@@ -56,6 +100,8 @@ class ReleaseHighlights(unittest.TestCase):
 
     def test_bad_output_keeps_full_notes(self):
         for items in ([], [self.item] * 6, [self.item, self.item], [dict(self.item, sources=[3])],
+                      [dict(self.item, label="")], [dict(self.item, label="Title.")], [dict(self.item, label="**Title**")],
+                      [self.item, dict(self.item, sentence="Another sentence.")], [dict(self.item, sources=[True])],
                       [dict(self.item, sources=[])], [dict(self.item, sentence="See https://example.com")],
                       [dict(self.item, sentence="Play.\n## Fake release")], [dict(self.item, sentence="word " * 21)],
                       [dict(self.item, sentence="Downloads — choose a folder.")]):
@@ -70,7 +116,7 @@ class ReleaseHighlights(unittest.TestCase):
                 self.assertNotIn("fixture", errors.getvalue())
 
     def test_stable_notes_and_store_listings_do_not_repeat_details(self):
-        summary = "- Choose where to save downloads."
+        summary = "- **Download folder.** Choose where to save downloads.\n\n**Plus 1 more bug fix.**"
         log = f"### Highlights\n\n{summary}\n\n{self.notes}"
         with patch.object(changelog, "repo_url", return_value=self.url):
             self.assertEqual(changelog.published_notes("1.2.3", self.notes), self.notes)
@@ -80,7 +126,7 @@ class ReleaseHighlights(unittest.TestCase):
             path = Path(tmp) / "CHANGELOG.md"
             path.write_text(f"## [1.2.3] - 2026-01-03\n\n{log}\n## [1.2.2] - 2026-01-02\n\n{self.notes}")
             releases = flatpak.parse_changelog(path)
-            self.assertEqual(releases[0][2], [self.item["sentence"]])
+            self.assertEqual(releases[0][2], ["Download folder. " + self.item["sentence"]])
             self.assertEqual(releases[1][2], ["Pick a download folder", "Android starts again"])
 
     def test_beta_preserves_previous_link_and_falls_back_to_full_notes(self):

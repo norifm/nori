@@ -19,6 +19,9 @@ permissions:
 
 jobs:
   prepare:
+    permissions:
+      contents: read
+      pull-requests: read
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -40,6 +43,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
+          NORI_PR_TOKEN: ${{ github.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         shell: bash
         run: |

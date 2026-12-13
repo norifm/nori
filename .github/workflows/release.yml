@@ -236,6 +236,7 @@ jobs:
         working-directory: source
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -280,6 +281,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
+          NORI_PR_TOKEN: ${{ github.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           python3 -I ../release-tooling/tools/release_highlights.py < "$RUNNER_TEMP/beta.md" > "$RUNNER_TEMP/summary.tmp"
