@@ -175,9 +175,15 @@ write. Signing out clears saved pages and Home. Removing a profile also removes 
 Cached pages never populate search, library or autofill indexes.
 
 When no answer arrives (offline, or the server is down) and no saved page exists, build album,
-artist and song pages from the profile's offline index (`Client::indexed_page`, which reuses the
-local profile's reads). Never keep these pages: the source's own answer replaces them once it
-arrives.
+artist, song and playlist pages from the profile's offline index (`Client::indexed_page`, which
+reuses the local profile's reads). Never keep these pages: the source's own answer replaces them
+once it arrives. Playing an album or playlist (`read_now`) falls back the same way.
+
+The index has no playlists of its own, so a server profile keeps each playlist's page under
+`indexed:` plus its kept key, without expiry (`Client::index_playlists`). Each sync does this
+first, before the songs: it reads the playlist list, refetches playlists whose `changed_ms` moved
+(all of them when the server doesn't say), and drops playlists no longer listed. Opening a
+playlist online also refreshes its kept page.
 
 ### A playlist shown in parts
 

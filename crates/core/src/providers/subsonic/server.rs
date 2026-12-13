@@ -891,8 +891,10 @@ mod tests {
     const EMPTY_PAGE: &str =r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
     const SCANNING: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":2}}}"#;
 
-    /// The server's answers to what its library is now: scanned, `newest` the album added last.
+    /// The server's answers to what its library is now: scanned, `newest` the album added last. It has no
+    /// playlists.
     fn library_now(fake: &Fake, newest: &str) {
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
         fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2}}}"#);
         fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N","created":"2026-12-09T17:27:45Z"}}]}}}}}}"#));
     }
@@ -975,7 +977,8 @@ mod tests {
         fake.answer(EMPTY_PAGE);
         let total = block(c.sync_library()).unwrap();
         assert_eq!((total.artists, total.albums, total.songs), (1, 2, 3));
-        let asked = &fake.asked()[2..];
+        // The pages; the playlists kept after them are another test's.
+        let asked: Vec<String> = fake.asked()[2..].iter().filter(|u| !u.contains("getPlaylist")).cloned().collect();
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
         assert_eq!(asked.len(), 2);
@@ -994,9 +997,10 @@ mod tests {
         for _ in 0..3 {
             fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
         }
-        let asked = fake.asked().len();
+        let pages = || fake.asked().iter().filter(|u| !u.contains("getPlaylist")).count();
+        let asked = pages();
         block(c.sync_library()).unwrap();
-        assert_eq!(fake.asked().len() - asked, 4, "the library's state, then two pages");
+        assert_eq!(pages() - asked, 4, "the library's state, then two pages");
         assert_eq!(c.core.index_size().unwrap().songs, 2);
     }
 }
