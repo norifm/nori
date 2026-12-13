@@ -141,7 +141,9 @@ These properties change what the Android build makes:
 
 A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
 
-Local debug builds reuse Rust's incremental compilation data after edits. The Checks workflow
+Local debug builds reuse Rust's incremental compilation data after edits. For `android-dev`,
+Gradle strips its copy of `libnorimusic.so` before merging native libraries. Use the original
+in `target/<rust-target>/android-dev/` when you need symbols. The Checks workflow
 disables incremental compilation with `CARGO_INCREMENTAL=0`. Use `tools/check.sh android --profile`
 to see which Gradle tasks run after an edit.
 

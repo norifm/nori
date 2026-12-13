@@ -94,6 +94,15 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
             environment("ANDROID_NDK_HOME", ndkDir.get())
             commandLine(args)
         }
+        // Strip the debug APK's copy before Gradle merges it several times. Cargo keeps the symbols.
+        if (profile.get() == "android-dev") {
+            val strip = File(ndkDir.get(), "toolchains/llvm/prebuilt").listFiles().orEmpty()
+                .flatMap { listOf(it.resolve("bin/llvm-strip"), it.resolve("bin/llvm-strip.exe")) }
+                .singleOrNull { it.isFile } ?: return
+            out.walkTopDown().filter { it.name == "libnorimusic.so" }.forEach { lib ->
+                exec.exec { commandLine(strip, "--strip-unneeded", lib) }
+            }
+        }
     }
 }
 
