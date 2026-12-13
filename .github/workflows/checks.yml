@@ -88,18 +88,23 @@ jobs:
           name: workspace-test
       - if: github.event_name == 'pull_request'
         run: .github/actions/background.sh wait apt
-      # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
       - id: producers
-        run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      # Each partition builds different plugin variants and FFmpeg samples.
-      - id: fixtures
+        run: |
+          echo "rust=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # Every partition uses the same audio samples but builds different plugin variants.
+      - id: audio
+        uses: actions/cache/restore@v4
+        with:
+          path: target/test-fixtures/ffmpeg
+          key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs') }}
+      - id: plugins
         uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-            target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ matrix.shard }}-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs', 'Cargo.lock') }}
+          key: plugin-fixture-rust-${{ matrix.shard }}-${{ steps.producers.outputs.rust }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -117,14 +122,18 @@ jobs:
       - if: matrix.shard == 1
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.
-      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
+      - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/test-fixtures/ffmpeg
+          key: ${{ steps.audio.outputs.cache-primary-key }}
+      - if: needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugins.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
-            target/test-fixtures/ffmpeg
-          key: ${{ steps.fixtures.outputs.cache-primary-key }}
+          key: ${{ steps.plugins.outputs.cache-primary-key }}
   # nori-desktop and its 385k-line Slint UI build and test on their own runner, in parallel with `rust`.
   desktop:
     needs: changes
