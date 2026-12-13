@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Makes a release: a signed APK, the iPod's .ipa, checksums and notes, put on GitHub.
 #
-#   tools/release.sh                    the guided release (below)
+#   tools/release.sh                    prepare a version PR
+#   tools/release.sh --from-pr NUMBER   run Full release on the merged PR, as a draft unless --live
 #   tools/release.sh --build            only build, into build/release-<version>/, nothing leaves the machine
 #   tools/release.sh --publish          build this version and publish it, no questions (for scripts)
-#   tools/release.sh --live             with --publish: published rather than a draft
+#   tools/release.sh --live             with --publish or --from-pr: published rather than a draft
 #   tools/release.sh --from DIR         publish verified artifacts built by release workers
 #   tools/release.sh --abi arm64-v8a    the phones' APK alone
 #   tools/release.sh --jni-libs DIR     the APK around a core already built, DIR/<abi>/ (the release workflow)
@@ -20,18 +21,9 @@
 #                                       written by tools/changelog.py; CHANGELOG.md is left alone, so the
 #                                       release after it lists everything its betas had.
 #
-# The guided release shows the latest version on GitHub and the one in the code, asks whether it is a
-# stable release or a beta and for the new version, then does every step itself: tools/bump-version.sh,
-# tools/changelog.py --update and --release, shows the notes (and opens $EDITOR on CHANGELOG.md if you
-# want to reword them), commits "build: release <version>", then builds, tags, pushes and creates the
-# GitHub release - a draft or live, as you answer - on this machine, or pushes the commit and leaves all
-# of that to the Full release workflow (.github/workflows/release.yml), signed with the key in the
-# repository's secrets. Saying no to any question puts every file back as it was. If the build fails
-# after the commit, run it again: a version that is in the code but not yet on GitHub is offered first,
-# and its changelog section is kept; what it built and tested for the same commit is not done again. A
-# desktop platform whose packages fail is left out, and running the same command again adds it to the
-# release. A release already on GitHub without the iPod app is offered it first,
-# when only build, docs, test or chore commits came since.
+# The guided release prepares a PR from origin/master in a temporary worktree. After squash
+# merge, --from-pr builds that commit on GitHub Actions. To publish locally, check out the
+# merged commit and use --publish. Stable releases include a pinned Flatpak source manifest.
 #
 # By default there is one APK per ABI, each carrying only its own Rust core (a fraction of the size of
 # one carrying them all): arm64-v8a is every phone of the last decade, armeabi-v7a is the 32-bit ones
@@ -51,7 +43,7 @@
 # release will go on. Keep a copy somewhere safe. The certificate is printed rather than assumed, so
 # compare it with the last release before uploading.
 #
-# Publishing is the only part that leaves this machine. It refuses to run from a dirty tree, takes the
+# Publishing requires a clean revision on origin/master. It takes the
 # release notes from the CHANGELOG section for this version, tags the commit, pushes it, and attaches
 # the files to a GitHub release - a draft, so nothing is public until you press publish. --live skips
 # the draft.
@@ -59,6 +51,7 @@ set -euo pipefail
 tooling="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${NORI_RELEASE_WORKSPACE:-$tooling}"
 
+ARG_COUNT=$#
 ABI=arm64-v8a,armeabi-v7a,x86_64
 RUN_TESTS=1
 IPOD=1
@@ -68,6 +61,7 @@ GUIDED=1
 DRAFT=--draft
 BETA=0
 FROM=""
+FROM_PR=""
 CHECK_NOTES=0
 JNI_LIBS=()
 HOST_FLAGS=()
@@ -82,6 +76,7 @@ while [ $# -gt 0 ]; do
     --publish) PUBLISH=1; GUIDED=0 ;;
     --live) DRAFT="" ;;
     --beta) BETA=1 ;;
+    --from-pr) FROM_PR="${2:?expected a release PR number}"; shift ;;
     --from) FROM="$2"; shift ;;
     --check-notes) CHECK_NOTES=1 ;;
     --allow-untested-macos) HOST_FLAGS+=(--allow-untested-macos) ;;
@@ -130,17 +125,67 @@ write one, or generate it:  tools/changelog.py --update && tools/changelog.py --
   python3 tools/fdroid.py --check-changelogs >/dev/null ||
     die "F-Droid's notes are out of date: python3 tools/fdroid.py --sync-changelogs, and commit"
 }
+if [ -n "$FROM_PR" ]; then
+  [[ "$ARG_COUNT" = 2 || ( "$ARG_COUNT" = 3 && -z "$DRAFT" ) ]] || die "usage: tools/release.sh --from-pr NUMBER [--live]"
+  [[ "$FROM_PR" =~ ^[1-9][0-9]*$ ]] || die "expected a release PR number"
+  sha=$(gh pr view "$FROM_PR" --json state,baseRefName,headRefName,mergeCommit --jq '
+    select(.state == "MERGED" and .baseRefName == "master" and (.headRefName | startswith("release/v"))) | .mergeCommit.oid')
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "expected a release PR merged into master"
+  draft=true
+  [ -n "$DRAFT" ] || draft=false
+  gh workflow run release.yml --ref master -f source="$sha" -f publish=true -f draft="$draft"
+  echo "Full release requested for $sha (draft=$draft)"
+  exit 0
+fi
 if [ "$CHECK_NOTES" = 1 ]; then
   notes_ready "$(code_version)"
   exit 0
 fi
+
+# Ignore the moving nightly tag when fetching release history.
+fetch_master() {
+  git fetch -q --no-tags origin refs/heads/master:refs/remotes/origin/master 'refs/tags/v*:refs/tags/v*'
+}
+
+# Work on the remote base even if the caller has a different branch checked out.
+start_worktree() {
+  original=$PWD
+  scratch=$(mktemp -d)
+  git worktree add -q --detach "$scratch" origin/master
+  trap remove_worktree EXIT
+  cd "$scratch"
+}
+
+remove_worktree() {
+  cd "$original" && git worktree remove --force "$scratch"
+}
+
+open_release_pr() {
+  local branch="release/v$1" title="build: release $1" remote url
+  remote=$(git -C "$original" ls-remote origin "refs/heads/$branch")
+  if [ -n "$remote" ]; then
+    git -C "$original" fetch -q --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch"
+    git diff --quiet "origin/$branch" -- || die "$branch already has different changes. Review it before retrying."
+  else
+    git commit -qam "$title"
+    git -C "$original" push origin "$(git rev-parse HEAD):refs/heads/$branch"
+  fi
+  url=$(gh pr list --base master --head "$branch" --state open --json url --jq '.[0].url // empty')
+  if [ -z "$url" ]; then
+    url=$(gh pr create --base master --head "$branch" --title "$title" --body \
+      "Prepare $1 for publication. Review the version and release notes, then squash after CI passes. The release will build the merged commit.")
+  fi
+  echo "$url"
+  echo "After squash merge, run tools/release.sh --from-pr ${url##*/} for a draft, or add --live to publish."
+}
 
 # --- the guided release ------------------------------------------------------------
 if [ "$GUIDED" = 1 ]; then
   [ -t 0 ] || die "the guided release asks questions: run it in a terminal, or use --build / --publish"
   command -v gh >/dev/null || die "releasing needs the GitHub CLI (gh) on PATH"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in: run 'gh auth login'"
-  [ -z "$(git status --porcelain)" ] || die "commit or stash your changes first: the release commit holds only the release"
+  fetch_master
+  start_worktree
 
   current=$(code_version)
   # The newest release with a version: the nightly's tag is "nightly" and moves to the top each night.
@@ -151,7 +196,7 @@ if [ "$GUIDED" = 1 ]; then
   ipa="nori-ipod-$current.ipa"
   assets=$(gh release view "v$current" --json assets --jq '.assets[].name' 2>/dev/null || true)
   if [ "$IPOD" = 1 ] && [ -n "$assets" ] && ! grep -qx "$ipa" <<< "$assets"; then
-    if git log --format=%s "v$current..HEAD" | grep -qvE '^(build|docs|test|chore):'; then
+    if git log --format=%s "v$current..HEAD" | grep -vE '^(build|docs|test|chore):' >/dev/null; then
       echo "v$current has no iPod app, and the app changed since: it goes into the next release."
     else
       read -erp "v$current has no iPod app. build and add it? [Y/n] " a
@@ -195,10 +240,6 @@ if [ "$GUIDED" = 1 ]; then
   [ -z "$latest" ] || newer "$new" "$latest" || die "$new is not after the latest release, $latest"
   ! gh release view "v$new" >/dev/null 2>&1 || die "a release v$new already exists on GitHub"
 
-  # From here on files change. Until the commit, any way out puts them back.
-  committed=0
-  undo() { if [ "$committed" = 0 ]; then git checkout -q -- . && echo "stopped: every file is as it was."; fi; }
-  trap undo EXIT
   [ "$new" = "$current" ] || tools/bump-version.sh "$new"
   # The version in the code never went out, and this one replaces it: its notes are this release's.
   if ! is_beta "$new" && [ "$new" != "$current" ] && ! gh release view "v$current" >/dev/null 2>&1 &&
@@ -229,34 +270,22 @@ if [ "$GUIDED" = 1 ]; then
       "${EDITOR:-nano}" CHANGELOG.md
       tools/changelog.py --notes "$new" >/dev/null || die "CHANGELOG.md lost its [$new] section"
     fi
-    python3 tools/flatpak.py --sync-metainfo --generate-sources
+    python3 tools/flatpak.py --sync-metainfo --generate-sources --release-tag "v$new"
     python3 tools/fdroid.py --sync-changelogs
     python3 tools/nix.py --check || die "packaging/nix/sources.json is out of sync; run python3 tools/nix.py --update"
   fi
-  read -erp "publish $new as a (d)raft, (l)ive, or (s)top? [d/l/s] " a
-  case "$a" in
-    l|L) DRAFT="" ;;
-    d|D|"") DRAFT=--draft ;;
-    *) exit 0 ;;
-  esac
-  if [ -n "$(git status --porcelain)" ]; then
-    git add fastlane/metadata/android/en-US/changelogs
-    git commit -qam "build: release $new"
-    echo "committed: build: release $new"
-  fi
-  committed=1
-  trap - EXIT
-  read -erp "build (h)ere or on (g)itHub Actions? [h/g] " a
-  if [[ "$a" =~ ^[Gg] ]]; then
-    branch=$(git branch --show-current)
-    [ -n "$branch" ] || die "not on a branch: the release commit has to be pushed for the workflow to build it"
-    git push origin "$branch"
-    draft=$([ -n "$DRAFT" ] && echo true || echo false)
-    gh workflow run release.yml -f source="$(git rev-parse HEAD)" -f publish=true -f draft="$draft"
-    echo "the Full release workflow builds, tags and publishes $new; follow it with: gh run watch"
+  if [ -z "$(git status --porcelain)" ]; then
+    echo "$new is already prepared on master. Run tools/release.sh --from-pr NUMBER with its merged release PR."
     exit 0
   fi
-  PUBLISH=1
+  read -erp "push release/v$new and open a PR for $new? [y/N] " a
+  [[ "$a" =~ ^[Yy]$ ]] || exit 0
+  # Keep the edited notes recoverable if the commit or push fails.
+  trap 'echo "Release preparation failed. Your files are in $scratch" >&2' EXIT
+  git add fastlane/metadata/android/en-US/changelogs
+  open_release_pr "$new"
+  trap remove_worktree EXIT
+  exit 0
 fi
 
 version=$(code_version)
@@ -270,6 +299,13 @@ if [ "$PUBLISH" = 1 ]; then
   gh auth status >/dev/null 2>&1 || die "gh is not logged in: run 'gh auth login'"
   git remote get-url origin >/dev/null 2>&1 || die "this repository has no 'origin' remote to publish to"
   [ -z "$dirty" ] || die "refusing to publish from a dirty tree: commit or stash first"
+  [[ "$version" =~ $VERSION_RE ]] || die "invalid release version: $version"
+  fetch_master
+  git merge-base --is-ancestor HEAD origin/master || die "refusing to publish a revision outside origin/master"
+  if git show-ref --verify --quiet "refs/tags/v$version"; then
+    [ "$(git rev-parse "v$version^{commit}")" = "$(git rev-parse HEAD)" ] ||
+      die "tag v$version already points to a different commit"
+  fi
   [ -n "$FROM" ] || [ -f keystore.properties ] || die "no keystore.properties: run tools/release.sh --build once to create the key, and back it up"
   notes_ready "$version"
   # A release of this very commit only gets the files a failed build left out.
@@ -432,9 +468,17 @@ signer() {
 }
 
 
+# Only the merged revision knows the hash that belongs next to the tag.
+recipe=""
+if [ "$PUBLISH" = 1 ] && ! is_beta "$version"; then
+  recipe="nori-flatpak-source-$version.zip"
+  python3 "$tooling/tools/flatpak.py" --release-archive "v$version" "$(git rev-parse HEAD)" "$out/$recipe"
+fi
+
 {
   for apk in "${apks[@]}"; do echo "$(checksum "$out/$apk")  $apk"; done
   if [ -n "$ipa" ]; then echo "$(checksum "$out/$ipa")  $ipa"; fi
+  if [ -n "$recipe" ]; then echo "$(checksum "$out/$recipe")  $recipe"; fi
 } > "$out/SHA256SUMS"
 
 {
@@ -484,12 +528,10 @@ else
   echo "==> tagging v$version"
   git tag -a "v$version" -m "nori $version"
 fi
-# The branch goes first: a tag whose commit is on no branch is one nobody can reach from the repo page.
-branch=$(git branch --show-current)
-if [ -n "$branch" ]; then git push origin "$branch"; fi
-git push origin "v$version"
+git push origin "refs/tags/v$version"
 
 host_assets=()
+if [ -n "$recipe" ]; then host_assets+=("$out/$recipe"); fi
 while IFS= read -r asset; do host_assets+=("$asset"); done < <(find "$out" -type f \( -name 'nori-desktop-*' -o -name 'nori-desktop_*' -o -name 'nori-cli-*' -o -name 'nori-cli_*' -o -name 'SHA256SUMS-macos-*' -o -name 'SHA256SUMS-linux-*' -o -name 'SHA256SUMS-windows-*' \))
 if [ "$existing" = 1 ]; then
   echo "==> adding the files to the release"
@@ -501,21 +543,6 @@ else
   if is_beta "$version"; then flags+=(--prerelease); fi
   gh release create "v$version" "${apks[@]/#/$out/}" ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} \
     --title "nori $version" --notes-file "$notes" ${flags[@]+"${flags[@]}"}
-fi
-
-# Flathub builds the tag the manifest names, and the tag can't hold its own commit: master gets it after.
-if ! is_beta "$version"; then
-  echo "==> pointing the Flatpak manifest on master at v$version"
-  pinned=$(mktemp -d)
-  git fetch -q origin master
-  git worktree add -q --detach "$pinned" origin/master
-  python3 "$pinned/tools/flatpak.py" --stamp "v$version" "$(git rev-parse "v$version^{commit}")"
-  if [ -n "$(git -C "$pinned" status --porcelain)" ]; then
-    git -C "$pinned" commit -qam "build: the flatpak manifest builds $version"
-    git -C "$pinned" push -q origin HEAD:master ||
-      echo "warning: master moved; run python3 tools/flatpak.py --stamp v$version $(git rev-parse "v$version^{commit}") and push" >&2
-  fi
-  git worktree remove --force "$pinned"
 fi
 
 echo

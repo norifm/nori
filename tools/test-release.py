@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,6 +64,152 @@ class Release(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(self.apk.name, result.stderr)
         self.assertFalse((self.output / "RELEASE.txt").exists())
+
+
+class ProtectedRelease(unittest.TestCase):
+    """Use a real Git remote that refuses changes to master. Only gh is simulated."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nori-protected-")
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        self.root = base / "source"
+        self.root.mkdir()
+        self.remote = base / "remote.git"
+        self.calls = base / "calls"
+        self.calls.touch()
+        self.env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CALLS=str(self.calls),
+                        GIT_AUTHOR_NAME="Release", GIT_COMMITTER_NAME="Release",
+                        GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
+        for key in ("NORI_RELEASE_WORKSPACE", "GITHUB_STEP_SUMMARY", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE"):
+            self.env.pop(key, None)
+        gh = base / "gh"
+        gh.write_text("""#!/bin/sh
+echo "$*" >> "$CALLS"
+case "$1 $2" in
+  'auth status') ;;
+  'release view') [ "$#" -gt 3 ] || exit 1 ;;
+  'release create'|'workflow run'|'pr list') ;;
+  'pr create') echo https://github.com/norifm/nori/pull/42 ;;
+  'pr view') echo "$MERGED" ;;
+  *) exit 99 ;;
+esac
+""")
+        gh.chmod(0o755)
+        self.git("init", "-q", "-b", "master")
+        for path in ["tools/release.sh", "tools/flatpak.py", "tools/host-release/check.py",
+                     "tools/host-release/dmg.py", "tools/host-release/app.py", "tools/host-release/pe.py",
+                     "packaging/linux/com.norifm.nori.metainfo.xml", "packaging/flatpak/com.norifm.nori.yml"]:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, self.root / path)
+        self.version = self.root / "android/app/build.gradle.kts"
+        self.version.parent.mkdir(parents=True)
+        self.version.write_text(f'versionName = "{VERSION}"\n')
+        notes = self.root / "tools/changelog.py"
+        notes.write_text("#!/bin/sh\necho notes\n")
+        notes.chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "seed")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("clone", "-q", "--bare", ".", str(self.remote))
+        self.git("remote", "add", "origin", str(self.remote))
+        self.git("-C", str(self.remote), "config", "receive.denyNonFastForwards", "true")
+        hook = self.remote / "hooks/update"
+        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/master ]\n')
+        hook.chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True).strip()
+
+    def release(self, *args):
+        return subprocess.run(["bash", "tools/release.sh", *args], cwd=self.root,
+                              env=self.env, capture_output=True, text=True)
+
+    def publish(self, version=VERSION):
+        out = self.root.parent / "artifacts"
+        out.mkdir(exist_ok=True)
+        (out / f"nori-music-{version}-arm64-v8a.apk").write_bytes(b"fixture")
+        return self.release("--publish", "--from", str(out), "--no-ipod", "--no-hosts", "--abi", "arm64-v8a")
+
+    def test_stable_release_pins_flatpak_in_the_archive_even_if_master_moves(self):
+        version = "99.0.0"
+        self.version.write_text(f'versionName = "{version}"\n')
+        for path in ["tools/fdroid.py", "CHANGELOG.md", "Cargo.lock", "packaging/flatpak/cargo-sources.json",
+                     "packaging/flatpak/flathub.json"]:
+            shutil.copy2(ROOT / path, self.root / path)
+        logs = "fastlane/metadata/android/en-US/changelogs"
+        shutil.copytree(ROOT / logs, self.root / logs)
+        (self.root / ".gitignore").write_text("__pycache__/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "build: release " + version)
+        merged = self.git("rev-parse", "HEAD")
+        (self.root / "packaging/flatpak/cargo-sources.json").write_text("[]")
+        self.git("commit", "-qam", "later change")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/fixture")
+        self.git("-C", str(self.remote), "update-ref", "refs/heads/master", tip)
+        self.git("switch", "-q", "--detach", merged)
+        out = self.root.parent / "artifacts"
+        recipe = out / f"nori-flatpak-source-{version}.zip"
+        heads = self.git("ls-remote", "--heads", "origin")
+        result = self.publish(version)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git("ls-remote", "--heads", "origin"), heads)
+        self.assertNotIn("pr create", self.calls.read_text())
+        self.assertIn(recipe.name, self.calls.read_text())
+        digest = hashlib.sha256(recipe.read_bytes()).hexdigest()
+        self.assertIn(f"{digest}  {recipe.name}", (out / "SHA256SUMS").read_text())
+        with zipfile.ZipFile(recipe) as z:
+            manifest = z.read("com.norifm.nori.yml").decode()
+            self.assertIn(f"tag: v{version}\n        commit: {merged}\n", manifest)
+            for name in ("cargo-sources.json", "flathub.json"):
+                self.assertEqual(z.read(name), (self.root / "packaging/flatpak" / name).read_bytes())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_unmerged_source_cannot_publish(self):
+        self.git("switch", "-qc", "candidate")
+        self.git("commit", "--allow-empty", "-qm", "not merged")
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("origin/master", result.stderr)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/candidate", "refs/tags/v*"), "")
+        self.assertNotIn("release create", self.calls.read_text())
+
+    def test_beta_publishes_only_tag_from_merged_revision(self):
+        self.git("switch", "-qc", "local-only")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"release create v{VERSION}", self.calls.read_text())
+        self.assertIn("--prerelease", self.calls.read_text())
+        self.assertNotIn("nori-flatpak-source", self.calls.read_text())
+        self.assertEqual(self.git("-C", str(self.remote), "rev-parse", f"v{VERSION}^{{commit}}"), self.base)
+        self.assertEqual(self.git("ls-remote", "--heads", "origin"), f"{self.base}\trefs/heads/master")
+
+    def test_wrong_tag_cannot_publish(self):
+        self.git("commit", "--allow-empty", "-qm", "other revision")
+        self.git("tag", "v" + VERSION)
+        self.git("switch", "-q", "--detach", self.base)
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("v" + VERSION, result.stderr)
+        self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
+
+    def test_dispatch_uses_merge_commit_and_defaults_to_draft(self):
+        self.env["MERGED"] = ""
+        self.assertNotEqual(self.release("--from-pr", "42").returncode, 0)
+        self.assertNotIn("workflow run", self.calls.read_text())
+        self.env["MERGED"] = self.base
+        self.assertNotEqual(self.release("--from-pr", "42", "--build").returncode, 0)
+        self.assertNotIn("workflow run", self.calls.read_text())
+        result = self.release("--from-pr", "42")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text()
+        self.assertIn("workflow run release.yml --ref master", calls)
+        self.assertIn("source=" + self.base, calls)
+        self.assertIn("draft=true", calls)
+        result = self.release("--from-pr", "42", "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("draft=false", self.calls.read_text())
 
 
 class EmulatedSandbox(unittest.TestCase):
@@ -204,6 +351,10 @@ class FlatpakPackaging(unittest.TestCase):
             self.assertIn('version="2.0.0" date="2026-12-10"', text)
             self.assertIn("<li>Added Flathub support with docs</li>", text)
             commit = "a" * 40
+            self.flatpak["stamp_release"](manifest, metainfo, "v2.0.0")
+            self.assertIn("tag: v2.0.0", manifest.read_text())
+            self.assertNotIn("commit:", manifest.read_text())
+            self.assertIn("/v2.0.0/docs/screenshots/", metainfo.read_text())
             self.flatpak["stamp_release"](manifest, metainfo, "v2.0.0", commit)
             self.assertIn(f"tag: v2.0.0\n    commit: {commit}", manifest.read_text())
             self.assertIn("/v2.0.0/docs/screenshots/desktop-now-playing.png", metainfo.read_text())

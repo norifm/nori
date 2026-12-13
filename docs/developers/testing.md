@@ -696,7 +696,7 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | `python3 tools/test-resources.py` | The shared queue: exclusion, nesting, device pools and cancellation |
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
-| `python3 tools/test-release.py` | A release handoff works without a compiler or key, and fails on changed artifacts |
+| `python3 tools/test-release.py` | Releases pin the Flatpak source to the merged commit without pushing a branch. Corrupt artifacts stop publication |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |

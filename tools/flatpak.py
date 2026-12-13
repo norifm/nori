@@ -5,6 +5,7 @@
   tools/flatpak.py --check-sources          fail if cargo-sources.json is out of sync with Cargo.lock
   tools/flatpak.py --sync-metainfo          update <releases> in com.norifm.nori.metainfo.xml from CHANGELOG.md
   tools/flatpak.py --check-metainfo         fail if metainfo.xml <releases> differs from CHANGELOG.md
+  tools/flatpak.py --release-tag v1.2.2    set the source and screenshot tags before merging
   tools/flatpak.py --stamp v1.2.2 <commit>  point the manifest and screenshot URLs at a release tag
   tools/flatpak.py --vendor-git GIT VENDOR LOCK  link git workspace crates into cargo/vendor during offline builds
   tools/flatpak.py --lint                   validate the desktop file, metainfo, sources, and Flatpak manifest
@@ -20,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -248,22 +250,36 @@ def sync_metainfo(changelog: Path, metainfo: Path, *, check: bool = False) -> bo
     return True
 
 
-def stamp_release(manifest: Path, metainfo: Path, tag: str, commit: str) -> None:
-    if not re.match(r"^v\d+\.\d+\.\d+$", tag):
+def release_manifest(text: str, tag: str, commit: str | None) -> str:
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ValueError(f"expected release tag like v1.2.1, got: {tag}")
-    if not re.match(r"^[0-9a-f]{40}$", commit):
+    if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"expected 40-char commit SHA, got: {commit}")
-    text = manifest.read_text(encoding="utf-8")
+    pin = r"\n\g<2>commit: " + commit if commit else ""
     text, n = re.subn(
-        r"(url: https://github\.com/norifm/nori\.git\n\s+tag: )[^\n]+(\n\s+commit: )[0-9a-f]+",
-        rf"\g<1>{tag}\g<2>{commit}",
+        r"(url: https://github\.com/norifm/nori\.git\n)( +)tag: [^\n]+(?:\n\2commit: [0-9a-f]+)?",
+        rf"\g<1>\g<2>tag: {tag}{pin}",
         text,
         count=1,
     )
     if n != 1:
-        raise RuntimeError(f"could not locate nori git source in {manifest}")
-    manifest.write_text(text, encoding="utf-8")
+        raise RuntimeError("could not locate the nori git source in the manifest")
+    return text
 
+
+def release_archive(directory: Path, tag: str, commit: str, output: Path) -> None:
+    manifest = directory / f"{APP_ID}.yml"
+    pinned = release_manifest(manifest.read_text(encoding="utf-8"), tag, commit)
+    # Use fixed ZIP timestamps so a retry produces the same checksum.
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(manifest.name), pinned, zipfile.ZIP_DEFLATED)
+        for name in ("cargo-sources.json", "flathub.json"):
+            archive.writestr(zipfile.ZipInfo(name), (directory / name).read_bytes(), zipfile.ZIP_DEFLATED)
+
+
+def stamp_release(manifest: Path, metainfo: Path, tag: str, commit: str | None = None) -> None:
+    text = release_manifest(manifest.read_text(encoding="utf-8"), tag, commit)
+    manifest.write_text(text, encoding="utf-8")
     meta = metainfo.read_text(encoding="utf-8")
     meta = re.sub(
         r"(https://raw\.githubusercontent\.com/norifm/nori/)[^/]+(/docs/screenshots/)",
@@ -325,6 +341,8 @@ def main() -> None:
     parser.add_argument("--check-sources", action="store_true")
     parser.add_argument("--sync-metainfo", action="store_true")
     parser.add_argument("--check-metainfo", action="store_true")
+    parser.add_argument("--release-tag", metavar="TAG")
+    parser.add_argument("--release-archive", nargs=3, metavar=("TAG", "COMMIT", "ZIP"))
     parser.add_argument("--stamp", nargs=2, metavar=("TAG", "COMMIT"))
     parser.add_argument("--vendor-git", nargs=3, metavar=("GIT_DIR", "VENDOR_DIR", "LOCKFILE"))
     parser.add_argument("--lint", action="store_true")
@@ -353,6 +371,14 @@ def main() -> None:
         if not sync_metainfo(CHANGELOG, METAINFO, check=True):
             raise SystemExit(f"{METAINFO} <releases> is out of date; run: python3 tools/flatpak.py --sync-metainfo")
         print(f"{METAINFO} matches {CHANGELOG}")
+        acted = True
+    if args.release_tag:
+        stamp_release(MANIFEST, METAINFO, args.release_tag)
+        acted = True
+    if args.release_archive:
+        tag, commit, output = args.release_archive
+        # The release workflow checks out the selected source separately from the tooling.
+        release_archive(Path("packaging/flatpak"), tag, commit, Path(output))
         acted = True
     if args.stamp:
         stamp_release(MANIFEST, METAINFO, args.stamp[0], args.stamp[1])

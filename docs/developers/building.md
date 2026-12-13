@@ -544,25 +544,39 @@ tools/check.sh bazel test //crates/...
 
 ## Make a release
 
-`tools/release.sh` builds and publishes a release from this machine. It builds the signed APKs, the iPod
-app, and the macOS and Linux desktop and terminal packages for both architectures. Publishing needs GitHub CLI
-authentication and a clean tree. It does not build Windows.
+Run `tools/release.sh` with GitHub CLI signed in. Choose a stable version or beta and review the
+notes. The script starts from `origin/master` in a temporary worktree, so local commits and edits
+stay out of the release. Confirm the push to open a `release/v<version>` PR. Stopping here leaves
+the version unpublished.
+
+Squash the version PR after CI passes. Use its number to run **Full release** on the exact merge
+commit, even if `master` has moved. For example, if the PR was #42, run one of these commands.
 
 ```sh
-tools/release.sh                                                       # guided: asks the version, then does every step
-tools/with-resource.py build tools/release.sh --build                  # build and check everything, publish nothing
-tools/with-resource.py build tools/release.sh --publish --beta --live  # publish the source's version as a public beta
+tools/release.sh --from-pr 42         # create a draft for review
+tools/release.sh --from-pr 42 --live  # publish as soon as the release jobs pass
 ```
 
-The guided release can also push the release commit and leave the build to the Full release workflow
-(`release.yml`), which builds Windows too.
+A stable release includes a [Flatpak source recipe](#flathub-flatpak) alongside the installable
+packages. The workflow publishes the tag and assets without writing another commit to `master`.
+
+### Build or publish locally
+
+A local build produces signed APKs, the iPod app and the macOS and Linux desktop and terminal packages.
+Use Full release for Windows. To publish locally, check out the merged release commit with a clean tree
+and the release signing key.
+
+```sh
+tools/with-resource.py build tools/release.sh --build    # build and check without publishing
+tools/with-resource.py build tools/release.sh --publish  # publish a draft from this revision
+```
 
 | Option | Effect |
 | --- | --- |
 | `--build` | Builds into `build/release-<version>/`, and publishes nothing |
 | `--publish` | Builds and publishes without questions, as a draft unless `--live` |
 | `--live` | With `--publish`, publishes the release instead of a draft |
-| `--beta` | Makes a GitHub prerelease, offered only to users with beta updates on |
+| `--beta` | Selects a beta in the guided release. A beta version publishes as a prerelease |
 | `--from DIR` | Verifies and publishes artifacts that release workers built |
 | `--abi arm64-v8a` | Builds the APK for one ABI only |
 | `--jni-libs DIR` | Builds the APK around a core already built, in `DIR/<abi>/` |
@@ -687,8 +701,11 @@ Nothing needs running by hand: `tools/changelog.py --release` and `--retitle` sy
 `tools/check.sh changed` regenerates both files when a change touches `CHANGELOG.md` or `Cargo.lock`
 (commit what it names). The release workflow builds the commit it is given and can't change it, so its first job
 (`tools/release.sh --check-notes`) stops a stable release whose Flatpak files don't match
-`CHANGELOG.md` and `Cargo.lock`. Once a stable release is tagged, `tools/release.sh --publish` runs
-`--stamp` on master and pushes it, so the manifest there always builds the latest release.
+`CHANGELOG.md` and `Cargo.lock`. The version PR sets the source tag and screenshot URLs. The release commit
+cannot contain its own hash, so the publisher adds the exact commit to a copy of the manifest
+in `nori-flatpak-source-<version>.zip`. The archive includes `cargo-sources.json` and `flathub.json`
+from that same revision. Verify it against `SHA256SUMS` and extract it for a pinned source build.
+To install the application directly, use the `.flatpak` file for your architecture.
 
 To build and verify locally with `flatpak-builder`:
 
@@ -751,8 +768,8 @@ The workflows are in `.github/workflows/`:
 | Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
-The Full release workflow takes a `source` revision. With `publish` on, it creates the GitHub release,
-and `draft` off makes it public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and
+Full release can build any `source` revision for testing. With `publish` on, the source must
+already be on `master`. Turn off `draft` to make the release public. Signing needs the secrets `NORI_RELEASE_KEYSTORE_BASE64` and
 `NORI_KEYSTORE_PROPERTIES`.
 
 The nightly's version is `<x.y.z>-nightly.<commit time>`, and nori nightly's updater reads it from the
