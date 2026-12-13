@@ -1,18 +1,13 @@
 //! A plugin's `nori:plugin` custom section, as the SDK's `plugin!` writes it: the one reader of those
 //! bytes, in plain fields. The host maps them to its own kinds; the web client reads them as they are.
 
-/// The newest plugin API this host speaks.
-pub const API: u32 = API_SEARCH_PARTS;
-/// The first API with early search matches.
-pub const API_SEARCH_PARTS: u32 = 9;
-/// The first API with the pipes import.
-pub const API_PIPES: u32 = 8;
-/// The oldest compatible API.
-pub const API_WITHOUT_PIPES: u32 = 7;
+/// The plugin API this host speaks. API 10 gave playlists a seal (`star-kind`, `playlist.starred`), a
+/// changed type, so a plugin built for an older one can't start here.
+pub const API: u32 = 10;
 
 /// Whether this host runs a plugin built for `api`.
 pub fn runs(api: u32) -> bool {
-    matches!(api, API_WITHOUT_PIPES | API_PIPES | API)
+    api == API
 }
 
 /// The extension points in the order of `wit/`'s `plugin` world exports: a section's bits, in turn.

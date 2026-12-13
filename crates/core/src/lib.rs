@@ -55,7 +55,7 @@ const SETTLE: &str = "settle:";
 /// 15 s for a subscription.
 pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
-pub(crate) const MEMBERSHIP_PAGES: [&str; 2] = ["page:artists", "page:albums/"];
+pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
 
 /// Whether page `key` is a library list still settling ([`Core::settle_list`]).
 fn settling(c: &rusqlite::Connection, key: &str) -> bool {

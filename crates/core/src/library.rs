@@ -188,7 +188,9 @@ impl Client {
         marked();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
-        let sent = if self.core.rules().stars_here || nowhere() {
+        // A saved playlist is the account's, never kept on this device.
+        let here = kind != Starrable::Playlist && (self.core.rules().stars_here || nowhere());
+        let sent = if here {
             self.star_here(kind, &id, on).await
         } else if !on && self.core.here.lock().has(kind, &id) {
             let listed = self.core.listed.lock().has(kind, &id);

@@ -77,13 +77,15 @@ impl KeptFavorite {
         Some(KeptFavorite { profile, kind, id: f.id, record: serde_json::from_str(&f.record).ok()?, sealed_ms: f.sealed_ms })
     }
 
-    fn favorite(&self) -> Favorite {
+    /// None for a saved playlist, which only its source keeps, never this device.
+    fn favorite(&self) -> Option<Favorite> {
         let kind = match self.kind {
             Starrable::Song => ItemKind::Song,
             Starrable::Album => ItemKind::Album,
             Starrable::Artist => ItemKind::Artist,
+            Starrable::Playlist => return None,
         };
-        Favorite { kind, id: self.id.clone(), record: self.record.to_string(), sealed_ms: self.sealed_ms }
+        Some(Favorite { kind, id: self.id.clone(), record: self.record.to_string(), sealed_ms: self.sealed_ms })
     }
 }
 
@@ -99,7 +101,7 @@ fn favorites(settings: &Settings) -> Result<Vec<KeptFavorite>, BackupError> {
 /// ([`restored_profile`]).
 fn restore_favorites(settings: &Settings, kept: &[KeptFavorite], backed: &[SavedServer], here: &[SavedServer]) -> Result<(), BackupError> {
     let Some(db) = settings.app_db() else { return Ok(()) };
-    let rows: Vec<(String, Favorite)> = kept.iter().map(|k| (restored_profile(here, backed, &k.profile), k.favorite())).collect();
+    let rows: Vec<(String, Favorite)> = kept.iter().filter_map(|k| Some((restored_profile(here, backed, &k.profile), k.favorite()?))).collect();
     let restored = nori_db::favorites::restore(&mut db.lock(), &rows);
     restored.map_err(|e| database(e.into()))
 }

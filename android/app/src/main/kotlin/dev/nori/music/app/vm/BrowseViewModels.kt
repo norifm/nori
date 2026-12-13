@@ -684,7 +684,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val list: StateFlow<Load<Rows>> = combine(
-        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u)) },
+        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u, emptyList())) },
         combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() }.catch { emit(emptyList()) },
         nori.settings.prefs.map { listOf(it.libraryPinnedPlaylists, it.libraryPinnedAlbums, it.libraryPinnedArtists) }.distinctUntilChanged(),
         order,

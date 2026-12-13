@@ -328,8 +328,10 @@ class PageController: TablePage {
         let kind = head["k"] as? String ?? ""
         let item = Item(head)
         guard !item.external else { return [] }
-        if kind == "album" || kind == "artist" {
-            guard Core.shared.rules.stars else { return [] }
+        // Someone else's playlist its source can save to the account's library (a plugin's): saved there, not pinned here.
+        let saves = kind == "playlist" && head["saves"] as? Bool == true
+        if kind == "album" || kind == "artist" || saves {
+            guard Core.shared.rules.stars || saves else { return [] }
             let on = Core.shared.isFavorite(item)
             let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
             seal.look = look

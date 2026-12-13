@@ -30,7 +30,7 @@ impl Core {
             id,
             name,
             changed_ms: Some(changed_ms),
-            song_count: songs.len() as u32,
+            song_count: Some(songs.len() as u32),
             duration: songs.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: songs.iter().find_map(|s| s.cover_art.clone()),
             mixed: true,
@@ -147,7 +147,7 @@ mod tests {
     fn a_mixed_playlist_keeps_songs_of_any_source() {
         let core = Core::new(String::new(), "home".into(), Default::default()).unwrap();
         let made = core.mixed_playlist_create("Both".into(), vec![song("a", None), song("b", Some("yt"))]).unwrap();
-        assert_eq!((made.name.as_str(), made.song_count, made.duration, made.mixed), ("Both", 2, 20, true));
+        assert_eq!((made.name.as_str(), made.song_count, made.duration, made.mixed), ("Both", Some(2), 20, true));
         core.mixed_playlist_add(made.id.clone(), vec![song("c", Some("nd2"))]).unwrap();
         core.mixed_playlist_edit(made.id.clone(), 2, PlaylistEdit::MoveUp).unwrap();
         core.mixed_playlist_edit(made.id.clone(), 0, PlaylistEdit::Remove).unwrap();

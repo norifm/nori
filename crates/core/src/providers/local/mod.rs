@@ -17,7 +17,7 @@ pub use nori_local::{DevicePlaylist, Files, FoundFile, MediaSource, MusicPlace};
 use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, Stream};
 use crate::browse::{LibrarySection, ProfileRules, SettingsPart};
 use crate::cache_policy::Read;
-use crate::client::{Client, NetResult, Write};
+use crate::client::{Client, NetResult, Starrable, Write};
 use crate::settings::{SavedServer, ServerKind};
 use crate::stream::StreamQuality;
 use crate::transport::Transport;
@@ -207,6 +207,7 @@ impl Provider for Local {
 
     async fn write(&self, client: &Client, w: Write) -> NetResult<()> {
         match w {
+            Write::Star { kind: Starrable::Playlist, .. } => Err(nowhere("place for a saved playlist")),
             Write::Star { kind, id, on } => Ok(reads::star(&client.core, kind, &id, on)?),
             _ => Err(nowhere("write")),
         }
@@ -357,7 +358,7 @@ mod tests {
         assert_eq!(v.iter().map(|g| (g.name.as_str(), g.song_count, g.album_count)).collect::<Vec<_>>(), [("Jazz", 2, 1)]);
 
         let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
-        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", 2)]);
+        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", Some(2))]);
         let Page::Found { v: found_mix } = read(&c, Read::Search { query: "mix".into(), songs: 5, albums: 5, artists: 5 }) else { panic!() };
         assert_eq!(found_mix.playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
         assert_eq!(c.core.local_search("mix".into(), 5).unwrap().playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
@@ -615,7 +616,7 @@ mod tests {
         assert_eq!(v[1].cover_art.as_deref(), Some(dir.join("Hits/01.flac").to_string_lossy().as_ref()), "the file's own");
         assert_eq!(song(&c, "Opening").cover_art.as_deref(), Some(cover.as_str()));
         let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
-        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("Road", 2)], "a file it doesn't have is left out");
+        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("Road", Some(2))], "a file it doesn't have is left out");
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Closing"]);
     }

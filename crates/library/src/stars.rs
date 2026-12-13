@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nori_model::{Album, Artist, ItemKey, Song};
+use nori_model::{Album, Artist, ItemKey, Playlist, Song};
 use nori_net::requests::Starrable;
 
 use crate::pages::Starred;
@@ -15,6 +15,7 @@ pub struct Marks {
     songs: HashMap<String, bool>,
     albums: HashMap<String, bool>,
     artists: HashMap<String, bool>,
+    playlists: HashMap<String, bool>,
 }
 
 impl Marks {
@@ -23,6 +24,7 @@ impl Marks {
             Starrable::Song => &self.songs,
             Starrable::Album => &self.albums,
             Starrable::Artist => &self.artists,
+            Starrable::Playlist => &self.playlists,
         }
     }
 
@@ -31,6 +33,7 @@ impl Marks {
             Starrable::Song => &mut self.songs,
             Starrable::Album => &mut self.albums,
             Starrable::Artist => &mut self.artists,
+            Starrable::Playlist => &mut self.playlists,
         }
     }
 
@@ -78,7 +81,13 @@ impl Marks {
     pub fn overlay(&self, starred: Starred) -> Starred {
         let artists = self.overlay_artists(starred.artists);
         let songs: Vec<Song> = starred.songs.into_iter().filter(|s| self.kept(Starrable::Song, &s.id)).collect();
-        Starred::new(artists, self.overlay_albums(starred.albums), songs)
+        let playlists = self.overlay_playlists(starred.playlists);
+        Starred::new(artists, self.overlay_albums(starred.albums), songs).with_playlists(playlists)
+    }
+
+    /// Saved playlists without those this session unsaved.
+    pub fn overlay_playlists(&self, playlists: Vec<Playlist>) -> Vec<Playlist> {
+        playlists.into_iter().filter(|p| self.kept(Starrable::Playlist, &p.id)).collect()
     }
 
     /// Albums without those this session unstarred (the home page's favourites shelf).
@@ -108,6 +117,7 @@ pub struct Ids {
     songs: HashSet<String>,
     albums: HashSet<String>,
     artists: HashSet<String>,
+    playlists: HashSet<String>,
 }
 
 impl Ids {
@@ -117,6 +127,7 @@ impl Ids {
             songs: starred.songs.iter().map(|s| s.id.clone()).collect(),
             albums: starred.albums.iter().map(|a| a.id.clone()).collect(),
             artists: starred.artists.iter().map(|a| a.id.clone()).collect(),
+            playlists: starred.playlists.iter().map(|p| p.id.clone()).collect(),
         }
     }
 
@@ -125,6 +136,7 @@ impl Ids {
             Starrable::Song => &mut self.songs,
             Starrable::Album => &mut self.albums,
             Starrable::Artist => &mut self.artists,
+            Starrable::Playlist => &mut self.playlists,
         }
     }
 
@@ -134,6 +146,7 @@ impl Ids {
             Starrable::Song => self.songs.contains(id),
             Starrable::Album => self.albums.contains(id),
             Starrable::Artist => self.artists.contains(id),
+            Starrable::Playlist => self.playlists.contains(id),
         }
     }
 
@@ -156,6 +169,7 @@ pub fn with_here(source: Starred, here: Starred) -> Starred {
         first
     }
     Starred::new(join(source.artists, here.artists, |a| &a.id), join(source.albums, here.albums, |a| &a.id), join(source.songs, here.songs, |s| &s.id))
+        .with_playlists(join(source.playlists, here.playlists, |p| &p.id))
 }
 
 #[cfg(test)]

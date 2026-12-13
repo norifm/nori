@@ -109,8 +109,7 @@ The first signed installation pins the author's Ed25519 key. Future updates must
 same key. nori checks the original repository at most once a day. Users can pin a version.
 F-Droid, Flathub and Nix builds ask before updating (`Side::asks_before_updates`).
 
-The SDK chooses the oldest compatible [plugin API](plugin-reference.md#api-version).
-Check that section before using pipes or streaming partial search results.
+The SDK builds for the [plugin API](plugin-reference.md#api-version) this nori runs.
 
 ## Next steps
 

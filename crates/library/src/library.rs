@@ -101,7 +101,7 @@ pub fn downloaded_playlist(mut playlist: Playlist, songs: Vec<Song>) -> Option<c
     if songs.is_empty() {
         return None;
     }
-    playlist.song_count = songs.len() as u32;
+    playlist.song_count = Some(songs.len() as u32);
     playlist.duration = songs.iter().fold(0, |n, s| s.duration.saturating_add(n));
     if playlist.cover_art.is_none() {
         playlist.cover_art = songs.iter().find_map(|s| s.cover_art.clone());
@@ -330,7 +330,7 @@ mod tests {
             s("s1", Some("ar1"), "Pink Floyd", Some("al1"), "Animals", 1),
             s("s3", None, "Loose Artist", None, "", 0),
         ];
-        let pl = Playlist { id: "p1".into(), name: "Mix".into(), song_count: 2, ..Default::default() };
+        let pl = Playlist { id: "p1".into(), name: "Mix".into(), song_count: Some(2), ..Default::default() };
         let lib = downloaded_library_with_playlists(tracks.clone(), vec![pl.clone()]);
         assert_eq!(download_kinds(&lib), [DownloadKind::Albums, DownloadKind::Artists, DownloadKind::Songs, DownloadKind::Playlists]);
         assert_eq!(lib.all_songs.len(), 3);
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!((artist.artist.id.as_str(), artist.albums.len(), artist.songs.len()), ("ar1", 2, 2));
         assert_eq!(artist.queue.origin().kind, nori_model::OriginKind::Downloads);
         let playlist = downloaded_playlist(pl, tracks[..2].to_vec()).unwrap();
-        assert_eq!((playlist.playlist.song_count, playlist.playlist.duration), (2, 240));
+        assert_eq!((playlist.playlist.song_count, playlist.playlist.duration), (Some(2), 240));
         assert_eq!(playlist.queue.origin().kind, nori_model::OriginKind::Downloads);
     }
 

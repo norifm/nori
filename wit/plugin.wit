@@ -1,4 +1,4 @@
-package nori:plugin@7.0.0;
+package nori:plugin@10.0.0;
 
 /// The plugin's page. Its rows are declared in its manifest, so nori draws them while it is not
 /// running; values are kept by nori in the plugin's store.
@@ -222,6 +222,8 @@ interface provider {
         song,
         album,
         artist,
+        /// Someone else's playlist, saved to the account's library.
+        playlist,
     }
 
     variant change {

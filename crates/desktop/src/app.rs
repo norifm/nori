@@ -255,6 +255,8 @@ struct Lists {
     genres: Vec<Card>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
+    /// Others' playlists saved to the account's library, where its source keeps such.
+    favorite_playlists: Vec<Card>,
 }
 
 /// Decoded covers, looked up by the `art` callback while drawing. A missing cover is requested once;
@@ -538,7 +540,9 @@ enum PageShown {
     Artist,
     /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); and
     /// whether it follows the link it was imported from.
-    Playlist { editable: Option<nori_core::Playlist>, imported: bool },
+    /// `saves` while its heart saves it to the account's library, where its source keeps others' playlists
+    /// (a plugin's), rather than pinning it here.
+    Playlist { editable: Option<nori_core::Playlist>, imported: bool, saves: bool },
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
@@ -2815,13 +2819,13 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false, saves: false }),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, saves: false }),
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
@@ -3126,6 +3130,7 @@ impl App {
             Data::Page(PageGot::Favorites(v)) => {
                 self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
                 self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
+                self.lists.favorite_playlists = v.playlists.iter().map(shared_playlist_card).collect();
                 self.show_favorites();
                 if ui.get_view() != View::Favorites {
                     return;
@@ -3198,7 +3203,14 @@ impl App {
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Playlist(d)) if shown => {
-                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
+                // Someone else's playlist its source can save: the heart saves it there, as on Android.
+                let saves = d.playlist.starred.is_some();
+                if let Some(listed) = d.playlist.starred {
+                    ui.set_page_pinnable(true);
+                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
+                } else {
+                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
+                }
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
@@ -3213,7 +3225,7 @@ impl App {
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 let imported = d.imported && editable.is_some();
-                self.page = Some(PageShown::Playlist { editable, imported });
+                self.page = Some(PageShown::Playlist { editable, imported, saves });
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(d.songs);
                 self.page_actions(PageKind::Playlist { imported });
@@ -3601,6 +3613,7 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         put_cards(ui.get_favorite_albums(), kept_cards(&find, &self.lists.favorite_albums), |m| ui.set_favorite_albums(m));
         put_cards(ui.get_favorite_artists(), kept_cards(&find, &self.lists.favorite_artists), |m| ui.set_favorite_artists(m));
+        put_cards(ui.get_favorite_playlists(), kept_cards(&find, &self.lists.favorite_playlists), |m| ui.set_favorite_playlists(m));
     }
 
     /// Re-applies the find filter to every list.
@@ -5238,6 +5251,13 @@ impl App {
             PageLayout::Album => nori_core::client::Starrable::Album,
             PageLayout::Artist => nori_core::client::Starrable::Artist,
             PageLayout::List => {
+                if let (Some(PageShown::Playlist { saves: true, .. }), Some(Fetch::Playlist(id, PlaylistAt::Source { source }))) = (&self.page, &self.page_fetch) {
+                    let on = !ui.get_page_starred();
+                    ui.set_page_starred(on);
+                    let (source, id) = (source.clone(), id.clone());
+                    self.on_session(|s| s.star(source, nori_core::client::Starrable::Playlist, id, on));
+                    return;
+                }
                 if let (true, Some(Fetch::Playlist(id, at)), Some(s)) = (ui.get_page_pinnable(), &self.page_fetch, &self.session) {
                     let on = !ui.get_page_starred();
                     ui.set_page_starred(on);
@@ -8998,19 +9018,22 @@ fn card_playlist(c: &Card) -> nori_core::Playlist {
 
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
 fn playlist_card(p: &nori_core::Playlist) -> Card {
-    let sub = match &p.comment {
-        Some(line) if p.song_count == 0 => line.clone(),
-        _ => words::songs(p.song_count as usize),
+    let sub = match (p.song_count, &p.comment) {
+        (Some(0) | None, Some(line)) => line.clone(),
+        (Some(n), _) => words::songs(n as usize),
+        (None, None) => String::new(),
     };
-    Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
+    Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count.unwrap_or(0) as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
 
 /// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
 fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
     let mut card = playlist_card(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-        let count = words::songs(p.song_count as usize);
-        card.sub = if p.song_count > 0 { format!("{owner} · {count}").into() } else { owner.into() };
+        card.sub = match p.song_count.filter(|n| *n > 0) {
+            Some(n) => format!("{owner} · {}", words::songs(n as usize)).into(),
+            None => owner.into(),
+        };
     }
     card
 }
@@ -14873,7 +14896,7 @@ pub(crate) mod tests {
             id: id.into(),
             name: name.into(),
             owner: owner.map(String::from),
-            song_count: songs,
+            song_count: Some(songs),
             ..Default::default()
         };
         let own = vec![playlist_card(&p("p1", "Late Night", Some("alice"), 18)), playlist_card(&p("p2", "Ambient Study", Some("alice"), 24))];

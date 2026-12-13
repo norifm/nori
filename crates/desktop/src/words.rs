@@ -1310,9 +1310,9 @@ pub fn added_to_playlist(name: &str) -> String {
 }
 
 /// What a playlist the picker offers has of the `asked` songs: its `count` of songs when none, else how many.
-pub fn playlist_holds(holds: u32, asked: u32, count: u32) -> String {
+pub fn playlist_holds(holds: u32, asked: u32, count: Option<u32>) -> String {
     match holds {
-        0 => songs(count as usize),
+        0 => count.map(|n| songs(n as usize)).unwrap_or_default(),
         _ if holds == asked => tr_plural("playlist_has_all", asked as u64, "Has it", "Has all %d"),
         _ => message(tr("Has {holds} of {asked}"), &[("holds", holds.to_string()), ("asked", asked.to_string())]),
     }

@@ -343,7 +343,7 @@ fn stage(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown:
     // Read at every start in place of the wasm.
     fs::write(staged.staging.join(MANIFEST), &section).map_err(unwritable)?;
     keep_record(&staged.staging, &record).map_err(unwritable)?;
-    let missing = runtime::missing(&runtime::component(&staged.staging)?.0, staged.manifest.api);
+    let missing = runtime::missing(&runtime::component(&staged.staging)?.0);
     if !missing.is_empty() {
         return Err(Refusal::Needs(missing));
     }

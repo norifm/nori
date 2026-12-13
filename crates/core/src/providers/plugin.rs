@@ -253,7 +253,7 @@ fn page(read: &Read, p: w::Page, cover_sizes: &[u32]) -> Option<Page> {
         (Read::TopSongs { .. }, w::Page::Artist(a)) => Page::Songs { v: a.top_songs.into_iter().map(song).collect() },
         (Read::StarredItems, w::Page::Found(f)) => {
             let f = found(f);
-            Page::StarredPage { v: Starred { artists: f.artists, albums: f.albums, songs: f.songs, ..Default::default() } }
+            Page::StarredPage { v: Starred { artists: f.artists, albums: f.albums, songs: f.songs, playlists: f.playlists, ..Default::default() } }
         }
         (Read::SongPage { .. }, w::Page::Songs(v)) => Page::Found { v: SearchResult { songs: v.into_iter().map(song).collect(), ..Default::default() } },
         (_, w::Page::Songs(v)) => Page::Songs { v: v.into_iter().map(song).collect() },
@@ -301,6 +301,7 @@ fn change(c: Write) -> Option<w::Change> {
         Starrable::Song => w::StarKind::Song,
         Starrable::Album => w::StarKind::Album,
         Starrable::Artist => w::StarKind::Artist,
+        Starrable::Playlist => w::StarKind::Playlist,
     };
     Some(match c {
         Write::Star { kind, id, on } => w::Change::Star((star(kind), id, on)),

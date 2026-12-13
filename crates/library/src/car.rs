@@ -261,7 +261,7 @@ pub fn playlist_folder(p: &Playlist) -> BrowseFolder {
         mix: None,
         title: p.name.clone(),
         subtitle: None,
-        songs: Some(p.song_count),
+        songs: p.song_count,
         art: cover(&p.cover_art),
         group: None,
         style: CarStyle::List,

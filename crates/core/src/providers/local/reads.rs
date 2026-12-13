@@ -143,7 +143,7 @@ pub(crate) fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
         let list = Playlist {
             id: nori_local::playlist::id(&f.path),
             name: f.name,
-            song_count: listed.len() as u32,
+            song_count: Some(listed.len() as u32),
             duration: listed.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: listed.iter().find_map(|s| s.cover_art.clone()),
             ..Default::default()
@@ -197,6 +197,8 @@ pub(super) fn star(core: &Core, kind: Starrable, id: &str, on: bool) -> Result<(
         Starrable::Song => ItemKind::Song,
         Starrable::Album => ItemKind::Album,
         Starrable::Artist => ItemKind::Artist,
+        // Refused before (LocalProvider::write): its playlists are files of its own.
+        Starrable::Playlist => return Ok(()),
     };
     let mut c = core.db.lock();
     let tx = c.transaction()?;
