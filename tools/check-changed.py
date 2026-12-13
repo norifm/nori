@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the changed crates' tests and Clippy through the shared build queue."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -32,14 +33,20 @@ def add_file(digest, path):
         pass
 
 
-def versions():
-    for command in (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
-                    ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"]):
-        if shutil.which(command[0]):
-            yield subprocess.check_output(command, stderr=subprocess.DEVNULL)
-
-
 def fingerprints(packages, build):
+    # Read the checkout while the tools start. Hash their replies in a fixed order.
+    commands = (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
+                ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        versions = [pool.submit(subprocess.check_output, cmd, stderr=subprocess.DEVNULL)
+                    for cmd in commands if shutil.which(cmd[0])]
+        shared, tree, crate_files = file_fingerprints(packages, build)
+    for version in versions:
+        shared.update(version.result() + b"\0")
+    return shared, tree, crate_files
+
+
+def file_fingerprints(packages, build):
     # Every manifest can affect feature unification, including in an unrelated crate.
     shared = hashlib.sha256()
     tree = hashlib.sha256()
@@ -59,9 +66,6 @@ def fingerprints(packages, build):
     for variable in ("NORI_BEAT_THIS", "NORI_BEAT_THIS_CKPT"):
         if os.getenv(variable):
             add_file(shared, os.environ[variable])
-    for version in versions():
-        shared.update(version + b"\0")
-
     return shared, tree, crate_files
 
 
