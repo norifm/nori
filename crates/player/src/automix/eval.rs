@@ -1032,17 +1032,32 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     done.into_iter().map(|d| d.1).collect()
 }
 
-/// Every harness song (the corpus and [`mix_songs`]) rendered and analysed, once per process.
-pub fn analysed(name: &str) -> &'static (Analysis, Truth) {
-    static ALL: std::sync::OnceLock<Vec<(&'static str, (Analysis, Truth))>> = std::sync::OnceLock::new();
+struct Recording {
+    name: &'static str,
+    result: (Analysis, Truth),
+    audio: Option<Vec<f32>>,
+}
+
+fn recording(name: &str) -> &'static Recording {
+    static ALL: std::sync::OnceLock<Vec<Recording>> = std::sync::OnceLock::new();
     let all = ALL.get_or_init(|| {
-        let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
+        let pairs = mix_pairs();
+        // Render the corpus first so we can free most samples before keeping the mix tracks.
+        let songs: Vec<Song> = corpus_all().into_iter().chain(mix_songs()).collect();
         par_map(&songs, |song| {
+            let name = song.name;
             let (x, truth) = song.render();
-            (song.name, (analyse(song.name, &x, song.rate), truth))
+            let result = (analyse(name, &x, song.rate), truth);
+            let audio = pairs.iter().any(|&(a, b)| a == name || b == name).then_some(x);
+            Recording { name, result, audio }
         })
     });
-    &all.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no song {name}")).1
+    all.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no song {name}"))
+}
+
+/// Every harness song (the corpus and [`mix_songs`]) rendered and analyzed once per process.
+pub fn analysed(name: &str) -> &'static (Analysis, Truth) {
+    &recording(name).result
 }
 
 /// Scores `songs`.
@@ -1179,19 +1194,17 @@ fn loudness_bump(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate:
     let mut mixed = seg_a;
     m.process(&mut mixed, &seg_b);
     let pre = at(8_000);
-    let before: Vec<f32> = xa[o0.saturating_sub(pre).min(xa.len())..o0.min(xa.len())].to_vec();
+    let before = &xa[o0.saturating_sub(pre).min(xa.len())..o0.min(xa.len())];
     let b_end = i0 + (p.in_song_ms(p.duration_ms as f64) * rate / 1000.0) as usize;
-    let after: Vec<f32> = xb[b_end.min(xb.len())..(b_end + pre).min(xb.len())].to_vec();
-    let mut heard = before.clone();
-    heard.extend(&mixed);
-    heard.extend(&after);
+    let after = &xb[b_end.min(xb.len())..(b_end + pre).min(xb.len())];
+    let heard = [before, &mixed, after].concat();
     let st = short_term(&heard, rate);
     let median = |x: &[f32]| {
         let mut v = short_term(x, rate);
         v.sort_by(|a, b| a.total_cmp(b));
         v.get(v.len() / 2).copied().unwrap_or(-70.0)
     };
-    let reference = median(&before).max(median(&after));
+    let reference = median(before).max(median(after));
     // Windows (every 100 ms, 3 s long) that end inside the mix or up to 1.5 s after it.
     let (w0, w1) = ((before.len() as f64 / rate * 10.0) as usize, ((before.len() + n) as f64 / rate * 10.0 + 15.0) as usize);
     let peak = (w0.saturating_sub(30)..w1.saturating_sub(30).min(st.len())).map(|j| st[j]).fold(f64::MIN, f64::max);
@@ -1453,22 +1466,16 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
 
 /// Plans every pair in `style`, at its length and tempo limits, and scores the plans.
 pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
-    // Render each unique song referenced by `mix_pairs` once per process rather than once per pair and style.
-    static AUDIO: std::sync::OnceLock<Vec<(&'static str, Vec<f32>)>> = std::sync::OnceLock::new();
-    let rendered = AUDIO.get_or_init(|| {
-        let pairs = mix_pairs();
-        let mut names: Vec<&'static str> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
-        names.sort_unstable();
-        names.dedup();
-        let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
-        par_map(&names, |&name| (name, songs.iter().find(|s| s.name == name).expect("a harness song").render().0))
-    });
-    let audio = |name: &str| rendered.iter().find(|(n, _)| *n == name).expect("a mix song").1.as_slice();
+    let deck = |name: &str| {
+        let track = recording(name);
+        let audio = track.audio.as_deref().expect("each song in mix_pairs keeps its samples");
+        (&track.result.0, &track.result.1, audio)
+    };
     let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() };
     par_map(&mix_pairs(), |(a, b)| {
-        let ((ta, wa), (tb, wb)) = (analysed(a), analysed(b));
+        let ((ta, wa, xa), (tb, wb, xb)) = (deck(a), deck(b));
         let p = plan::plan(Some(&ta.track), Some(&tb.track), ta.track.duration_ms, tb.track.duration_ms, &settings);
-        score_mix(&p, wa, wb, (audio(a), audio(b), 44_100.0))
+        score_mix(&p, wa, wb, (xa, xb, 44_100.0))
     })
 }
 
