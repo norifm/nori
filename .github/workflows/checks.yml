@@ -112,8 +112,15 @@ jobs:
           PARTITION: hash:${{ matrix.shard }}/${{ strategy.job-total }}
         shell: bash
         run: |
+          fixtures() {
+            find ~/.cache/nori-tests/plugin-fixture/{wasm,cwasm} -type f \( -name '*.cwasm' -o -name '*.wasm' \) -printf '%f\n' 2>/dev/null | sort || true
+          }
+          fixtures > "$RUNNER_TEMP/fixture-list"
+          echo "Restored fixture and native plugin files: $(wc -l < "$RUNNER_TEMP/fixture-list")"
           cargo nextest run --cargo-verbose --status-level pass --partition "$PARTITION" --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"} 2>&1 |
             grep --line-buffered -Ev '^ +(Fresh |Running `|PASS +\[ +0\.)'
+          echo "New fixture and native plugin files"
+          comm -13 "$RUNNER_TEMP/fixture-list" <(fixtures)
       # Only one runner needs to run doctests or publish the shared caches.
       - if: matrix.shard == 1
         run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
