@@ -52,9 +52,10 @@ impl Client {
         if data["status"] != "ok" {
             return Err(NetError::PlaylistReadOnly);
         }
-        for prefix in crate::cache_policy::PLAYLIST_PAGES {
-            self.core.cache_stale(prefix)?;
+        if let Some(key) = self.playlist_key(id) {
+            self.core.playlist_written(&key, false)?;
         }
+        self.core.cache_stale("page:playlists")?;
         Ok(())
     }
 }

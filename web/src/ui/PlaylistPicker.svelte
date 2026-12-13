@@ -1,9 +1,6 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
-  // Adding songs to a playlist, as Spotify's picker: a field that finds a playlist as it is typed in, or
-  // names a new one; the playlists under it, each saying what it has of the songs already (the core's
-  // `playlist_choices`), a click adding the ones it lacks. One that has them all is checked and takes
-  // nothing. New playlist with nothing typed asks for its name in the field, as the desktop's turns into one.
+  // The search doubles as the name of a new playlist. Each existing playlist takes the songs it lacks.
   import { ask } from "../rpc";
   import { library } from "../state/library.svelte";
   import { sources } from "../state/sources.svelte";
@@ -19,7 +16,6 @@
   const p = $derived(ui.picking!);
   let name = $state("");
   let field = $state<HTMLInputElement>();
-  /** New playlist was pressed with nothing typed: the field asks for its name. */
   let naming = $state(false);
   const typed = $derived(name.trim());
   /** The playlists the typed name finds (the core's `filter_value_matches`), as places in `of`. */
@@ -27,7 +23,7 @@
   $effect(() => {
     const all = p.choices ?? [];
     const q = typed;
-    if (!q) return void (kept = undefined);
+    if (!q || naming) return void (kept = undefined);
     let gone = false;
     void ask<string>("filter_values", all.map((c) => c.playlist.name), q).then((r) => !gone && (kept = { of: all, at: (JSON.parse(r) as { kept: number[] }).kept }));
     return () => {
@@ -43,33 +39,32 @@
     if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds })) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
-    if (!typed) {
+    if (!naming) {
       naming = true;
+      name = typed;
       field?.focus();
       return;
     }
-    const [name, songs] = [typed, p.songs];
+    if (!typed) return;
+    const [title, songs] = [typed, p.songs];
     close();
-    if (await changePlaylist({ kind: "createPlaylist", name, songs })) ui.say(W.addedTo(name));
+    if (await changePlaylist({ kind: "createPlaylist", name: title, songs })) ui.say(W.addedTo(title));
   }
 </script>
 
 <dialog class="card" id="playlist-picker" bind:this={dialog} onclose={close}>
-  <h2>{W.addToPlaylist}</h2>
-  <form
-    class="field"
-    onsubmit={(e) => {
-      e.preventDefault();
-      void create();
-    }}
-  >
-    <Icon name="search" />
-    <input bind:this={field} bind:value={name} placeholder={naming ? W.playlistName : W.findOrName} aria-label={naming ? W.playlistName : W.findOrName} autocomplete="off" />
+  <h2>{naming ? W.newPlaylist : W.addToPlaylist}</h2>
+  <form class="field" onsubmit={(e) => { e.preventDefault(); void create(); }}>
+    {#if !naming}<Icon name="search" />{/if}
+    <input bind:this={field} bind:value={name} placeholder={naming ? W.playlistName : W.search} aria-label={naming ? W.playlistName : W.findOrName} autocomplete="off" />
+    {#if naming}
+      <button class="text-action" disabled={!typed}>{W.save}</button>
+    {:else}
+      {@const label = typed ? W.newPlaylistNamed(typed) : W.newPlaylist}
+      <button class="text-action" aria-label={label} title={label}>{W.newPlaylist}</button>
+    {/if}
   </form>
-  <div class="group">
-    <button class="group-row row new" onclick={() => void create()}><Icon name="plus" /><span class="words">{typed ? W.newPlaylistNamed(typed) : W.newPlaylist}</span></button>
-  </div>
-  {#if found.length}
+  {#if !naming && found.length}
     <div class="group list">
       {#each found as c, ki (keyAt(found, ki, (c) => itemKey(c.playlist.id, c.playlist)))}
         {@const full = c.adds.length === 0}
@@ -89,6 +84,7 @@
     max-height: min(600px, calc(100dvh - 64px));
   }
   .field {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 8px;

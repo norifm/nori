@@ -243,17 +243,34 @@ impl SavedPage {
     }
 }
 
-pub(crate) const PLAYLIST_PAGES: &[&str] = &["page:playlist/", "page:playlists"];
+pub(crate) const STAR_PAGES: &[&str] = &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"];
 
-/// The pages a write makes stale, as key prefixes, for every provider.
-pub(crate) fn stale(w: &Write) -> &'static [&'static str] {
-    match w {
-        // What lists hearts, and the pages whose items show them.
-        Write::Star { .. } => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
-        Write::CreatePlaylist { .. } => &["page:playlists"],
-        Write::AddToPlaylist { .. } | Write::RemoveFromPlaylist { .. } | Write::RenamePlaylist { .. } | Write::ReplacePlaylist { .. } | Write::DeletePlaylist { .. } => PLAYLIST_PAGES,
-        Write::CreateRadio { .. } | Write::DeleteRadio { .. } => &["page:radio"],
-        Write::Scrobble { .. } | Write::SaveQueue { .. } => &[],
+impl Client {
+    /// Prefixes and the exact playlist page affected by a write.
+    pub(crate) fn stale(&self, w: &Write) -> (&'static [&'static str], Option<String>) {
+        match w {
+            Write::Star { .. } => (STAR_PAGES, None),
+            Write::CreatePlaylist { .. } => (&["page:playlists"], None),
+            Write::AddToPlaylist { id, .. } | Write::RemoveFromPlaylist { id, .. } | Write::RenamePlaylist { id, .. }
+            | Write::ReplacePlaylist { id, .. } | Write::DeletePlaylist { id } => (&["page:playlists"], self.playlist_key(id)),
+            Write::CreateRadio { .. } | Write::DeleteRadio { .. } => (&["page:radio"], None),
+            Write::Scrobble { .. } | Write::SaveQueue { .. } => (&[], None),
+        }
+    }
+
+    pub(crate) fn playlist_key(&self, id: &str) -> Option<String> {
+        self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
+    }
+
+    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window.
+    pub(crate) async fn picker_page(&self, p: &Playlist) -> NetResult<Option<Page>> {
+        let read = Read::PlaylistById { id: p.id.clone() };
+        let Some(changed) = p.changed_ms else { return self.cached_or_fetched(read).await };
+        let stored = self.read_stored_within(read.clone(), DAY)?;
+        if stored.fresh && matches!(&stored.page, Some(Page::PlaylistPage { v }) if v.playlist.changed_ms == Some(changed)) {
+            return Ok(stored.page);
+        }
+        Ok(self.read_refresh(read, stored.digest).await?.or(stored.page))
     }
 }
 

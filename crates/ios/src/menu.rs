@@ -225,20 +225,37 @@ pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, lasts: 
     }
 }
 
-/// The playlists offered for song `index` of list `list`, or for the queue when `index` is negative.
-/// Blocks. The action's value is the list of playlist rows.
+/// A negative index selects the whole list.
+fn picker_songs(list: u64, index: i32) -> Vec<Song> {
+    if index >= 0 {
+        song_at(list, index).into_iter().collect()
+    } else {
+        crate::pages::list_songs(list).map(|(songs, _)| songs).unwrap_or_default()
+    }
+}
+
+/// The positions matching a search of the playlist names, as JSON to free.
+///
+/// # Safety
+/// Both strings are NUL-terminated UTF-8. `names` is a JSON array.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_matches(names: *const c_char, query: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        let names = serde_json::from_str(&c_text(names)).unwrap_or_default();
+        owned(&json!(nori_core::browse::matching_choices(names, &c_text(query))))
+    })
+}
+
+/// The playlists offered for a song, album or queue. Blocks.
 #[no_mangle]
 pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_char {
     nori_core::door::door(|| {
-        let songs = if index < 0 {
-            queue_songs()
-        } else {
-            song_at(list, index).into_iter().collect()
-        };
+        let songs = picker_songs(list, index);
         let Some((client, core)) = server() else { return std::ptr::null_mut() };
         if songs.is_empty() {
             return action(Ok(Vec::<Value>::new()));
         }
+        let positions: std::collections::HashMap<_, _> = songs.iter().enumerate().rev().map(|(i, s)| (s.key(), i)).collect();
         let choices = nori_core::transport::block_on(client.playlist_choices(songs));
         action(choices.map(|choices| {
             let prefs = core.session.settings.current().unwrap_or_default();
@@ -246,6 +263,9 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
             choices.into_iter().map(|c| {
                 let p = c.playlist;
                 let mut row = crate::pages::playlist_json(&p);
+                let adds: Vec<_> = c.adds.iter().filter_map(|s| positions.get(&s.key())).collect();
+                row["disabled"] = json!(adds.is_empty());
+                row["choice"] = json!(json!([row["ref"], adds]).to_string());
                 if several && !p.mixed {
                     let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
                     let name = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source)
@@ -258,71 +278,48 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
     })
 }
 
-/// Adds song `index` of list `list` to playlist `playlist` (its item's `ref`). Blocks. The action
-/// value is true when taken and false when the playlist takes only its own source's songs.
+/// Adds only the songs missing from the selected playlist. Blocks.
 ///
 /// # Safety
-/// `playlist` is NUL-terminated UTF-8.
+/// `choice` is the picker's NUL-terminated UTF-8 choice.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, playlist: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(list, index) else { return std::ptr::null_mut() };
-        changed(ItemRef::taken(&c_text(playlist)).playlist(), PlaylistChange::Add { songs: vec![song] })
+        let Ok((playlist, adds)) = serde_json::from_str::<(String, Vec<usize>)>(&c_text(choice)) else { return std::ptr::null_mut() };
+        let asked = picker_songs(list, index);
+        let Some(songs) = adds.into_iter().map(|i| asked.get(i).cloned()).collect::<Option<Vec<_>>>() else { return std::ptr::null_mut() };
+        if songs.is_empty() {
+            return std::ptr::null_mut();
+        }
+        changed(ItemRef::taken(&playlist).playlist(), PlaylistChange::Add { songs })
     })
 }
 
-/// Makes playlist `name` holding song `index` of list `list`. Blocks. The action value is true when done.
+/// Makes a playlist holding the selected songs. Blocks.
 ///
 /// # Safety
 /// `name` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_playlist_create(list: u64, index: i32, name: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(list, index) else { return std::ptr::null_mut() };
+        let songs = picker_songs(list, index);
         let name = c_text(name);
-        if name.trim().is_empty() {
-            return std::ptr::null_mut();
-        }
-        made(&name, vec![song]).map_or(std::ptr::null_mut(), |r| action(r.map(|()| true)))
-    })
-}
-
-/// The queue shown, in play order.
-fn queue_songs() -> Vec<Song> {
-    with_session(|s| {
-        let q = s.queue_shown(None);
-        q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect()
-    })
-    .unwrap_or_default()
-}
-
-/// Adds the whole queue to playlist `playlist` (its item's `ref`). Blocks; as [`nori_ios_playlist_add`].
-///
-/// # Safety
-/// `playlist` is NUL-terminated UTF-8.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_queue_playlist_add(playlist: *const c_char) -> *mut c_char {
-    nori_core::door::door(|| {
-        let (playlist, songs) = (ItemRef::taken(&c_text(playlist)).playlist(), queue_songs());
-        if songs.is_empty() {
-            return std::ptr::null_mut();
-        }
-        changed(playlist, PlaylistChange::Add { songs })
-    })
-}
-
-/// Makes playlist `name` holding the whole queue. Blocks. The action value is true when done.
-///
-/// # Safety
-/// `name` is NUL-terminated UTF-8.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_queue_playlist_create(name: *const c_char) -> *mut c_char {
-    nori_core::door::door(|| {
-        let (name, songs) = (c_text(name), queue_songs());
         if name.trim().is_empty() || songs.is_empty() {
             return std::ptr::null_mut();
         }
         made(&name, songs).map_or(std::ptr::null_mut(), |r| action(r.map(|()| true)))
+    })
+}
+
+/// Keep the queue the picker opens on, in play order, even if playback moves on.
+#[no_mangle]
+pub extern "C" fn nori_ios_keep_queue() -> u64 {
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let q = s.queue_shown(None);
+            let songs = q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect();
+            keep_list(0, songs, None)
+        }).unwrap_or_default()
     })
 }
 

@@ -1150,6 +1150,30 @@ pub(crate) mod tests {
         assert_eq!(c.new_playlist_in(vec![theirs("f-1")]), Some(NewPlaylist::InSource { source: Some("yt".into()) }), "signed in, the service makes playlists");
     }
 
+    #[test]
+    fn playlist_picker_sorts_across_sources_and_remembers_undated_edits() {
+        let (c, wire) = merged();
+        c.core.mixed_playlist_create("Device".into(), Vec::new()).unwrap();
+        c.core.db.lock().execute("UPDATE mixed_playlists SET changed_ms=1 WHERE server=sid()", []).unwrap();
+        let list = r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"a","name":"Server","changed":"2024-01-02T09:30:00Z"},{"id":"b","name":"Undated"}]}}}"#;
+        let a = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"a","name":"Server","changed":"2024-01-02T09:30:00Z"}}}"#;
+        let b = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"b","name":"Undated"}}}"#;
+        let names = || block(c.clone().playlist_choices(vec![crate::Song::only_id("s1".into())])).unwrap()
+            .into_iter().map(|choice| choice.playlist.name).collect::<Vec<_>>();
+        wire.answer(list);
+        wire.answer(a);
+        wire.answer(b);
+        assert_eq!(names(), ["Server", "Device", "Undated"]);
+        wire.answer(crate::client::tests::OK);
+        block(c.write(crate::client::Write::AddToPlaylist { id: "b".into(), song_ids: vec!["s2".into()] })).unwrap();
+        wire.answer(list);
+        wire.answer(b);
+        assert_eq!(names(), ["Undated", "Server", "Device"]);
+        let asked = wire.asked().len();
+        assert_eq!(names(), ["Undated", "Server", "Device"]);
+        assert_eq!(wire.asked().len(), asked);
+    }
+
     /// A playlist is changed where it is kept: nori's own on this device, with nothing sent; a source's
     /// in that source, which refuses another source's songs as data, sending nothing.
     #[test]

@@ -4546,6 +4546,7 @@ component Field inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        @children
     }
 }
 
@@ -10591,8 +10592,12 @@ export component AppWindow inherits Window {
     in-out property <bool> picker-open;
     in property <bool> picker-loading;
     in property <[PlaylistChoice]> picker-choices;
+    in-out property <string> picker-query;
+    pure callback trimmed(string) -> string;
+    property <string> typed-name: root.trimmed(root.picker-query);
+    pure callback filter-playlists([PlaylistChoice], string) -> [int];
+    property <[int]> picker-matches: root.filter-playlists(root.picker-choices, root.picker-query);
     in-out property <bool> picker-naming;
-    in-out property <string> picker-name;
     callback add-to-playlist(int);
     callback add-to-new-playlist(string);
     // The playlist shown can be changed (the core's `playlist_editable`): its list head renames and deletes it.
@@ -15850,50 +15855,43 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Add to playlist: New playlist first, which takes its name in its place, then the playlists, each
-        // saying what it has of the song; picking one adds it.
+        // A search also supplies the name for a new playlist.
         if root.picker-open: Dialog {
-            title: L10n.t("Add to playlist");
+            title: root.picker-naming ? L10n.t("New playlist") : L10n.t("Add to playlist");
             dismissed => { root.picker-open = false; }
             if root.picker-loading: Text {
                 text: L10n.t("Loading playlists…");
                 color: Theme.dim;
             }
-            if !root.picker-loading: DialogGroup {
-                if !root.picker-naming: MenuLine {
-                    icon: Icons.plus;
-                    text: L10n.t("New playlist");
-                    divider: false;
-                    clicked => { root.picker-naming = true; }
+            if !root.picker-loading: pick-field := Field {
+                icon: root.picker-naming ? NoGlyph.glyph : Icons.search;
+                placeholder: root.picker-naming ? L10n.t("Playlist name") : L10n.t("Search");
+                text <=> root.picker-query;
+                accepted => {
+                    if root.picker-naming && root.typed-name != "" { root.add-to-new-playlist(root.typed-name); }
                 }
-                if root.picker-naming: HorizontalLayout {
-                    spacing: 8px;
-                    Field {
-                        height: 32px;
-                        border-radius: MenuShape.inner;
-                        clip: true;
-                        icon: Icons.plus;
-                        placeholder: L10n.t("Playlist name");
-                        text <=> root.picker-name;
-                        init => { self.take-focus(); }
-                        accepted => {
-                            if root.picker-name != "" {
-                                root.add-to-new-playlist(root.picker-name);
-                            }
-                        }
-                    }
-                    Capsule {
-                        y: (parent.height - self.height) / 2;
-                        text: L10n.t("Create");
-                        clicked => {
-                            if root.picker-name != "" {
-                                root.add-to-new-playlist(root.picker-name);
-                            }
+                TextButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.picker-naming ? L10n.t("Create") : L10n.t("New playlist");
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    opacity: root.picker-naming && root.typed-name == "" ? 0.4 : 1;
+                    clicked => {
+                        if !root.picker-naming {
+                            root.picker-query = root.typed-name;
+                            root.picker-naming = true;
+                            pick-field.take-focus();
+                        } else if root.typed-name != "" {
+                            root.add-to-new-playlist(root.typed-name);
                         }
                     }
                 }
             }
-            if root.picker-choices.length > 0: Flickable {
+            if !root.picker-naming && root.picker-choices.length > 0 && root.picker-matches.length == 0: Text {
+                text: L10n.t("Nothing matches");
+                color: Theme.dim;
+            }
+            if !root.picker-naming && root.picker-matches.length > 0: Flickable {
                 content-width: self.width;
                 vertical-stretch: 1;
                 min-height: min(choices.preferred-height, 120px);
@@ -15901,13 +15899,14 @@ export component AppWindow inherits Window {
                 content-height: choices.preferred-height;
                 choices := DialogGroup {
                     width: parent.width;
-                    for c[i] in root.picker-choices: ChoiceLine {
-                        picture: root.art(c.art, 0, root.covers-rev);
-                        title: c.title;
-                        line: c.sub;
-                        full: c.full;
-                        divider: i < root.picker-choices.length - 1;
-                        clicked => { root.add-to-playlist(i); }
+                    for at[i] in root.picker-matches: ChoiceLine {
+                        property <PlaylistChoice> c: root.picker-choices[at];
+                        picture: root.art(self.c.art, 0, root.covers-rev);
+                        title: self.c.title;
+                        line: self.c.sub;
+                        full: self.c.full;
+                        divider: i < root.picker-matches.length - 1;
+                        clicked => { root.add-to-playlist(at); }
                     }
                 }
             }

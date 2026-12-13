@@ -135,9 +135,7 @@ impl Client {
     }
 
     /// The playlists `songs` may be added to, each with the ones it lacks ([`crate::menus::playlist_choices`]):
-    /// in a profile of several sources nori's own first, then the playlists of each source the account
-    /// may change, those that take the songs first ([`crate::menus::playlist_refusal`]). Each page is
-    /// the stored one while fresh, else asked, the playlists' together.
+    /// newest edit first across sources. Playlists that cannot take the songs come last.
     pub async fn playlist_choices(self: Arc<Self>, songs: Vec<Song>) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
         let mut held = Vec::new();
         if !self.core.others().is_empty() {
@@ -164,6 +162,8 @@ impl Client {
             });
             if takes { held.extend(theirs) } else { refused.extend(theirs) }
         }
+        // Stable for equal or unknown edit times.
+        held.sort_by_key(|(p, _)| std::cmp::Reverse(p.changed_ms));
         held.extend(refused);
         Ok(crate::menus::playlist_choices(held, &songs))
     }
@@ -228,10 +228,22 @@ impl Client {
         if !read {
             return Ok(mine.into_iter().map(|p| (p, None)).collect());
         }
-        let pages = futures_util::future::join_all(mine.iter().map(|p| self.cached_or_fetched(Read::PlaylistById { id: p.id.clone() }))).await;
-        Ok(mine.into_iter().zip(pages).filter_map(|(p, page)| match page {
-            Ok(Some(Page::PlaylistPage { v })) => crate::menus::playlist_editable(&v.playlist, &user, playlists).then_some((p, Some(v.songs))),
-            _ => Some((p, None)),
+        let pages = futures_util::future::join_all(mine.iter().map(|p| self.picker_page(p))).await;
+        Ok(mine.into_iter().zip(pages).filter_map(|(mut p, page)| {
+            let songs = if let Ok(Some(Page::PlaylistPage { v })) = page {
+                if !crate::menus::playlist_editable(&v.playlist, &user, playlists) {
+                    return None;
+                }
+                Some(v.songs)
+            } else {
+                None
+            };
+            // A local edit can rank an undated playlist, but cannot validate a cached page.
+            if p.changed_ms.is_none() {
+                let key = self.playlist_key(&p.id)?;
+                p.changed_ms = self.core.kv_get(&format!("edited:{key}")).and_then(|at| at.parse().ok());
+            }
+            Some((p, songs))
         }).collect())
     }
 
@@ -629,11 +641,15 @@ pub(crate) mod tests {
         let list = |names: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{names}]}}}}}}"#);
         let road = r#"{"id":"1","name":"Road","owner":"u"}"#;
         let theirs = r#"{"id":"2","name":"Theirs","owner":"someone","public":true}"#;
-        let rain = r#"{"id":"3","name":"Rain","owner":"u","readonly":false}"#;
+        let rain = r#"{"id":"3","name":"Rain","owner":"u","readonly":false,"changed":"2026-12-13T10:00:00Z"}"#;
         let smart = r#"{"id":"4","name":"Smart","owner":"u","readonly":true}"#;
         let songs = |id: &str, ids: &[&str]| {
             let entry: Vec<String> = ids.iter().map(|s| format!(r#"{{"id":"{s}","title":"{s}","isDir":false}}"#)).collect();
-            format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"p","entry":[{}]}}}}}}"#, entry.join(","))
+            let changed = match id {
+                "3" => "2026-12-13T10:00:00Z",
+                _ => "2026-12-13T11:00:00Z",
+            };
+            format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"p","changed":"{changed}","entry":[{}]}}}}}}"#, entry.join(","))
         };
         let seen = |c: &Arc<Client>| -> Vec<(String, Vec<String>, u32)> {
             block(c.clone().playlist_choices(vec![Song::only_id("s1".into()), Song::only_id("s2".into())])).unwrap().into_iter().map(|p| (p.playlist.name, p.adds.into_iter().map(|s| s.id).collect(), p.holds)).collect()
@@ -647,8 +663,27 @@ pub(crate) mod tests {
         fake.answer(&list(&format!("{road},{theirs},{smart},{rain}")));
         fake.answer(&songs("3", &["s1", "s2"]));
         let asked = fake.asked().len();
-        assert_eq!(seen(&c), [("Road".to_string(), vec!["s2".to_string()], 1), ("Rain".to_string(), vec![], 2)]);
+        assert_eq!(seen(&c), [("Rain".to_string(), vec![], 2), ("Road".to_string(), vec!["s2".to_string()], 1)]);
         assert_eq!(fake.asked().len(), asked + 2, "the list again and the new playlist; Road's songs are still fresh");
+        fake.answer(crate::client::tests::OK);
+        block(c.write(Write::AddToPlaylist { id: "1".into(), song_ids: vec!["s2".into()] })).unwrap();
+        let road = r#"{"id":"1","name":"Road","owner":"u","changed":"2026-12-13T11:00:00Z"}"#;
+        fake.answer(&list(&format!("{rain},{road}")));
+        fake.answer(&songs("1", &["s1", "s2"]));
+        let asked = fake.asked().len();
+        assert_eq!(seen(&c), [("Road".to_string(), vec![], 2), ("Rain".to_string(), vec![], 2)]);
+        assert_eq!(fake.asked().len(), asked + 2, "only the list and the edited playlist");
+        assert_eq!(seen(&c)[0].2, 2);
+        assert_eq!(fake.asked().len(), asked + 2, "reopening the picker reads from cache");
+
+        // After the browse window, only the list and playlists changed elsewhere need a request.
+        c.core.db.lock().execute("UPDATE cache SET ts=ts-300000 WHERE server=sid()", []).unwrap();
+        c.core.kept.lock().clear();
+        let newer = rain.replace("10:00", "12:00");
+        fake.answer(&list(&format!("{road},{newer}")));
+        fake.answer(&songs("3", &["s2"]).replace("10:00", "12:00"));
+        assert_eq!(seen(&c), [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)]);
+        assert_eq!(fake.asked().len(), asked + 4);
     }
 
     #[test]

@@ -566,13 +566,13 @@ int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t 
 char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads);
 /// The same for the album or playlist a page of `kind` named by `id` shows.
 char *nori_ios_page_share(int32_t kind, const char *id, int32_t lasts, int32_t downloads);
-/// Picker rows for song `index` of list `list`, or the whole queue if `index` is negative. Blocks.
+char *nori_ios_playlist_matches(const char *names, const char *query);
+uint64_t nori_ios_keep_queue(void);
+/// A negative index selects a whole list. Blocks.
 char *nori_ios_playlist_choices(uint64_t list, int32_t index);
-/// Playlist edits; a playlist is named by its item's `ref`. Block; JSON action result to free.
-char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *playlist);
+/// The choice is the picker row's `choice`. Blocks, JSON action result to free.
+char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *choice);
 char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
-char *nori_ios_queue_playlist_add(const char *playlist);
-char *nori_ios_queue_playlist_create(const char *name);
 /// An import under review (import.rs). A Spotify playlist's or album's link read and kept: blocks, JSON action
 /// result to free, its value `{ kind }`: `list`, `notAList` or `unreadable`.
 char *nori_ios_import_link(const char *link);

@@ -152,10 +152,14 @@ impl Client {
     }
 
     /// Sends one change to the profile's provider; once it took it (or queued it), the pages it changes
-    /// are stale ([`crate::cache_policy::stale`]).
+    /// are stale ([`Client::stale`]).
     pub async fn write(&self, w: Write) -> NetResult<()> {
-        let stale = crate::cache_policy::stale(&w);
+        let (stale, playlist) = self.stale(&w);
+        let deleted = matches!(w, Write::DeletePlaylist { .. });
         self.core.provider().write(self, w).await?;
+        if let Some(key) = playlist {
+            self.core.playlist_written(&key, deleted)?;
+        }
         for s in stale {
             self.core.cache_stale(s)?;
         }

@@ -276,7 +276,7 @@ impl App {
     pub(crate) fn pick_playlist(&mut self, songs: Vec<Song>) {
 
         self.cmds.push(Cmd::Load(crate::backend::Req::PlaylistChoices(songs.clone())));
-        self.overlay = Some(Overlay::Picker { title: crate::text::loading_playlists().into(), options: Vec::new(), sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new() } });
+        self.overlay = Some(Overlay::Picker { title: crate::text::loading_playlists().into(), options: Vec::new(), sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new(), query: String::new(), searching: false } });
     }
 
     /// Asks before downloads `ids` are removed.

@@ -572,6 +572,10 @@ pub struct Playlist {
     #[serde(rename = "readonly", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub read_only: Option<bool>,
+    /// Last known edit, in milliseconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub changed_ms: Option<i64>,
     pub song_count: u32,
     pub duration: u32,
     #[serde(deserialize_with = "opt_id")]

@@ -1712,7 +1712,7 @@ pub enum Target {
     Device,
     Preset,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
-    Playlist { songs: Vec<Song>, choices: Vec<nori_core::menus::PlaylistChoice> },
+    Playlist { songs: Vec<Song>, choices: Vec<nori_core::menus::PlaylistChoice>, query: String, searching: bool },
     /// A sound level the equalizer's tools set.
     Level(EqLevel),
     /// A row of plugin `plugin`, of `kind`.
@@ -1770,6 +1770,13 @@ pub enum Target {
 
 /// The visible entries of an `Overlay::Picker`, narrowed when a long list has a query.
 pub(crate) fn picker_visible_options<'a>(options: &'a [(String, String)], target: &Target) -> Vec<&'a (String, String)> {
+    if let Target::Playlist { choices, query, .. } = target {
+        if !query.trim().is_empty() {
+            return options.iter().skip(1).zip(choices).filter_map(|(option, c)| {
+                nori_core::browse::filter_value_matches(&c.playlist.name, query).then_some(option)
+            }).chain(options.first()).collect();
+        }
+    }
     if let Target::FilterValue { query, .. } | Target::Plugin { query, .. } = target {
         if nori_core::browse::filter_search_offered(options.len() as u32) && !query.trim().is_empty() {
             return options
@@ -3315,7 +3322,7 @@ impl App {
                         let named = |source: &Option<String>| crate::text::source_name(prefs, kinds, source);
                         let mut options = vec![(crate::text::new_playlist().into(), String::new())];
                         options.extend(choices.iter().enumerate().map(|(i, c)| (crate::text::playlist_choice(c, asked.len(), named), i.to_string())));
-                        self.overlay = Some(Overlay::Picker { title: crate::text::add_to_playlist().into(), options, sel: Sel::default(), target: Target::Playlist { songs: asked, choices } });
+                        self.overlay = Some(Overlay::Picker { title: crate::text::add_to_playlist().into(), options, sel: Sel::default(), target: Target::Playlist { songs: asked, choices, query: String::new(), searching: false } });
                     }
                     Err(e) => {
                         self.overlay = None;
@@ -4425,7 +4432,8 @@ impl App {
             },
             Overlay::Picker { options, sel, target, .. } => {
                 let visible_len = picker_visible_options(options, target).len();
-                if let Target::FilterValue { query, searching, .. } | Target::Plugin { query, searching, .. } = target {
+                let searchable = matches!(target, Target::Playlist { .. }) || nori_core::browse::filter_search_offered(options.len() as u32);
+                if let Target::FilterValue { query, searching, .. } | Target::Plugin { query, searching, .. } | Target::Playlist { query, searching, .. } = target {
                     if *searching {
                         match k.code {
                             KeyCode::Esc => {
@@ -4458,7 +4466,7 @@ impl App {
                             KeyCode::Enter => {}
                             _ => return,
                         }
-                    } else if k.code == KeyCode::Char('/') && nori_core::browse::filter_search_offered(options.len() as u32) {
+                    } else if k.code == KeyCode::Char('/') && searchable {
                         *searching = true;
                         return;
                     }
@@ -4474,8 +4482,7 @@ impl App {
                         if let Some((_, value)) = visible.get(sel.at).copied().filter(|(_, value)| !full(value)) {
                             let (target, value) = (target.clone(), value.clone());
                             self.overlay = match target {
-                                // A new playlist asks for its name.
-                                Target::Playlist { songs, .. } if value.is_empty() => Some(Overlay::NewPlaylist { text: String::new(), songs }),
+                                Target::Playlist { songs, query, .. } if value.is_empty() => Some(Overlay::NewPlaylist { text: query.trim().into(), songs }),
                                 Target::PluginMenu => {
                                     let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
                                     self.cmds.extend(cmd);
