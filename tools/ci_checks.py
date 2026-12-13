@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from affected import ALWAYS, READ_BY, affected, workspace
+from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "ipod", "windows"}
 ALL = CLIENT_JOBS | {"nix"}
@@ -57,11 +57,13 @@ def select(paths, dirs, users):
     build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py")
     fonts = "android/app/src/main/res/font/"
     if "nori-web" in tests or touches(
-        "web/", "tools/check.sh", "tools/wasm-clang.sh", "tools/dev-server.sh", fonts, *build_tools,
+        "web/", ".github/actions/web-toolchain/", "tools/check.sh", "tools/wasm-clang.sh",
+        "tools/dev-server.sh", fonts, *build_tools,
     ):
         jobs.add("web")
     # Gradle runs the binding generator separately from nori-android.
     if "nori-android" in builds or touches(
+        ".github/workflows/android-tests.yml", ".github/actions/android-toolchain/",
         "android/", "crates/uniffi-bindgen/", "gradle", "build.gradle.kts", "settings.gradle.kts",
         "tools/android-startup.sh", "tools/app.sh", "tools/feature-e2e.sh", "tools/smoke.sh",
         "tools/e2e-lib.sh", "tools/ui-dump.sh", "tools/dev-server.sh", "tools/dev-user.py",
@@ -82,10 +84,50 @@ def runner_jobs(jobs, tests):
     return jobs, False
 
 
-if __name__ == "__main__":
-    paths = changed_paths(os.environ.get("BASE"))
-    jobs, tests = select(paths, *workspace())
+def workflow(revision):
+    # The runner already uses Ruby's YAML parser for issue forms.
+    source = subprocess.check_output(["git", "show", f"{revision}:{CHECKS}"])
+    parsed = subprocess.check_output([
+        "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))",
+    ], input=source)
+    data = json.loads(parsed)
+    # Checks after the selector run in the changes job itself.
+    steps = data["jobs"]["changes"]["steps"]
+    selector = next(i for i, step in enumerate(steps) if step.get("id") == "touched")
+    del steps[selector + 1:]
+    return data
+
+
+def changed_jobs(base):
+    try:
+        before, after = workflow(base), workflow("HEAD")
+        old, new = before.pop("jobs"), after.pop("jobs")
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, StopIteration):
+        print("::warning::Cannot compare Checks workflows. Running all checks.")
+        return ALL
+    if before != after or old.keys() != new.keys():
+        return ALL
+    changed = {job for job in new if old[job] != new[job]}
+    return changed if changed <= ALL else ALL
+
+
+def plan(base, dirs, users):
+    paths = changed_paths(base)
+    edited = set()
+    if paths and CHECKS in paths:
+        edited = changed_jobs(base)
+        if edited == ALL:
+            return ALL, None, False
+        paths.remove(CHECKS)
+    jobs, tests = select(paths, dirs, users)
     jobs, repository = runner_jobs(jobs, tests)
+    if "rust" in edited:
+        tests = None  # Exercise every shard of the changed test job.
+    return jobs | edited, tests, repository
+
+
+if __name__ == "__main__":
+    jobs, tests, repository = plan(os.environ.get("BASE"), *workspace())
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print("repository=" + json.dumps(repository), file=out)

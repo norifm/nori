@@ -77,13 +77,18 @@ A later docs edit keeps the checks for code changed earlier in the PR.
 Pushes to `master` and `candidate/*` compare the previous and current tips. To run all jobs,
 use **Actions › Checks › Run workflow**. CI also runs all jobs if it cannot read the previous tip.
 
-The `changes` job checks translations, issue forms, Nix source pins and job selection. On PRs it also checks
-changed lines for whitespace errors. A docs or template edit can check the crate map and paths
-in `AGENTS.md` without building the workspace. The final `CI` check requires every selected job
-to pass. A skipped job counts only when the change did not require it.
+The `changes` job checks translations, issue forms, Nix source pins, release scripts and job
+selection. On PRs it also checks changed lines for whitespace errors. A docs or template edit can
+check the crate map and paths in `AGENTS.md` without building the workspace. The final `CI`
+check requires every selected job to pass. A skipped job counts only when the change did not require it.
 
-For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
-workflow edits and changes to the selector run all client checks. A rename counts at both paths.
+Editing a client job in `checks.yml` runs that job alongside the checks for the rest of the PR.
+Changing the final `CI` job or shared workflow settings runs all jobs. Adding a test
+after job selection or editing a release workflow alone keeps the run to `changes` and `CI`.
+The reusable Android and Nix workflows each select their own job.
+
+For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs
+and edits to the selection scripts run all client checks. A rename counts at both paths.
 Editing a Rust integration test selects its crate and the repository checks. Fixtures and helpers
 under `tests/common/` can also affect other crates. For example, the host uses the engine's
 virtual sound card. Changes under `tests/` alone skip the Android and iPod builds.
