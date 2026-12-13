@@ -10,9 +10,6 @@ import sys
 import tempfile
 import time
 
-from incremental import clean_worktree
-import sccache_roots
-
 
 def main():
     if len(sys.argv) < 3:
@@ -63,7 +60,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
     root = Path(__file__).resolve().parent.parent
-    if "build" in resources and "build" not in inherited:
+    outer_build = "build" in resources and "build" not in inherited
+    if outer_build and os.environ.get("RUSTC_WRAPPER") != "":
+        import sccache_roots
         try:
             sccache_roots.share(root)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -80,7 +79,8 @@ def main():
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
     code = child.wait()
-    if "build" in resources and "build" not in inherited:
+    if outer_build and os.environ.get("CARGO_INCREMENTAL") != "0":
+        from incremental import clean_worktree
         try:
             clean_worktree(root)
         except (OSError, ValueError, subprocess.SubprocessError) as error:

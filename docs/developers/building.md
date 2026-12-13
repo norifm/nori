@@ -73,6 +73,11 @@ The workspace defines these profiles in `Cargo.toml`:
 | `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
+For a fresh build where compile time matters more than runtime, try
+`CARGO_PROFILE_DEV_LTO=off cargo build -j4 -p nori-player`. This disables link-time optimization
+within each crate. Keep the same setting across edits to reuse the compiled dependencies.
+The default runs the playback tests faster.
+
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
 an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
 or `CARGO_PROFILE_DEV_DEBUG=true` for that session.
@@ -460,8 +465,8 @@ The worktrees share these caches:
 `tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
-After a queued build, the build wrapper prunes incremental data inside the worktree. It removes older
-sessions, drops entries from builds over 14 days old, and evicts the oldest entries above 8 GiB. Busy
+After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
+removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Busy
 profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
 The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
 rebuilds the debug desktop app in about 35 seconds.
