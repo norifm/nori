@@ -1,17 +1,19 @@
 # Architecture
 
-nori is one Rust core with a thin client for each platform. Every decision lives once, in Rust, and is
-tested there. A client draws, holds the words, and wires the operating system: its audio output, HTTP
-client, media controls and permissions. This page covers every client.
+Start with [where to change things](#where-to-change-things) if you know which feature you're
+working on. For a playback bug, follow the [desktop](#on-the-desktop-app) or
+[Android](#on-android) path from the UI to the audio output.
+
+The clients share playback, library and session logic in Rust. Each client renders the interface,
+translates messages and integrates with the platform's audio, networking and media controls.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/layers-dark.svg">
   <img alt="nori's layers: the clients, nori-host, nori-core, nori-engine and the platform output" src="diagrams/layers.svg">
 </picture>
 
-Android calls the core and the engine directly from Kotlin. The desktop app, the terminal app, the iPod
-app and the web client share `nori-host`, which holds the core and the engine for them. Android is
-moving onto `nori-host` too.
+Android calls the core and engine directly from Kotlin. Desktop, terminal, iPod and web
+use `nori-host` to manage both.
 
 ## The parts
 
@@ -25,29 +27,30 @@ The crates fall into five groups. The [crate map](../../crates/README.md) lists 
 | The desktop app | Rust, Slint | `crates/desktop`, `crates/desktop-ui` |
 | The terminal app | Rust, ratatui | `crates/cli` |
 | The iPod app | Swift, UIKit | `ios/`, `crates/ios` |
-| The web client (in development) | Svelte, TypeScript | `web/`, `crates/web` |
+| Web | Svelte, TypeScript | `web/`, `crates/web` |
 
-On Android, `android/app/` is UI only: `vm/` holds the ViewModels and `ui/` the Compose screens.
-`android/core/` is the library under it, with the media3 service (`playback/PlaybackService.kt`), the
-engine's Kotlin side (`playback/RustPlayer.kt`), downloads, and the object graph (`Nori.kt`). It never
-knows that a UI exists. `crates/android` builds the `norimusic` library: the uniffi scaffolding, the JNI
-doors, and the AudioTrack writer (`track.rs`).
+Android splits the client into three parts.
+
+- `android/app/` contains ViewModels in `vm/` and Compose screens in `ui/`.
+- `android/core/` runs without a UI. It contains the media3 service
+  (`playback/PlaybackService.kt`), the Kotlin engine adapter (`playback/RustPlayer.kt`),
+  downloads and dependency wiring (`Nori.kt`).
+- `crates/android` builds `norimusic`, including the UniFFI bindings, JNI methods and
+  AudioTrack writer (`track.rs`).
 
 ### The session: nori-host
 
-`nori-host` (`crates/host`) is the session that every client but Android shares. One `Session` is one
-open profile, and it owns that profile's `Core` and `Engine`. It saves the queue, runs remote control
-and jams, syncs the offline index, and drives the system's media controls. Its `Handle` is what the client
-calls. Its `Said` reports are what the client words. [Writing a client](writing-a-client.md) describes
-it in full.
+`nori-host` (`crates/host`) manages a session for one open profile. The `Session` owns its
+`Core` and `Engine`, persists the queue, synchronizes the offline index, handles remote control
+and jams, and updates system media controls. Clients send commands through `Handle` and translate
+`Said` events into UI updates. See [Writing a client](writing-a-client.md).
 
 ### The core: nori-core and the domain crates
 
-`nori-core` (`crates/core`) holds a `Core` per server profile and the `Client` that talks to the
-profile's source. The source is a provider: a Subsonic server, or a plugin's provider (see
-[Providers](providers.md)). A group plays from several saved profiles, its members, browsed as one library
-([A group of profiles](providers.md#a-group-of-profiles)). `crates/core/src/` keeps one file per domain, each with its `impl Core`
-blocks.
+`nori-core` (`crates/core`) pairs each profile's `Core` with a `Client` that accesses its
+[provider](providers.md). A provider might read local files, call a Subsonic server or use a
+plugin. A [profile group](providers.md#a-group-of-profiles) combines several sources into one
+library while retaining the source of each item.
 
 `nori-core` re-exports the domain crates, so a client can depend on it alone:
 
@@ -66,156 +69,132 @@ browser. `nori-time` is the one clock every crate reads, and tests move it by ha
 
 ### A playlist import
 
-An import reads a list (a link's page, or a file) into an `m3u::ImportList` and matches each entry
-against the library (`nori_library::m3u`). A song matches only when its title is alike and one of its
-artists is the entry's: the artist line is split on `,`, `&`, `feat.`, `with`, `x` and the like, and a
-name counts when it equals one of those, or when the song's length agrees and the name is spelled alike
-(`alike`: most words shared, or `spelled_alike`, edit distance). A cover
-by another band never matches, however close its title and length.
+`nori_library::m3u` parses a URL or file into an `ImportList` and matches each entry against
+the library. A similar title alone is insufficient. A recording by a different artist could have
+the same title and duration. The matcher splits artist credits on separators such as `&` and
+`feat.`. It accepts a matching artist name, or a close spelling when the duration also matches.
 
-A playlist made from a link remembers the link and the songs the import put in, by index, in
-`imported_playlists` (`nori_library::imported`, `crates/core/src/imported.rs`). A file's import is a
-snapshot and remembers nothing. Syncing reads the link again: new songs go at the end, and a song gone
-from the list is removed only where the import put it, so songs added by hand and the playlist's
-order stay. A list read only in part removes nothing. The page offers Sync (`PageAction::Update`)
-for an imported playlist the user can edit.
+File imports are snapshots. For a URL, `imported_playlists` records the link and the positions of
+the entries the import added. See `nori_library::imported` and `crates/core/src/imported.rs`.
 
-With `updateImports` on, coming to the front (`Handle::imports_update`, on `in_sight(true)`) syncs
-each imported playlist not synced for a day; nothing syncs while the app is out of sight. That sync
-adds only songs it finds. The songs it can't find are asked about at the next Sync from the page
-(`ImportUpdated::Done::ask`), each once: an answer is applied by its index only if the entry there is
-still the one asked about.
+- **Manual sync** appends new songs and removes only entries the importer can still identify.
+  It preserves manually added songs and the playlist order. A partial response never triggers
+  removals. Editable imported playlists expose **Sync** through `PageAction::Update`.
+- **Automatic sync** runs on foreground entry (`in_sight(true)`) when `updateImports` is enabled
+  and at least a day has passed since the last sync. `Handle::imports_update` adds matches and
+  defers unresolved entries to the next manual sync. Before applying an answer from
+  `ImportUpdated::Done::ask`, check that the entry at that index hasn't changed.
 
 ### Radios and autofill
 
-A radio (from a song or an artist) and autofill's similar songs are drawn the same way: `Client::near`
-(`crates/core/src/similar.rs`) asks the sources, and `nori-library`'s `mixes/radio.rs` draws from the
-index.
+Instant mixes and autoplay use the same recommendation code. `Client::near` in
+`crates/core/src/similar.rs` queries music sources. `mixes/radio.rs` in `nori-library`
+selects tracks using the local index.
 
-- Seeds: the radio's song or artist. Autofill takes the queue's last three songs the user chose, never
-  its own, so the queue stays near them instead of drifting from refill to refill.
-- What is near a seed: the source's similar artists in the library (`getArtistInfo2`, up to 100) and
-  its similar songs (`getSimilarSongs` by the song's id; gonic's `getSimilarSongs2` takes only an
-  artist's). Where the source names similar artists, its songs by other artists are dropped: a source
-  that knows no better names songs alike only in genre. With the `similarListenBrainz` switch (on by
-  default, under the lookups switch) ListenBrainz Labs is asked too, by the seed's artist and title:
-  its similar artists are found in the library by name, its recordings by MusicBrainz id or artist and
-  title. Its answers are kept for four weeks. Each request may take three seconds; after a failure (Labs
-  down, or its answers changed) Labs rests for an hour, and the answers kept last stand in, however old.
-- The draw: one song per artist while there are artists enough, the nearer first. An artist's radio
-  plays that artist every third song, its songs drawn as below. An artist heard in
-  the last eight hours, skipped then, or among the queue's last ten songs weighs less, unless it is the
-  artist of a song's radio. A song the source
-  named is its artist's pick, else one from the index, the better liked and the longer unheard the
-  sooner. Too few artists: the seed's genre, artist and decade in the index fill up. No artist plays
-  twice in a row.
+1. **Choose seeds.** An instant mix starts with a song or artist. Autoplay uses the last three
+   tracks the listener chose. Reusing automatically selected tracks would cause recommendations
+   to drift with each refill.
+2. **Find related music.** Subsonic supplies up to 100 similar artists through `getArtistInfo2`
+   and tracks through `getSimilarSongs`. gonic's `getSimilarSongs2` expects an artist ID.
+   When a source supplies similar artists, filter out track suggestions outside that set.
+3. **Supplement the results.** With online lookups and `similarListenBrainz` enabled, query
+   ListenBrainz Labs by artist and title. Match artists by name and recordings by MusicBrainz ID
+   or artist and title. Results expire after four weeks. Requests time out after three seconds.
+   After a failure, reuse cached results regardless of age and wait an hour before retrying.
+4. **Build the queue.** Prefer nearby artists and avoid consecutive tracks by the same artist.
+   Artist radio returns to the selected artist every third track. Recent plays or skips within
+   eight hours and appearances in the last ten queue entries reduce an artist's weight, except
+   for the seed artist on song radio. Prefer suggested tracks, then favorites and tracks the
+   listener hasn't heard recently. Fill gaps from the seed's genre, artist and decade.
 
-`nori-cli --script ... --data DIR --radio QUERY` prints the radio of the first song a search finds,
-drawn from the index and settings in DIR, to see what a change to the draw does on a real library.
+Use `nori-cli --script ... --data DIR --radio QUERY` to inspect recommendations for the first
+search result in an isolated copy of a library.
 
 ### The app database
 
-Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's
-rows, and the library index with its search. Each profile's `Core` opens it for its own rows, and so
-do the sources of a merged profile.
+Each app stores settings, profile data and the searchable library index in `nori.db`.
+Multiple profiles can have connections to that same SQLite database. This matters when
+[repairing corruption](#recovering-a-damaged-database) or switching profiles.
 
-The settings open the file first (`Settings::open`), and `nori_db::repair::ready` checks it as they
-do. The check reads the schema, runs `PRAGMA quick_check` on the tables read at open (`settings`,
-`app_kv`, `profiles`, `favorites_here`, `kv` and `downloads`), and looks for a file shorter than its
-header says. A short file whose `-wal` holds every page past its end is whole: a checkpoint the app
-died in leaves one. Any other short file is repaired before SQLite opens it, which would read zeroes
-where the file ends. It adds about 0.4 ms to opening a 56 MB database on a Mac (`open_check_perf` in
-`crates/db/tests/perf.rs`). Damage that a later read meets reaches SQLite's error log. The log marks
-the file (`nori.db-check`), and the next start checks every page.
+#### Startup checks and checkpoints
 
-Writes go to the file's log (`nori.db-wal`) first, and SQLite moves them into the file only once
-the log holds 1000 pages, which can take hours of small writes. A log lost or damaged before that
-takes those writes with it, so nori moves it itself (`Settings::checkpoint`, a passive checkpoint
-on the write thread) when the app leaves sight (`Session::in_sight(false)`, Android's `onStop`) and
-when a desktop or terminal client quits (`Root::closed`). Nothing does it on a timer. It costs two
-syncs and the changed pages, once per leaving, and nothing when the log holds nothing new. What
-is written while music plays out of sight stays in the log until the app is next left. Asking
-waits for nothing, as Android asks on its main thread: the write thread finds the database. Pages a
-reader still holds stay in the log, and the log says how many.
+`Settings::open` calls `nori_db::repair::ready` before a profile opens. The fast check reads
+the schema and runs `PRAGMA quick_check` on `settings`, `app_kv`, `profiles`, `favorites_here`,
+`kv` and `downloads`. It also compares the file length with the page count in the header.
+A shorter file can be valid after an interrupted checkpoint if the write-ahead log (WAL)
+contains every missing page. Otherwise nori must repair the file before SQLite reads past
+the end and returns zeros. See `open_check_perf` in `crates/db/tests/perf.rs`.
 
-A damaged file is repaired before anything else opens it (`crates/db/src/repair.rs`):
+SQLite normally checkpoints after 1,000 WAL pages. Small writes can stay in `nori.db-wal` for
+hours. To limit potential loss if that log is damaged, `Settings::checkpoint` schedules a passive
+checkpoint on the writer thread when the app goes into the background (`Session::in_sight(false)`
+or Android `onStop`) and at desktop or terminal shutdown (`Root::closed`).
 
-1. `salvage.rs` reads the file's pages itself, as SQLite's file format lays them out, with the newest
-   committed pages of its `-wal` over them. A page that doesn't read loses only its own rows. When
-   neither the header nor the `-wal` gives the page size, the salvage uses the smallest size at which
-   the schema reads and finds the most tables. The browser's SQLite writes 8192-byte pages; the
-   others write 4096-byte pages.
-2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
-   bring it up to date as it opens. The tables that refill start empty: the library index and its
-   search, cached reads, song analysis, the server's play history and the AutoEQ list. A local
-   profile's next sync makes its index again from the tags it kept of each file, reading none. A file
-   from 1.2.1 kept a local profile's favorites in that index alone: they are moved to `local_sealed`
-   before the index goes. A row that reads but its table refuses (a NULL where none is allowed) is
-   left out and its data said lost.
-3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`, the log as
-   it was: the connection that checks the file doesn't checkpoint it as it closes, and a file without
-   a header beside a log isn't opened at all (SQLite would delete the log). The new file
-   takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
-   web nobody can reach it, so a repair deletes the copies set aside before it.
+The caller returns immediately. Readers can keep pages in the WAL, and subsequent background
+writes may stay there until the next checkpoint. There is no checkpoint timer. With changes
+to flush, the cost is two syncs plus the changed pages.
 
-The new file is written as `nori.db-repair`, in one transaction that ends with what the repair did.
-An app that dies while the files move leaves that file whole, and the next open finishes the moves
-before it checks anything: the log, the damaged file, then the new file into place. The name they
-are set aside under is kept in that file, so a log moved before the app died stays beside its file.
+#### Recovering a damaged database
 
-Damage the file's own checks don't catch can leave a row whose value isn't of its column's kind. A
-page or list that reads such a row leaves it out and shows the rest (`nori_db::decoded`), and the log
-says how many rows it left out. A local scan stops at such a row instead. Leaving the row out would
-give its file a new song id, and the song would lose its plays and its seal.
+A SQLite error during normal use marks the file with `nori.db-check` for a full check at the
+next launch. Damage during profile startup can trigger immediate recovery through
+`Settings::repair_now`. See `crates/db/src/repair.rs`.
 
-A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
-then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
-file is checked and rebuilt, and the settings open again on the new file with this run's values. A
-file is checked and moved only while no connection holds it, whichever of `ready` and `now` asks: a
-connection keeps writing to the file it opened, and the last one to close deletes the `-wal` by its
-name. `nori-db` counts each file's connections in the process for this, and across processes (1.3.0's
-terminal, which held no lock on its folder) the first connection takes a shared lock on the file's
-lease, `nori.db-lease`, which a repair takes exclusively before it reads a page. The lease is named
-by the file's folder and name, the same whether the file is there, set aside or a link. Its locks are
-only ever tried, never waited for:
+1. **Read recoverable rows.** `salvage.rs` reads database pages directly and overlays the latest
+   committed WAL pages. If neither header gives a usable page size, choose the smallest size
+   that recovers the most schema tables. The browser uses 8,192-byte pages and native clients
+   use 4,096. A corrupt page affects only its own rows.
+2. **Rebuild user data.** Write `nori.db-repair` in a single transaction using the original
+   schemas. Normal migrations run when the replacement opens. Report unreadable rows and rows
+   that violate constraints as lost. Rebuild disposable data such as the index, full-text search,
+   cached responses, analysis results, server history and AutoEQ list later. Preserve local tags
+   so a rescan can rebuild the index without rereading audio. For 1.2.1 databases, migrate local
+   favorites from the index to `local_sealed` before discarding the index.
+3. **Replace the files.** Record the recovery result and backup name in the replacement database.
+   Move the WAL, shared memory file and damaged database aside under `nori.db.damaged-<ms>`,
+   then install the replacement. If interrupted, the next startup completes those moves first.
+   Avoid checkpointing the damaged database on close. Opening a headerless database next to
+   its WAL can cause SQLite to delete that WAL.
+4. **Notify the user.** Read `Repair` from `app_kv`, including the affected `UserData` and
+   whether recovery was persistent. Show the translated result once and call `Settings::repair_said`.
+   Native apps keep damaged copies until the user removes them. Web removes older recovery
+   copies because its private file pool is bounded.
 
-- A repair that finds the lease held leaves the file: it opens as it is, and a later start repairs it.
-- A connection that finds it held exclusively, another process repairing, waits two seconds at most
-  for the repair to end, on a thread of its own, then is refused: busy, a repair under way. That is a
-  failure for the moment, never damage: `ready` passes it on and the client says it can't open yet,
-  instead of running on a copy in memory, which would say the user has no profiles.
-- Where the file system can't lock it at all, a connection opens without it, and a repair goes ahead
-  without knowing of other processes, which the log says: running on a damaged file is sure harm, a
-  second nori process on such a file system rare.
-- A repair closes its own connections before it lets go of the lease, then opens the file again under
-  the shared lock.
+A row can have the wrong type even if SQLite's checks succeed. `nori_db::decoded` logs and
+skips these rows for ordinary reads. A local scan must stop instead. Skipping a file record
+could assign a new song ID and orphan its play history and favorite status.
 
-A browser's tabs are kept apart by its file pool, which one tab holds at a time. While another connection holds it, as an
-older profile's core can during a switch, the core opens an in-memory copy of what reads, and the
-next start repairs the file. Settings opened a second time over a held file, as the iPod's Profiles
-screen opens them while music plays, get the file as it is. A read that meets damage later fails as
-any database error does, and the next start repairs the file.
+#### Concurrent access and read-only storage
 
-Where no file can be written, on a full disk or in a read-only folder, what reads is kept in an
-in-memory database for the run. `Settings::database` gives the cores its name. Nothing lasts past the
-run.
+Never replace a database while another connection can write to the old file or remove the WAL
+by name. `nori-db` tracks connections in-process. Each process also holds a shared lock on
+`nori.db-lease` while connected. Repair needs an exclusive lock on the same lease, even if the
+database has moved or is a symlink.
 
-What happened waits in `app_kv` as a `Repair`: the user's data that couldn't all be read back
-(`UserData`), and whether it was saved. Each client says it once in its own words, then calls
-`Settings::repair_said`. The web keeps its files in the origin's private file system
-(`crates/web/src/opfs.rs`). That storage holds a fixed number of files, so the web reserves room for
-a repair's files when it opens. Its SQLite starts before nori can take its error log, so there damage
-is found only as the file opens.
+- If another connection is active, defer repair. A profile switching away from a damaged database
+  can use a temporary in-memory copy. A second settings connection, such as the iPod Profiles
+  screen, opens the existing file.
+- If another process is repairing the file, retry opening for up to two seconds on a worker.
+  Report a busy database on timeout. An empty fallback would make the user's profiles appear
+  to have vanished.
+- If the filesystem lacks locking, log the limitation and proceed without cross-process coordination.
+  Close repair connections before releasing the exclusive lease. Reopen under a shared lease.
+- If the disk is full or read-only, use the recoverable rows in memory for this session.
+  `Settings::database` identifies that temporary database. Changes won't survive a restart.
+
+Web uses origin-private storage (`crates/web/src/opfs.rs`). One tab owns the file pool at a
+time. Reserve recovery slots at startup. Browser SQLite initializes before nori can register
+its error log, so corruption detection there depends on the opening checks.
 
 ### The engine and the player
 
-`nori-engine` (`crates/engine`) is the whole player on its own thread. It opens sources, fetches bytes,
-demuxes, keeps the stream cache (`Store`), offloads, and fills the output ring. Its `core` feature plays
-the core's queue (`CoreQueue`, `CoreLibrary`, `CoreApp` in `crates/engine/src/core.rs`).
+`nori-engine` manages I/O, demuxing, the stream cache, offload and the output ring buffer.
+The `core` feature connects it to the queue through `CoreQueue`, `CoreLibrary` and `CoreApp`
+in `crates/engine/src/core.rs`.
 
-`nori-player` (`crates/player`) is what the engine runs. It decodes, runs the sound chain, plans and
-mixes AutoMix transitions, and keeps the queue's list and order. It does no I/O, so `pipeline.rs` and
-`sim.rs` run it end to end on a simulated output. `nori-stretch` is its time stretch and pitch shift.
+`nori-player` decodes audio, applies effects, handles transitions and tracks queue order.
+It performs no I/O. Tests in `pipeline.rs` and `sim.rs` can therefore drive the pipeline with
+simulated output. `nori-stretch` handles time stretching and pitch shifting.
 
 ### Download locations
 
@@ -248,8 +227,8 @@ Some crates exist only for one platform:
 
 ## How playing a song moves through it
 
-Playing a song takes two paths: one on Android, and one on every client over `nori-host`. Both end in
-the same engine. The examples below play a song from an album page.
+Trace a song selection from an album page to the audio output. Desktop routes it through
+`nori-host`. Android uses its media session and JNI. Both feed the same Rust engine.
 
 ### On the desktop app
 
@@ -260,19 +239,16 @@ the same engine. The examples below play a song from an album page.
 
 1. A click on a row in `crates/desktop-ui/ui/app.slint` reaches `App::song`
    (`crates/desktop/src/app.rs`). It calls `Handle::play` with the page's songs and its `PageOrigin`.
-2. The handle (`crates/host/src/session.rs`) routes the pick first. A jam guest sends it to the host.
-   While another device plays, it goes to that device.
-3. Otherwise, the handle sets the core's queue (`queue::Session::register`, then `set`), which answers
-   a `QueueChange`. It sends the engine `Command::QueueChanged` and `Command::PlayAt`, and schedules the
-   queue save. Each command wakes the `nori-engine` thread.
-4. The engine reads the queue through `CoreQueue` and locates the song through `CoreLibrary::locate`. A
-   download opens as a file. Any other song opens through the stream cache.
-5. If the cache does not hold the whole song, a `nori-load` thread fetches it. The bytes go through
-   the provider's resolver (`nori_engine::core::resolving`), the session's `Audio` (which refuses when
-   offline), and `nori-http`. The loader fills the cache up to its high mark, closes the connection, and
-   sleeps. If a later answer gives the song another length, the server's copy changed (octo-fiesta
-   streams a download, then serves the tagged copy in its library). The loader stops taking its bytes,
-   and the engine opens the song again from scratch at the same place.
+2. `Handle` (`crates/host/src/session.rs`) forwards guest requests to the jam host and
+   remote playback commands to the active device.
+3. For local playback, `queue::Session::register` and `set` return a `QueueChange`.
+   The handle schedules a queue save and sends `Command::QueueChanged` and `Command::PlayAt`.
+   Each command wakes the `nori-engine` thread.
+4. The engine reads `CoreQueue` and calls `CoreLibrary::locate`. It opens a download
+   directly or reads through the stream cache.
+5. On a cache miss, `nori-load` resolves the provider URL (`nori_engine::core::resolving`)
+   and fetches through the session’s `Audio` implementation and `nori-http`. Offline
+   sessions reject the request. At the high watermark, the loader disconnects and sleeps.
 6. The engine demuxes with symphonia (`crates/engine/src/demux.rs`) and decodes with
    `nori_player::decode`. `nori_player::pipeline::Player` runs the transitions and the sound chain into
    a lock-free ring (`RingTrack`) that holds 10 s.
@@ -281,6 +257,11 @@ the same engine. The examples below play a song from an album page.
 8. The engine's `Event::Song` and `Event::State` reach the client as `Said::Engine`. `App::follow` reads
    `Session::now` to draw the player.
 
+**If the file length changes during playback**, discard the old stream and reopen at the
+same playback position. For example, octo-fiesta may initially stream an in-progress
+download and later serve a tagged file. Combining byte ranges from both versions corrupts
+the decoder input.
+
 ### On Android
 
 <picture>
@@ -288,21 +269,22 @@ the same engine. The examples below play a song from an album page.
   <img alt="A tap on a song row on Android: the tap becomes a queue" src="diagrams/play-android-queue.svg">
 </picture>
 
-1. Tapping a row calls `ActionsViewModel.tap`, which asks the core what a tap does (`tapPlan`). To
-   play the list, it calls `PlayerConnection.play`, a media3 `MediaController` on `PlaybackService`.
-2. In `PlaybackService`, the `Controls` player edits the core's queue first (`playlistSet`), and the
-   core answers a `QueueChange`. Then `Controls` passes the items on to `EnginePlayer` in
-   `RustPlayer.kt`. That media3 player only mirrors the core's queue for the session.
+1. `ActionsViewModel.tap` calls `tapPlan` to resolve the listener's tap preference.
+   If the action is play, `PlayerConnection.play` sends the list through a media3
+   `MediaController` to `PlaybackService`.
+2. The service’s `Controls` player calls `playlistSet` to update the core queue and
+   receives a `QueueChange`. It forwards the items to `EnginePlayer` in `RustPlayer.kt`.
+   Treat the media3 queue as a mirror of the core queue.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/play-android-engine-dark.svg">
   <img alt="A tap on a song row on Android: the engine plays the song" src="diagrams/play-android-engine.svg">
 </picture>
 
-3. `EnginePlayer` calls the engine through JNI doors: `queueChanged`, `goTo` and `play`. Each one sends
+3. `EnginePlayer` calls the engine through the JNI methods `queueChanged`, `goTo` and `play`. Each one sends
    a command and wakes the `nori-engine` thread.
 4. The engine locates the song through `AndroidLibrary::locate` (`crates/android/src/player.rs`). A
-   download, or a song already whole in the stream cache, opens as a file. Any other song opens
+   download, or a fully cached song, opens as a file. Any other song opens
    through `JavaBytes`.
 5. `JavaBytes` calls up into Kotlin (`RustBridge.open`), which opens the song through media3's
    `CacheDataSource` over OkHttp. A `nori-load` thread reads the body in bursts. On Android, media3's
@@ -321,34 +303,23 @@ nothing touches the samples and no USB output is attached.
 
 ## Rules that hold
 
-These rules hold everywhere. Some of them are absences, which code cannot show you.
-
-- **Every decision lives once, in Rust.** A rule written in two languages is a bug. The clients are
-  shells: Kotlin only decodes, outputs and asks.
-- **The core returns no user-facing text.** It returns data and enums. Every word lives in a client:
-  Android's `strings.xml` and `strings_ui.xml` (read through `ui/Say.kt`), `crates/desktop/src/words.rs`,
-  `crates/cli/src/text.rs`, `ios/Sources/Say.swift` and `web/src/words.ts`. Logs, the perf report and
-  the self test are English.
-- **Calls across the boundary are coarse.** One call answers one response or one page. Per-buffer work
-  uses raw JNI doors on direct buffers.
-- **Nothing on the audio path allocates.** Steady playback makes no allocation on the engine's thread
-  per buffer, or ever on the device's thread. The `no_alloc` tests count allocations in
-  `crates/engine`, `crates/player`, `crates/look` and `crates/stretch`.
-- **Playback runs in bursts.** The engine decodes about 10 s ahead and sleeps until the output wakes it.
-  Nothing on the audio path wakes between bursts.
-- **Nothing polls while music plays with the screen off.** The seek bar's timer runs only while the
-  player screen shows. The desktop app pauses its download card's timer while the
-  window is hidden and refreshes the card when it returns. Downloads keep running.
-  Media controls update on events, never on a timer.
-- **An optional feature that is off costs nothing.** Every optional feature sits behind a setting. Off,
-  it starts no thread, listener, socket or audio processor.
-- **Anything that touches samples disables offload.** Offload never reaches a USB output.
-- **The UI thread never waits for the core.** No FFI or network call runs in a constructor or while a
-  screen draws.
-- **The engine never fetches ahead a provider song the user did not ask for.** The next song is fetched
-  whatever it is, because it plays anyway. Songs further ahead are never a provider's, because a stream
-  request makes the server download them.
-- **Entries are identified by index or sequence**, not by content ids.
+- **Share decisions in Rust.** Clients render data and translate enums. Keep display strings in
+  client resources and [translation catalogs](translations.md). Android uses `ui/Say.kt`,
+  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPod
+  `ios/Sources/Say.swift` and web `web/src/words.ts`.
+- **Keep the UI responsive.** Fetch a page at a time across bindings. Run network and blocking
+  FFI calls off the UI thread. Pass direct audio buffers through JNI.
+- **Keep playback allocation-free.** The output callback must never allocate. Steady playback
+  must avoid per-buffer allocations on the engine thread. See the `no_alloc` tests in
+  `engine`, `player`, `look` and `stretch`.
+- **Wait for the output.** Decode in bursts, typically about ten seconds ahead. Wake when the
+  output needs more data. Run seek timers only while visible. Hidden desktop windows suspend
+  download progress updates while transfers continue. Drive media controls from events.
+- **Avoid background work for disabled features.** Start threads, listeners, sockets and audio
+  processors only when enabled. Sample processing and USB output disable offload.
+- **Limit prefetch.** Opening an octo-fiesta `ext-` stream triggers a server download. Only the
+  next queued track may be prefetched from a provider. Never index provider tracks.
+- **Identify queue entries by index or sequence.** The same song ID can appear twice.
 
 ## Where to change things
 
@@ -361,14 +332,13 @@ These rules hold everywhere. Some of them are absences, which code cannot show y
 | A provider | `crates/core/src/providers/` ([Providers](providers.md)) |
 | A plugin extension point | `wit/plugin.wit` and `crates/plugins` ([The plugin host](plugin-host.md)) |
 | A sound stage from a plugin | `crates/player/src/stage.rs` |
-| A JNI door | `crates/android/src/lib.rs` and the Kotlin `external fun` ([Calling the core cheaply](writing-a-client.md#calling-the-core-cheaply)) |
-| Words | Each client's words file, listed under [Rules that hold](#rules-that-hold) |
+| A JNI method | `crates/android/src/lib.rs` and the Kotlin `external fun` ([Calling the core cheaply](writing-a-client.md#calling-the-core-cheaply)) |
+| UI labels and translations | [Translations](translations.md) and the [client resources](#rules-that-hold) |
 | A new crate | Its row in the [crate map](../../crates/README.md), checked by `crates/testdir/tests/agents_map.rs` |
 
 A new setting is one `StoredPrefs` field with its `#[setting(...)]` line. `settings_pages`
-(`crates/settings/src/settings_pages.rs`) places it on a page for every client. Then each client words
-it: Android in `vm/SettingsPages.kt` and `strings.xml`, the terminal app in
-`crates/cli/src/settings_view.rs`, the desktop app in `crates/desktop/src/settings.rs`.
+(`crates/settings/src/settings_pages.rs`) places it on a page for every client. Add the localized label to each client, including Android in `vm/SettingsPages.kt` and `strings.xml`, terminal in
+`crates/cli/src/settings_view.rs` and desktop in `crates/desktop/src/settings.rs`.
 `crates/settings/tests/stored_format.rs` guards the stored format.
 
 A new core crate also goes into the list in `crates/android/build.rs`, the dependencies of

@@ -1,17 +1,17 @@
 direction: down
 file: .noriplugin or folder
-repo: Repo index.json
+repo: Repository index.json
 checks: "Checks: manifest, API, id, keys, imports"
 compile: "Cranelift: compiled.cwasm"
 installed: plugins/<id>/
-worker: "Worker thread: own instance" {class: you}
-stage: "Engine thread: stage instance"
+worker: "Worker instance" {class: you}
+stage: "Audio stage instance"
 host: Transport, settings, LAN, Bluetooth
 
 file -> checks: files
 repo -> checks: package, sha256, signature
 checks -> compile: staged beside the old version
-compile -> installed: folder swapped in
+compile -> installed: replace installed version
 installed -> worker: first call
-installed -> stage: stage on
+installed -> stage: enable stage
 worker -> host: host interfaces

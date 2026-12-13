@@ -1,16 +1,16 @@
 # Providers
 
-A provider is where a profile's music comes from. It is a Subsonic server (Navidrome, octo-fiesta), the
-music files on the device, or a plugin's provider export (YouTube Music and SoundCloud are plugins). Each provider is one
-implementation of the `Provider` trait in `crates/core/src/providers/`. Nothing else in the core, the
-engine or a client names a provider. They ask the profile's provider, and they draw what it describes.
+Implement `Provider` in `crates/core/src/providers/` to add a music source.
+Clients use the same APIs to read a library, change favorites and resolve streams whether
+the source is a server, a local folder or a plugin.
 
-Every client opens Subsonic profiles. Android, the desktop app, the terminal app and the iPod app open
-local files ([Local files](#local-files)). Android, the desktop app and the terminal app also open plugin
-providers.
+- [Add a provider](#add-a-provider) for the implementation checklist.
+- [Cache and refresh pages](#what-the-core-does-for-every-provider) without losing offline results.
+- [Route group requests](#a-group-of-profiles) to the account that owns each item.
+- [Scan local files](#local-files) while preserving song IDs across renames.
 
-A provider here is not an octo-fiesta provider song (an `ext-` id that a Subsonic server fetches from a
-streaming service). Those are songs of a Subsonic profile.
+An octo-fiesta `ext-` song belongs to a Subsonic profile. Requesting its stream starts a
+download on the server. Never index these songs or open their streams during a library scan.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/provider-read-dark.svg">
@@ -19,58 +19,49 @@ streaming service). Those are songs of a Subsonic profile.
 
 ## The providers
 
-The core has four providers:
-
-| Provider | Module | Built by |
+| Provider | Module | Purpose |
 |---|---|---|
-| `Subsonic` | `providers/subsonic/` | Every client |
-| `Local` | `providers/local/` | Every client, offered where the client gives the device's files |
-| `PluginProvider` | `providers/plugin.rs` | The `plugins` feature of `nori-core`: Android, the desktop app, the terminal app |
-| `HostedProvider` | `providers/hosted.rs` | Every native client |
+| `Subsonic` | `providers/subsonic/` | Server requests on every platform |
+| `Local` | `providers/local/` | Music from [device storage](#where-the-files-come-from) |
+| `PluginProvider` | `providers/plugin.rs` | Plugin sources on Android, desktop and terminal |
+| `HostedProvider` | `providers/hosted.rs` | Remote access to a LAN jam host's library |
+| `Group` | `providers/group.rs` | Combined capabilities for [profile groups](#a-group-of-profiles) |
 
-`PluginProvider` answers the trait through the plugin's `provider` export in `wit/plugin.wit`. See
-[Plugins](plugins.md) for the plugin side.
+`PluginProvider` calls the plugin's `provider` export defined in `wit/plugin.wit`.
+In the opposite direction, `providers/plugged.rs` exposes the active queue, library and
+Subsonic API to plugins through `Kinds::open_client`.
 
-`HostedProvider` is the provider of a LAN jam's guest profile. It sends the guest's reads and stream
-lookups to the host's door. The host answers them with its own provider. The guest then fetches the
-resolved stream URLs itself. So a guest needs neither the host's plugin nor its account.
-
-The reverse direction is `providers/plugged.rs`: it gives plugins the open profile (its queue, its
-library and its Subsonic API). Every client hands the profile's client over with `Kinds::open_client`.
+For a LAN jam, `HostedProvider` forwards guest queries and stream lookups to the host.
+The host resolves the request with its own provider. The guest fetches the returned stream
+URL directly and doesn't need the host's account or plugin.
 
 ## The kinds a client offers
 
-A client makes one `Kinds` and hands it to every `Core` it opens. `Kinds::builtin` has only Subsonic.
-`Kinds::with_plugins` adds the providers of the plugins that run, over the plugin host.
-`Kinds::set_files` (or `Kinds::set_device_music` from Kotlin) adds local files. A client that cannot read
-the device's files never calls it, so the core never offers the kind there.
+Share one `Kinds` instance across the client's open profiles. `Kinds::builtin` starts with
+Subsonic. Call `set_files` (or `set_device_music` in Kotlin) to register local storage.
+`Kinds::with_plugins` adds running plugins that export `provider`.
 
-`Kinds::providers` lists the kinds that can be added, in order. Subsonic comes first. Then comes each
-running plugin whose manifest extends `provider`. A plugin kind is named by the plugin's own `name`
-word, through `Kinds::plugin_name`.
+Render `Kinds::providers` in the order returned. Use `Kinds::plugin_name` for plugin labels.
 
-### A profile whose plugin does not run here
+<a id="a-profile-whose-plugin-does-not-run-here"></a>
 
-A saved profile of a plugin kind does not open while its plugin does not run on this client.
-`Kinds::waits` says what the profile waits for, as a `ProfileWait`:
+### Handle an unavailable plugin
 
-| `ProfileWait` | The profile opens after |
+Before opening a saved profile, call `Kinds::waits`. Display the action for the returned
+`ProfileWait` in place of the unavailable profile. Retry when the plugin starts.
+
+| `ProfileWait` | Action |
 |---|---|
-| `Install` | the plugin is installed |
-| `Update` | the plugin is updated to a version this nori runs |
-| `TurnOn` | the plugin is turned on |
-| `PluginsOn` | the switch over all plugins is turned back on |
-| `NoPlugins` | never: this client runs no plugins |
+| `Install` | Install the missing plugin. |
+| `Update` | Update to a version compatible with this build of nori. |
+| `TurnOn` | Enable this plugin. |
+| `PluginsOn` | Enable **All plugins**. |
+| `NoPlugins` | Open the profile in a client that supports plugins. |
 
-The client shows the wait in place of the profile and opens the profile once its plugin runs.
-
-A LAN jam's guest profile never waits. It keeps the host's kind, because its songs are that provider's,
-but it plays through the host. `Core::configure_profile` gives it a `HostedProvider`.
-
-A group's guest keeps the kind `group`, but its core is no group: it has no members, and every item is
-its host's. The pages the host gives it name each member's item by an id that carries the member
-(`ItemKey::text`), and the guest names the songs of the host's queue the same way. The host takes each
-id a guest sends back to that member (`hosted::guest_song`, `hosted::host_song`).
+LAN guests always use `HostedProvider`, even when the host uses a plugin. If the host uses
+a group, the guest retains the `group` kind but doesn't open the members locally.
+`ItemKey::text` encodes the member in each item ID. `hosted::guest_song` and
+`hosted::host_song` convert between guest and host representations.
 
 `ServerKind::from_id` reads the stored kind `youtubeMusic` as a profile of the `fm.nori.youtube-music`
 plugin, without its user name. The user signs in again through the plugin.
@@ -83,212 +74,187 @@ through. Many methods have defaults, so a provider writes only what it has.
 
 | Method | What it answers |
 |---|---|
-| `info` | The add form's fields (`FieldSpec`) and the ways the account signs in (`SignIn`) |
-| `ready` | Whether the add form can be sent |
-| `check` | The checked profile to keep, after asking the server |
+| `info` | Profile form fields (`FieldSpec`) and sign-in methods (`SignIn`) |
+| `ready` | Whether the form is ready to submit |
+| `check` | The profile to save after server validation |
 | `rules` | The profile's `ProfileRules`, also for a jam guest |
-| `configure` | Points the `Core` at the profile: its library key, rules and account |
-| `subsonic_api` | Whether a Subsonic server takes the core's account work |
-| `favorites_here` | Whether favorites the account cannot keep stay on this device |
-| `keeps_favorites` | Whether the account keeps favorites of one item kind |
-| `read` | One `Read` asked of the source now, as an `Answer` |
-| `read_in_parts` | `read`, sending what the source shows of its answer before the whole (a plugin's `parts`) |
-| `parse` | A raw answer (`Answer::Raw`) read as its `Page` |
-| `scope` | What else an answer depends on, such as a server's music folders |
+| `configure` | Set up the library key, rules and account for `Core` |
+| `subsonic_api` | Whether the core can use Subsonic account operations |
+| `favorites_here` | Whether to store unsupported favorites on this device |
+| `keeps_favorites` | Whether the account can store favorites for this item type |
+| `read` | Run a `Read` request and return an `Answer` |
+| `read_in_parts` | Deliver partial results before returning the final answer (plugin `parts`) |
+| `parse` | Convert `Answer::Raw` to a `Page` |
+| `scope` | Additional dependencies for a result, such as selected music folders |
 | `gone` | Whether an error means the item is gone |
-| `write` | Sends one change: a favorite, a playlist edit, the rest of `Write` |
+| `write` | Apply a `Write` operation, such as a favorite or playlist edit |
 | `stream` | A song's stream address and its cache key (`StreamTarget`) |
 | `ahead` | How many songs past the next one may be fetched ahead |
 | `cover_address` | A cover's URL at a size |
 | `cover_prefix` | The start every cover URL shares, if any |
-| `cover_sizes` | The sizes its image server keeps ready, for covers that are URLs already |
+| `cover_sizes` | Available sizes for images served by URL |
 | `resolver` | A `ResolveStream` that turns stream addresses into URLs |
-| `file` | The file on this device a song plays from, whatever its stream says |
+| `file` | Local file to play in preference to a stream |
 | `sync` | Fills the offline index from the source (`Client::sync_library`) |
-| `sync_progress` | How far a sync running is, where it can say |
-| `library_state` | What its library is now, read cheaply, to tell whether the index is behind it |
-| `sign_in_done` | Whether a sign-in page at an address, with its cookies, is done |
-| `sign_in` | Signs the account in with what the page or the user handed over |
+| `sync_progress` | Progress of the current sync, if available |
+| `library_state` | A cheap check for changes since the last index update |
+| `sign_in_done` | Check the URL and cookies for a completed sign-in |
+| `sign_in` | Sign in with credentials from the user or web page |
 | `start_code` | A code that the user allows in a browser (`SignIn::Code`) |
-| `check_code` | How the code stands, signing in once allowed |
+| `check_code` | Check for approval and sign in when granted |
 | `sign_out` | Signs the account out on this device |
-| `account` | Where the account stands (`AccountState`) |
+| `account` | Current `AccountState` |
 | `reminds_to_sign_in` | Whether the client reminds the user to sign in after the session ended |
 | `stop_reminding` | Stops the reminder until the next ended session |
 | `account_picture` | The signed-in account's picture |
 | `identities` | Who the account may act as, such as a Google account's YouTube channels |
 | `choose_identity` | Switches the account to one of those identities |
 
-Without `subsonic_api`, the core's account work fails at once. That work is scrobbles, playlists,
-queue pushes and remote control.
+Subsonic account operations such as queue sync require `subsonic_api`.
+A provider can implement its own playlist, playback reporting and remote behavior.
 
 ### Streams that need resolving
 
-A provider whose stream addresses are not URLs gives a `ResolveStream`. The client wraps the engine's
-byte source with `nori_engine::core::resolving`. That wrapper asks the resolver for the URL each address
-opens at, and resolves the address again after a refusal. A resolver can also do three more things:
+If `stream` returns an indirect address, implement `ResolveStream`. Wrap the engine's
+byte source with `nori_engine::core::resolving`. It requests a URL when opening the
+stream and resolves the address again if the server refuses it.
 
-- `live` serves a live stream as one body.
-- `resolve_rest` gives one URL for the rest of a download.
-- `parts` asks a slow server in parts (`StreamParts`).
+- Use `live` for a continuous response body.
+- Use `resolve_rest` for a single URL covering the remainder of a download.
+- Use `parts` for incremental requests to a slow server (`StreamParts`).
 
-The byte source reads a URL served as an HLS media playlist as one stream of its segments
-(`crates/engine/src/hls.rs`).
+The [HLS reader](../../crates/engine/src/hls.rs) presents the segments of an HLS media
+playlist as one stream.
 
 ## What the core does for every provider
 
-A provider only fetches and sends. The page store in `crates/core/src/cache_policy.rs` does the rest,
-the same way for every provider:
+The page cache in `crates/core/src/cache_policy.rs` handles refresh, persistence and
+invalidation for every provider. Most reads stay fresh for two minutes.
 
-- The store keeps each page under nori's own key for its read. Most reads stay fresh for two minutes.
-- A raw answer (`Answer::Raw`, a Subsonic server's) is kept on disk and parsed again on every read. A
-  `Page` answer is kept in memory for the session. An album, artist, artist about or playlist `Page` is
-  also saved on disk for later sessions (see [Saved pages](#saved-pages)).
-- `Client::read_stored` returns the kept page at once. `Client::read_fetch` asks the source and returns
-  a page only when it changed.
-- `Client::read_each` shows the kept page, then the source's. With no kept page, it also shows each part
-  the source shows before its whole answer comes (see [A playlist shown in parts](#a-playlist-shown-in-parts)).
-  A part is never kept.
-- The session's favorite marks are laid over every page as it is read. An item unmarked this session
-  leaves the favorites. An item marked this session joins them before the source lists it.
-- A write makes the pages of its kind stale (`cache_policy::stale`). Stale pages still show, offline
-  too, until the source answers again.
-- Home stays as first shown for the whole session. A refresh merges the new feed into it, so nothing
-  that shows moves. A change to a provider's `home_` choice starts a separate feed. The core drops
-  the previous feed from memory and disk and ignores late replies for the old choice.
+1. `Client::read_stored` returns any cached value. Subsonic's `Answer::Raw` is parsed from disk.
+   Structured `Page` responses live in memory, with selected pages also [saved on disk](#saved-pages).
+2. `Client::read_fetch` queries the source and returns a replacement only if the result changed.
+   `Client::read_each` combines both steps. With no cached result it can also deliver partial pages.
+3. Apply this session's favorite changes to each result. Show additions and removals immediately,
+   even before the server list reflects them.
+4. After a write, `cache_policy::stale` invalidates related pages. Keep them available offline
+   until a refresh succeeds.
 
-### The offline index kept up
+Home merges updates into the existing layout so visible sections stay in place. Changing a
+provider's `home_` selection starts a new feed. Drop the old feed from memory and disk and
+ignore late responses for it.
 
-A full sync reads the whole library, about a hundred requests for 50,000 songs, so it runs only when
-`Client::sync_due` says so. A library of files rescans every time. Otherwise the core asks each indexed
-source for its `library_state` and compares it with the one read before the index's last full sync,
-kept in the source's `kv` rows. A Subsonic server's is its scan status (`getScanStatus`: gonic counts
-its songs, Navidrome also says when it last scanned) and the album added last (`getAlbumList2`,
-`newest`). gonic dates an album by its files' creation (their birth time, else their modification
-time), not by when it scanned them. Files copied in, or moved from another disk, make a new newest album
-where the count stays the same. A folder moved within one disk keeps its dates: gonic gives its songs
-new ids, but nothing here changes until something else does. Signals that would catch it, such as the
-last song in `search3`'s order, rest on an order no server promises; one that changes between answers
-would start a full sync at every check. The core does not ask while a sync runs or on a metered network.
-It asks at most once an hour, but at once after a song would not play from its source
-(`Session::index_doubted`). A server still scanning is asked again next time, and a sync it runs during
-a scan keeps no state, so the next check syncs again.
+<a id="the-offline-index-kept-up"></a>
 
-The clients ask as they come into sight and after a playback error: the host's `in_sight` and engine
-error event (desktop, terminal, web, iPod) and Android's `Nori.syncWhenDue`.
+### When to refresh the offline index
+
+A full sync can cost about 100 requests for 50,000 tracks. Use `Client::sync_due` when the app
+returns to the foreground or playback fails. The host checks from `in_sight` and the engine
+error handler. Android uses `Nori.syncWhenDue`.
+
+For indexed servers, compare `library_state` against the value in `kv` from the start of the
+last full sync. Skip checks during sync and on metered networks. Check at most once an hour,
+except after a playback failure (`Session::index_doubted`). If the server is scanning,
+retry later. A sync during a scan doesn't save a state snapshot.
+
+Subsonic combines `getScanStatus` with the newest album from `getAlbumList2`. Navidrome
+provides a scan timestamp. gonic provides a count and dates albums by file creation or modification
+time. A move on the same disk can change gonic IDs without changing either signal. Using the last
+`search3` result as an additional signal would trigger unnecessary syncs because servers don't
+guarantee stable ordering. [Local profiles](#local-files) rescan files separately.
 
 ### Saved pages
 
-The core saves a `Page` answer of an album, an artist, its about part or a playlist on disk
-(`Saved` in `cache_policy.rs`). The `cache` table holds it under `saved:` and its kept key, with the
-page's digest. The next session
-shows the saved copy at once and asks the source again, once, as the page opens. The same answer shows
-nothing more. A changed one replaces the copy, and the clients move its items with the core's
-`pages::row_keys` and `pages::newer_places`. Home has its own saved copy (`Home::saved_key`).
+`Saved` persists album, artist, artist biography and playlist pages with a digest under a
+`saved:` key in the `cache` table. Home uses `Home::saved_key`. On the first visit in a new
+session, display the saved page and refresh once. Use `pages::row_keys` and `pages::newer_places`
+to update changed rows.
 
-- A saved copy is only a page's last answer. It is never indexed, so it never reaches search, the library
-  or autofill.
-- A profile keeps its 200 latest saved pages, each for 30 days. A write made while the read was on its
-  way stops the save, as it stops the memory copy.
-- Signing out drops the saved pages and Home's. Removing the profile drops its rows with the rest.
+Keep the most recent 200 pages per profile for up to 30 days. Ignore responses superseded by a
+write. Signing out clears saved pages and Home. Removing a profile also removes its data.
+Cached pages never populate search, library or autofill indexes.
 
 ### A playlist shown in parts
 
-A provider that reads a long playlist page by page sends each part to `Provider::read_in_parts`
-(a plugin's `parts.show-playlist`). `Client::read_each` shows each part with `PlaylistDetail::filling`
-set, and tells the queue how far the page came (`queue::Session::page_listed`).
+A provider can stream partial results through `Provider::read_in_parts`
+(`parts.show-playlist` for plugins). `Client::read_each` marks them with `PlaylistDetail::filling`
+and reports progress through `queue::Session::page_listed`. Never cache partial results.
 
-A queue started from a part follows the page (`nori_queue::follow`): `QueueChange::follows` is set, and
-autofill waits. The platform then calls `Client::queue_follow`, as it calls autofill. The core waits for
-the page's read on its way (`Client::turn`), or reads it again if that read ended first. The songs after
-those the queue had join its end: in order, or shuffled among the songs not played yet. The host and
-Android's `PlaybackService` make the same change to the player (`Followed::edit`). A queue started since
-takes nothing.
+If playback starts before loading finishes, `QueueChange::follows` defers autofill.
+Call `Client::queue_follow` to wait for the pending request (`Client::turn`) or fetch the
+remaining entries again if it already finished. Append new tracks in order or shuffle them among
+unplayed tracks. Both the host and Android's `PlaybackService` apply `Followed::edit`.
+Discard late results if the user has started a different queue.
 
 ### Favorites kept on this device
 
-Some accounts cannot keep favorites: a plugin's provider while signed out, or one without an account.
-For them the core keeps favorites on this device (`ProfileRules::stars_here`,
-`crates/core/src/favorites.rs`). `Client::star` then stores enough of the item to draw its row and open
-it, in the `favorites_here` table, and sends nothing. The favorites list shows the source's favorites
-first, then those kept here, each item once.
+When an account can't store favorites, `ProfileRules::stars_here` tells `Client::star` to
+save the item in `favorites_here`. Store enough information to display and open the item.
+Merge server favorites first, then local favorites, removing duplicates.
 
-Once the account signs in, new seals go to the account. An item kind the account has nowhere for
-(`Provider::keeps_favorites` answers false) stays on this device while signed in too. Favorites kept
-here are not indexed or synced. They go with the profile when it is removed, and a backup holds them.
+After sign-in, send new favorites to the account unless `Provider::keeps_favorites` returns
+false for that item type. Local favorites stay out of indexing and sync. Backups include
+them, and removing the profile deletes them. See `crates/core/src/favorites.rs`.
 
 ## A group of profiles
 
-A group plays from several saved profiles, its members, and browses them as one library. It is a saved
-profile of its own kind (`ServerKind::Group`), with a name and an icon picked as any profile's, and
-`SavedServer::members` lists its members in order (`settings::group_members`). A profile is in one group
-at most. The switchers show the groups and the profiles in no group (`settings::profiles_listed`). The
-profiles page shows each group as a folder, its members under it one step in (`settings::profile_rows`),
-open until the viewer shuts it with its chevron (the viewer's own state, not saved); a member's row is an
-ordinary profile row, with its own menu (its form, sign-in and icon), and it stays a profile that opens on
-its own. Wherever a member
-stands for its music (the line under a group, the source an item names), it is called among its group's
-members by `settings::member_label`: its name, else its account (`admin@host` where another member has
-the same account), else its server; a client names one with none of these by its provider. The line
-under a group lists the members `settings::group_line` gives, none when they are already its name (a
-1.2.1 merged profile without a name becomes a group named by its members), and the line is left out.
-A member's row is titled the same way, and `settings::member_under` gives the line under it:
-who signs in under a name, the server under an account, the provider's words where no one signs in.
+A group presents multiple libraries as one. For example, two servers may both have a song
+with ID `42`. Selecting Favorite must update only the server that supplied the chosen song.
+Preserve the `source` on every item, even if there's only one member at the moment.
 
-- Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
-  made empty (`settings::group_new`), an open folder after the profiles. Nothing changes which profile is
-  in use: the profile in use joins a group and plays on, and a group not in use stays so. Removing a
-  profile takes it out of every group (`settings::servers_removed`); removing a group puts its members
-  back on their own.
-- A profile moves by a drag (a long press on Android, the mouse on the desktop and the web, a hold on
-  the iPod, the terminal's `K`/`J`) or its menu's Move to group (`providers::profile_places`: the
-  groups it is not in, and No group for a member; the terminal's `a`). Dropped on a group's row it joins
-  it; dropped on a profile, both in no group, the two make a new group, its name asked
-  (`providers::profile_drop`, `settings::servers_grouped`). Let go between rows, it goes where the rows
-  around it say (`providers::profile_slot`, the terminal's `providers::profile_moved_by`): between a
-  folder's row and the row after its last member it joins that group there, ordered among its members;
-  elsewhere it is listed on its own; under the whole list it leaves the last folder. A group moves among
-  the listed only, its members with it. The move is `settings::servers_profile_placed` (nori-host's
-  `profile_placed`), and `settings::in_use_after` says what it does to the profile open: nothing, the group
-  open takes a member in place, it opens again with other members, or a group removed gives way to the
-  profile in use after it. A profile is in at most one group, and a group never goes into a group. A
-  move that leaves groups without members (`settings::profile_place_empties`) first asks to remove them:
-  yes moves the profile and removes them, no moves nothing. The move happens only when the groups it
-  empties then are the ones agreed to; otherwise nothing moves.
-- A profile's circle can show a picture the user picks (`ProfileIcon::Picture`): Android's and the iPod's
-  photo pickers, a file dialog on the desktop, a file input on the web, a path in the terminal. nori-covers makes it
-  (`picture::profile_picture_kept`): a file over 20 MB is refused (`PictureError::TooLarge`, read no
-  further than `picture_read_most`), the rest decoded, center-cropped square, scaled to 256 px and kept
-  as a PNG under the data directory's `pictures/`, named by the profile and a fresh suffix
-  (`settings::pictures`), so a new picture is a new address. `core::covers::profile_picture` gives the
-  address a circle draws. The web keeps them in the origin's private files (OPFS), written by the worker.
-  Another icon lets the picture go: the settings' writer removes its file once the settings it wrote no
-  longer name it (`pictures_dropped`), and each client removes the files no profile shows as it starts
-  (`forget_unused_pictures`, the web's `pictures_unused`). A backup carries them. The terminal draws no
-  profile circles, so it names the picture.
-- A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
-  rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
-  and saved queue, Home's rows, the mixes, the history view, nori's own playlists and the recent searches.
-  Each member keeps its account's things: favorites, playlists, downloads, its offline index, scrobbling.
-- A group has no offline index of its own. What reads the index (the songs list, a reversed or filtered
-  album list, genres and decades with their pages, the filters' values, Home's song shelves) reads the
-  rows of the members that keep one (`Core::indexed_rows`), each item naming its member and showing
-  its mark; two members' copies of one song both show there. The index's size is the members' together,
-  and the offline search asks each member's index and merges the answers as the server answers merge
-  (`Core::members_found`). A session that works offline asks no server, so the index's answer is the
-  whole answer (`SearchSession::typed_offline`).
-- When a group opens, the client opens each member with `Core::open_source`. A member gets a `Core` and a
-  `Client` of its own; its provider, account, kept pages, favorite marks and queued writes stay its own.
-  Home hands the mixes its members' favorites (`Client::mix_favourites_stored`, `mix_favourites_refresh`),
-  which also lists them in each member: a seal on a record that says otherwise (a restored queue's song)
-  shows as its member keeps it. The car's lists read every member too (`Client::cached_or_fetched_merged`).
-- A group has no connection options of its own. Each member's requests go out with its own proxy, headers
-  and TLS exceptions (see [The profile's connection options](writing-a-client.md#the-profiles-connection-options)).
+### Membership and display
 
-Each song, album, artist and playlist a group shows carries its member's id in `source`. An item of a
-profile opened alone has none. In a group nothing is the default: an item that lost its source reaches the
-group's own core, where `Client::in_source` refuses it, so no member is written to in its place.
-`crates/core/src/sources.rs` routes on that field:
+`ServerKind::Group` stores ordered members in `SavedServer::members`. A profile can belong to
+one group at most. Groups cannot nest. Use `settings::profiles_listed` for switchers and
+`settings::profile_rows` for the editable folder view. Keep the folder's expanded state in
+the view. Members retain their own sign-in, settings, icon and menu.
+
+Use `member_label` to distinguish accounts. It prefers a name, then an account (qualified by
+host for duplicates), then a server address. Fall back to the provider label.
+`group_line` omits redundant member lists. `member_under` supplies each member's subtitle.
+
+- **Create or remove.** **New group** (`SettingsAction::NewGroup`) calls `settings::group_new`
+  with the chosen name. Creating an empty group leaves playback alone. Removing a group releases
+  its members. Removing a member updates the group through `settings::servers_removed`.
+- **Move.** Use `providers::profile_places` for the menu, `profile_drop` for a drop on a row and
+  `profile_slot` for a drop between rows. Dropping one ungrouped profile on another creates a
+  group through `settings::servers_grouped`. Dropping inside a folder sets membership and order.
+  Dropping below the list removes membership. Move groups with their members. The terminal uses
+  `K`/`J` with `profile_moved_by` and `a` for the menu.
+- **Confirm.** If the move empties folders, ask before removing the groups returned by
+  `settings::profile_place_empties`. Cancel the move if the user declines or the affected
+  groups change before confirmation. Apply `settings::servers_profile_placed` (host
+  `profile_placed`). `settings::in_use_after` decides whether to update the open session,
+  reopen it with different members or switch away from a removed group.
+
+### Profile pictures
+
+Use a platform photo or file picker, or a terminal path, for `ProfileIcon::Picture`.
+`picture::profile_picture_kept` rejects inputs over 20 MB (`picture_read_most`), crops the
+center square and saves a 256 px PNG. `settings::pictures` assigns a fresh suffix under
+`pictures/` for each replacement. Read the URL with `core::covers::profile_picture`.
+Web stores pictures in OPFS. Terminal displays the picture name.
+
+Delete replaced files only after persisting the settings (`pictures_dropped`). Clean up orphaned
+files at startup with `forget_unused_pictures` or `pictures_unused` on web. Include pictures in backups.
+
+### Routing reads and writes
+
+`Core::open_source` gives each member a separate `Core` and `Client`. Account data, favorites,
+downloads, pending writes, scrobbling, caches and connection options stay with the member.
+The group owns the listening session, queue, mixes, Home layout, recent searches and nori
+playlists. `browse::group_rules` combines member capabilities.
+
+The group has no index of its own. `Core::indexed_rows` reads the member indexes, including
+separate copies of a song when both sources have it. `Core::members_found` merges local search
+results. Offline search ends there (`SearchSession::typed_offline`). Home reads favorites through
+`Client::mix_favourites_stored` and `mix_favourites_refresh`. Car lists use
+`Client::cached_or_fetched_merged`.
+
+`crates/core/src/sources.rs` routes requests by `source`. Standalone items use `None`.
+In a group, `Client::in_source` rejects a missing source instead of guessing an account.
+Apply the [connection options](writing-a-client.md#the-profiles-connection-options) of the
+selected member.
 
 | What | Where it goes |
 |---|---|
@@ -304,70 +270,66 @@ group's own core, where `Client::in_source` refuses it, so no member is written 
 
 ### From 1.2.1
 
-In 1.2.1 a profile merged others in as its sources (a stored `sources` list). Such a profile loads as a
-group marked as it was, holding it and then its sources, before it in the list and in use where it was
-(`settings::grouped`); the profile stands alone again. The name goes to the group, and the profile is
-called by its account; a profile without a name gives the group its members' labels. Every play in the
-merged profile went to its scrobbling accounts, so each source takes the accounts it lacks.
+`settings::grouped` migrates the old `sources` list to a group containing the original profile
+followed by its sources. Preserve the active selection and transfer the name to the group.
+An unnamed group uses member labels. Copy any missing scrobbling accounts to each source.
 
-The settings store writes this at once, in one transaction with the rows that go to the group's id
-(`db::rows_grouped`): the saved queue and its place, nori's own playlists, the smart playlists and the
-plays waiting for a scrobbling account are moved; recent searches and lyric timings are the group's
-too. Each of the profile's own songs there now names it as its source, and so does the song's cover.
-A playlist pinned by its id alone, before pins named their profile, stays pinned in each profile and
-in the group, which keeps nori's own playlists.
+Persist the new settings and `db::rows_grouped` changes in one transaction. Move queue state,
+nori playlists, smart playlists, pending scrobbles, recent searches and lyric offsets to the
+group. Qualify the original profile's song and cover IDs with its source. Preserve legacy
+playlist pins in the profiles and the group.
 
-The rest reaches the group through its members' rows (plays, song stats, mix exclusions, song
-analysis, cached lyrics, device-kept favorites, downloads) or is app-wide (sound profiles, quality,
-Home's rows). Not carried over: the mix board and the autofill rotation, which are drawn again; the
-server's play history, which a group has no account to read; and the profile a jam returns to
-(`host.beforeJam`), which stays the profile alone.
+Member data stays with the members. Rebuild the mix board and autofill rotation. A group has
+no server account for server history. Leave `host.beforeJam` pointing to the original profile.
 
 ### Rows kept per source
 
-A source's rows in the database carry its saved id in `server`, which is the value items carry in
-`source`. The profile's connection lists its other sources in a temporary table, and reads that span
-them use `db::IN_PROFILE`. A song, album or artist read from the database takes its `source` from its
-rows. A row of the profile's own reads as before.
+The `server` column stores the saved profile ID exposed to clients as `source`.
+When reading a group, use `db::IN_PROFILE` to include members from the temporary table
+on the profile connection. Preserve the originating source on songs, albums and artists.
 
-- A play is recorded in the rows of its song's source (`Session::source_opened`). The history and the
-  listening statistics read every source's plays.
-- A download goes into the rows of its song's source, where that source's rules keep downloads. The
-  downloads lists read every source's.
-- The mixes draw from the profile's own songs and from the sources whose rules have mixes
-  (`db::IN_MIXES`). A song left out of the mixes is kept in its source's rows
-  (`Core::mix_excluded_set`).
+| Data | Write to | Read from |
+| --- | --- | --- |
+| Plays | Track's source (`Session::source_opened`) | All members for history and stats |
+| Downloads | Track's source, if its rules permit downloads | All members for the Downloads page |
+| Mix exclusions | Track's source (`Core::mix_excluded_set`) | Only eligible sources participate in mixes (`db::IN_MIXES`) |
 
 ### Home
 
-A group has one Home. Its rows read every source, and the Homes of the sources that
-have their own (`ProfileRules::feed`) come after one another as one feed. `home::home_woven` gives the
-order: a row and a feed shelf in turns. A shelf that holds at least half of the shelf before it is left
-out. The host sends that order with the shelves it orders, in one `HomePart::Shelves`, so a client never
-reads an order against another answer's shelves.
+A group has one Home page. `home::home_woven` alternates library rows with shelves from
+member feeds (`ProfileRules::feed`). It skips a shelf that repeats at least half the previous
+shelf. Send the shelves and their order together in `HomePart::Shelves` so a delayed update
+can't pair one response's order with another response's content.
 
 ### Playlists
 
-A source's playlists stay that source's, and take only that source's songs. nori's own playlists hold
-songs of any source and are kept on the device, in the profile's rows (`mixed_playlists.rs`). Each song is
-kept whole, with its source, and is never indexed. They come first in the Playlists list.
+A server playlist accepts songs from that server. A playlist stored on this device can mix
+sources. The latter appears first in **Playlists**. `mixed_playlists.rs` stores the complete
+song record and its source under the current profile, outside the search index.
 
-- `PlaylistAt` says where a playlist is kept: in a source, or on the device. A client opens and plays a
-  playlist by its id and `PlaylistAt` (`Client::read_playlist`, `Client::playlist_songs_at`).
-- `Client::playlist_change` adds, moves, removes, renames and deletes, where the playlist is kept. A song of
-  another source is not added to a source's playlist: the answer is `PlaylistChanged::Refused` with
-  `PlaylistRefusal::OtherSource`, and nothing is sent. Each client says in words that the playlist is on
-  that source and takes only its songs.
-- `Client::playlist_choices` offers nori's own first, then every source's playlists that the account may
-  change. Those that do not take the songs come last, with the same `refused`.
-- `Client::playlist_create` keeps a new playlist where `Client::new_playlist_in` says: in the songs' one
-  source when it makes playlists, else as nori's own. A new playlist with no songs yet goes to the group's
-  first member that makes playlists.
+- Open and play a playlist with both its ID and `PlaylistAt`, which identifies the source or
+  device (`Client::read_playlist`, `Client::playlist_songs_at`).
+- Use `Client::playlist_change` to edit it. If someone tries to add a song from another
+  source to a server playlist, the core returns `PlaylistChanged::Refused` with
+  `PlaylistRefusal::OtherSource` before sending a request. Tell the listener which source
+  owns the playlist and why the song can't go there.
+- `Client::playlist_choices` lists device playlists first, then editable source playlists.
+  Incompatible playlists come last with the reason in `refused`.
+- `Client::playlist_create` uses `Client::new_playlist_in` to select a destination. If all
+  songs belong to one source that can create playlists, use that source. Otherwise, save
+  on the device. For an empty playlist in a group, try the first member that can create one.
 
-A playlist pinned on the device is kept by the profile that keeps it and its id there
-(`browse::playlist_pin`, `Core::pin_playlist`): a source's under that source, the profile's own and nori's
-own under the profile open. A pin stored before pins named their profile pinned that id in every
-profile, and reads as that id pinned in each saved profile.
+Two local actions use similar names in [the core](../../crates/core/src/browse.rs).
+Keep them independent.
+
+| Action | Core method | Effect |
+|---|---|---|
+| Favorite a playlist (好) | `Core::pin_playlist` | Updates `pinned_playlists`. Older installations may still display `HomeRow::Pinned` on Home. New installations omit that row. |
+| Pin in **Library › All** | `Core::pin_to_library` | Moves a playlist, favorite album or favorite artist above unpinned entries. `library_pin_toggled` updates the list for that item type. |
+
+Use `browse::playlist_pin` to pair the playlist ID with the owning profile. For a device
+playlist, use the open profile. Legacy playlist favorites stored only an ID, which matches
+that ID in every profile.
 
 The picker and playlist actions use `menus::playlist_editable`. The Subsonic provider reads
 `readonly` from both `getPlaylists` and `getPlaylist`. The core keeps read-only playlists available
@@ -376,106 +338,87 @@ playlist change, the provider returns `NetError::PlaylistReadOnly` so clients ca
 
 ### Songs in the queue
 
-A queued song is its key: `ItemKey`, its source and its id (`crates/player/src/key.rs`). The playlist's
-entries, the queue's song store, the engine's streams and plans, the planner's window and the downloads
-all hold keys, so one id in two sources is two songs. A song of the profile's own source has `source`
-None.
+Use `ItemKey { source, id }` (`crates/player/src/key.rs`) to look up a recording.
+Use the queue index or sequence to identify an occurrence. Two sources can reuse an ID,
+and a listener can queue the same recording twice. Preserve keys across playlist entries,
+the queue store, engine streams, transition plans, planner windows and downloads.
 
-Each part goes to the song's source by its key:
+Route stream resolution (`Client::resolve`), lyrics, scrobbles and now-playing updates to
+the track's source. Use that source's quality settings. For analyses, vocal curves, history
+and downloads, use `db::Profile::rows` with `db::of_key!` or `db::key_params`.
 
-- `Client::resolve` asks the source's client for the stream address, at that source's quality.
-- Analyses, vocal curves and plays live in the source's rows. `db::Profile::rows` gives the connection
-  for a source.
-- A download's row is kept in its source's rows. `db::of_key!` and `db::key_params` find a key's row.
-- Lyrics are looked up through the source's client. A scrobble and now playing go to the song's source.
-
-A key becomes one string only where a value must cross as a string. Those are media3's item id, a
-download's id, a cache key, the iPod's and the web's song ids, and a cover id of another source.
-`ItemKey::text` writes it and `ItemKey::from_text` reads it. Only Android's `Library.coverUrl` splits one
-too, and its twin holds it to the Rust. For the profile's own source the text is the id alone. Stream cache keys
-(`stream_cache_key`), the saved queue and every stored row of a profile of one source keep the values
-they had. A download is the exception: its file is named by its row (`Core::download_name`), the same in
-a member's own profile and in its group.
-
-Over FFI the key is a record (`source`, `id`). Kotlin builds it from a song's fields. It turns a list of
-keys into media ids and back with `item_key_texts` and `item_keys_of`, one call per list. The iPod's and
-the web's song rows carry the text as `key`, and the apps compare and send it as it is.
-
-Other devices hear of the profile's own songs alone (`ItemKey::own_id`): the server's play queue, a
-jam's lyrics and transitions. A queue's seals carry their source ([Favorite marks](#favorite-marks)).
+| Boundary | Representation |
+| --- | --- |
+| FFI | Pass `source` and `id` as fields. Kotlin converts whole lists with `item_key_texts` and `item_keys_of`. |
+| Media3, cache, download IDs | Use `ItemKey::text` and `ItemKey::from_text`. Preserve the original ID for the profile's own tracks. |
+| iPod and web | Treat `key` as an opaque string. |
+| Download filenames | Call `Core::download_name`. The same file must work in the source profile and its group. |
+| Server queue, jam lyrics and transitions | Use `ItemKey::own_id` for the profile's own songs. [Favorites](#favorite-marks) also carry the source. |
 
 ### Covers
 
-`Keyed::of_source` makes an item another source's. It sets `source`, and its `cover_art` becomes the
-cover's key text (`ItemKey::text` of the source and the cover's id). It runs in `stamped` for a source's
-pages, in `songs_of_source` for its songs, and in `items::song`, `items::album` and `items::artist` for
-rows read from the database. So a cover id that goes on alone still names its source: a mix's tiles, the
-queue's covers, the car's art, a download's notice. The profile's own covers keep their ids.
+Two servers can use the same cover ID. Keep the original ID and `server` in storage
+(`nori_model::cover_id`). For items from another source, `Keyed::of_source` encodes the
+source into `cover_art` with `ItemKey::text`. Do this for page results (`stamped`),
+track lists (`songs_of_source`) and database rows (`items::song`, `items::album`,
+`items::artist`). That way a notification or car display can resolve the image from the ID alone.
 
-- `Core::cover_address` makes a cover's URL with the provider of the source the id names. The host's
-  clients (the desktop app, the terminal app, the iPod app, the web) load every cover through it.
-- Android builds URLs itself from `Core::cover_prefixes`, one prefix for each source. It splits the id at
-  `CoverRules::source_mark` (`Library.coverUrl`, twin in `CoreTwins.kt`).
-- A row keeps the cover's own id (`nori_model::cover_id`), and its `server` names the source.
-- The cover cache keys a cover by its URL's host, path and id, so two servers' covers of one id are two
-  covers. Two accounts of one server share their covers, as the server does.
+- Host clients use `Core::cover_address` to select the provider and build the URL.
+- Android's `Library.coverUrl` splits the ID at `CoverRules::source_mark` and selects
+  a prefix from `Core::cover_prefixes`. Check the matching test in `CoreTwins.kt`.
+- Include host, path and ID in the cover cache key. Accounts on the same server can share
+  artwork. Different servers must keep separate entries.
 
 ### Favorite marks
 
-Each source's core keeps this session's marks of its own items (`stars::Marks`). A client keeps none. It
-asks the core: `Core::starred_in` for one item, `Core::seals` for a list. It asks again whenever
-`StarsShown::moved` tells it the marks moved. So one id in two sources is two marks.
+Keep favorite state in the owning source's `stars::Marks`. Read it with `Core::starred_in` or
+batch a list with `Core::seals`. Android batches off the UI thread. Refresh when
+`StarsShown::moved` fires. These overrides apply to cached pages too.
 
-- `Client::star_in` marks the item in its source's core and tells the client at once. If the source
-  refuses, the mark from before comes back, and the client is told again.
-- A source's pages are laid over with that source's marks alone. A page kept for offline shows them too.
-- `Core::starred_in` answers for one item. The desktop, terminal, web and iPod apps ask it for each row,
-  and every client asks it for the player's seal. Android asks `Core::seals` for a whole list at once, off
-  the UI thread, and again whenever it is told the marks moved.
-- A queue restored at start holds each song's seal as it was when queued.
-  `Client::queue_favourites` asks each source for its favorites and corrects the queued records of the
-  songs sealed or unsealed elsewhere since (`Core::correct_queued`), then bumps the queue's revision so
-  what holds its songs reads them again. A record, not a mark: a newer answer of the song's source still
-  outranks it. A source whose list may be cut short (`Provider::lists_all_favorites` false: every
-  plugin, since the plugin API says nothing of it) only seals; Subsonic and local files also unseal. The
-  host calls it as it restores the queue, and Android's playback service does the same.
-- The queue another device shows carries each song's `source` (`wire::Entry`). The device playing shows
-  each seal as the song's source has it. A seal pressed for it elsewhere (`Op::Star`) and a like told to
-  the devices nearby (`wire::LibraryMark`) name the source too, so it reaches that source
-  (`Remote::star_where_playing`). A device of an older version names no source: its seal stars the song
-  of the queue with that id, and nothing when songs of two sources there share it (`Remote::star_asked`).
+`Client::star_in` updates the state optimistically. If the provider rejects the change, the
+core restores the previous value and notifies the client again.
+
+**Restored queues can contain stale favorites.** At startup the host and Android playback service
+call `Client::queue_favourites`. `Core::correct_queued` updates the saved records and increments
+the queue revision. A newer source response or a user's action takes precedence.
+
+- Subsonic and local files return complete lists. An absent song is no longer a favorite.
+- A plugin may return only part of its list (`Provider::lists_all_favorites` is false).
+  Mark listed songs as favorites, but leave absent songs unchanged.
+- If a source is unreachable, keep the saved state. `queue_favourites_missed` retries failed
+  sources when connectivity returns.
 
 ### Remote control and jams
 
-No one server has every member. So a group reaches other devices over the LAN alone (`Core::lan_only`),
-as a profile with no server does. Jams open on the LAN door, and pairing is by
-code or link. A guest reads through its host, across the host's sources. A queue sent to a controlled
-device is refused while it holds another source's song (`Refusal::OtherSource`).
+Include the source in `wire::Entry`, `Op::Star` and `wire::LibraryMark` so
+`Remote::star_where_playing` updates the right account. Older clients omit the source.
+`Remote::star_asked` accepts their request only if the queue identifies a single source for
+that ID. If two accounts share the ID, ignore the request.
+
+Groups use LAN connections (`Core::lan_only`) because no single server has all the music.
+Pair by code or link. Jam guests query the host's sources through the host.
+A transfer containing a track from another source fails with `Refusal::OtherSource`.
 
 ### One copy of an item
 
-`nori_library::merged` decides when two sources' items are one, strictly: a wrong merge hides a song.
+Use `nori_library::merged` to remove duplicates. A false match hides a track, so keep
+both entries when the available metadata can't establish a match.
 
-- Two songs are one when both have a MusicBrainz id and the ids match. Without an id on both, their title,
-  artist and album must match, case and spaces aside. Their lengths must also be known and at most 2 s
-  apart.
-- Two albums are one on matching MusicBrainz ids. Otherwise their name and artist match, and their year
-  and song count match where both give them.
-- Two artists are one when their names match.
+| Item | Match when both have MusicBrainz IDs | Fallback |
+| --- | --- | --- |
+| Song | Same ID | Same title, artist and album ignoring case and spacing. Both durations must be known and within two seconds. |
+| Album | Same ID | Same name and artist. Compare year and track count when both sources supply them. |
+| Artist | Same name | Same name |
 
-The listener's own library wins: the copy from a source that `Provider::holds` `SourceKind::Library` (a
-Subsonic server) shows over a service's. A server's `ext-` item is a service's. Between two of a kind,
-the first source's copy shows. Items that are not one both show, each with its own `source`.
+Prefer a library copy (`SourceKind::Library`) to a service result. Treat `ext-` items as
+service results. Break ties by member order.
 
-In a group, every item shows the member it comes from, whether or not another member has it too. The
-core sets `source_marked` on each item that shows its source (`merged::marked`): each with a source. It does so where it merges a list: `merged`,
-`ListMerge::page`, a playlist of nori's own and the queue's view.
+Mark every sourced item in a group, even when it has no duplicate. Use `merged::marked`
+for merged lists, `ListMerge::page`, device playlists and the queue. Resolve the saved
+profile with `settings::source_profile` when `source_marked` is set.
 
-The mark is the source profile's circle, as the profile lists show it: its picture, icon, face or letter.
-A client draws it small, in the bottom corner of the item's cover. It sits on a plate of the page's paper.
-The plate is centred on the corner's arc, so its edge follows the corner. On a round cover, it sits inside
-the edge. It never takes the accent. `settings::source_profile` names the saved profile of an item's
-`source`.
+Show the profile picture, icon or initial at the bottom corner of the cover. Use the
+page background behind it and keep it inside circular artwork.
 
 | Client | The mark |
 |---|---|
@@ -486,52 +429,42 @@ the edge. It never takes the accent. `settings::source_profile` names the saved 
 
 ## What a client does
 
-A client asks the core and draws the answer, the same way on every client.
+1. List `Kinds::providers` first, followed by inactive plugin sources from
+   `nori_plugins::provider_offers`.
+2. Feed each `AddEvent` to `providers::flow::AddFlow`. Render the resulting `AddPage` and run
+   the requested `AddDo`. Install or enable a plugin if needed. `FirstStep` selects a form,
+   an account sign-in or immediate creation (`AddNow`). Process one addition at a time.
+3. `providers::log_in` calls `Kinds::login_profile` and `Kinds::check_profile`. Save with
+   `settings::servers_signed_in`. A new profile becomes active. Editing a profile or adding a
+   group member preserves the active selection. Signing in to an existing address and username
+   reuses the saved profile.
+4. If `settings::in_use_holds` includes the edited profile, call `Handle::profile_saved`.
+   Rebuild HTTP configuration with `Open::retake` and reconfigure the account or reopen the
+   member with `Core::open_source`. Existing audio continues on its original connection.
+   Only update fields present in the form. Another screen may have edited folders, bitrate,
+   icons, account data or scrobbling while the form was open.
+5. Check `Kinds::waits`, call `Core::configure_profile` and wrap the byte source with
+   `nori_engine::core::resolving`. Use `Client::sign_in_due` and `providers::flow::SignInFlow`
+   for sign-in prompts. Skip the prompt after explicit guest access and respect dismissed reminders.
 
-- **The first screen** lists `Kinds::providers` in order. Below them, less prominently, it lists
-  `nori_plugins::provider_offers`: providers that plugin repos offer and that are not on.
-- **Adding a profile** is `providers::flow::AddFlow`. The client hands it each `AddEvent`, draws the
-  `AddPage` that results, and does the `AddDo` it answers. Choosing an offered plugin opens its plugin
-  page to install it, and choosing one that is off turns it on. A kind's `FirstStep` says whether its
-  page is a form, a sign-in (`Account`), or nothing (`AddNow`). One profile is on its way at a time.
-- **Logging in** is `providers::log_in`. It runs `Kinds::login_profile`, then `Kinds::check_profile`,
-  and keeps the profile as its `settings::SignIn` says (`settings::servers_signed_in`): a profile added
-  (the first run, Profiles' Add) is the one in use from then on; a saved profile's form saved (`Edited`)
-  and a group's new member (`Member`) leave the one in use in use. Where the change reaches the profile in
-  use (`settings::in_use_holds`: it is that profile or one of its group's members), the open session takes
-  it in place (`Handle::profile_saved`): the platform's HTTP is taken anew (`Open::retake`), then the
-  profile's account configured again or the member's source opened again in its place
-  (`Core::open_source`). The engine is not stopped: a song already playing goes on over the connection it
-  opened, and what is asked after goes as saved now. Stopping would gain nothing even when the account
-  changed server or user, as the same queue would come back. A login to a saved server's address and user
-  is that saved profile again. A login saves only what the form holds. The rest of a saved profile stays as it is saved
-  at that moment: its music folders, bitrate cap, icon, account and scrobbling. Other pages
-  change these while a profile's Edit form is open.
-- **Opening a profile** asks `Kinds::waits` first, for a plugin's profile. It then calls
-  `Core::configure_profile` and wraps the engine's byte source with `nori_engine::core::resolving`.
-- **The account.** `Client::sign_in_due` says what to show once a profile opens or its account changes.
-  After adding, it is the sign-in offer, and after adding as a guest, nothing. After the provider ended
-  the session, it is the offer again, until the user stops the reminder. `providers::flow::SignInFlow`
-  holds what shows, one dialog at a time.
-- **Covers.** A client builds cover URLs from `Core::cover_prefixes`, with the id and size appended.
-  A cover id of another source names that source and takes its prefix ([Covers](#covers)). Without a
-  prefix, the client asks `Core::cover_address` for each cover.
+For covers, append the ID and size to the matching `Core::cover_prefixes` entry.
+Fall back to `Core::cover_address` if there's no prefix. See [Covers](#covers).
 
 ### Signing in
 
-Each `SignIn` way needs its own screen in every client:
+Render the method the provider requests.
 
-- `SignIn::WebPage` opens a page of the app's own at `start_url`. The page reports each address it
-  shows, with its cookies, to `Kinds::sign_in_done`, and each address it refuses to open, such as an
-  OAuth redirect. Once that answers done, the cookies go to `Client::sign_in`.
-- `SignIn::Code` shows the code large, with a button that opens its page in the system browser and one
-  that copies it. `Client::sign_in_with_code` checks the code on its own thread
-  (`providers::code::CodeSignIn`), and its events go to the flow. An expired code offers a new one.
-- `SignIn::Paste` shows a box to paste into.
+| Method | Client behavior |
+| --- | --- |
+| `SignIn::WebPage` | Open `start_url`. Report navigations with cookies and blocked redirects to `Kinds::sign_in_done`. On completion, pass the cookies to `Client::sign_in`. |
+| `SignIn::Code` | Show the code with copy and browser actions. Forward events from `Client::sign_in_with_code` (`providers::code::CodeSignIn`) to the flow. Offer a replacement when the code expires. |
+| `SignIn::Paste` | Provide a text field for the copied session. |
 
-### Words for each kind
+<a id="words-for-each-kind"></a>
 
-A client's only code for each provider is its words. Each client keeps one entry per kind:
+### Provider labels
+
+Each client supplies translated labels for the provider kinds it supports.
 
 | Client | Where |
 |---|---|
@@ -542,15 +475,14 @@ A client's only code for each provider is its words. Each client keeps one entry
 
 ## Local files
 
-A local profile plays the music files on the device. Its provider answers every read from the offline
-index, and a sync fills the index from the files. The crate `nori-local` finds the files, reads them and
-builds the library. `providers/local/` keeps it in the index and answers the reads.
+A local profile reads the offline index. During sync, `nori-local` finds and reads music
+files. `providers/local/` updates the index and handles library queries.
 
 ### Where the files come from
 
-The client gives the core a `nori_local::Files`. It says where the files are (`MusicPlace`), lists them
-and opens them. A song plays through the same opener (`SongFile`, the engine's `Source::Opened`), so a
-browser's file plays as a file on disk does.
+Implement `nori_local::Files` to list and open files and report their location (`MusicPlace`).
+Playback uses the same opener through `SongFile` and the engine's `Source::Opened`, including
+for files selected in a browser.
 
 | Client | `Files` | `MusicPlace` |
 |---|---|---|
@@ -559,80 +491,72 @@ browser's file plays as a file on disk does.
 | The iPod app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
 | The web client | `WebFiles` in `crates/web/src/files.rs`: the files of a folder the page picked, read with `FileReaderSync` | `Device` |
 
-Adding a local profile asks nothing, so its kind's first step is `AddNow`. With `Folders`, `check` gives a
-profile that names no folders the platform's own (`Files::default_folders`). Only a saved profile's form
-shows `FormField::Folders`. In its sheet, the desktop app adds a folder through the system's folder picker
-(`rfd`) and takes one off. Android asks for the music permission as the kind is chosen. The web page asks
-for a folder, the only pick a browser forces.
+Local profiles need no credentials, so the first setup step is `AddNow`.
 
-A browser keeps no path. The page walks the folder and hands its `File`s to the worker
-(`Nori::local_files`), each visit. With the File System Access API, the page keeps the folder's handle in
-IndexedDB by the profile's id. At the next visit it reads the folder again if the browser still allows
-it. Otherwise Home shows a row that asks for the folder again (`web/src/state/folder.svelte.ts`).
+- Desktop and terminal use `Files::default_folders` if the profile specifies no folders.
+  `FormField::Folders` appears when editing a saved profile. The desktop app uses `rfd` to
+  add a folder and lets the user remove folders from the list.
+- Android requests music permission when the user selects **Local files**.
+- A browser passes `File` objects to the worker through `Nori::local_files` on each visit.
+  Where supported, the File System Access API lets the page save a folder handle in
+  IndexedDB under the profile ID. Reuse it if permission still holds. Otherwise ask the
+  user to select the folder again on Home (`web/src/state/folder.svelte.ts`).
 
-Sometimes the files can't be read at all: a folder is gone, a drive is unplugged, or the permission is
-not given. Then `Files::list` returns None and the sync changes nothing. The library, its seals and its
-plays stay until the files can be read again.
+If a folder disappears, a drive disconnects or permission is denied, `Files::list` returns
+`None`. Leave the existing index, favorites and history intact. An inaccessible folder is
+different from an empty folder.
 
 ### A sync
 
-`Client::sync_library` runs the scan in `providers/local/scan.rs`:
+`Client::sync_library` runs `providers/local/scan.rs` when the profile opens or the client
+returns to the foreground (`rescans`). Web scans when the user supplies a folder and yields
+periodically so the worker can handle playback. No filesystem watcher runs between scans.
 
-1. It lists the files and compares them with the `local_files` table: path, size and time. A file kept
-   with the same size and time is not read again.
-2. It reads each new or changed file with `nori_local::tags::read`. It reads the tags, the audio's
-   length and format, and a fingerprint of the first audio packets. A file without audio that nori
-   decodes is kept as left out. It is not read again until it changes.
-3. When anything changed, `nori_local::group` builds the songs, albums and artists from every kept file.
-   They replace what the index held. The seals are kept apart from the index, in `local_sealed`, and
-   laid over it; a seal whose item is gone goes with it. It does the same when the index holds no
-   song though files are kept: a repaired database leaves the index to fill again
-   ([The app database](architecture.md#the-app-database)), and no file is read for it.
+1. Compare paths, sizes and modification times with `local_files`. Skip unchanged files.
+2. For each new or changed file, `nori_local::tags::read` extracts tags, duration, format and
+   an audio fingerprint. Remember unsupported files until they change.
+3. If anything changed, rebuild the index with `nori_local::group`. Reapply favorites from
+   `local_sealed` and discard favorites for deleted items. Rebuild an empty index after
+   [database recovery](architecture.md#the-app-database) from saved metadata without rereading audio.
 
-Nothing changed, nothing is written. A sync stopped between keeping the files it read and indexing them
-is finished by the next, though no file changed since: keeping them forgets what the pictures and
-playlists were, so the next sees a change. A local profile's rules have `rescans`, so the session syncs it each
-time the profile opens and each time the app comes back into sight. The web syncs it as its folder is
-handed over. Nothing watches the files. In a browser, the scan gives the worker's thread back every few
-files, so pages and playback go on.
+An unchanged scan performs no writes. Saving file metadata invalidates picture and playlist
+state so the next scan can finish indexing after an interruption.
 
 ### A song's identity
 
-A song is its row in `local_files` (`local-<row>`), not its path. A row is never given twice: the scan
-numbers new rows past the highest the profile ever had (`local_rows` in `kv`), so plays and saved queues
-of a deleted file never name another. A file that moved or was renamed is
-known again by its fingerprint. The fingerprint hashes the audio packets, never the tags, so a file moved
-and retagged at once is still the same song. Its plays, its seal and its AutoMix measurements stay. Two
-copies of one recording are two songs. A file whose audio changed in a new place is a new song.
+The song ID is `local-<row>`. `local_rows` in `kv` tracks the highest ID ever assigned so a new
+file can't inherit a deleted track's history or queue entries. Fingerprinting audio packets
+instead of tags lets a move and a tag edit preserve play history, favorites and AutoMix results.
+Two copies are separate tracks. Changed audio at a new path gets a new ID.
 
 ### Albums, covers and playlists
 
-An album is its songs with one album name and album artist. Songs without an album artist are grouped by
-their folder, and a folder named as a disc ("CD 2") counts as its parent. Songs of one such album by
-different artists make a compilation. A folder's picture (`cover.jpg`, `folder.jpg` and the like) is its
-album's cover, else the picture a file holds. A cover's address comes from `Files::cover_address`.
-Natively it is `file://` and the path, which the cover loader reads in place (`nori_local::cover_bytes`).
-In a browser it is a blob address of the picture. `.m3u` files are playlists, read only.
+Group tracks by album name and album artist. If the album artist is missing, use the
+folder instead. Treat disc folders such as `CD 2` as part of their parent. Multiple track
+artists in one such album indicate a compilation.
 
-Android lists only music, as the music permission lets it read nothing else. MediaStore reads the rest
-itself. An album with no picture of its own takes MediaStore's (`Files::album_art`), which comes from its
-folder (`cover.jpg`, `folder.jpg`) where the files hold none. The app keeps it under `local-covers/`,
-written whole. A picture the app fails to keep (a full disk) leaves its album without one: the sync goes
-on, counts it (`IngestStats::pictures_failed`), and the next sync asks again. The platform is asked once per change of the
-file it is asked of: a sync keeps each answer with that file's size and time (`local_found`), so a
-rebuild for another file's change asks nothing. A folder picture changed alone shows once its album's
-file changes.
-MediaStore's playlists are the `.m3u` files in the music folders (`Files::playlists`). Other players ask for
-more to read folder pictures: foobar2000 asks for `READ_MEDIA_IMAGES`, and Auxio reads folders the user
-grants through the system's picker.
+Prefer a folder image such as `cover.jpg` or `folder.jpg` over embedded art.
+`Files::cover_address` returns a `file://` URL for native clients (`nori_local::cover_bytes`)
+or a blob URL in the browser. M3U playlists from the file system are read-only.
+
+### Android album art
+
+Android's music permission covers audio files. Use MediaStore for folder art
+(`Files::album_art`) and playlists (`Files::playlists`). If an album has no embedded
+picture, save MediaStore's image under `local-covers/`. A failed write increments
+`IngestStats::pictures_failed`. Continue the sync and retry the picture next time.
+
+`local_found` caches the MediaStore result with the music file's size and modification time.
+Changing another track doesn't trigger a fresh lookup for this file. If you replace only
+`cover.jpg`, the old art can remain until a music file in the album changes.
 
 ### What a local profile does not do
 
-- It has no account, no downloads and no instant mix. Scrobbling accounts work, and nothing is scrobbled to a
-  server.
-- Remote control works. Songs never go to another device: `Refusal::DeviceFiles` refuses them, either
-  way.
-- A LAN jam's guest cannot listen along: the host resolves no stream for it.
+- Local profiles have no server account, downloads or instant mix. You can still add a
+  separate scrobbling account.
+- You can control playback remotely. Queue transfers involving device files fail with
+  `Refusal::DeviceFiles` in either direction.
+- Guests in a LAN jam can't listen along because the host has no stream URL for local files.
 
 ## Add a provider
 
@@ -647,10 +571,10 @@ To build a provider into nori:
 3. Add it to `Kinds::provider` and `Kinds::kinds`.
 4. Put a wire format in a crate of its own, with no nori dependencies.
 5. If not every client builds it, put it behind a `nori-core` feature.
-6. Add its words to each client's table above.
+6. Add translated labels to each client's provider table.
 
-The forms, sign-in, pages, playback and rules follow from what the provider answers. Nothing else
-changes.
+Check sign-in, browsing and playback in each supported client. The shared provider supplies
+the form fields and rules for all three.
 
 ## Tests
 

@@ -4,10 +4,10 @@ worker: "Support service: support/worker"
 stripe: Stripe
 
 app -> worker: POST /start (currency, amount, monthly, login)
-worker -> stripe: find or make the customer, start the payment
-stripe -> worker: client secret, or Checkout address {style.stroke-dash: 4}
-worker -> app: login, and secret or url {style.stroke-dash: 4}
-app -> stripe: pay in Stripe's sheet, or on Checkout
+worker -> stripe: create or reuse customer
+stripe -> worker: client secret or Checkout URL {style.stroke-dash: 4}
+worker -> app: login and secret or URL {style.stroke-dash: 4}
+app -> stripe: confirm payment
 app -> worker: POST /stamps (login)
 worker -> stripe: list payments and subscriptions
-worker -> app: paid, monthly, ends {style.stroke-dash: 4}
+worker -> app: payments and subscription status {style.stroke-dash: 4}

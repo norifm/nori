@@ -1,20 +1,16 @@
 # Build your first plugin
 
-In this tutorial you build Balance, a plugin that moves the music to the left or the right with a
-slider. You build it, install it in nori's desktop app, hear it, and then update it with a second
-setting. It takes about 20 minutes.
+Build **Balance**, a stereo effect with one slider. Moving the slider to the left should
+silence the right channel. You'll install the effect locally, test it with a song and then
+add a second setting.
 
-You need:
-
-- Rust, installed with rustup. nori's own plugins build with Rust 1.97.1.
-- nori's desktop app, with a profile that plays music.
-- Headphones or two speakers, to hear the balance move.
-
-For what a plugin is and can do, see [Plugins](plugins.md).
+You'll need Rust installed through rustup, the desktop app with a working music profile,
+and headphones or stereo speakers. The [plugin overview](plugins.md) explains how nori
+runs the effect.
 
 ## 1. Make the crate
 
-Add the WebAssembly target that plugins build for, then make a library crate:
+Start in a directory outside the nori workspace. Install the WebAssembly target and create a library crate.
 
 ```sh
 rustup target add wasm32-wasip2
@@ -22,7 +18,7 @@ cargo new --lib balance
 cd balance
 ```
 
-Replace `Cargo.toml` with this:
+Replace `Cargo.toml` with the following manifest.
 
 ```toml
 [package]
@@ -43,11 +39,11 @@ panic = "abort"
 strip = true
 ```
 
-The SDK comes from nori's repository, at the commit `Cargo.lock` pins.
+Keep `Cargo.lock` so future builds use the same SDK revision.
 
 ## 2. Write the sound stage
 
-Replace `src/lib.rs` with this:
+Replace `src/lib.rs` with the following implementation.
 
 ```rust
 use nori_plugin_sdk::sound_stage::{Format, Inputs};
@@ -88,16 +84,23 @@ const MANIFEST: Manifest = Manifest {
 nori_plugin_sdk::plugin!(Balance, MANIFEST, sound_stage);
 ```
 
-nori calls `configure` with the format and the values of the plugin's rows, and again each time a value
-changes. It calls `process` with each block of samples, the left channel first and then the right. The
-manifest puts the stage in the master slot, after nori's equalizer. It gives the plugin one row, a
-slider from -1 to 1 that starts at 0. The id is reverse DNS: use a domain of your own.
+nori calls `configure` when playback starts and when the slider changes.
+The first value in `inputs.rows` is the balance, from −1 (left) to 1 (right).
 
-Balance keeps no state between blocks, so it needs no `save` or `restore`.
+The key detail in `process` is the sample layout. A stereo block contains all the left
+samples followed by all the right samples. Splitting the block in half gives you one
+slice per channel. At −1, the right channel’s gain is zero. At 0, both gains are one.
+Other channel layouts pass through unchanged.
 
-## 3. Add its words
+`Slot::Master` places Balance after the equalizer. The effect needs no history between
+blocks, so you can omit `save` and `restore`. Use your own reverse DNS identifier when
+publishing a plugin.
 
-Make `strings/en.toml`, beside `Cargo.toml`:
+<a id="3-add-its-words"></a>
+
+## 3. Label the slider
+
+Create a `strings` directory next to `Cargo.toml`. Save these labels in `strings/en.toml`.
 
 ```toml
 name = "Balance"
@@ -105,7 +108,8 @@ about = "Moves the music to the left or the right."
 balance = "Balance"
 ```
 
-`name` and `about` are what nori lists. Each other key is a row's id, and its text is that row's label.
+nori displays `name` and `about` in the plugin list. The `balance` key matches the slider's
+row ID and supplies its label.
 
 ## 4. Build it
 
@@ -113,15 +117,13 @@ balance = "Balance"
 cargo build --release --target wasm32-wasip2
 ```
 
-The first build fetches nori's repository for the SDK, which takes a few minutes. Cargo then writes
-`target/wasm32-wasip2/release/balance.wasm`.
-
-Always build with `--target wasm32-wasip2`. A build for your computer's own target fails to link,
-because the plugin's export names are WebAssembly's.
+The first build fetches the SDK from GitHub. Look for
+`target/wasm32-wasip2/release/balance.wasm` when Cargo finishes. If you see linker
+errors about export names, check that you included `--target wasm32-wasip2`.
 
 ## 5. Put the plugin in a folder
 
-nori installs a plugin from a folder that holds `plugin.wasm` and `strings/`:
+Rename the compiled module to `plugin.wasm` when you copy it into the package.
 
 ```sh
 mkdir -p package/strings
@@ -129,54 +131,52 @@ cp target/wasm32-wasip2/release/balance.wasm package/plugin.wasm
 cp strings/en.toml package/strings/
 ```
 
-`ls -R package` shows `plugin.wasm` and `strings/en.toml`.
+Run `ls -R package` to check for `plugin.wasm` and `strings/en.toml`.
+Run `pwd` in the crate root and append `/package` to get the full path.
 
 ## 6. Install it in the desktop app
 
-1. In the desktop app, open **Settings** and click the **Plugins** tab.
-2. Click **Get plugins**, then **Install from file**.
-3. Enter the full path of your `package` folder.
+1. Open **Settings › Plugins › Get plugins › Install from file**.
+2. Enter the full path to the `package` folder.
+3. Check that the installer identifies **Balance 0.1.0** as an unsigned sound effect.
+4. Click **Install**. Balance should appear in **Plugins** with its switch on.
 
-   nori asks "Install Balance 0.1.0?". Under the question, the sheet says "It’s a sound effect.",
-   "Unsigned" and "It turns on once installed."
+| Installer message | What to check |
+|---|---|
+| `no plugin.wasm` | Select the folder containing `plugin.wasm`. Check the filename after copying. |
+| `no nori:plugin section` | Check for the `plugin!` invocation at the end of `src/lib.rs`. Rebuild and copy the new module. |
 
-   If nori says "Not installed: can’t be read (no plugin.wasm)", check the path and the folder's files.
-   "no nori:plugin section" means that the wasm was built without the `plugin!` line.
-4. Click **Install**.
+<a id="7-hear-it"></a>
 
-   Balance shows in the **Plugins** tab, turned on.
+## 7. Test both channels
 
-## 7. Hear it
+1. Play a stereo song and open **Settings › Plugins › Balance**.
+2. Move the slider from 0 all the way left. Only the left channel should play.
+3. Move it all the way right. Only the right channel should play.
+4. Set it back to 0 to hear both channels. Before updating, leave the slider slightly
+   off center so you can check that the update preserves your setting.
 
-1. Play a song.
-2. In the **Plugins** tab, click **Balance**.
-
-   Its page shows the **Balance** slider at 0.
-3. Drag the slider all the way to the left.
-
-   Within a moment, the music plays from the left side only.
-
-If you hear no change, check that the song plays in stereo. Balance passes other formats through.
-If the plugin fails, nori bypasses its stage for that song. Read `logs/nori.log` in the app's data
-folder, and look for lines containing `plugin com.example.balance:`.
+If the slider has no effect, check the track’s channel count. If the plugin fails,
+nori bypasses the stage for that song. Search `logs/nori.log` in the app’s data
+folder for `plugin com.example.balance:`.
 
 ## 8. Add a setting and update the plugin
 
 Add a switch that swaps the two sides.
 
-1. In `src/lib.rs`, add the row after the slider:
+1. In `src/lib.rs`, replace the manifest’s `rows` field with the following line.
 
    ```rust
    rows: &[Row::level("balance", -1.0, 1.0, 0.05, 0.0), Row::switch("swap", false)],
    ```
 
-2. Add a field `swap: bool` to `Balance`. In `configure`, read the second row: a switch is 0 or 1.
+2. Add a field `swap: bool` to `Balance`. In `configure`, read the second row as a Boolean.
 
    ```rust
    self.swap = inputs.rows.get(1).copied().unwrap_or(0.0) != 0.0;
    ```
 
-3. In `process`, after `split_at_mut`, swap the channels when the switch is on:
+3. In `process`, insert this block immediately after `split_at_mut`.
 
    ```rust
    if self.swap {
@@ -184,24 +184,28 @@ Add a switch that swaps the two sides.
    }
    ```
 
-4. Add the switch's label to `strings/en.toml`:
+4. Append the new label to `strings/en.toml`.
 
    ```toml
    swap = "Swap sides"
    ```
 
 5. In `Cargo.toml`, set `version = "0.2.0"`. nori reads the plugin's version from there.
-6. Build again and copy the files, as in steps 4 and 5.
-7. In the desktop app, install the `package` folder again, as in step 6.
+6. Repeat steps 4 and 5 above to rebuild the module and copy **both** the module and
+   the updated translations into `package`.
+7. Install the same folder again. Check the version in the prompt before accepting.
 
-   The sheet says "Install Balance 0.2.0?". After you click **Install**, Balance's page shows the
-   **Balance** slider where you left it, and the new **Swap sides** switch.
+Open **Balance**. The slider should retain its earlier position and **Swap sides**
+should appear below it. Center the slider, play a stereo track with a distinct sound
+on one side, then toggle **Swap sides**. The sound should move to the opposite ear.
+Turn the switch off to restore the original channels.
 
 ## Next steps
 
-- [Plugin reference](plugin-reference.md): every manifest field, row kind and limit. It also says how to
-  install a plugin by hand on Android, in the terminal app and in a browser.
-- [Plugins](plugins.md): the other extension points, and what a plugin can reach.
-- `orbit` in [nori-dev-plugins](https://github.com/norifm/nori-dev-plugins) is a sound stage that keeps state
-  between blocks with `save` and `restore`. The repo's `tools/pack.py` packs a plugin into a
-  `.noriplugin` file for a release.
+- Check the [plugin reference](plugin-reference.md) for manifest options, limits
+  and installation on other platforms.
+- [Choose another extension point](plugins.md#what-a-plugin-can-add) to add a service
+  or respond to playback events.
+- See `orbit` in [nori-dev-plugins](https://github.com/norifm/nori-dev-plugins) for
+  an effect that uses `save` and `restore` between blocks. Use that repository’s
+  `tools/pack.py` to build a distributable `.noriplugin` file.

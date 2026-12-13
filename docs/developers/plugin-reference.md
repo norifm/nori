@@ -1,12 +1,14 @@
 # Plugin reference
 
-This page lists the manifest, rows, strings, the package, the extension points, the host interfaces,
-permissions, limits and repos of plugin API 9. For what a plugin is, see [Plugins](plugins.md).
+Use the [manifest](#manifest) to declare capabilities, [extension points](#extension-points)
+to implement them, and [host interfaces](#host-interfaces) to call nori. Before distributing
+a plugin, check its [package layout](#package), [permissions](#permissions),
+[limits](#limits) and [API version](#api-version).
 
-The API is the WIT in `wit/`. `types.wit`, `host.wit` and `net.wit` hold what a plugin calls.
-`plugin.wit` holds what it exports, and the `plugin` world. The SDK, `crates/plugin-sdk`, is that WIT as
-Rust. WIT names become snake case, and a Rust keyword gets a trailing `_`: `settings::override_`,
-`session::move_`.
+The contract lives in `wit/`. `plugin.wit` defines the `plugin` world and exports.
+`types.wit`, `host.wit` and `net.wit` define shared types and host calls. The Rust SDK in
+`crates/plugin-sdk` converts names to snake case and appends `_` to Rust keywords, as in
+`settings::override_` and `session::move_`.
 
 ## Manifest
 
@@ -24,86 +26,94 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 
 | Field | Type | Default | What it declares |
 |---|---|---|---|
-| `id` | `&str` | Required | The plugin's id, in reverse DNS: two or more parts of lowercase letters, digits, `-` and `_`, the first not a Windows device name such as `con` |
-| `stage` | `Option<Slot>` | `None` | A sound stage's slot: `Slot::Master` or `Slot::Song` |
-| `net` | `&[&str]` | Empty | Hosts it may reach over HTTP and sockets, with `*.`, `lan`, `server` and `*` |
-| `signin` | `&[&str]` | Empty | Hosts whose cookies a provider's sign-in page hands back |
-| `overrides` | `&[&str]` | Empty | nori's values it may override, by key |
-| `rows` | `&[Row]` | Empty | Its page's rows, in order |
-| `menu` | `&[MenuAction]` | Empty | Actions in the menus of songs, albums, artists or playlists |
-| `places` | `&[Place]` | Empty | Places in nori's screens it fills |
-| `devices` | `&[DeviceFilter]` | Empty | Bluetooth devices it reaches and may control |
-| `permissions` | `&[Permission]` | Empty | What it may do with the session beyond its own data |
-| `hooks` | `&[Hook]` | Empty | The events its `hooks` export hears |
-| `wake` | `&[Wake]` | Empty | What may start nori for it while nori is closed |
-| `commands` | `&[&str]` | Empty | Commands other apps may run, each reaching `lifecycle.action` |
-| `cache_mb` | `u32` | 0 | Its cache's quota, in MB |
-| `assets` | `&[Asset]` | Empty | Large files nori downloads for it |
-| `category` | `Category` | `Other` | The page of Get plugins it is listed on |
-| `cover_sizes` | `&[u32]` | Empty | The sizes, in pixels, at which its covers' image server keeps pictures ready |
-| `pipes` | `&[&str]` | Empty | Discord's pipes on the computer it may open: `discord-ipc-*`, or one, such as `discord-ipc-0` |
-| `song_link` | `Option<SongLink>` | `None` | A provider's songs' public address, which a song's Share gives |
+| `id` | `&str` | Required | Reverse DNS identifier with at least two components. Use lowercase letters, digits, `-` and `_`. Avoid Windows device names such as `con` in the first component. |
+| `stage` | `Option<Slot>` | `None` | Audio processing position, `Slot::Master` or `Slot::Song` |
+| `net` | `&[&str]` | Empty | Allowed HTTP and socket destinations |
+| `signin` | `&[&str]` | Empty | Hosts whose cookies the sign-in page can return |
+| `overrides` | `&[&str]` | Empty | Setting keys the plugin can override |
+| `rows` | `&[Row]` | Empty | Controls on the plugin page, in display order |
+| `menu` | `&[MenuAction]` | Empty | Actions for songs, albums, artists or playlists |
+| `places` | `&[Place]` | Empty | UI locations where the plugin can insert content |
+| `devices` | `&[DeviceFilter]` | Empty | Bluetooth devices the plugin can control |
+| `permissions` | `&[Permission]` | Empty | Session access and scheduling permissions |
+| `hooks` | `&[Hook]` | Empty | Events delivered to the `hooks` export |
+| `wake` | `&[Wake]` | Empty | Events that can launch nori when closed |
+| `commands` | `&[&str]` | Empty | External commands routed to `lifecycle.action` |
+| `cache_mb` | `u32` | 0 | Disk cache quota in MB |
+| `assets` | `&[Asset]` | Empty | Large files nori downloads for the plugin |
+| `category` | `Category` | `Other` | Section in **Get plugins** |
+| `cover_sizes` | `&[u32]` | Empty | Precomputed cover sizes available from the image server, in pixels |
+| `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
+| `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
 
-`category` is `Category::Service` for a music service to play from, `Device` for headphones, speakers and
-other devices, `Playback` for how music plays and sounds, and `Other` for the rest. Get plugins shows a
-page per category, from the `category` its repo's index repeats. A plugin built before categories is
-`Other`.
+Set `Category::Service` for music sources, `Device` for hardware integrations or
+`Playback` for playback and sound controls. Copy the category into the repository index
+so **Get plugins** can group results before installation. Missing categories default to `Other`.
 
-In `net`, a leading `*.` takes in a host's subdomains, and `lan` opens private addresses. `server`
-reaches the hosts of the open profile's servers, wherever they are, so a plugin can talk to the user's
-own Navidrome or octo-fiesta without naming it. `*` reaches any host whose addresses are all public. The
-install sheet asks the user before such a plugin installs. An update keeps the answer, and one that
-first adds `*` doesn't get it: its plugin reaches only the hosts it names.
+Use `net` to declare the hosts the plugin needs.
 
-In `pipes`, each entry names one of Discord's pipes, never a path: `discord-ipc-*` (any of
-`discord-ipc-0`, `discord-ipc-12` and so on), or one of them. Any other entry keeps the plugin from
-installing, so a plugin never reaches a system service's socket, nor a program that runs what it is told.
-The install sheet names each pipe and asks. An update signed by the author's pinned key keeps the pipes
-allowed that it still names; any other version installed without its sheet installs, and its pipes wait
-until the user allows them on the plugin's page. A manifest that names pipes makes the package API 8.
+- A leading `*.` matches subdomains. Use `lan` for private addresses.
+- `server` includes the servers in the active profile. This lets a plugin reach the user's
+  Navidrome or octo-fiesta instance without knowing its hostname at build time.
+- `*` permits hosts whose addresses are all public. The installer asks for permission.
+  Updates preserve the previous decision. Adding `*` in an update grants no extra access
+  automatically. The plugin can still reach explicitly named hosts.
 
-`cover_sizes` is for a provider whose cover URLs hold `{size}`. Some image servers keep a few sizes ready
-and make every other size when it is asked for, which is slower. nori fills `{size}` with the smallest
-listed size at least the size it wants, so no picture is softer. Past the largest, it takes the largest.
-With an empty list, it takes the size it wants. YouTube Music lists `&[226, 544, 1200]`.
+In `pipes`, use a specific Discord pipe such as `discord-ipc-0` or allow all of them with
+`discord-ipc-*`. Other names and paths fail installation. The installer asks about each
+pipe. Updates signed by the pinned key retain permissions for pipes still listed. For other
+installs that skip the prompt, the user must approve pipes on the plugin page.
+Pipes require [API 8 or later](#api-version).
 
-`song_link` is `SongLink { ids, url }`. A song whose id starts with `ids` is shared as `url`, with the
-rest of its id in place of `{id}`. YouTube Music gives
-`SongLink { ids: "yt-", url: "https://music.youtube.com/watch?v={id}" }`. Without it, a provider's songs
-have no link to share.
+If your provider uses `{size}` in cover URLs, list the image sizes the server keeps ready
+in `cover_sizes`. For example, YouTube Music lists `&[226, 544, 1200]`. A request for 320 px
+uses the 544 px image, avoiding a resize on the server. Requests above the largest size
+use the largest image. An empty list passes the requested size through unchanged.
 
-`plugin!` writes the manifest into the wasm's `nori:plugin` custom section. It adds the version from the
-crate's `Cargo.toml`, the API version, and the extension points named after the manifest. nori calls
-only those points. nori reads which host interfaces a plugin calls from the component's imports, so the
-manifest does not list them.
+Set `song_link` to enable sharing. For example,
+`SongLink { ids: "yt-", url: "https://music.youtube.com/watch?v={id}" }` turns the ID
+`yt-abc` into `https://music.youtube.com/watch?v=abc`. Only matching IDs get a link.
+
+`plugin!` embeds the manifest, Cargo package version, API version and declared extension
+points in the `nori:plugin` custom section. nori discovers host interfaces from imports.
 
 ### Menu actions, places and device filters
 
-- `MenuAction::new(id, glyph, kinds)` adds an action to the menus of the item kinds in `kinds`
-  (`ItemKind::Song`, `Album`, `Artist`, `Playlist`). `id` is its label's key in the strings. Running it
-  calls `slots.menu`. `MenuAction::scale(id, glyph, kinds, steps)` draws an inline `1..=steps` scale
-  (up to 5) on the row instead, calling `slots.menu` with `"<id>:<n>"` (or `"<id>:0"` when the active
-  step is picked again). Actions of a plugin with `Permission::Subsonic` are shown only on a Subsonic
-  account's own items.
-- `Place::Artwork` fills the player's sleeve, `Place::SongInfo` adds lines to a song's info, and
-  `Place::PlayerStatus` adds a line under the player's output row. Each calls its `slots` function.
-- `Place::Devices` shows the plugin's rows on the devices sheet (**Playing on**) too. It calls nothing.
-- `DeviceFilter::ANY.name("WH-1000XM*").service(uuid).vendor(id)` matches a device when every part it
-  gives matches. In a name, `*` stands for any run of characters, and case does not count.
+Use `MenuAction::new(id, glyph, kinds)` for a command. Choose `Song`, `Album`, `Artist`
+or `Playlist` from `ItemKind`. The ID selects a translated label and identifies the action
+in `slots.menu`. With `Permission::Subsonic`, the action appears only for items owned by
+the Subsonic account.
+
+For ratings, use `MenuAction::scale(id, glyph, kinds, steps)` with up to five steps.
+Choosing step 3 calls `slots.menu` with `"<id>:3"`. Selecting it again sends `"<id>:0"`.
+
+| Placement | Result |
+| --- | --- |
+| `Place::Artwork` | Supply artwork in the player |
+| `Place::SongInfo` | Add lines to song details |
+| `Place::PlayerStatus` | Add a line below the output selector |
+| `Place::Devices` | Repeat the plugin's rows in **Playing on** without a callback |
+
+Combine device filters to narrow the match. For example,
+`DeviceFilter::ANY.name("WH-1000XM*").service(uuid).vendor(id)` requires all three conditions.
+Names ignore case and `*` matches any sequence of characters.
 
 ### Assets
 
-`Asset { name, url, size, sha256 }` names a large file. `name` holds letters, digits, `-`, `_` and `.`,
-and does not start with `.`. `sha256` is 64 lowercase hex digits. nori downloads the file on an
-unmetered network, or on mobile data once the user allows it on the plugin's page. The plugin reads it
-with `assets.read` once its `asset-ready` event comes.
+Declare large files as `Asset { name, url, size, sha256 }`. Use letters, digits, hyphens,
+underscores and periods in the name. The first character can't be a period. Encode the
+SHA-256 digest as 64 lowercase hex digits.
+
+Wait for `asset-ready` before calling `assets.read`. Downloads wait for an unmetered
+connection unless the user allows mobile data for this plugin.
 
 ## Rows
 
-Rows are what nori draws on the plugin's page. A row's `id` is its label's key in the strings, and the
-key nori keeps its value under. nori keeps the values, so the page draws while the plugin is not running.
+Give each control a stable `id`. nori uses it as both the translation key and the storage
+key. Changing the ID breaks the link to the saved value. The host can display saved
+values while the plugin is stopped.
 
-| Kind | SDK constructor | Its value | A sound stage reads |
+| Kind | SDK constructor | Stored value or action | Stage input |
 |---|---|---|---|
 | Switch | `Row::switch(id, default)` | `Value::Switch` | 0 or 1 |
 | Choice | `Row::choice(id, options, default)` | `Value::Choice`, the option's index | The index |
@@ -116,7 +126,7 @@ key nori keeps its value under. nori keeps the values, so the page draws while t
 | Status | `Row::new(id, RowKind::Status)` | A line the plugin sets with `rows.set-status` | Nothing |
 | Meter | `Row::meter(id, min, max)` | A bar the plugin sets with `rows.set` | Nothing |
 | Section | `Row::new(id, RowKind::Section)` | None: a heading | Nothing |
-| Note | `Row::new(id, RowKind::Note)` | None: plain words | Nothing |
+| Note | `Row::new(id, RowKind::Note)` | Explanatory text | Nothing |
 | Link | `Row::link(id, url)` | None: opens `url` | Nothing |
 | Page | `Row::page(id)` | None: opens the rows placed on it | Nothing |
 
@@ -124,18 +134,13 @@ For a provider, start a choice row's ID with `home_` when its value changes the 
 For example, YouTube Music reads `home_country` once for all pages of a feed. When the choice
 changes, nori replaces the [cached feed](providers.md#what-the-core-does-for-every-provider) for each profile that uses the provider.
 
-A sound stage reads its rows' numbers in manifest order, in `Inputs::rows`. Only switches, choices,
-segments and levels take a place in that list.
+`Inputs::rows` contains only switches, choices, segments and levels, in manifest order.
+For example, a section heading followed by a switch and a slider puts the switch at
+index 0 and the slider at index 1. The slider's `step` determines its decimal places.
 
-These modifiers change a row:
-
-- `.hint(key)` puts a quiet line under the label.
-- `.unit(key)` puts a unit after a level's or a meter's value.
-- `.on(page)` puts the row on the page that page row `page` opens. Every client opens that page over the
-  page it is on, under the page row's label and hint, with a way back. A page row can sit on a page too.
-- `.glyph(glyph)` puts one of nori's glyphs before the label.
-
-A level shows as many decimals as its `step` has.
+Use `.hint(key)` for help text, `.unit(key)` for a level or meter unit and `.glyph(glyph)`
+for an icon. Use `.on(page)` to put a row under `Row::page(page)`. Pages can nest.
+The page row supplies the title and hint.
 
 The glyphs are `Sparkle`, `Info`, `Share`, `Link`, `Search`, `Heart`, `Download`, `Add`, `Play`, `Tune`,
 `Headphones`, `Speaker`, `Battery`, `Touch`, `Timer`, `Gauge`, `Wave`, `Bluetooth`, `Gear`, `Globe`,
@@ -143,21 +148,21 @@ The glyphs are `Sparkle`, `Info`, `Share`, `Link`, `Search`, `Heart`, `Download`
 
 ## Strings
 
-A plugin's words live in `strings/<lang>.toml`, one file per language, such as `strings/de.toml`. Each
-line is `key = "text"`, a TOML basic string. Other lines are skipped.
+Create one file per language in `strings/`, for example `strings/de.toml`.
+Use one TOML basic string per line (`key = "text"`). The parser skips other lines.
 
-| Key | Holds |
+| Key | Displayed text |
 |---|---|
 | `name` | The plugin's name in lists and on its page |
 | `about` | One line about the plugin |
 | A row's `id` | The row's label |
-| A choice's, segments' or flags' option | That option's label |
+| Option in a choice, segment or flag row | That option's label |
 | A `hint`, `unit` or menu action's key | That text |
 | Any other key | Words for `notices.show` and `rows.set-status`, with `{0}`, `{1}` for their arguments |
 
-nori reads the user's language over English, so a key missing in `de.toml` comes from `en.toml`. A key
-missing in both shows as the key itself. The web client reads only `en.toml`. nori-plugins' release
-tool reads `name` and `about` from `en.toml` for the repo's index.
+Native clients look up each key in the selected language, then in `en.toml`. If both are
+missing, the UI displays the key. The web client uses only `en.toml`. The repository release
+tool also reads `name` and `about` from that file.
 
 ## Package
 
@@ -166,32 +171,31 @@ A package is a `.noriplugin` file, which is a zip, or a folder with the same fil
 | File | Required | What it is |
 |---|---|---|
 | `plugin.wasm` | Yes | The component, built for `wasm32-wasip2` |
-| `strings/<lang>.toml` | No | The plugin's words, one file per language; `<lang>` is ASCII letters, digits, `-` and `_` |
+| `strings/<lang>.toml` | No | Translations, one file per language. `<lang>` is ASCII letters, digits, `-` and `_` |
 | `icon.png` | No | A PNG, 256 px square, one color on transparent, at most 256 KiB |
 | `README.md` | No | What its page shows listeners |
 
-nori ignores other files, but each name in a `.noriplugin` must be a plain relative path that every
-system writes in place: `/` between its parts, no `\` or `:` in it, no `.` or `..` part, no Windows
-device name, and no part that ends in a dot or a space. No two files may differ only in case.
+Build the `cdylib` with `cargo build --release --target wasm32-wasip2`. You can run
+unit tests on the host. See [the packaging example](plugin-tutorial.md#5-put-the-plugin-in-a-folder).
 
-Build with `cargo build --release --target wasm32-wasip2` and the crate type `cdylib`. A plugin's tests
-can run on the computer's own target, but the `cdylib` does not link there.
+Use relative paths with `/` separators. Reject `\`, `:`, `.` and `..` components, Windows
+device names and trailing periods or spaces. Names must be unique even on case-insensitive
+filesystems. The loader ignores extra files but validates all paths.
 
-Each client draws the icon in the page's ink, so its own color does not show. The plugin's page shows
-the README as headings, paragraphs, list items and code blocks. It leaves out the first heading,
-because the page already shows the name. It drops bold, italics and inline code marks, and keeps only a
-link's words. Tables are not supported.
+Design the icon for a single color. The app tints it to match the text. nori omits the
+README's first heading and displays paragraphs, lists, headings and code blocks. Link text
+remains visible. Inline formatting and tables aren't supported.
 
 ## Install checks
 
-nori refuses a package, and changes nothing, when one of these holds:
+A failed installation leaves the existing version intact. Check the refusal code first.
 
 | Refusal | When |
 |---|---|
 | `Unreadable` | The package, its `plugin.wasm` or its `nori:plugin` section can't be read |
 | `Unreadable` | A sound stage has no slot, or an asset has a bad name or sha256 |
 | `Unreadable` | A file's name is not a plain relative path, or two differ only in case |
-| `Api` | It was built for another plugin API |
+| `Api` | The host does not support the declared [API version](#api-version) |
 | `Needs` | It calls host interfaces that this nori does not link |
 | `Id` | Its id is not lowercase reverse DNS |
 | `UnknownKey` | It overrides a key that nori does not have |
@@ -200,10 +204,11 @@ nori refuses a package, and changes nothing, when one of these holds:
 
 ## Extension points
 
-Each point is a trait of the SDK, named in `plugin!` by its snake-case name. A method the plugin does not
-write gives nori's own answer: `None`, "unsupported", empty, or what it was handed.
+Implement the SDK trait and list its snake-case name in `plugin!`. Unimplemented methods
+use the SDK default for that call, such as `None`, an empty result, `unsupported` or the
+original input.
 
-| Point | Trait | Its calls |
+| Point | Trait | Methods |
 |---|---|---|
 | `lifecycle` | `Lifecycle` | `start`, `changed`, `action` |
 | `hooks` | `Hooks` | `on`, `served` |
@@ -226,27 +231,27 @@ plugin's own.
 
 ### Sound stages
 
-A stage runs in one of two slots. `Slot::Master` is after the equalizer and before nori's ceiling, a soft
-limit that keeps a boost from clipping. `Slot::Song` runs on each song as the player reads it, before
-transitions, so each side of a mix has its own.
+Use `Slot::Song` to process individual tracks before a transition. During a mix, each
+track has its own instance. Use `Slot::Master` to process the combined signal after the
+equalizer and before the soft limiter.
 
-- A block holds at most 8192 frames, channel after channel. `process` must hand back the same number of
-  samples.
-- `save` returns everything that changes what the stage makes next. nori saves it at marks and restores
-  it when it makes music again, such as after a sound change. The SDK's `state::save` and
-  `state::restore` do this for a plain `Copy` struct with no padding.
-- `latency` returns the frames the stage delays the sound by, and the frames of tail it makes after its
-  input ends.
-- `Inputs` holds the rows' numbers, the volume in dB, the route, and the song's gain, loudness and
-  prepared data when nori knows them. A change calls `configure` again.
-- A stage touches the samples, so songs stay off offload while it is on. Bit-perfect output leaves it
-  out.
+- `process` receives up to 8,192 frames arranged by channel. Return exactly as many samples
+  as you received.
+- `save` must capture all state that affects subsequent output. The engine restores a checkpoint
+  when it renders audio again after a settings change. For a padding-free `Copy` type, use
+  `state::save` and `state::restore`.
+- `latency` reports processing delay and the output tail after input ends, both in frames.
+- `configure` runs when `Inputs` change. Inputs include numeric row values, volume in dB,
+  the output route and any available song gain, loudness and preparation data.
+
+Enabling a stage disables offload. Bit-perfect output bypasses stages.
 
 ### Deciders
 
-nori works out its own answer first. Then each enabled plugin with `deciders` gets the inputs and the
-answer so far, in the user's order, and returns another answer or `None`. nori checks each answer before
-it uses it or hands it on. A refused answer, a failed call or one past its budget keeps the answer so far.
+nori computes the default result, then calls enabled `deciders` in the order the user chose.
+Each plugin receives the inputs and the latest valid result. It can return a replacement or
+`None`. If a replacement fails validation, the call fails or the plugin exceeds its budget,
+nori passes the previous result to the next plugin.
 
 | Decider | When nori asks | Budget | What nori checks |
 |---|---:|---:|---|
@@ -265,99 +270,86 @@ it uses it or hands it on. A refused answer, a failed call or one past its budge
 
 ### AutoMix
 
-`plan` and `refine` each have 100 ms. The first plugin with a plan gives it. nori keeps a plan only when
-all of these hold:
+Each call to `plan` or `refine` has a 100 ms deadline. The first plugin to supply a plan
+gets priority. If validation fails, nori falls back to its own plan or analysis.
 
-- Its positions are inside both songs.
-- Its length is 20 ms to 60 s.
-- A tempo change is beat-matched and within the user's limit.
-- An echo is where nori planned one.
-
-nori keeps a refined analysis only when its tempo is 40 to 250 BPM or none. Its cues must be inside the
-song and in order. Otherwise nori's own plan or analysis stands.
+- Keep transition positions within both tracks and duration between 20 ms and 60 s.
+- Match beats when changing tempo and respect the listener's tempo limit.
+- Apply echo only where the original plan included it.
+- A refined analysis may omit tempo or report 40–250 BPM. Keep cues in order and within
+  the track.
 
 ### Notification buttons
 
-`buttons` gets nori's own buttons and what plays, and returns its own list, or `None` for nori's. It may
-keep, reorder or leave out nori's buttons, and add its own, each with a glyph and a label from its
-strings. A press of its own button calls `lifecycle.action(id)`. Only Android has these buttons.
+On Android, `buttons` receives the default buttons and current playback state. Return
+`None` to keep the defaults, or return the complete list in display order. Give custom
+buttons a glyph and a translated label. A tap calls `lifecycle.action(id)`.
 
 ## Host interfaces
 
-A plugin may call each interface its component imports. A call that lacks what the table names fails
-with `refused`, and nori logs why.
+Import only the interfaces you need. A missing permission or declaration returns `refused`.
+Check the plugin log for the reason.
 
-| Interface | What it gives | What it needs |
+| Interface | Purpose | Requirement |
 |---|---|---|
 | `log` | Lines in nori's log, as `plugin <id>: <line>` | Nothing |
 | `store` | Small values by key, backed up with the settings | Nothing |
-| `cache` | Bytes it can fetch again, the least recently used going first | `cache_mb` |
-| `assets` | The state and bytes of its manifest's assets | `assets` |
-| `http` | Requests with any method, headers and body, one at a time or side by side | `net` |
-| `notices` | A short line shown to the user, from its strings | Nothing |
-| `settings` | nori's settings as stored and in effect, and its overrides | `overrides`, to override |
-| `rows` | Its rows' values, live status lines, rows hidden or greyed | Nothing |
-| `session` | What plays, the queue, the library, and playback controls | A permission for each part |
+| `cache` | Disposable data with least recently used eviction | `cache_mb` |
+| `assets` | Download status and contents of declared files | `assets` |
+| `http` | Sequential or concurrent requests with custom methods, headers and bodies | `net` |
+| `notices` | Short, localized messages | Nothing |
+| `settings` | Saved values, effective values and overrides | `overrides`, to override |
+| `rows` | Read values, show status, hide or disable controls | Nothing |
+| `session` | Current track, queue, library and playback controls | A permission for each part |
 | `subsonic` | The open profile's Subsonic API, signed by nori | `Permission::Subsonic` |
-| `timers` | Wakes after a time, once or repeating | `Permission::Schedule`, outside an active session |
+| `timers` | One-shot or repeating callbacks | `Permission::Schedule`, outside an active session |
 | `sign-in` | The client's sign-in page for its provider's profile | `signin` |
 | `parts` | Early search matches or the first songs of a long playlist | A `provider.read` running |
-| `wake` | Its wake receivers on or off | `wake` |
+| `wake` | Enable or disable wake receivers | `wake` |
 | `sockets` | TCP with optional TLS, and UDP | `net`, and `lan` for private addresses and multicast |
-| `pipes` | A stream to another program on the computer, by its pipe's name | `pipes` |
-| `discovery` | mDNS browsing, found services coming to `hooks` | `lan` |
+| `pipes` | Named IPC stream to Discord | `pipes` |
+| `discovery` | mDNS service discovery with results delivered to `hooks` | `lan` |
 | `lan-serve` | HTTP endpoints at `/p/<id>/` on nori's LAN address | `lan` |
 | `audio-out` | nori's audio into a socket, or served at a LAN URL | A socket it opened, or `lan` to serve |
 | `media` | A song's stream and cover URLs for another device | Nothing |
 | `cast` | Devices offered in nori's output pickers, and the cast's state | Nothing |
 | `bluetooth` | RFCOMM and GATT links to matching devices | `devices` |
 
-A Rust plugin's standard library also imports WASI. nori answers randomness, the clocks and an empty
-environment. Files, sockets and standard input and output trap.
+The Rust standard library also imports WASI. The native host supplies randomness, clocks
+and an empty environment. Direct WASI access to files, sockets or standard I/O traps.
 
-`pipes.pipe.connect` takes a name its manifest's `pipes` lists, never a path. On Windows it opens the
-named pipe `\\.\pipe\<name>`, served by a program that runs as the user. On Linux and macOS it opens
-the Unix stream socket `<name>` in the first of these folders where a program listens on one:
-`$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP` and `/tmp`. In each folder it looks in the folder itself,
-then in each Flatpak app's folder `app/<id>/`, then in each Snap's `snap.<name>/`. A sandboxed program
-keeps its socket there, as Discord's Flatpak and Snap do. It takes only a socket of the user's, in
-folders no other user can change, served by a program that runs as the user. A name the user hasn't
-allowed, or a socket that fails those checks, fails as `refused`. A name no program serves fails as
-`not-found`. On Android every connect fails as `unsupported`, and the web client doesn't install a
-plugin that imports `pipes`.
+### Read a Discord message
 
-Every wait is bounded. A connect and a read wait at most their `timeout-ms`, and never more than 30 s; a
-write waits at most 10 s in all for the app to take its bytes. A read returns what has come, at least 1 and at
-most `max` bytes, and `max` may be at most 64 KiB: a message can come in parts, so a plugin frames its
-own messages and reads until one is whole. A `max` of 0 fails. A write takes at most 64 KiB. An empty
-read is the end of the stream. A plugin holds at most 8 pipes open at once, over all its instances, and
-every one of them closes when the plugin is turned off, removed or updated, or every plugin is turned
-off, ending any read or write waiting on it.
+Pass a declared pipe name to `pipes.pipe.connect`. The host resolves the platform path.
+See [pipe permissions and platform checks](plugin-host.md#allowing-pipes).
 
-The SDK's `fetching` module runs `http.start` requests from async code: `fetching::send` makes a request
-future, and `fetching::run` waits for it. Requests polled together, as by a `join_all`, are on their way
-at once.
+- Handle `refused` for missing permission or failed ownership checks and `not-found` when
+  no program is listening. Android returns `unsupported`. Web rejects packages importing `pipes`.
+- Choose a read limit from 1 byte to 64 KiB. Accumulate partial reads until you have a
+  complete message. An empty read means end of stream. Split writes larger than 64 KiB.
+- Each connect or read waits up to `timeout-ms`, capped at 30 s. A write has 10 s total.
+  All instances share an eight-pipe limit. Disabling, removing or updating the plugin
+  closes the pipes and interrupts pending I/O.
 
-Set `search_parts: true` in the manifest to use `parts.show-search`. During a search, call it
-with matches that listeners can open or play while the rest load. Include each item's ID.
-The complete answer replaces these matches, so return the full result from `provider.read`.
-nori discards early matches when the query changes.
+### Return results while loading
 
-A provider whose read takes many requests one after another calls `parts.show-playlist` before each
-next request. It passes what it has so far, and the page shows it while the rest come. Each part holds the
-songs of the part before it, then more. nori shows a part only while it has no kept copy of the page to
-show, and never keeps a part. The whole answer of the read follows it. A queue started from a part takes
-the rest of the songs from that answer.
+Use `fetching::send` to create request futures and `fetching::run` to drive them. Poll
+independent requests together with `join_all` to run them concurrently.
 
-`settings.override` refuses a key that the manifest does not list. A value outside a key's range is
-held to the range.
+| Request | What to send early | What happens when `provider.read` returns |
+| --- | --- | --- |
+| Search | Set `search_parts: true` and call `parts.show-search` with playable or navigable matches, including IDs. | The full result replaces early matches. Changing the query discards them. |
+| Playlist | Call `parts.show-playlist` before each subsequent request. Include **all** tracks loaded so far, in order. | The full playlist replaces the preview and completes any queue started from it. |
+
+nori shows a playlist preview only when there's no cached page. It never caches partial
+results. Always return the complete result, including items you already sent.
 
 ## Permissions
 
-A permission lets a plugin use part of the `session` or `timers` interface. The install sheet lists each
-one, in the words this table shows for Android:
+A permission lets a plugin use part of the `session` or `timers` interface. The last column shows
+the permission label in the Android installer.
 
-| Permission | Allows | The install sheet says |
+| Permission | Allows | Android permission label |
 |---|---|---|
 | `PlaybackRead` | `now`, `queue`, `queue-length`, `current-profile` | See what plays and the queue |
 | `PlaybackControl` | Play, pause, skip, seek, shuffle, repeat, and queue edits | Control playback and the queue |
@@ -366,13 +358,13 @@ one, in the words this table shows for Android:
 | `Subsonic` | `subsonic.call` | Use your server's API as you |
 | `Schedule` | Timers without an active session | Wake now and then, never while music plays with the screen off |
 
-`session.add` refuses a provider song unless the user's switch lets autofill add provider songs.
-`session.clear` removes the songs after the one playing.
+`session.add` rejects provider tracks unless the listener allows them in autofill.
+`session.clear` removes upcoming tracks and preserves the current track.
 
 ## Hooks
 
-A plugin hears an event only when its manifest names the hook and `plugin!` names `hooks`. nori builds
-no event that no enabled plugin hears.
+Declare each hook in the manifest and include `hooks` in `plugin!`. The host skips event
+construction when there are no subscribers.
 
 | Hook | The event it brings |
 |---|---|
@@ -389,25 +381,24 @@ no event that no enabled plugin hears.
 | `LyricLine` | `lyric-line`, with the line's index and text |
 | `OutputPicker` | `output-picker`, true when a client's output picker opens and false when it closes |
 
-`LyricLine` costs a wake at each lyric line while music plays, and the install sheet says so.
+Subscribe to `LyricLine` only if you need line-by-line timing. Each synchronized line
+wakes the device during playback. The installer explains this battery cost.
 
-These events need no hook:
+Timers, assets, mDNS, Bluetooth and wake receivers deliver `timer`, `asset-ready`,
+`discovered`, `notified` and `woke` respectively without a hook declaration.
 
-- `timer`, for the plugin's timers.
-- `asset-ready`, for its assets.
-- `discovered`, for the mDNS services it browses.
-- `notified`, for data from its Bluetooth links.
-- `woke`, for a wake event that started nori.
-
-The media buttons are `play-pause`, `play`, `pause`, `next`, `previous` and `stop`. During a cast,
-`volume-up`, `volume-down` and `cast-stop` come too, and once the cast reports a volume,
-`volume:<percent>` for a slider set to it. The plugin picks the step of `volume-up` and `volume-down`.
+Media buttons send `play-pause`, `play`, `pause`, `next`, `previous` or `stop`.
+Casting also enables `volume-up`, `volume-down` and `cast-stop`. Choose the volume step
+in the plugin. Report a volume to enable the slider and receive `volume:<percent>`.
 
 ## Overrides
 
-An override key is the name of one of nori's settings, such as `crossfadeSec`, or a tunable: a value
-with no setting. A setting's override goes through that setting's own checks. Turning the plugin off
-removes its overrides. When two plugins override one key, the later one in the user's order wins.
+Declare every override key in the manifest. `settings.override` rejects undeclared keys
+and clamps values to the allowed range. A key can name a setting (`crossfadeSec`) or a
+tunable parameter without a visible control.
+
+When plugins override the same key, the last enabled plugin in the user's list wins.
+Disabling it reveals the previous override or the stored value.
 
 | Tunable | Range | What it sets |
 |---|---|---|
@@ -436,10 +427,10 @@ The AutoMix tunables replace what the user's AutoMix style sets.
 | Timers without an active session, at most once per | 15 minutes |
 | An icon | 256 KiB |
 
-Each call also has a fuel budget, which wasmtime counts as the call runs. It is 20,000,000,000 for a
-plugin's own call, 2,000,000,000 for a decider's and 400,000,000 for a sound stage's block. A call that runs out
-fails, and the next call starts a fresh instance. A sound stage that fails is bypassed until the next
-seek or song.
+Wasmtime counts fuel separately from elapsed time. Ordinary calls receive 20 billion
+units, deciders 2 billion and sound stages 400 million per block. Exhausting fuel fails
+the call. The next call starts a new instance. A failed stage stays bypassed until a
+seek or track change.
 
 ## API version
 
@@ -450,9 +441,9 @@ need API 8. The rest use API 7. Older hosts skip updates that need a newer API.
 The WIT package remains `nori:plugin@7.0.0` in `wit/`. Changing an existing record, function or
 export requires a new API. An older host can ignore new manifest fields such as `cover_sizes`.
 
-A plugin built for an unsupported API stays installed with its store, but it runs nothing. Its profile waits,
-and nori looks for its update at once, even when the user keeps its version. A repo lists the versions
-built for each API, so each nori installs the newest version it runs.
+An incompatible plugin stays installed with its data, but its profile can't open. nori checks
+for a compatible update immediately, even for pinned versions. Repository entries list builds
+by API version so the host can select the newest compatible release.
 
 ## Repos
 
@@ -466,26 +457,25 @@ A repo is a static `index.json` with its packages, on any host. nori's own repo 
     "sha256": "<hex>", "key": "<hex, 32 bytes>", "signature": "<hex, 64 bytes>"}]}]}
 ```
 
-| Field | Required | What it holds |
+| Field | Required | Description |
 |---|---|---|
-| The top `name` | No | The repo's name in the clients' lists, until the user renames it |
+| Top-level `name` | No | The repo's name in the clients' lists, until the user renames it |
 | `id`, `name` | Yes | The plugin's id and name |
-| `about`, `source` | No | One line about it, and where its code is |
+| `about`, `source` | No | Short description and source URL |
 | `readme`, `icon` | No | URLs of its README and icon, absolute or relative to the index |
 | `points` | No | Its extension points. nori offers a `provider` on the first screen |
 | `imports`, `net` | No | Its host interfaces and hosts, which tell the web client whether it runs there |
 | `category` | No | `service`, `device`, `playback` or `other`, its manifest's `category`. Another or none is `other` |
-| `versions` | Yes | Every version it published, in any order |
+| `versions` | Yes | All published versions, in any order |
 | `version`, `api`, `url`, `sha256` | Yes | The version, its API, its package and the package's sha256 |
 | `released` | No | The release day, `YYYY-MM-DD` |
-| `key`, `signature` | No | The author's ed25519 public key and its signature over the package's sha256 |
+| `key`, `signature` | No | Author’s Ed25519 public key and signature over the SHA-256 digest |
 
 nori shows only the versions built for its own API. It checks a package's sha256 before anything else.
 
 ### Where nori looks for a repo
 
-The user types a repo's address in **Add repo**. nori tries each place it can be, in order, and adds the
-first that answers with an index:
+For each address entered in **Add repo**, nori uses the first candidate that returns an index.
 
 | The user types | nori tries |
 |---|---|
@@ -493,19 +483,18 @@ first that answers with an index:
 | A URL that ends in `.json` | That URL |
 | Any other URL, with or without `https://` | That URL, then `index.json` under it |
 
-A repo with no `name` in its index is called by its repository's name on GitHub, else by its host. The
-address resolution is `nori_plugin_index::address`, and adding is `Plugins::add_repo`. When no place
-answers with an index, the client says why: no connection, not found, or not a nori repo.
+If `name` is missing, nori uses the GitHub repository name or the hostname.
+See `nori_plugin_index::address` for resolution and `Plugins::add_repo` for errors.
+Distinguish a network failure from a missing URL or an invalid index.
 
 ### Signatures
 
-`signature` is the author's ed25519 signature over the package's SHA-256 digest, its 32 raw bytes, not
-the hex. A version has both `key` and `signature`, or neither. The first signed version a user installs
-pins its key. Every later version must be signed by that key, and a file installs over it only once the
-user removes the plugin. An unsigned version installs while no key is pinned, and the sheet says
-"Unsigned".
+Sign the **32 raw bytes** of the SHA-256 digest with Ed25519. Include both `key` and
+`signature` in the version entry or leave both out. The first signed installation pins
+the public key. All updates must use that key. To replace a pinned plugin with a local
+file, uninstall it first. Uninstalling removes its local data.
 
-nori's SDK has a signing tool. From a nori checkout, run:
+Generate the key once. For subsequent releases run only the second command.
 
 ```sh
 cargo run -p nori-plugin-sdk --example sign -- new KEYFILE
@@ -517,7 +506,7 @@ The first command makes a key and prints its public half. The second prints the 
 
 ## Installing a package by hand
 
-Each client installs a `.noriplugin` without a repo. A file is always unsigned.
+A local `.noriplugin` file installs as **Unsigned**. Desktop and terminal also accept an unpacked directory.
 
 | Client | Where | What it takes |
 |---|---|---|

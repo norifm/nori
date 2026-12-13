@@ -1,12 +1,12 @@
 # The iPod client
 
-The iPod client is a UIKit app (`ios/`) over a Rust static library (`crates/ios`, the `nori-ios` crate).
-The library links `nori-host`, the same session the terminal and desktop clients use. Rust makes every
-decision. Swift draws the screens, holds the words and calls the iOS APIs. When the two needs collide,
-sound comes first, then how the interface feels, then the battery.
+The iPod touch app runs on a jailbroken sixth-generation device with iOS 12.2 or later.
+See [iPod touch](https://norifm.com/docs/clients/ipod/) for installation and playback.
 
-The client runs on the iPod touch 6th generation with iOS 12.2 or later, jailbroken. For what users see,
-read the user guide, [iPod touch](https://norifm.com/docs/clients/ipod/).
+Change screens, translations and iOS integration in Swift and UIKit (`ios/`).
+The app calls a Rust static library (`crates/ios`) through a C interface. It shares the
+`nori-host` session with desktop and terminal. On this hardware, prioritize uninterrupted
+audio, then UI responsiveness, then battery life.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/ipod-layers-dark.svg">
@@ -38,33 +38,20 @@ audio session and the audio unit, and it hands iOS's notifications to Rust.
 
 ### The Rust library
 
-These are the modules of `crates/ios/src/`:
+Use this map to find the relevant module in [`crates/ios/src/`](../../crates/ios/src).
 
-- `lib.rs` holds `nori_ios_version` and `nori_ios_free`, which frees every string the library returns.
-- `session.rs` holds the one open `nori_host::Session` and the controls. It sends reports, and it handles
-  background, foreground and memory warnings.
-- `output.rs` is the sound card: `IosOutput` over a `Sink`, and the render callback.
-- `pages.rs` answers every page read with `nori_ios_read`, and serves covers, lyrics, settings, the
-  first run's questions (`nori_core::setup`, never the mobile data one) and the covers they play, and the
-  equalizer.
-- `paging.rs` decides when a list's next page goes out (`nori_ios_read_more`), with the core's
-  `paged::Paged`.
-- `menu.rs` is the song menu (`menus::song_menu`), playlists and the sleep timer.
-- `import.rs` holds the import under review (`m3u::ImportReview`): a Spotify link's or a picked file's
-  list, matched a page at a time, its stand-ins, and the playlist made of it.
-- `sound.rs` is each output's sound and the AutoEQ browser, through the core's `device_*` calls.
-- `lyrics.rs` puts the core's `LyricClock` behind a handle that the lyrics page holds.
-- `theme.rs` turns the `theme` and `season` settings into colors for the device's date and time zone. It
-  also dyes a page with a cover's or a mix's color.
-- `account.rs` is the login form (`providers`, `log_in`), the first run's welcome (`WelcomeFlow`), the
-  saved servers and their icons (`ProfileIcon`; a picture from the photos, made by nori-covers through
-  `nori_ios_profile_picture`, its circle drawn from the covers), the groups as folders their members move
-  between (`nori_ios_place_profile`, `nori_ios_profile_slot`, a row's `drops`), and their scrobbling accounts.
-- `offer.rs` offers, on Home, the queue that another device left on the server (`offer::Offered`).
-- `remote.rs` is remote control: Bonjour through the app, and the devices the music can move to.
-- `jam.rs` is a jam that this iPod joined as a guest.
-- `support.rs` is the Support page: the stamp book and the choice of what to give. The service is
-  described in [Supporting nori](support.md).
+| Task | Files and entry points |
+| --- | --- |
+| Read the version or release a string | `lib.rs` exports `nori_ios_version` and `nori_ios_free`. |
+| Handle app lifecycle and memory warnings | `session.rs` owns the current `nori_host::Session`, playback controls and reports. |
+| Render audio | `output.rs` implements `IosOutput`, the `Sink` interface and the render callback. |
+| Load a page or fetch more rows | `pages.rs` handles `nori_ios_read`, covers, lyrics, settings, setup and EQ. `paging.rs` uses `paged::Paged` for `nori_ios_read_more`. |
+| Edit playlists or start a sleep timer | `menu.rs` uses `menus::song_menu`. `import.rs` tracks file and Spotify matches with `m3u::ImportReview`. |
+| Configure audio and lyrics | `sound.rs` uses `device_*` for output settings and AutoEQ. `lyrics.rs` exposes a `LyricClock` handle. |
+| Choose colors | `theme.rs` resolves the theme and season in the local time zone and applies cover or mix colors. |
+| Manage profiles | `account.rs` handles `WelcomeFlow`, sign-in, scrobbling, profile pictures (`nori_ios_profile_picture`) and group membership (`nori_ios_place_profile`, `nori_ios_profile_slot`). |
+| Resume a queue, control a device or join a jam | `offer.rs` handles `offer::Offered` on Home, `remote.rs` coordinates discovery with Swift, and `jam.rs` manages guest sessions. |
+| Show payment history | `support.rs` connects to the [support service](support.md). |
 
 ### The Swift app
 
@@ -83,97 +70,92 @@ These are the files of `ios/Sources/`:
 - `Covers.swift` holds `CoverCache` and `CoverView`.
 - `Design.swift`, `Theme.swift`, `Glyphs.swift` and `Iconoir.swift` hold the shapes, colors, fonts and
   drawn icons.
-- `Say.swift` holds every word, and `Fmt` for times and sizes.
+- `Say.swift` handles translations. `Fmt` formats times and sizes.
 
 ## How a page crosses the C ABI
 
-Every door in `crates/ios` is `extern "C"`. `crates/uniffi-bindgen` generates Kotlin only, and the audio
-unit's render callback cannot cross a generated binding. A C entry point carries no handle, so
-`session.rs` keeps the open session in a process-wide slot.
+Swift calls `extern "C"` functions in `crates/ios`. The project's UniFFI generator targets
+Kotlin, and the audio unit needs a direct render callback. The C functions take no session
+handle. Instead, `session.rs` stores the current session in a process-wide slot.
 
-The library answers a page asynchronously. This is what happens when you open an album and tap a song:
+Follow an album request from the screen to the library, then back to the player.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/ipod-album-dark.svg">
   <img alt="Opening an album page and playing a song on the iPod" src="diagrams/ipod-album.svg">
 </picture>
 
-The page callback arrives on a library thread, and `Bridge.swift` moves it to the main thread. The
-library keeps a page's songs under the token it was read with. Play, enqueue and download then name a
-token and an index, so songs never cross the ABI twice.
+The library delivers the album on a background thread. `Bridge.swift` dispatches the result
+to the main thread. Rust keeps the songs under the request token. To play, enqueue or
+download a track, Swift passes that token and the track index back to Rust. This avoids
+sending the whole song list across the interface again.
 
 ## Rules that hold
 
-- The coarse path answers one page per call, as JSON. Per-buffer work goes through `nori_ios_render`
-  only.
-- Swift frees every string the library returns with `nori_ios_free`. A cover's pixels stay valid until Swift
-  passes their owner to `nori_ios_cover_release`.
-- Reports go to the callback set with `nori_ios_on_report`, on a thread the library owns
-  (`nori-ios-out`). Their kinds are the `REPORT_` constants in `session.rs`.
-- A door that reaches the network blocks. The header marks those doors, and Swift calls them off the
-  main thread.
-- No door holds up another while it waits on the network. The open session is shared, never locked, so
-  `nori_ios_now` answers while a search or a folder list waits on a slow server. A test holds each server
-  door's request open and asks.
-- Nothing generates the header. You keep it in step with the Rust doors by hand. The same holds for
-  `NoriGrant` in `ios/Sound/NoriAudio.h` and `AudioGrant` in `output.rs`.
-- The render path pulls and stamps. It does not lock or allocate. A test counts its allocations.
-- A panic in a door answers the door's failure, never its success. `nori_core::door::door` answers zero
-  or NULL, so a door whose zero or NULL means success (`nori_ios_login`, `nori_ios_open`) names its
-  failure with `door_or`.
-- Opening a session takes turns (`Turns` in `session.rs`). A reopen closes the session and opens the
-  next in one turn, so two never open on one database and output.
+- Return each page as JSON in one callback. Only `nori_ios_render` handles individual audio
+  buffers. It pulls samples and records timing without locks or allocations. A test counts
+  allocations on this path.
+- Release returned strings with `nori_ios_free`. Cover pixels remain valid until Swift calls
+  `nori_ios_cover_release` on their owner.
+- Register a report callback with `nori_ios_on_report`. It runs on `nori-ios-out`. See the
+  `REPORT_` constants in `session.rs` for the report types.
+- Call blocking network functions off the main thread. The header marks these functions.
+  Avoid holding a session lock across network I/O. Tests keep a server request pending and
+  check that `nori_ios_now` still responds.
+- Keep the C header in sync with Rust by hand. Check that `NoriGrant` in `ios/Sound/NoriAudio.h`
+  matches `AudioGrant` in `output.rs`.
+- Return a failure on panic. `nori_core::door::door` returns zero or NULL. If that would signal
+  success, use `door_or` to specify an error value, as in `nori_ios_login` and `nori_ios_open`.
+- Serialize session changes with `Turns` in `session.rs`. Close the old session and open the
+  next in one turn so they can't share the same database and output simultaneously.
 
 ## Where to change things
 
-To add a door, write the `extern "C"` function in the module of `crates/ios` that owns the behavior.
-Declare it in `ios/Sources/nori_ios.h` with the same signature. Then call it from Swift. Logic goes into
-the core or `nori-host`, not into the door, so the other clients can use it.
+Implement shared behavior in the core or `nori-host`. Expose it through an `extern "C"`
+function in the relevant `crates/ios` module, declare the same signature in
+`ios/Sources/nori_ios.h` and call it from Swift.
 
-To add a word, add it to `Say.swift`. To add an icon, regenerate `Iconoir.swift` with `tools/glyphs.py`.
-Do not edit that file by hand.
+Add labels in `Say.swift`. For icons, regenerate `Iconoir.swift` with `tools/glyphs.py`.
 
 ## Sound
 
-iOS has no deep buffer like Android's AudioTrack. Every audio path ends in an in-process I/O thread, which
-the media server wakes once per I/O buffer. So the output is AURemoteIO itself, with the longest I/O
-buffer that the session grants. `IosOutput` (`crates/ios/src/output.rs`) drives the unit through the shim
-(`ios/Sound/NoriAudio.m`).
+iOS wakes an app thread for every audio buffer. To minimize wakeups, `IosOutput`
+([output.rs](../../crates/ios/src/output.rs)) requests the longest practical buffer and
+drives AURemoteIO through [NoriAudio.m](../../ios/Sound/NoriAudio.m).
 
 ### How the output is set up
 
-- The session category is `playback`. The preferred sample rate is the song's.
-- The preferred I/O buffer is 93 ms (`DEEP_IO_MS`), about 11 wakes a second.
-- While a sound page is in sight, `shallow` asks for 10 ms (`SHALLOW_IO_MS`). You then hear a moved band
-  at once. `nori_ios_sound_page` tells the library which sound page is open.
-- The unit's input runs at the rate Rust asks for. AURemoteIO converts it when the hardware rate differs.
-- iOS moves the hardware to the preferred rate late. So the shim rebuilds the unit, at the same input rate,
-  whenever the unit's output side changes.
-- The output always takes Float32 (`takes_float`). With high quality output on, the music stays float from
-  the decoder to the DAC, and nori adds no dither.
+- Use the `playback` session category and request the song’s sample rate. AURemoteIO
+  converts from the Rust input rate to the hardware rate when they differ.
+- Request 93 ms buffers (`DEEP_IO_MS`), about 11 callbacks per second. While the sound
+  controls are visible, `nori_ios_sound_page` selects `shallow` mode. Its 10 ms request
+  (`SHALLOW_IO_MS`) makes equalizer adjustments audible sooner.
+- iOS can apply a rate change after startup. Rebuild the unit when its output format
+  changes, keeping the input rate fixed.
+- The unit accepts Float32 (`takes_float`). High quality output keeps samples in floating
+  point from the decoder through the output and skips dithering.
 
 ### Timing and fades
 
-`latency_us` says when the music pulled now will be heard. It is the render timestamp's host time plus
-the route's `outputLatency`. On Bluetooth, `mixed_us` is the route's latency.
+For `latency_us`, add the route’s `outputLatency` to the render timestamp’s host time.
+On Bluetooth, `mixed_us` measures the route latency.
 
-The output does not fade by itself and does not pull in bursts. The ring's pulls run fades per sample.
-The pull that crosses the ring's low mark wakes the engine.
+The callback reads from the ring on every render. The ring applies fades per sample and
+wakes the engine when a read crosses the low watermark.
 
 ### Routes, interruptions and failures
 
-The shim decides nothing. It hands each event to Rust as it arrives:
+The Objective-C shim forwards events to Rust.
 
-- A route change maps the port to Speaker, Wired, Bluetooth (with its name) or Other. Each output's sound
-  and the AutoEQ offer use it.
-- A lost route (headphones pulled, a Bluetooth device gone) pauses.
-- An interruption is the engine's audio focus (`Engine::focus`), in `session::audio_changed`. It pauses
-  what played. When iOS says to resume, it plays only what the interruption paused.
-- After a media-services reset, the output rebuilds the unit once. If that fails, `failed` tells the
-  engine.
+| Event | Expected behavior |
+|---|---|
+| Output changes | Classify the port as Speaker, Wired, Bluetooth (with name) or Other. Update the sound profile and AutoEQ offer. |
+| Headphones disconnect | Pause playback. |
+| iOS interrupts playback | `session::audio_changed` calls `Engine::focus`. Resume only if the interruption paused playback and iOS allows it. |
+| Media services reset | Rebuild the unit once. Report a second failure to the engine through `failed`. |
 
-Pausing stops the unit. After the engine's idle release (5 minutes paused), the output closes and the
-session goes inactive, so iOS can suspend the app.
+Pausing stops the unit immediately. After five minutes paused, the engine releases the
+output and deactivates the session so iOS can suspend the app.
 
 ### Volume and the lock screen
 
@@ -187,35 +169,33 @@ the session's `media_key`. `MPNowPlayingInfoCenter` updates on each change, neve
 
 ## The interface
 
-The interface follows Nori Seasons with Android as the reference, in layouts of the iPod's own. The user
-guide shows the screens. These are the rules a contributor needs:
+Follow [Nori Seasons](design.md) for shared controls. The iPod layout and update schedule
+reflect the device’s screen size and battery constraints.
 
-- The shell (`ShellController`) has Home, Library, Settings and Search, each a navigation stack. The
-  Settings tab shows only when the profile opens some settings.
-- The bottom chrome is one outlined pill that holds the mini player over the tabs. It is a flat plate
-  with no blur.
-- The mini player has no progress line, because it would tick.
-- The player card's times update twice a second while the card shows, the app is active and
-  music plays. Clearing the queue stops the timer even if the card stays open.
-- The core's `LyricClock` paces the lyrics page. A display link runs only while a word fill moves,
-  and a one-shot timer waits between lines. Nothing runs while paused, buffering or hidden.
-- Swift picks the settings rows (`SettingsGroup`) over the core's settings model (`nori_ios_settings`,
-  `nori_ios_set`). It leaves out settings that only a phone has: metered network, offload, bit-perfect
-  and USB.
-- `Theme.swift` reads the palette from `nori_ios_look`. It rebuilds the views when the theme or season
-  changes, and when the app becomes active on another day.
-- Inter is the font for everything, and Literata for page titles. `UIFontMetrics` scales both for Dynamic
-  Type.
-- Animations run as Core Animation layer properties on the render server. The system's Reduce Motion
-  turns fades and slides into direct changes.
-- VoiceOver labels cover the glyph buttons, the rows and the drawn lyric lines.
-- While no profile is saved, the welcome covers the app. Its sources are the core's kinds of profile
-  (no plugins or backup restore here), and Continue opens the form, as the core's `WelcomeFlow` says
-  (`nori_ios_welcome_*`, a handle Swift holds). Once that profile opens, the questions take its place
-  (`nori_ios_setup`): between songs, previewed on the core's fixed covers (`nori_ios_setup_cover`, WebP
-  decoded in Rust) that slide together and cross-fade through a gradient mask, then Settings' own
-  appearance and season controls. Each pick is applied as Settings applies it. A theme change rebuilds
-  the interface with the first run over it where it was.
+- `ShellController` gives Home, Library, Settings and Search separate navigation stacks.
+  Hide Settings when the active profile has no settings groups.
+- Draw the mini player and tabs inside one outlined pill without blur. Omit the mini
+  player progress bar to avoid periodic updates.
+- Update elapsed time twice a second only while the player card is visible, the app is
+  active and music is playing. Clearing the queue must stop the timer.
+- Drive lyrics with `LyricClock`. Use a display link during word fills and a one-shot timer
+  between lines. Stop both while paused, buffering or hidden.
+- `SettingsGroup` selects rows from `nori_ios_settings` and writes changes with `nori_ios_set`.
+  Omit metered network, offload, bit-perfect and USB controls.
+- `Theme.swift` uses `nori_ios_look`. Rebuild views on theme or season changes and when the
+  app returns to the foreground on a different day.
+- Scale Inter and Literata page titles with `UIFontMetrics`. Label icon buttons, rows and
+  custom-drawn lyric lines for VoiceOver. Animate layer properties with Core Animation
+  and skip fades and slides when Reduce Motion is on.
+
+**First launch.** Until a profile exists, Swift holds a `WelcomeFlow` handle
+(`nori_ios_welcome_*`). Offer the core's supported profile types, excluding plugins and
+backup restore. **Continue** opens the selected form.
+
+After sign-in, `nori_ios_setup` shows transition, appearance and season choices. The
+transition preview slides two fixed covers together and crossfades them through a gradient
+mask. Rust decodes the WebP images (`nori_ios_setup_cover`). Reuse the Settings controls
+and preserve the current setup step when a theme change rebuilds the interface.
 
 ### Covers
 
@@ -226,10 +206,10 @@ neighbors in the queue into the disk cache.
 
 ## Remote control and jams
 
-Remote control runs only while the `remoteControl` setting is on. The session's remote serves the LAN
-door and the relay, as on the desktop. Swift does the Bonjour part: `Devices.swift` announces the door,
-and it looks for the account's other devices while the core asks (`nori_ios_on_bonjour`). When the app
-is paused in the background, iOS suspends it, and its door stops with it.
+With `remoteControl` enabled, the session handles LAN connections and the relay.
+`Devices.swift` advertises the local listener through Bonjour and looks for other devices on
+the account when the core requests discovery (`nori_ios_on_bonjour`). If playback is paused
+and iOS suspends the app in the background, the listener stops responding.
 
 The iPod joins a jam only as a guest, from a pasted invite link or a `nori://jam` link. A guest profile
 opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRules` (`nori_ios_rules`).
@@ -251,7 +231,7 @@ opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRul
 ## What the iPod client does not have
 
 - **Plugins.** The library builds `nori-core` and `nori-host` without default features, so it has no
-  plugin host. It plays from Subsonic servers only, so there is no YouTube Music.
+  plugin host. It plays local files and Subsonic streams. YouTube Music and SoundCloud require plugins.
 - **Better beat detection.** The `neural-beats` feature is not built for this device.
 - **Hosting a jam.** The iPod can only join one.
 - **Background downloads.** Nothing downloads while the app is suspended. There is no `NSURLSession`
@@ -262,8 +242,8 @@ opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRul
   reading `settings_pages`. `SettingsClient` has no iPod variant.
 - **The perf recorder.** iOS gives no per-thread count of context switches. The bench reads the app's CPU
   and memory from outside.
-- **Other languages.** The words are English only, in `Say.swift`. `Fmt` has no test vectors against
-  Android's `Fmt.kt`.
+- **Formatting tests.** `Fmt` has no shared test vectors with Android's `Fmt.kt`. For localized
+  strings, see [Translations](translations.md).
 
 ## Build and install the app
 
@@ -337,7 +317,7 @@ unstripped executable.
 ## Testing and measuring
 
 `cargo test -p nori-ios` tests the output on a simulated sink and the session on `WavOutput`. It also
-tests the doors the screens read. `tools/check.sh ipod` runs Clippy on the crate alone, without the desktop parts that a
+tests the C functions that return screen data. `tools/check.sh ipod` runs Clippy on the crate alone, without the desktop parts that a
 workspace build gives `nori-host`. [Testing](testing.md) lists what only the device can show.
 
 `tools/ipod-bench.sh nori|music` measures battery and CPU while a playlist plays with the screen off.

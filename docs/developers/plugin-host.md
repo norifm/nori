@@ -1,13 +1,13 @@
 # The plugin host
 
-The plugin host, `crates/plugins` (`nori-plugins`), installs plugins, checks them, compiles them with
-wasmtime and Cranelift, and runs each one in a sandbox. It is one crate under every client but the web
-client and the iPod app. A client gives it the open profile's transport, the settings and a `Client` for
-what only the platform can do, and draws what it answers. With no plugin on, it reads a few small files
-and does nothing else: no engine, no compiling, no thread.
+`nori-plugins` installs and runs WebAssembly components on Android, desktop and terminal.
+The client provides the active profile's network transport, settings and a platform `Client`.
+The [web host](#the-web-host) has its own implementation. iPod doesn't load plugins.
 
-For what a plugin can do, see [Plugins](plugins.md). For the manifest, the limits and the API, see the
-[plugin reference](plugin-reference.md).
+For an installation failure, follow the [validation and recovery steps](#how-a-plugin-is-installed).
+For a runtime failure, check the [worker's execution budget](#how-a-call-runs) and
+[audio stage behavior](#sound-stages-on-the-audio-path). Plugin authors can start with the
+[tutorial](plugin-tutorial.md) or [API reference](plugin-reference.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/plugin-install-dark.svg">
@@ -23,385 +23,278 @@ For what a plugin can do, see [Plugins](plugins.md). For the manifest, the limit
 | The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
-| Overrides | `crates/settings/src/overrides.rs` | The layer laid over the settings, the tunables |
+| Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
 | Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth |
 | Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, receivers, the LAN |
 | Casts in the engine | `crates/engine/src/cast.rs`, `cast/deep.rs` | The cast output card, the deep sink pump |
 | The web host | `web/src/plugins/` | Plugins in a browser, as JavaScript |
 
-In `crates/plugins`, each file holds one part. These are the ones most changes touch:
-
-- `package.rs` installs a package, and `repo.rs` reads repos and finds updates.
-- `runtime.rs` holds the engine and the linker, and `worker.rs` the plugin's own thread.
-- `host.rs` implements the basic host interfaces: log, store, HTTP, settings, rows and notices.
-- `stage.rs` runs a sound stage on the audio path.
-- `safe.rs` is safe mode, and `view.rs` is what clients draw.
-- `lan.rs`, `sockets.rs`, `door.rs`, `cast.rs`, `sink.rs` and `deep.rs` are the LAN and casts.
-- `pipes.rs` opens other programs' pipes.
-- `bluetooth.rs` and `devices.rs` are Bluetooth and device control.
-
 ## What is on disk
 
-The plugins live in one folder, `plugins/` under the client's data folder:
+Look in `plugins/` under the [client's data directory](writing-a-client.md#data-folders-and-single-instances).
+Start with these files when diagnosing an installation.
 
-- `index.json` holds the installed plugins in the user's order, and the repos the user added. For each
-  plugin, it keeps whether it is on, its repo, whether it is kept at its version, and its pinned key.
-- `safe` is safe mode's marks.
-- `<id>/` holds one plugin: `plugin.wasm`, `strings/`, `icon.png`, `README.md`, `manifest.bin` (its
-  manifest section), `compiled.cwasm` and `compiled.key`, and its `store/`, `cache/` and `assets/`.
+| File | What to check |
+| --- | --- |
+| `index.json` | Installed plugins in user order, enabled state, repositories, version pins and signing keys |
+| `safe` | Incomplete startup or a crash during a call. See [safe mode](#safe-mode-and-the-switch-over-every-plugin). |
+| `<id>/package.json` | Package digest, signer, installation ID, repository and pipe permissions |
+| `<id>/manifest.bin` | Extracted manifest. The host can list plugins at startup without loading WebAssembly. |
+| `<id>/plugin.wasm` | Original component. Translations, icon and README live alongside it. |
+| `<id>/compiled-*.cwasm` | Locally compiled code for this package and engine |
 
-Opening the host reads `index.json`, each plugin's `manifest.bin` and `safe`. It never reads a wasm at
-start.
+For user data, see [store, cache and assets](#the-store-cache-and-assets).
 
 ## How a plugin is installed
 
-`Plugins::install_as` installs a package from a file, a folder or a repo. `package::install` does the
-work, in this order:
+`Plugins::install_as` accepts a file, folder or repository package. For repository downloads,
+`nori_plugin_index::package::checked` verifies the SHA-256 digest and signature first.
 
-1. It reads the package's files and the manifest from the wasm's `nori:plugin` section. Every entry's
-   name must be a relative path that each system writes where it says (`package::portable`), and no
-   two files may differ only in case, so nothing is written outside the staged folder.
-2. It checks the manifest's API version, lowercase id, override keys
-   (`nori_settings::overrides::overridable`), assets and stage slot.
-3. It takes the plugins folder's install lock (`.install.lock`) and finishes what a stopped install left
-   (`package::recover`), so a version set aside is back in place first. Then `Plugins::admits` checks
-   the pinned key, read from the folder's record, from this nori's list only for a folder from before
-   records (and, for an update, that the plugin is still installed), and it writes the files to `.<id>.staged/` beside
-   the installed version, with `manifest.bin`. The lock is held until `install_as` has listed the new
-   version with its repo and key, so two installs of one plugin each admit, swap and list in turn.
-4. It compiles the component there (`runtime::component`). A component that imports a call of an
-   interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
-5. Under the plugin's store lock, it sets the installed folder aside as `.<id>.old/`, puts the new one
-   in its place, and moves the old version's `store/`, `cache/` and `assets/` into it.
+1. `package::install` reads the files and the `nori:plugin` section. `package::portable` rejects
+   paths that could escape staging or resolve differently across platforms. Reject names
+   that differ only by case.
+2. Validate the API version, lowercase ID, override keys (`nori_settings::overrides::overridable`),
+   assets and sound stage slot. The installation preview stops here. `install_preview` checks
+   `PluginPreview::digest` against `package::digest` so the installed files match the preview.
+3. Acquire `.install.lock` and run `package::recover`. `Plugins::admits` checks the pinned key
+   against the installation record, falling back to the local index for legacy installs.
+   Updates also require an existing installation. Write the package and `manifest.bin` to
+   `.<id>.staged/`. Hold the lock through the final index update to serialize concurrent installs.
+4. Compile the component with `runtime::component`. Imports missing from `runtime::LINKED`
+   produce `Refusal::Needs`.
+5. Under the store lock, rename the old folder to `.<id>.old/` and move the staged folder into
+   place. This rename commits the install. Move `store/`, `cache/` and `assets/` across.
 
-Once the new folder is in place the install has happened: if its data can't move in then, it moves at
-the next recovery. Stopped after any step of 5, the plugin is there with its data when the plugins
-next open, the old version or the new: `package::recover`, under the same lock, puts a folder set
-aside back or moves its data into the new one, and removes a staged folder. Data only ever moves: an
-entry of `store/`, `cache/` or `assets/` the new version already has stays in the folder set aside, and
-nothing else removes it.
+If interrupted before the final rename, recovery restores the previous version. After the rename,
+recovery finishes moving data into the new version. It removes abandoned staging folders and
+preserves conflicting files in the old folder. Never overwrite the new version's data.
 
-A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
-and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
-The sheet's `PluginPreview::digest` is a sha256 over the package's files (`package::digest`);
-`install_preview` installs only a package with that digest, so what installs is what the sheet showed.
-
-What an install keeps of the version it replaces is one rule for both hosts,
-`nori_plugin_index::standing::installed_over`. An update keeps its switch, its place and whether it is
-kept at its version. A new plugin goes last and turns on. A plugin that can't start stays installed,
-and its failure goes to the log.
+Both hosts use `nori_plugin_index::standing::installed_over` to preserve order, enabled state
+and version pins on update. New plugins start enabled at the end of the list. A startup failure
+leaves the package installed and records the error in the log.
 
 ### Compiling
 
-`runtime::engine` makes one wasmtime engine per process, at the first plugin it compiles or loads, with
-fuel counting and Cranelift's speed level. A plugin is compiled once and kept as `compiled.cwasm`.
-`compiled.key` holds the engine's compatibility hash. A load whose key differs (a newer nori) compiles
-again from `plugin.wasm`. Each file is written beside its name and moved over it, never written
-into: a loaded component maps `compiled.cwasm` and runs its code from there. nori never downloads native code. In the `dist` profile, Cranelift is built
-for size, since it runs only at install, and wasmtime's calls into plugins for speed.
+`runtime::engine` creates a single Wasmtime engine on demand. Cranelift compiles locally
+with fuel accounting enabled. In `dist` builds it optimizes for size.
+
+[`runtime::compiled`](../../crates/plugins/src/runtime.rs) derives the filename from the
+package digest and Wasmtime compatibility hash. A new package or incompatible engine
+requires recompilation. Replace files by rename because another instance can still have
+the old file mapped. The old `compiled.cwasm` and `compiled.key` files are obsolete.
 
 ## How a call runs
 
-Each running plugin has its own instance on a thread of its own, the `Worker` (`worker.rs`), named
-`plugin <id>`. The thread starts when the plugin is turned on, if it has a lifecycle, or at its first
-call. The plugin is compiled (or its `compiled.cwasm` loaded) there, before its first job, so starting
-a worker only spawns the thread and no caller waits for a compile. Its calls may block: its HTTP waits
-on the core's transport there, so the core's executors never wait on a plugin.
+Each plugin has a `Worker` thread named `plugin <id>`. Lifecycle plugins start when enabled.
+Other workers start on the first call. Load or compile the component on the worker before
+processing its first job. Blocking HTTP stays on that thread, off the core's executors.
 
-- **A provider's info.** The worker asks for the add form and sign-in first and caches the answer
-  (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info. One that
-  didn't answer (it couldn't start, or trapped) is asked again at the next look.
-- **Song preparation.** The plugin host owns the preparation workers. The settings hold a weak
-  reference because the workers can read and change those same settings.
-- **Fresh instances.** A call that traps or spends its fuel fails, and the instance is dropped. The
-  next job makes a fresh one, which runs `lifecycle.start` again and hears the provider's opening again
-  (`Worker::opens`).
-- **Fuel.** Each job gets `runtime::CALL_FUEL`. A decider's call gets `worker::DECIDE_FUEL`, and
-  `Plugins::within` waits at most its budget, on the caller's own thread (`Tasks::block_within`), so a
-  busy plugin executor never holds playback. Once the budget has passed, nori's answer wins even over
-  one that came meanwhile; an answer that comes later is dropped.
-- **A provider's answers at once.** What the `Provider` trait asks without waiting (a profile's rules as
-  it opens, whether an add form is ready) waits `ANSWER_WAIT` at most, since the caller may be a
-  window and a plugin compiling after an update is busy for longer. Without an answer by then, the form
-  is ready and the profile opens with the rules of a plugin that says none. The session then waits for
-  the plugin's own (`Client::rules_settled`) and tells the client (`Said::Rules`). Its info (the
-  profiles menu, the add form) is asked as its first call; a look waits for the answer at most
-  `INFO_WAIT` after that ask, and until it comes reads as none.
-- **Callers that left.** A `call` whose caller has gone, such as a search typed over, is skipped when
-  its turn comes. A call that already began stops waiting for its HTTP (`host::Caller`). Its requests
-  on their way are dropped and answer with an error, and new ones are refused. The plugin returns
-  early, and its thread goes on to the next call.
-- **Memory.** Each store is capped at 256 MB and 16 instances.
-- **WASI.** `runtime::wasi` answers randomness, the clocks and an empty environment, at whatever WASI
-  versions the component imports. It links every other import to a trap.
+| Condition | Behavior |
+|---|---|
+| Trap or exhausted `runtime::CALL_FUEL` | Fail the call. Recreate the instance on the next job, rerun `lifecycle.start` and replay provider initialization through `Worker::opens`. |
+| Decision deadline | Use `worker::DECIDE_FUEL` and `Plugins::within`. `Tasks::block_within` limits the caller's wait. After the deadline, use the built-in decision and discard late results. |
+| Canceled request | Skip queued jobs whose caller has gone away. For active jobs, `host::Caller` cancels pending HTTP and rejects further requests. |
+| Memory pressure | Each store permits up to 256 MB and 16 instances. |
+| WASI imports | `runtime::wasi` provides randomness, clocks and an empty environment. Other WASI imports trap. |
 
-Dropping an instance's `Host` lets go of what it holds on the LAN (`Lan::forget`): its browsing,
-endpoints, audio and cast. This happens when the plugin is turned off, removed or updated, or a call
-fails.
+For a provider, cache the sign-in and form metadata in `Worker::provider_info`.
+Wait up to `INFO_WAIT` for that first response and retry missing metadata on the next lookup.
+Synchronous readiness and profile rules use `ANSWER_WAIT`. On timeout, treat the form as ready
+and use the default rules until `Client::rules_settled` delivers `Said::Rules`.
+
+The host owns song preparation workers. Settings reference them weakly to avoid a cycle.
+Dropping `Host` releases discovery, LAN endpoints, audio and casts via `Lan::forget`.
+This happens on disable, uninstall, update or a failed call.
 
 ### The store, cache and assets
 
-A plugin's store is a file per key in `store/`, 1 MB in all (`store::STORE_CAP`). Keys under `nori/`
-are the host's: its rows' values (`nori/row/`) and its overrides (`nori/override/`). A plugin cannot
-write them.
+| Directory | Contents | Limit and eviction |
+| --- | --- | --- |
+| `store/` | One file per key. The host reserves `nori/row/` and `nori/override/`. | 1 MB total (`store::STORE_CAP`). Reject writes over the limit. |
+| `cache/` | Reusable data keyed by the plugin | Evict least recently used keys to meet the manifest quota. |
+| `assets/` | Downloads addressed by SHA-256 | Hash each 4 MB range as it arrives. On metered networks wait for `Plugins::allow_mobile_assets`. |
 
-`store.rs` locks each plugin's store while it checks the cap and renames a staged value into place.
-Backup snapshots and restores use the same lock. The lock lives beside the plugin folder so updates
-can move the store while reads and writes wait. A restore writes the whole store beside it
-(`.store.new/`), sets the old one aside (`.store.old/`) and swaps the new one in. If a write fails it
-returns the error and leaves the store as it was. If nori stops between the two renames, the next taker
-of the store lock puts the old store back, an update before it moves the folder.
+Updates preserve all three directories. Uninstall removes them. Serialize both operations
+with the install lock so a pending update can't bring back a removed plugin.
 
-An instance reaches its store and cache only while the install it runs is the one in its folder
-(`Store::of_install`). Each use takes the store lock and compares the install mark in the folder's record
-(`package::installs`) with the one its code was compiled from. An install or a removal takes the same lock
-to put another package in place or remove it. So a worker that outlives its install, like a provider's
-handle the core still holds, reads and writes nothing of the plugin installed after it, even one of the
-same id by another author.
+**Prevent stale writes.** A provider handle can outlive an update. On each access,
+`Store::of_install` checks the installation ID under the store lock. A stale worker loses
+access even if the replacement has the same plugin ID. Keep the lock outside the plugin
+directory so the installer can move the directory without losing synchronization.
 
-The cache is a file per key in `cache/`, up to the manifest's quota. A put over the quota drops the
-keys used longest ago. Assets are fetched through the open profile's transport in 4 MB range requests,
-hashed as they come, and kept by sha256 in `assets/`. On a metered network an asset waits until the
-user allows mobile data for that plugin (`Plugins::allow_mobile_assets`).
-
-An update keeps the store, the cache and the assets. Removing the plugin removes them, under the
-install lock: an install under way finishes first, and an update that comes after finds its plugin gone
-and installs nothing.
+**Recover an interrupted restore.** [`store.rs`](../../crates/plugins/src/store.rs) uses
+that lock for writes, snapshots and restores. Stage a restore in `.store.new/` before
+renaming the current store to `.store.old/`. If staging fails, the original stays intact.
+If the process stops between renames, the next lock holder restores the old directory
+before reading or moving it.
 
 ## HTTP, sockets, pipes and the proxy
 
-`http.fetch` checks the URL's host against the manifest's `net`, and private addresses against `lan`.
-`server` matches the hosts of the open profile's servers (`Library::server_urls`), and `*` any host
-whose addresses are all public (`lan::public`), once the package's record says the user allowed it
-(`any_host`).
-It sends the request through the open profile's `Transport`, nori's one connection pool. `http.start`
-puts up to 16 requests on their way at once, each on a thread of its own. `wait` and `take` collect
-their answers. A request belongs to the call that started it: once that call ends, a request it didn't
-take is dropped and frees its place.
+Choose the transport by what the plugin needs to reach.
 
-Plugin HTTP takes the open profile's proxy, as nori's own requests do, except to a local address (see
-the profile's proxy in `writing-a-client.md`). Without one, it takes the client's. On Android that is the system's proxy. On the desktop and terminal apps it is the one
-`ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` names, except for `NO_PROXY`. `nori-http` takes HTTP CONNECT and SOCKS5
-proxies there.
+| Transport | Routing | Access check |
+| --- | --- | --- |
+| `http.fetch`, `http.start` | Active profile's pooled `Transport` | Manifest `net` entries and the resolved addresses |
+| Sockets | Direct connection, including UDP | Host and LAN permissions. TLS uses rustls with webpki roots or a pinned certificate. Only private endpoints can skip verification. |
+| Application pipes | Local Discord IPC | Manifest name, user permission, current installation and peer identity |
 
-Sockets never go through a proxy: a socket is mostly for the LAN, and an HTTP proxy carries no UDP. TLS
-on a socket is rustls with ring. It checks against webpki's roots or one pinned certificate, and only a
-private address may skip the check.
+For HTTP, `server` covers the active profile's server hosts (`Library::server_urls`).
+`*` requires user approval (`any_host`) and all resolved addresses must be public.
+Private addresses require the corresponding LAN permission. See the [manifest](plugin-reference.md#manifest).
 
-A pipe is another program's local stream (`pipes.rs`). Only Discord's is reached: `manifest::app_pipe`
-takes `discord-ipc-<n>`, and a manifest naming any other pipe doesn't install. Discord's RPC tells the
-plugin who the user is on Discord and lets it set their activity. Anything more, Discord asks the user
-about itself. The words every client shows for the permission say so. No plugin reaches a program that runs what it is told (mpv's IPC), nor an agent's, a
-keyring's or a shell's socket. `pipes::Reach` checks each connect, read and write against the pipes the
-user allowed (see below).
+`http.start` runs up to 16 concurrent requests on separate threads. Collect responses with
+`wait` and `take` before returning. The host cancels unclaimed requests at the end of the call.
 
-- **Windows.** The host opens `\\.\pipe\<name>` for overlapped I/O, so a wait can end, and with
-  identification only, so the program can't act as the user. The program serving it must run as the
-  user: its process's token user (`GetNamedPipeServerProcessId`) is compared with nori's, since another
-  account's program may have taken the name first. That process must have started before the host
-  opened the pipe (`GetProcessTimes`), so a process that took the id of a server that ended can't
-  stand in for it. While every instance of the pipe is taken, the connect waits in steps of 100 ms and
-  gives up once the plugin stops.
-- **Linux and macOS.** It looks for a Unix socket in the folders `Side::pipe_folders` gives
-  (`$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP`, `/tmp`; a relative one is left out), and in the
-  Flatpak (`app/<id>/`) and Snap (`snap.<name>/`) folders in each. A folder counts only when it and every
-  folder above it is the user's or root's, is no link, and no other user may change it (`/tmp` may, being
-  sticky). The socket itself must be a socket of the user's, not a link to one, and once connected, the
-  program at the other end must run as the user (`SO_PEERCRED`, `getpeereid`). Anything else fails as
-  `refused`. Searching every sandboxed app's folder widens nothing: the plugin still reaches only the
-  names it was allowed.
-- **Android.** A connect fails as `unsupported`: an app can't reach another app's socket there.
-
-Every wait is bounded: a connect or a read waits at most 30 s (`MOST_WAIT`), whatever the plugin asks,
-and a write 10 s for all its bytes (a write moves what fits whenever there is room, so a program taking a
-little at a time doesn't stretch it). A read returns at most 64 KiB and a write takes at most 64 KiB
-(`MOST_BYTES`). A plugin holds at most 8 pipes open over all its instances (`MOST_OPEN`).
-
-`Plugins::stop` is the one way a plugin's pipes are taken from it. It runs whenever a plugin is turned
-off, removed, installed, restored or allowed pipes, and for every plugin when the switch over them all
-(`pluginsOff`) turns off, by the user or by a restore. An install and a removal run it before the
-package goes in place or the folder goes. It closes the plugin's pipes through `pipes::Open` before
-it returns, under any read or write waiting on one. On Windows it cancels the I/O on its way. On Linux and
-macOS it shuts the socket down, which wakes the `poll` a read or write waits in. Either way it waits
-until that I/O has returned, then closes the plugin's own handle or socket, so no byte moves after it. Each
-stop counts. It is counted with the workers lock held (`Open::stop`), before another worker can be made.
-A worker reads `Open::now` before it reads the plugin. Its instances, even one it makes fresh after a
-failed call, open nothing once the plugin has stopped since. A stop closes only the pipes of workers made
-before it (`Open::close`), so a worker made just after it, like the restart after `allow_pipes`, keeps
-what it opens. A connect checks for a stop before each place it tries, on Windows before each open. All
-its places share one wait. A connect takes its place
-among the plugin's pipes under the lock the stop takes, and only while the plugin runs (`Plugins::runs`):
-a stop after that ends the place, and the stop waits until the connect under way has returned and the
-pipe it opened is closed. Two stops at once both wait until every close is done. A pipe a stop closed
-reads and writes nothing more, and a read under way when it stopped returns `refused`, never bytes still
-queued in the socket. A place counts toward the 8 from its connect until its pipe is let go. Nothing runs
-until a plugin connects.
+The [profile proxy](writing-a-client.md#the-profiles-proxy) applies to nonlocal HTTP requests.
+Without a profile proxy, Android uses the system proxy. Desktop and terminal use
+`ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` with `NO_PROXY` exclusions. `nori-http` supports
+HTTP CONNECT and SOCKS5.
 
 ### Allowing pipes
 
-The pipes a plugin may open are the user's to grant, for one package. The grant is kept in one place:
-the plugin's folder's `package.json` (`package::Record`). It holds the package (`PackageId`: the sha256
-of its files, `package::digest`, and the key that signed it), the pipes its manifest names, those the
-user allowed, and the install's own mark (`installed`): the same package installed again is another
-install. An install writes the record into the folder it puts in place, so a package that
-replaces another replaces its grant too. The key it names is the
-pinned one `admits` checks.
+Only Discord IPC names are valid (`manifest::app_pipe`). Discord can identify the account
+and let the plugin set activity. Discord handles any further consent.
 
-The record is read again at every connect. A pipe opens only if the record names the install whose code
-the instance runs (`package::Code`: package, key and mark) and allows that name. `runtime::component`
-keeps compiled code under a name made of the engine and the package's digest (`compiled-<sha256>.cwasm`),
-so the install an instance runs is known. A worker still running another install's code opens nothing,
-even the same files reinstalled or signed by another key. A worker outlives its stop while a caller holds
-it, so it compiles the plugin with the plugins folder held, and only while its folder's manifest is the
-one it was made with: a package installed since never runs with the reach of the manifest before it.
+1. The installer records the manifest's pipe names, granted subset and `PackageId` in
+   `package.json`. `install_preview` verifies the digest against the preview before granting
+   the displayed names.
+2. An update signed by the same key retains only previously allowed names still declared.
+   Other installs without a prompt, including unsigned updates, start with no grants.
+3. Display `pipes_asked` on the plugin card. Pass the displayed names and `package_id`
+   to `allow_pipes`. Under the install lock, `package::allow` rejects a stale digest or signer.
+   Restart the running plugin to pick up the change.
+4. On connect, compare `package::Code` with the record, including the installation ID.
+   Reinstalling identical bytes still creates a new installation. Compile under the plugins
+   folder lock and verify the manifest so new code can't inherit an earlier manifest's access.
 
-- The install sheet asks. `install_preview` installs only the bytes the sheet showed, its digest checked,
-  and its record allows every pipe the sheet listed.
-- An update signed by the key that signed the package it replaces keeps the pipes allowed before that it
-  still names. Any other install without its sheet allows none: a file, an unsigned update, the same
-  bytes again, the first run's picks (`install_version`).
-- `package::allow` is the one other writer. It writes only while the record names the package the asking
-  sheet or backup carries, digest and key, under the install lock.
-- A pipe not yet allowed is in the card's `pipes_asked`, with the card's `package_id`. The plugin's page
-  offers a row that shows them and asks. `allow_pipes(id, package, shown)` allows only what that sheet
-  showed, is refused once another package is in place, and restarts the plugin if it runs. On Android
-  `pipes_asked` is always empty, since no pipe opens there.
-- A restore first stops every plugin if the restored settings turn them all off. Before it fetches
-  anything for a plugin, it reads who the package installed under that id is by (`Plugins::identity`).
-  That comes from the folder's record: the package, its signer, the repo it came from (`Record::repo`)
-  and its install mark. A folder from before records gives its files' digest and its row in the index
-  on disk. If the package is by another author, the restore fetches nothing, puts nothing in its place
-  and leaves its store and switch alone. An author's package is signed by the backup's key, or, both
-  unsigned, is the very package backed up or one from the same repo. It fetches only versions signed as
-  the plugin was backed up, or unsigned as it was. A version it fetches installs only if its manifest
-  names the plugin and its package is by the backup's author, both checked in `admits` before it goes
-  in, and only while the package it checked is still the one in place. It is turned off before its new package goes
-  in (in `admits`, the plugins folder held), or before its store comes back. Its store is replaced with
-  the install lock held, only into a package by the backup's author, and only into the install it
-  checked when it fetched nothing. A backup keeps no pipes: after a restore the user allows them again.
-  Then the order, being held and being on are set as kept, the install lock held, only for the
-  plugins whose install is still the one their store went back into. A backup labels each store with the
-  package it read it from, both read with the plugins folder held.
+[`pipes.rs`](../../crates/plugins/src/pipes.rs) checks access on connect, read and write.
+A plugin can hold eight connections across all instances, including pending connects.
+Each read or write transfers at most 64 KiB. Connect and read timeouts are capped at 30 s.
+The entire write has a 10 s deadline, including partial writes.
+
+| Platform | Requirements |
+| --- | --- |
+| Windows | Open `\\.\pipe\<name>` with overlapped I/O and identification-only access. Check the server process token against the current user and its start time against the open time to detect PID reuse. Retry busy instances at 100 ms intervals within the original deadline. |
+| Linux and macOS | Search absolute paths in `Side::pipe_folders`, including Flatpak and Snap subdirectories. Check ownership and write access along the path, reject symlinks, and verify socket and peer ownership (`SO_PEERCRED` or `getpeereid`). Sticky `/tmp` is allowed. |
+| Android | Return `unsupported` and leave `pipes_asked` empty. |
+
+### Stopping a plugin during I/O
+
+Call `Plugins::stop` before replacing or removing a package, disabling it, restoring it
+or changing grants. Disabling all plugins also stops each worker.
+
+- Under the workers lock, `Open::stop` advances the generation. A worker captures its
+  generation before reading the plugin. After a stop it can't open another pipe, even if
+  it recreates its Wasm instance.
+- Register a pending connect while holding the same lock used by stop. Check `Plugins::runs`
+  and the generation on each attempt. All candidate paths share one deadline.
+- `Open::close` cancels pending Windows I/O or shuts down Unix sockets to wake `poll`.
+  Wait for connects, reads, writes and closes to finish before returning. Concurrent stops
+  must both wait. An interrupted read returns `refused` even if the socket buffered data.
+  Leave connections from newer workers alone.
 
 ### The trust model
 
-One nori process owns a data folder, and so a plugins folder: each client has its own folder, and each
-process, script mode included, claims it. The host's guarantees hold within that process: installs,
-removals, restores, stops and grants come one before another under its locks. Two processes over one
-folder are outside them. The install lock and the shared `index.json` checks only narrow that case.
+Use one process per data folder, including in script mode. The locks serialize operations
+inside that process. The host assumes other programs running under the same account are trusted.
 
-What the host can't tell apart, and doesn't try to:
+- Peer checks establish ownership. They can't distinguish Discord from another program
+  running as the same user.
+- Wasmtime loads locally compiled native code. The cache filename identifies the package
+  and engine but can't authenticate bytes written by another process. Keep the plugin
+  directory private. nori only downloads WebAssembly packages.
 
-- **Another program of the same account.** A pipe is checked to be served by a program of the user's own
-  account (a Unix socket's owner and peer, a named pipe's server process). Any program of that account
-  can serve the name first, and the plugin then talks to it as if it were Discord. That program already
-  runs as the user and reaches what Discord holds.
-- **The compiled code in a plugin's folder.** `compiled-<sha256>.cwasm` is native code wasmtime loads
-  without checking it again. Its name ties it to a package's digest and this engine, which tells which
-  install an instance runs. It doesn't prove where the bytes came from. Anyone who can write the
-  plugins folder, the same account, can run native code in nori. nori never downloads native code.
-
-nori's Flatpak shows the app only its own `$XDG_RUNTIME_DIR`. A user who wants a plugin to reach Discord
-there grants the folder Discord's Flatpak uses, or the socket a native Discord makes:
+For Flatpak, choose the override matching your Discord installation. With native Discord,
+start Discord first so the socket exists when Flatpak starts nori.
 
 ```sh
+# Discord installed through Flatpak
 flatpak override --user --filesystem=xdg-run/app/com.discordapp.Discord:create com.norifm.nori
+
+# Native Discord
 flatpak override --user --filesystem=xdg-run/discord-ipc-0 com.norifm.nori
 ```
-
-Flatpak shares a single file only if it exists when nori starts, so the second line needs Discord to
-start first.
 
 ## Sound stages on the audio path
 
 `Plugins::stages` makes a `stage::Maker` for each enabled plugin with a stage, compiled at first need.
-The engine makes a `Stage` per chain. A stage has an instance of its own on the engine's thread, with
-every import linked to a trap, so it never waits on anything.
+Each chain gets its own `Stage` on the engine thread. All host imports trap so audio processing
+can't block on an external call.
 
-- A block goes in as one `list<f32>` and comes back the same length. The SDK exports `process` and
-  `save` by hand without a post-return (`stage_abi`). The host reads the answer in the plugin's memory
-  and allocates nothing per block.
-- Each block gets `BLOCK_FUEL`. A trap or a block over its fuel bypasses the stage until the next reset
-  (a seek or another song), which makes a fresh instance.
-- The inputs (`nori_player::stage::Inputs`) are copied into the plugin's memory when they change, never
-  per block. A change of a row, the volume or the route is a sound change, spliced in.
-- At every mark the chain saves the stage, and a splice restores it, so music made again is the same,
-  bit for bit.
+- Pass one `list<f32>` per block and require the same length back. The SDK exports `process` and
+  `save` directly (`stage_abi`). The host reads plugin memory without allocating per block.
+- A trap or exhausted `BLOCK_FUEL` bypasses the stage until the next seek or track change.
+  Reset creates a fresh instance.
+- Copy `nori_player::stage::Inputs` only when a value changes. Treat row, volume and route
+  updates as sound changes. Save stage state at every checkpoint and restore it during a splice
+  so regenerated audio matches bit for bit.
 
 ### Song preparation and AutoMix analysis
 
-The plugins with `preparation` or `automix` hear each song as the player reads it. The reader's tap
-(`nori_player::stage::Tap`) copies decoded samples into a feed and never waits. What the feed can't take
-is dropped. One thread, `nori-prepare` (`prepare.rs`), holds an instance of each such plugin. It wakes
-when a feed is half full or the song ends, and sleeps while nothing is read. If no plugin wants a song,
-the tap copies nothing more. Prepared data is kept in memory for the last four songs and reaches the
-plugin's stage as the song's facts.
+`nori_player::stage::Tap` copies decoded audio into a nonblocking feed for `preparation` and
+`automix` plugins. Drop excess samples if the feed is full. Stop copying once no plugin needs
+the track.
+
+The `nori-prepare` thread (`prepare.rs`) runs an instance of each interested plugin.
+It wakes when the feed is half full or the song ends. Cache results for the last four songs
+and pass them to the corresponding stage as song metadata.
 
 ## Hooks, timers and wakes
 
-Nothing is built for an event that no enabled plugin hears. `Plugins::hears(hook)` is one load of a
-bit set, remade when plugins change, and a client checks it, or `Plugins::follows()`, before it builds
-an event. The playback, song, queue and route events are told apart in Rust from the client's
-`Moment`s (`hooks.rs`), once for every client.
+Check `Plugins::hears(hook)` or `Plugins::follows()` before constructing an event.
+The host rebuilds the subscription bitset when plugins change. `hooks.rs` derives playback,
+song, queue and route changes from client `Moment` values.
 
-- **Lyric lines** wake the host at each synced line of the song playing, the screen off too. That wake
-  is the cost the install sheet names. A pause, a seek or a new song lets the waiting wake go.
-- **The output picker.** Each client says whether its picker is open (`Plugins::output_picker`), and the
-  host tells plugins only a change. A plugin that finds devices browses only while the user picks.
-- **Timers** run on the host's executor (`timers.rs`). A timer that may not fire waits on the `Gate`,
-  not on a clock, so it costs no wake. The client watches the screen (`Client::watch_screen`) only while
-  an `always` timer runs.
-- **Wakes and commands.** The client keeps on only the receivers some enabled plugin wants
-  (`Client::wake`, `Client::commands`). On Android, `PluginBootReceiver`, `PluginBluetoothReceiver` and
-  `PluginCommandReceiver` are declared disabled and turned on only then. Another app runs a command with
-  the `dev.nori.music.RUN_COMMAND` broadcast, holding `<applicationId>.permission.RUN_COMMAND`. On Linux,
-  the desktop and terminal apps own `fm.nori.Commands` on the session bus only while a plugin has
-  commands.
+| Subscription | When the host does work |
+| --- | --- |
+| Synced lyrics | Wake at each line, even with the screen off. Cancel pending wakes on pause, seek or track change. The installer discloses this battery cost. |
+| Output picker | Report open and close transitions through `Plugins::output_picker`. Limit discovery to the open picker. |
+| Timers | Ineligible timers wait on `Gate` without scheduling a wake. `Client::watch_screen` runs only for an `always` timer. |
+| Commands and system events | Use `Client::commands` and `Client::wake` to register only the receivers enabled plugins need. |
+
+Android leaves `PluginBootReceiver`, `PluginBluetoothReceiver` and `PluginCommandReceiver`
+disabled by default. Sending `dev.nori.music.RUN_COMMAND` requires
+`<applicationId>.permission.RUN_COMMAND`. Linux clients own `fm.nori.Commands` on the
+session bus only while a plugin supplies commands.
 
 ## Overrides
 
-The host keeps a plugin's overrides in its store and lays the enabled plugins' overrides over the
-settings in their order (`nori_settings::overrides::Layer`). Everything nori does reads the settings in
-effect (`Settings::effective`). Only the settings screens, and edits that write the settings back, read
-the stored ones.
+Use `Settings::effective` for runtime behavior. Use stored settings when displaying or saving
+the user's preferences. `nori_settings::overrides::Layer` applies enabled plugins in list order.
 
-The layer changes when a plugin overrides or clears a key, a row changes, or a plugin is turned on or
-off, moved or removed. When that changes the settings in effect, the client hears `layer_changed` and
-derives the engine's settings again (`nori_engine::core::settings(stored, layer)`), as for a settings
-change. Nothing reads the layer per buffer.
+Rebuild the layer when an override or row changes, or a plugin moves, changes state or disappears.
+If the effective values change, `layer_changed` tells the client to recompute
+`nori_engine::core::settings(stored, layer)`. Never read the layer on each audio buffer.
 
 ## The LAN and casts
 
-A plugin with `lan` among its hosts may reach private addresses: RFC 1918 and RFC 4193 ones,
-link-local, loopback, and the LAN's multicast groups. A host name counts only when every address it
-resolves to is private.
+`lan` covers private IPv4 and IPv6 ranges, link-local, loopback and LAN multicast.
+Every address for a private hostname must qualify.
 
-- `discovery.browse` asks the client to browse mDNS while any plugin browses that kind: Android's NSD,
-  `mdns-sd` on the desktop and terminal apps.
-- `lan-serve` is the plugins' door (`door.rs`). It serves plain HTTP on a port the system picks, while
-  a plugin asks for it or serves audio. `/p/<id>/...` goes to plugin `id`'s `served` hook. It is its own
-  listener, apart from remote control's, which takes only signed requests.
-- `audio-out` makes a `Sink` that the client's engine plays into (`Plugins::set_cards`): into the
-  plugin's socket, or served at the door's `/a/<encoding>`. The engine pumps it in real time, half a
-  second ahead, on a thread of its own. With `pace.deep`, it is a deep sink instead.
-- `cast.offer` lists devices as rows of nori's own output pickers, on every client, and in the device's
-  remote state for the account's other devices. Picking one runs `action("cast:<id>")`. One plugin
-  casts at a time.
+- `discovery.browse` shares an mDNS search per service type. Use Android NSD or desktop
+  `mdns-sd` and stop when the last subscriber leaves.
+- `lan-serve` listens on a system-assigned port while a plugin serves HTTP or audio.
+  `/p/<id>/...` invokes the plugin's `served` hook. Keep this listener separate from the
+  signed remote-control endpoint.
+- `cast.offer` adds devices to the output picker and remote device state. Selecting one
+  calls `action("cast:<id>")`. Only one plugin can cast at a time.
+- `audio-out` supplies a `Sink` to `Plugins::set_cards`. By default a dedicated thread sends
+  audio about half a second ahead through the plugin socket or HTTP `/a/<encoding>`.
 
-A target cast parks the music on this device (`Card::Elsewhere`): nori's queue moves, plays and pauses
-for the device, and nothing plays here. When the cast ends, the music plays on here from where the
-device was. While a sink plays, nothing goes to the phone's offload. Android holds a Wi-Fi lock while a
-sink streams (a deep sink's only during a burst), and its media session shows the cast's device.
+With `Card::Elsewhere` the local output goes silent while the queue tracks the remote device.
+Resume locally at the remote position when casting ends. A sink disables phone offload.
+Android shows the target in its media session and holds a Wi-Fi lock during streaming.
+For a deep sink, hold the lock only during bursts.
 
 ### Deep sinks
 
-A deep sink is a device that holds tens of seconds of audio, such as a speaker with PSRAM. It takes
-nori's audio as a phone's AudioTrack does: a burst, then nothing until it runs low. The phone's radio
-and CPU sleep between bursts. The host speaks the protocol, `nori-sink-protocol`
-(`crates/sink-protocol`, `no_std` with `alloc`, so firmware uses the same code). The plugin only finds
-the device, connects, calls `audio-out.to-socket` with `pace.deep`, and starts the cast. No plugin code
-runs per buffer. The protocol's version is 3.
+Use `pace.deep` for receivers that can buffer tens of seconds of audio. The plugin discovers
+the device, opens the socket, calls `audio-out.to-socket` and starts casting. The engine
+handles subsequent transfers so the CPU and radio can sleep between bursts.
+
+Firmware and host share [`nori-sink-protocol`](../../crates/sink-protocol/src/lib.rs)
+(`no_std` with `alloc`). The following tables describe version 3.
 
 Every frame is a `u32` length of the bytes after it, a kind byte, then its fields, all little-endian.
 Strings are a `u16` length and UTF-8. An option is a byte (0 none, 1 some) and the value. Byte payloads
@@ -445,48 +338,35 @@ These are the device's frames:
 | `Volume` | 0x86 | `gain: f32` | Its own knob, which sets the cast's volume |
 | `Seek` | 0x87 | `ms: u32` | Go to `ms` in the song playing |
 
-In `Caps`, bit 0 of `bits` is 16-bit and bit 1 is 24-bit, and bit 1 of `decodes` is FLAC and bit 2 is
-MP3. `cover` is the square size of the device's screen in pixels, or none. Only a song above `max_rate`
-is resampled. nori takes a `Press` as a media button, so plugins' deciders apply. nori sends a `Volume`
-from the knob nowhere back. A device sends `Seek` only to a host whose `Hello` said version 3 or more.
+In `Caps.bits`, bits 0 and 1 advertise 16-bit and 24-bit PCM. In `Caps.decodes`, bits 1
+and 2 advertise FLAC and MP3. `cover` requests a square image with that side length in pixels.
 
-These rules hold for the stream:
+#### Implement a receiver
 
-- **Positional frames.** `Format`, `Gain` and `Now` apply where they sit in the stream, and wait in the
-  buffer with the audio. A flush drops them with the audio past `keep`. After a flush, the first audio
-  comes after a `Format`, and a `Gain` and `Now` where they apply, so the device never guesses.
-- **Credit, not TCP.** The device reads its socket always. Under half its depth, it sends one `Want` and
-  a `Status`. The host writes exactly that much audio, then nothing until the next `Want`. Encoded audio
-  goes in whole packets, so the last one can overshoot the credit by less than a packet.
-- **Control frames first.** Control frames never wait behind audio. The host keeps its send buffer at
-  64 KB, so a seek or a pause is heard in milliseconds.
-- **No timer.** The pump sleeps between `Want`s and wakes only for the device, the engine or the socket.
-  The device sends `Status` with each `Want` and in answer to `Pause`, `Resume`, `Depth` and `Flush`,
-  never on a period. The host runs the position on by its own clock.
-- **Flushes.** A seek or a jump drops everything. A sound change keeps what the device holds up to the
-  frame where the music was made again. The change is heard within a fraction of a second.
-- **Each song's own format.** With no rate asked, each song goes at its own rate and channels. The engine
-  reopens its output between songs of different formats, never inside a mix, and a deep sink takes the
-  `Format` in its stream.
-- **Offload.** While nothing touches the samples (`nori_player::policy`) and the device decodes the
-  codec, the engine sends the file's own packets: `Format` with the codec, then `Encoded`. It seeks by
-  the file's seek table or bitrate. ReplayGain is a `Gain` at each song's start, and fades are `Ramp`s.
-  An MP3 that joins its album gaplessly plays as PCM, because MP3 encoder gaps are not sent.
-- **Now playing.** At each song's first frame, the host sends `Now`, with how far into the song it
-  starts. If `Caps.cover` asked a size, the song's cover comes once before it. Covers come from nori's
-  cover cache, JPEG only. A cover not on disk yet is fetched in the background and goes with the
-  album's next song.
+1. Keep reading the socket even when the audio buffer is full. Reply to `Hello` with `Caps`.
+   Keep audio, `Format`, `Gain` and `Now` in a FIFO indexed by stream frame. Apply changes
+   when playback reaches their position.
+2. Below half the target depth, send one `Want` and a `Status`. Each request replaces any
+   remaining credit. The host may exceed credit by less than one encoded packet to preserve
+   packet boundaries. It then sleeps until the device, engine or socket wakes it.
+3. Prioritize control messages. The host limits its send buffer to 64 KB. Pause and resume
+   immediately. Report `Status` on `Pause`, `Resume`, `Depth` and `Flush` and with every
+   `Want`. Between reports the host estimates position from its clock.
+4. On `Flush` truncate audio and metadata at `keep`, or clear both if absent. Discard frames
+   already played. A seek drops the entire buffer. A sound change retains audio up to the
+   regeneration point. Expect fresh format and applicable metadata before the next audio.
+5. Apply fade × volume × song gain. Send `Press` and `Volume` for physical controls.
+   The host routes button presses through media button deciders and doesn't echo the knob
+   value. Only send `Seek` to a host advertising version 3 or later.
 
-A device's firmware must do these things:
+When no rate is requested, preserve each track's channel count and sample rate up to
+`max_rate`. Change formats between songs, never during a mix. If the receiver supports the
+codec and `nori_player::policy` permits offload, send encoded packets, ReplayGain via `Gain`
+and fades via `Ramp`. Seek by file index or bitrate. Gapless MP3 playback uses PCM because
+the protocol doesn't transmit encoder padding.
 
-- Read its socket always, and answer `Hello` with `Caps`.
-- Keep a FIFO of audio and positional frames, with stream frame counts.
-- Switch format, gain and now playing exactly where they sit in the stream.
-- Send one `Want` at a time when it holds less than half its depth.
-- Flush by truncating at `keep`, or everything, and drop audio that comes in up to where it played.
-- Pause and resume at once.
-- Apply `Ramp`, `Volume` and the song's gain as gain stages: fade × volume × song gain.
-- Send `Press` and `Volume` from its buttons and knob.
+`Now` includes the starting offset. Send a cached JPEG once before its first reference.
+If the image is missing, fetch it in the background for the next track on the album.
 
 ## Device control
 
@@ -499,49 +379,54 @@ its platform's Bluetooth as a `Bluetooth` (`bluetooth.rs`), with `Plugins::use_b
   thread's run loop, so the terminal app runs itself on another thread
   (`nori_host::beside_main_run_loop`).
 
-These rules hold on every platform:
+Start monitoring Bluetooth connections only while an enabled plugin has device access.
+Android requests `BLUETOOTH_CONNECT` on installation. With no subscribers, release the
+receiver, bus connection and thread.
 
-- The platform watches devices connecting only while an enabled plugin reaches devices. With none, no
-  receiver, bus connection or thread exists. On Android, `BLUETOOTH_CONNECT` is asked for when such a
-  plugin is installed.
-- A device that connects is offered to the enabled `device-control` plugins that reach it, in their
-  order (`handles`). The first that says yes controls it while it stays connected. nori asks for its
-  `state` then, after each notification and after `set-noise`, never on a timer.
-- A device nobody took, or whose channel was lost, is offered again a few times over half a minute. It
-  is offered again when the app comes to the front, too. A lost channel is taken back at most three times in a row.
-- Clients draw what `Plugins::controlled` gives: batteries, noise control and the controlling plugin's
-  card.
+On connection, call `handles` in plugin order for matching `device-control` plugins.
+The first match owns the connection. Request `state` on connect, on notifications and
+after `set-noise`. Render the batteries, noise controls and plugin card from `Plugins::controlled`.
 
-## Safe mode and the switch over every plugin
+Retry unclaimed devices and broken channels over the next 30 seconds and on foregrounding.
+Limit consecutive channel recoveries to three.
 
-`safe.rs` keeps `plugins/safe`, a small file the host maps into memory, locked while one run has it.
-Each call into a plugin is marked in its slot with an atomic store as it starts and one as it ends.
-Loading compiled code counts as a call. The kernel keeps the file however nori stops. A wait inside a
-call (an HTTP answer, a socket's or a channel's read) is unmarked. So the system ending nori while a
-plugin waits blames no plugin.
+<a id="safe-mode-and-the-switch-over-every-plugin"></a>
 
-- At the next start, a plugin nori stopped in is turned off and logged, and its card says so
-  (`Stopped::Crashed`). `take_safe_start()` answers `SafeStart::Crashed` once, for the client to say.
-- A start that never reached `started()`, with no plugin marked, starts the next run with every plugin
-  paused (`SafeStart::AllOff`). Their own switches stay. The run after that runs them again.
-- A platform can say how the last run ended (`Client::last_exit`, Android's `ApplicationExitInfo` on
-  API 30 and later). After a run the user or the system ended (`LastExit::Killed`), only a panic in a
-  call turns its plugin off.
-- A second nori over the same folder reads and marks nothing.
+## Diagnose a disabled plugin
 
-The `pluginsOff` setting turns every plugin off and keeps their own switches. It tells a nori bug from
-a plugin's. `Plugins::running()` is then empty, and the settings leave the layer out.
-`Plugins::report()` lists the plugins on and what each overrides, in English, for Android's bug report
-and the perf build's self test.
+[`safe.rs`](../../crates/plugins/src/safe.rs) memory-maps and locks `plugins/safe`.
+It marks active calls, including compiled code loading. Clear the mark while waiting for
+HTTP, a socket or a channel so termination during a wait doesn't implicate the plugin.
+A second process can't read or update these marks.
+
+| Previous run | What happens on startup |
+| --- | --- |
+| Stopped in a marked call | Disable that plugin, log the failure and show `Stopped::Crashed`. `take_safe_start()` returns `SafeStart::Crashed` once. |
+| Never reached `started()` and no plugin was marked | `SafeStart::AllOff` pauses all plugins for one launch. Individual switches stay unchanged. |
+| `Client::last_exit` reports `LastExit::Killed` (Android API 30+) | Disable a plugin only for a panic during its call. |
+
+To isolate a problem manually, turn off **All plugins** (`pluginsOff`). `Plugins::running()`
+becomes empty and overrides stop applying. `Plugins::report()` lists active plugins and
+overrides for Android reports and the performance build's self-test.
 
 ## Backups
 
-A backup (`crates/backup`) keeps the plugins as `Plugins::kept` gives them, in their order: each one's
-id, version, repo, switches and store. `Plugins::restore` fetches each plugin from its repo at the
-version backed up, else the newest that repo lists, then writes its store back. A plugin installed from
-a file does not come back. One installed here under another pinned key (another author's) keeps its
-own store, switches and place. A backup leaves out `cache/` and `assets/`, which the plugin fetches
-again.
+[`kept.rs`](../../crates/plugins/src/kept.rs) snapshots each store with its package identity
+under the plugins folder lock. Save order, version, repository, switches and store.
+Exclude the cache, downloaded assets and pipe grants. Users must approve pipes again.
+
+1. If the restored settings disable plugins globally, stop them before restoring packages.
+2. Read `Plugins::identity` before fetching. Skip a conflicting author entirely, preserving
+   the installed plugin and its data. A signed package must match the backup's key.
+   Unsigned packages must match the digest or originate from the same repository.
+   Legacy installations use the files' digest and on-disk index.
+3. Request the saved version, falling back to the newest compatible repository version.
+   Keep the same signing status. Users reinstall file-based plugins manually.
+4. Under the install lock, `admits` rechecks author, manifest ID and the existing installation.
+   Disable the plugin before swapping the package or restoring its store. Recheck the
+   installation even when no download was necessary.
+5. Restore order, version pins and switches only for installations that still match the
+   restored stores. A concurrent replacement must never receive another plugin's data.
 
 ## The web host
 
@@ -555,34 +440,32 @@ At startup, `nori-plugins` in `localStorage` tells the client whether it has plu
   API 7 plugins can import the repeat type alone from the session. When the index lists the session,
   the browser checks the generated bindings before asking you to confirm the install.
   A plugin that calls a session function still needs a native client.
-- A plugin runs in its own worker (`runner.ts`), since its host calls block and only a worker has
-  synchronous XHR. WASI is a stub of clocks and stderr (`wasi.ts`). `settings.stored` and `effective`
-  answer none, since a worker's call can't wait for the core.
-- A sound stage runs in the AudioWorklet (`stage.ts`, `web/src/worklet.ts`). It sees the sound after the
-  volume, with no `latency` compensation, and its route is always `speaker`.
-- Browsers will not send most of a plugin's requests. Most sites send no CORS headers, and `Origin` and
-  `User-Agent` can't be set. `/plugin-http` on the page's own server carries them (`web/serve.py`, HTTPS
-  to public addresses only, `X-Plugin-Http: 1` in answer to `?ping` and on every answer it carries). Without
-  that route, a plugin that names hosts is greyed out as `OtherSites`, and packages install only from a file.
-  The core's own requests use the same route: one the browser refuses goes again through
-  `/plugin-http`, and its answer counts only when it carries the mark (`crates/web/src/fetch.rs`). That is
-  how the web client reads a Spotify playlist or album and NetEase's lyrics. Without the route, Playlists
-  offers no Spotify import.
-- A package installs on the same terms as natively: `nori_plugin_index::package` checks its sha256 and
-  signature in the worker.
+- Run blocking host calls in a dedicated worker (`runner.ts`). `wasi.ts` supplies clocks
+  and stderr. `settings.stored` and `effective` return no value because the worker can't
+  synchronously query the core.
+- Run sound stages in the AudioWorklet (`stage.ts` and `web/src/worklet.ts`) after volume.
+  The route is always `speaker`. The worklet doesn't compensate for `latency`.
+
+### When a web plugin can't reach a service
+
+Browsers restrict cross-origin requests and headers such as `Origin` and `User-Agent`.
+[`web/serve.py`](../../web/serve.py) proxies HTTPS requests to public addresses via
+`/plugin-http`. Check that `/plugin-http?ping` and proxied responses include
+`X-Plugin-Http: 1`. The core also checks this header when retrying blocked requests
+(`crates/web/src/fetch.rs`), including Spotify imports and NetEase lyrics.
+
+Without that route, plugins requiring remote hosts report `OtherSites`, installation
+requires a local file and Playlists hides Spotify import. The worker uses
+`nori_plugin_index::package` for the same digest and signature checks as native clients.
 
 ## Rules that hold
 
-- With no plugin on, the host makes no engine, compiles nothing and starts no thread. The engine's perf
-  bench measures the same wakes, CPU and allocations as without plugins.
-- No core executor waits on a plugin. A plugin's calls run on its own thread.
-- Audio never waits for a plugin. A stage's imports trap, and a failed stage is bypassed.
-- The host allocates nothing per block of a sound stage, and copies a stage's inputs only when they
-  change.
-- No event is built that no enabled plugin hears, and no timer that may not fire holds a wake.
-- A plugin's overrides never write the user's settings.
-- A rule both hosts follow lives once, in `crates/plugin-index`: package checks, what an install keeps,
-  what runs in a browser.
+- With plugins disabled, skip engine creation, compilation, worker threads and event delivery.
+- Keep blocking calls off core executors and the audio path. Check for per-block allocations
+  and unnecessary copies when changing sound stages.
+- Preserve stored user settings across overrides.
+- Keep package validation, update behavior and browser compatibility rules in
+  `crates/plugin-index` so native and web hosts agree.
 
 ## Where to change things
 
@@ -617,7 +500,7 @@ needs an IPv6 interface with multicast.
   mode. The other files in `tests/` each cover one area: the LAN, devices, the session and each
   extension point.
 
-Other crates test their side of the seam:
+Run the relevant integration test when a change affects another crate.
 
 ```sh
 cargo test -p nori-player --test pipeline stage       # stages in the chain, on the virtual clock

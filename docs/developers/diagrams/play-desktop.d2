@@ -6,13 +6,14 @@ engine: nori-engine thread
 load: nori-load thread
 out: cpal callback
 
-ui -> host: play(songs, index)
-host -> queue: set the new queue
+ui -> host: play(songs, start, shuffle, origin)
+host -> queue: replace queue
 queue -> host: QueueChange {style.stroke-dash: 4}
 host -> engine: QueueChanged, PlayAt
 engine -> queue: read the queue
 engine -> load: fetch the song
 load -> engine: bytes, in bursts {style.stroke-dash: 4}
-engine -> engine: demux, decode, sound chain
-engine -> out: samples, through the ring
-engine -> ui: Song and State events {style.stroke-dash: 4}
+engine -> engine: demux, decode, apply effects
+engine -> out: PCM ring buffer
+engine -> host: Song and State {style.stroke-dash: 4}
+host -> ui: Said::Engine {style.stroke-dash: 4}

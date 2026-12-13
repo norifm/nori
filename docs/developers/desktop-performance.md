@@ -1,7 +1,8 @@
 # Desktop profiling
 
-This page shows how to measure the desktop app's CPU, memory and GPU on Linux and macOS, and lists the
-cost rules its code keeps. For the engine and Android, see [Performance](perf.md).
+Use a repeatable sequence of clicks to compare CPU profiles on [Linux](#profile-the-cpu-on-linux)
+or [macOS](#profile-the-cpu-on-macos). Measure frame timing on a physical display.
+For playback and Android, see [Performance](perf.md).
 
 ## Before you measure
 
@@ -37,15 +38,19 @@ perf script -i build/desktop-cpu.data | stackcollapse-perf.pl | flamegraph.pl \
 
 ## Profile the CPU on macOS
 
-On macOS, `tools/flame.py` records the whole process with samply. `tools/desktop-tour.py` gives it the
-same workload each time. It needs a build with `--features test-control`, and a short socket path under
-`/tmp`.
+Set `DATA` to a private test profile directory. To measure playback during the tour, set
+`ALBUM_ID` to a local album in that profile. Leave it empty for a tour without playback.
+
+`tools/flame.py` uses samply to record the process. The tour connects to the test build
+through a short Unix socket path. Wait for the recording to finish before reading it.
 
 ```sh
 cargo build --profile profiling -p nori-desktop --features test-control
 python3 tools/flame.py -o build/flame/desktop --for 60 -- \
   target/profiling/nori-desktop --data "$DATA" --control-socket /tmp/nori-desk.sock &
-python3 tools/desktop-tour.py /tmp/nori-desk.sock 1 0.5 <album id>
+recorder=$!
+python3 tools/desktop-tour.py /tmp/nori-desk.sock 1 0.5 "${ALBUM_ID:-}"
+wait "$recorder"
 python3 tools/flame.py --profile build/flame/desktop/profile.json.gz --per-second
 python3 tools/flame.py --profile build/flame/desktop/profile.json.gz --since 15 --until 55 --thread nori-desktop
 ```
@@ -62,8 +67,8 @@ plays that album first, so you profile while music plays. [Performance](perf.md)
   Each step repaints the bar and its playhead, about 2 % of the player.
 - The bars on the playing song use the display clock while the row is visible and playback advances.
   The lyrics move and change color together over the duration from `LyricClock`.
-- Idle, the window costs under 1 ms a second.
-- mdns-sd checks the network interfaces once a minute.
+- An idle window used less than 1 ms of CPU time per second in the reference profile.
+- Expect `mdns-sd` to check network interfaces once a minute.
 
 ## Measure memory
 
@@ -84,39 +89,44 @@ plays that album first, so you profile while music plays. [Performance](perf.md)
 
 ## Rules the desktop app keeps
 
-The desktop app keeps these cost rules. Tests in `crates/desktop` guard most of them:
+Use these constraints when tracing a regression. The tests in `crates/desktop` cover
+many of them.
 
-- **Covers on screen only.** Home shelves, Top Picks cards and grid rows hold covers only in view, and
-  queue rows only while the queue is open (`crates/desktop-ui/ui/app.slint`). Offscreen items would evict
-  visible covers and download them again.
-- **A bounded cover cache.** Decoded covers live in the app's own cache: 32 MiB of small covers and 24 MiB
-  of large ones (`SMALL_BYTES`, `LARGE_BYTES` in `crates/desktop/src/app.rs`).
-- **Hidden pages do not draw.** Neither does a page under the opaque full player.
-- **One compositor context.** Linux draws every layer through one Skia OpenGL context, which owns its
-  cover textures. Borrowed Vulkan images caused NVIDIA GPU faults. macOS and Windows use wgpu with the
-  `MemoryUsage` hint (`compositor/wgpu_draw.rs`). Windows switches to OpenGL when Direct3D 12 has no GPU
-  that wgpu accepts, only the CPU (WARP), and OpenGL 4.3 runs on a GPU (`compositor/either.rs`). wgpu
-  refuses resource binding tier 1, Intel's 4th and 5th generation. Each Skia context has a 16 MiB resource
-  cache.
-- **Freed memory goes back.** On Linux with glibc, the mmap threshold is 256 KiB and the trim threshold
-  128 KiB (`crates/desktop/src/main.rs`).
-- **One frame per change.** An animation that can be instant is turned off with `enabled`. An animation
-  of 0 ms still reads the animation clock and draws again on the next tick. The composite is
-  one render pass, and uniforms are written only when they change.
-- **Retained layers.** A layer keeps its texture between frames and repaints only what changed
-  (`SkiaWGPU30Renderer::retained` on wgpu, the OpenGL layers otherwise). Skia clears whole pixels.
-  The renderer uses the same pixel boundaries to decide which items to draw, so it preserves thin
-  edges such as the tip of the playhead.
-- **Frame pacing.** Redraws coalesce at the monitor's refresh interval, and with nothing to redraw there
-  is no frame timer. Where the compositor paces frames, a swap does not wait for vsync as well: on
-  Wayland, and on composited X11 (OpenGL's swap interval 0, wgpu's Immediate). Waiting twice halved the
-  frame rate on NVIDIA under Wayland. Everything else presents with vsync.
-- **The main thread never waits for the GPU.** On wgpu (macOS, Windows), a frame begins only once the GPU
-  has finished the last. A thread waits for it and wakes the event loop, so input is handled while a slow
-  GPU draws.
-- **No blur on a software renderer.** On WARP (Windows with neither a GPU wgpu accepts nor OpenGL on a
-  GPU: no driver, Remote Desktop) or a software OpenGL (llvmpipe), the pills are plain paper. The blur
-  pyramid took 55 ms of a 140 ms frame under WARP.
-- **Little animation.** A window resize changes the layout at once, and only opening and closing a panel
-  animates. The seek bar follows playback in small steps without animating a layer. Large seeks,
-  incoming volume changes and mouse-wheel deceleration animate.
+### Cover memory
+
+- Request covers only for visible shelves, Top Picks and grid rows. Release queue covers
+  when the queue closes (`crates/desktop-ui/ui/app.slint`). Offscreen requests can evict
+  visible covers and force a second download.
+- Keep decoded covers within `SMALL_BYTES` (32 MiB) and `LARGE_BYTES` (24 MiB) in
+  `crates/desktop/src/app.rs`. Each Skia context also has a 16 MiB resource cache.
+- On Linux with glibc, `crates/desktop/src/main.rs` sets the mmap threshold to 256 KiB
+  and the trim threshold to 128 KiB so freed memory can return to the OS.
+
+### Renderer selection
+
+Linux uses one Skia OpenGL context for all layers and their cover textures. Borrowing
+Vulkan images caused GPU faults on NVIDIA hardware. macOS and Windows use wgpu with
+the `MemoryUsage` hint (`compositor/wgpu_draw.rs`).
+
+On Windows, wgpu rejects Direct3D 12 resource binding tier 1, which includes fourth-
+and fifth-generation Intel GPUs. If only the software adapter (WARP) remains, try
+hardware OpenGL 4.3 (`compositor/either.rs`). On WARP or llvmpipe, disable background
+blur. In a WARP profile, blur alone took 55 ms of a 140 ms frame.
+
+### Redraws and frame pacing
+
+- Skip hidden pages, including pages behind the opaque full player. Disable an animation
+  with `enabled`. A duration of zero still schedules another frame.
+- Retain each layer’s texture and repaint only damaged regions. Match Skia’s whole-pixel
+  bounds when selecting items to redraw or thin edges such as the playhead tip can
+  disappear. See `SkiaWGPU30Renderer::retained` and the OpenGL layer implementation.
+- Composite in one pass and update uniforms only when their values change.
+- Coalesce changes at the display refresh rate. Stop the frame timer when idle.
+  Wayland and composited X11 already pace presentation. Use OpenGL swap interval 0 or
+  wgpu `Immediate` there. Waiting for vsync twice halved the frame rate on NVIDIA under
+  Wayland. Use vsync elsewhere.
+- On wgpu, wait for the previous frame on a worker thread. Wake the event loop when the
+  GPU finishes so the main thread can handle input throughout.
+- Apply resize changes immediately. Animate panel transitions, large seeks, incoming
+  volume changes and mouse-wheel deceleration. Advance the seek bar in small steps
+  during playback without starting a layer animation.

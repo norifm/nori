@@ -1,11 +1,12 @@
 # Testing
 
-This page shows which tests to run for a change, how to run them, and how to write new ones. Run every
-command from the repository's root. To install the tools, see [Building](building.md).
+Run commands from the repository root after installing the [build tools](building.md).
+Start with [which tests to run](#which-tests-to-run) for your change.
 
-Rust holds every decision, and the Rust tests cover it, on a virtual clock where time matters. Device
-checks cover only what Rust cannot reach, such as the audio output, media3, the media session, JNI
-and the screens. Document each additional device check here and explain why it needs the device.
+Test shared behavior in Rust. Use the virtual clock for timing. Run a device check when the
+result depends on the platform, such as audio output, Media3, the media session, JNI or
+the layout of a screen. When you add a device check, document what it covers here and why
+the Rust test alone can't catch the failure.
 
 ## Which tests to run
 
@@ -158,7 +159,7 @@ The tests need two things that are easy to miss:
 - `crates/core/tests/scenario.rs` runs whole flows against an in-memory server, and `tests/remote.rs`
   runs remote control and jams over an in-memory relay.
 - `crates/android/src/track.rs` tests the AudioTrack writer on a simulated track, and `lib.rs` checks
-  every JNI door against its Kotlin `external fun`.
+  every JNI method against its Kotlin `external fun`.
 - nori-cli and nori-desktop test their screens with ratatui's `TestBackend` and Slint's testing backend.
 - nori-testdir checks that every test file is in a test binary, that the crate map matches the
   workspace and that paths in `AGENTS.md` exist.
@@ -182,10 +183,10 @@ These files in `crates/engine/tests` cover the engine's harder cases:
 
 ### Kotlin twins
 
-Some Rust code is a port of Kotlin code, and the two must give the same answers. `tools/twins.sh` runs
-the Kotlin originals in `crates/*/testdata/twins/*.kt` on the JVM and writes their answers beside them.
-`crates/core/tests/twins.rs` holds the Rust versions to those answers. Run `tools/twins.sh` again after
-you change either side.
+For code ported from Kotlin, run `tools/twins.sh` after editing either implementation.
+It runs the Kotlin fixtures in `crates/*/testdata/twins/*.kt` on the JVM and writes
+the expected outputs next to them. `crates/core/tests/twins.rs` compares the Rust results
+with those files. Review any fixture changes before committing.
 
 ## Write a Rust test
 
@@ -206,18 +207,20 @@ Use table tests for related cases and keep assertions outside optional branches.
 
 ### Keep time on the virtual clock
 
-Engine tests run on a clock that only the test moves:
+Advance time with the rig's `run`, `wait_for` or `until`. Signal external wakes through
+`Virtual::woke_engine`. Assert on the frames the simulated audio device received.
 
-- Move time with the rig: `run`, `wait_for` and `until`. Never call `thread::sleep`.
-- Anything that wakes the engine outside a command goes through `Virtual::woke_engine`.
-- Assert on what the test card heard, not on the engine's status.
-- The clock stands still while the engine waits for bytes or a loader works, however long the machine
-  takes. An in-memory server acts as an instant network, however the threads are scheduled.
-- A fixture thread that waits tells the clock how: until a time (`Virtual::wait_until`), holding until
-  a time or a condition (`hold_until`), or until a condition, letting time move (`hang_while`,
-  `Gate::hold`). A wait the clock doesn't know about either stops it or lets it run past.
-- Wait for what must happen up to `nori_testdir::STUCK`. It only reports a hang. No test asserts on
-  real time elapsed.
+The clock pauses for the loader and pending reads. Register waits from fixture threads
+so scheduling differences don't change playback timing.
+
+| Fixture needs to wait for | Use |
+| --- | --- |
+| A virtual timestamp | `Virtual::wait_until` |
+| A timestamp or a condition | `hold_until` |
+| A condition while time advances | `hang_while` or `Gate::hold` |
+
+Use `nori_testdir::STUCK` to detect hangs. Don't use wall-clock time or `thread::sleep`
+to assert playback timing.
 
 ### Keep the suite fast
 
@@ -235,24 +238,24 @@ change, run the test with `NORI_BLESS=1` to write a new golden copy.
 
 ### Read a failure
 
-- Asserts print the expected and actual values, song ids, positions, and the engine's event log
-  (`rig.events`) or the planner's log. Read the last event first. An `Error`, `Stopped` or `Bridge` there
-  is the cause.
-- "the engine did not go to sleep" means the engine thread is stuck or spinning, not slow. The limit is
-  120 s of real time.
-- A virtual-clock test that fails only under load has a real thread that the clock does not see. Make
-  that thread wait for a condition, not for time.
-- To find such a thread, run the test binary with `--exact NAME` in sixteen parallel loops and compare
-  the logs. On the virtual clock, every run prints the same.
+Compare expected and actual song IDs and positions. Check the last entries in `rig.events`
+or the planner log for `Error`, `Stopped` or `Bridge`, then trace back to the first divergence.
+
+- **“The engine did not go to sleep”** means the engine failed to settle within 120 real
+  seconds. Check for a blocked thread or busy loop.
+- **Only fails under load** often points to a fixture thread waiting outside the virtual
+  clock. Rerun the same case with `--exact NAME` and compare the event order. Replace
+  timing assumptions with an explicit condition.
 
 ### Compare against a reference render
 
-- `crates/engine/tests/common/reference.rs` renders offline what the card should hear when the sound
-  changes mid-play, switching at the frame the engine logged. The `*_changes_seamlessly*` tests compare
-  the card with it, sample for sample.
-- `reference::clicks` finds jumps where no exact render exists.
-- `crates/android/src/track/air.rs` models the Android mixer, with Bluetooth's late and jittery
-  timestamps. It checks that every frame is heard once, with no gap, level step or click.
+For changes during playback, `crates/engine/tests/common/reference.rs` renders expected
+audio offline, switching at the frame logged by the engine. The `*_changes_seamlessly*`
+tests compare that render sample by sample with the simulated output. Where no exact
+reference exists, use `reference::clicks` to detect discontinuities.
+
+For Android, `crates/android/src/track/air.rs` simulates mixer timing, including late and
+irregular Bluetooth timestamps. Check that each frame plays once without gaps or clicks.
 
 ## Run the Kotlin unit tests
 
@@ -266,16 +269,15 @@ reads comes after the thread starts.
 
 ## Run the device checks
 
-The device checks drive a debug build on an emulator or a phone. You need:
-
-- A debug build installed, as [Building](building.md) shows. The checks drive it with `tools/app.sh`.
-- A device. The scripts use `ANDROID_SERIAL`, and `emulator-5554` by default.
-- A server: the local one, or a real one listed in `~/.music.pass`.
-
-To run the smoke check against the local server:
+[Install a debug build](building.md#build-the-debug-apk-and-install-it-on-the-emulator)
+on an isolated device. In the shell where you'll run the tests, select the device and
+**set the server explicitly**. The scripts default to the [real server](#use-the-real-server)
+if `NORI_E2E_SERVER` is unset.
 
 ```sh
-NORI_E2E_SERVER=local tools/smoke.sh
+export ANDROID_SERIAL=emulator-5554
+export NORI_E2E_SERVER=local
+tools/smoke.sh
 ```
 
 The script starts the local server and its proxy when they are not running. It prints a PASS or FAIL
@@ -288,8 +290,8 @@ screenshot under `build/e2e/<serial>/failures/`.
 
 ```sh
 tools/audio-e2e.sh --list                       # the sections
-tools/audio-e2e.sh --only tuning,restart        # only these
-tools/feature-e2e.sh --only lyrics-services     # an opt-in section, never part of a full run
+NORI_E2E_SERVER=local tools/audio-e2e.sh --only tuning,restart
+NORI_E2E_SERVER=local tools/feature-e2e.sh --only lyrics-services  # opt-in
 ```
 
 ### Use the real server
@@ -323,75 +325,68 @@ tools/device-check.sh audio --only tuning,restart
 
 ### Helpers for device checks
 
-- `tools/app.sh` drives the debug build: `launch`, `open`, `play`, `set`, `do`, `forget` and `state`;
-  `open`, `play`, `set` and `do` fail when no app screen takes them (a profile that did not open shows none).
-- `do "group <name>|<user>|<user>"` makes a group of the saved profiles signed in as those users and
-  opens it. `forget <name, user or kind>` removes every saved profile with that name, account or kind. In a
-  group, `song:<id>@<user>` and `album:<id>@<user>` are of the member signed in as that user.
-- `do "signin <url>|<user>|<password>|<Name>: <value>"` signs in as `login` does, with that header in the
-  profile's headers.
-- `tools/e2e-lib.sh` has the waits. `wait_for <field> <value> <timeout>` polls `tools/app.sh state`.
-  The value `!v` waits for anything else, and `>n` and `<n` compare numbers.
-- `wait_until <timeout> <command>` waits for a command to succeed. `sounds` and `silent` wait for the
-  app's AudioTrack to start or stop.
-- The only fixed waits are durations under test, such as 20 s paused in the background. Never add a
-  fixed sleep.
-- Press media keys with `media_key` and turn the screen off with `screen_off`. With the screen off,
-  `media_key` sends the key to the media session, as a headset's key arrives. The system drops a key
-  from `input keyevent` then, because no window has the focus.
-- Fill a text field with `fill_field` (`tools/feature-e2e.sh`) after `field_focused` passes. nori's text
-  fields drop some keys when `input keyevent` sends several at once.
-- Inside a time limit, such as the 5 s of an Undo, act first and check after. One reading of the
-  accessibility tree takes about a second.
-- `tools/ui-dump.sh` reads the visible accessibility tree. It does not wait for an animating player to
-  go idle. A row under the now playing bar is not in it: scroll to a row with `scrolled_to`
-  (`tools/feature-e2e.sh`) before you look for it.
-- A device that goes away for more than 30 s, such as an emulator that crashed, stops the run with a
-  message. A restart of adbd (`adb root`) is shorter and does not stop it.
-- The jam checks need an octo-fiesta relay on `localhost:5274`. `tools/jam-server.sh` starts one from the
-  octo-fiesta checkout beside this one, or the one `NORI_OCTO_ROOT` names.
-- The `remote` and `youtube-music` sections run the terminal app as the other device, in tmux.
-  `host_peer` (`tools/e2e-lib.sh`) starts it, always with `--silent-output`, so no sound card opens.
+Use `tools/app.sh state` to inspect the debug app. `open`, `play`, `set` and `do` need
+an active screen. If a command fails on startup, check whether the profile opened.
+
+- `do "group <name>|<user>|<user>"` creates and opens a group from two saved accounts.
+  Use `song:<id>@<user>` or `album:<id>@<user>` to target one member.
+- `do "signin <url>|<user>|<password>|<Name>: <value>"` adds a request header at sign-in.
+- `forget <name, user or kind>` removes **every** matching profile. Use test data only.
+
+For synchronization use [`tools/e2e-lib.sh`](../../tools/e2e-lib.sh). Reserve fixed durations
+for behavior that specifically depends on elapsed time, such as a 20-second pause.
+
+| Task | Helper |
+| --- | --- |
+| Wait for a state field | `wait_for <field> <value> <timeout>`. Use `!v` for inequality or `>n` and `<n` for numbers. |
+| Wait for a successful command | `wait_until <timeout> <command>` |
+| Detect audio output | `sounds` or `silent` checks AudioTrack. |
+| Test media keys with the screen off | Use `screen_off` and `media_key`. A window key event can be dropped without focus. |
+| Type into a field | Wait for `field_focused`, then call `fill_field`. Sending several key events together can lose characters. |
+| Inspect a list | Call `scrolled_to` before `tools/ui-dump.sh`. Rows behind the player are absent from the accessibility tree. |
+
+For a time-limited action like Undo, act before dumping the tree. A dump can take a second.
+A device disconnect lasting over 30 seconds stops the run. A normal adbd restart should
+finish within that limit.
+
+The `remote` and `youtube-music` checks use `host_peer` to run the terminal app in tmux
+with `--silent-output`. Jam checks require an octo-fiesta relay on `localhost:5274`.
+`tools/jam-server.sh` uses the adjacent checkout or `NORI_OCTO_ROOT`.
 
 ## The local server
 
-`NORI_E2E_SERVER=local` runs the checks against `tools/dev-server.sh`. It is a Navidrome on port 4533,
-with the user `admin` and the password `admin`.
+`tools/dev-server.sh` starts Navidrome with Docker or Podman. Check port 4533 first.
+The script reuses a Navidrome instance already listening there. For a fresh fixture,
+sign in as `admin` with password `admin`. Use `http://localhost:4533` from the host or
+`http://10.0.2.2:4533` from an Android emulator.
 
-- It runs in Docker or Podman. A Navidrome already answering on port 4533 is used as it is.
-- It makes its music with FFmpeg on its first run, in the main checkout's `.dev/`, shared by every
-  worktree. `NORI_DEV_ROOT` names another folder.
-- Each file is written in `.dev/parts/` and then moved into the music, so a run that stops early leaves
-  no partial song. The next run makes the missing songs.
-- The emulator reaches it at `http://10.0.2.2:4533`.
+The first run generates music with FFmpeg under the main checkout's `.dev/` directory.
+All worktrees share it unless you set `NORI_DEV_ROOT`. If generation stops midway,
+rerun the script. It moves only completed tracks out of `.dev/parts/`.
 
-It seeds these fixtures:
+For the full fixture list, see [the generation script](../../tools/dev-server.sh).
+Use these tracks when reproducing a failure by hand.
 
-| Fixture | What it holds | What uses it |
-| --- | --- | --- |
-| Alpha Waves, Beta Band and Gamma Ray Trio / First Light and Second Wind | Generated at the first run: four tones of 43-112 s on each album, every third one FLAC | The web checks: Alpha Waves' Second Wind plays, and Alpha Waves' First Light leads into Beta Band's Second Wind for the transitions |
-| Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics, the web's lyrics and plugin checks |
-| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums, the web's playlist edits, a web jam guest's request |
-| Nori Codecs / Lossless | One 20 s Apple Lossless song | M4A seeks, the web client's Rust decoders |
-| Taylor Swift / Midnights (Deluxe) | One generated song on an album with a moving cover | `web/check/plugins.mjs` |
-| Pale Ink / Paper Sleeve | One song under a near-white cover, a favorite of `admin`'s | The `status-bar` section, the web's Favorites filter |
-| Nori Bench 1000 | A playlist of a thousand songs | `tools/open-bench.sh`, the web's playlist filter |
-
-Tracks 05 and 06 of the Long Album have timed LRC lyrics beside them.
+| Behavior | Fixture |
+| --- | --- |
+| Timed lyrics | **Long Album**, tracks 05 and 06 |
+| Transcoding and cross-album transitions | **Far Side**, especially “Far Song One” |
+| ALAC decoding and M4A seeks | **Nori Codecs / Lossless** |
+| Status bar contrast and favorites | **Pale Ink / Paper Sleeve** |
+| Long playlist scrolling and filtering | **Nori Bench 1000** |
+| Web playback and transitions | Alpha Waves and Beta Band, **First Light** and **Second Wind** |
+| Animated covers | **Midnights (Deluxe)** |
 
 ### The lying proxy
 
-Each emulator signs in as its own `nori-e2e-<serial>` account, through `tools/lying-proxy.py`, on port
-4534 for `emulator-5554`. The proxy acts as a real server does in its worst cases:
+Each emulator signs in as `nori-e2e-<serial>` through `tools/lying-proxy.py`.
+For `emulator-5554` the proxy listens on port 4534. It overstates transcoded lengths
+by 25%, closes the response early and returns HTTP 416 for ranges past the real end.
+Other tracks transfer at about 4 MB/s so concurrent downloads overlap.
 
-- It states a transcoded stream a quarter longer than its bytes, then closes the connection short.
-- It answers 416 to a range past the real end. Navidrome does the same when a transcode comes out
-  smaller than its estimate.
-- It sends other songs at about 4 MB/s, so you can see downloads run side by side.
-- It can make chosen songs hang, as octo-fiesta does for a provider song it cannot fetch.
-
-To make songs hang, set `NORI_HANG=id1,id2` and `NORI_HANG_MODE=headers|body` when the proxy starts. To
-change them while it runs, call it:
+To simulate a stalled request, set `NORI_HANG=id1,id2` at startup and choose `headers`
+or `body` for `NORI_HANG_MODE`. To change the affected tracks during a run, use the local
+control endpoint.
 
 ```sh
 curl 'localhost:4534/_hang?ids=id1,id2&mode=body'   # these songs hang from now on
@@ -407,14 +402,14 @@ with that reason.
 
 | Section | Checks | Why it needs a device |
 | --- | --- | --- |
-| `launch` | The app comes up and signs in | The activity, the service |
-| `play` | A song plays | A real AudioTrack |
+| `launch` | Launch and sign in | The activity, the service |
+| `play` | Playback starts | A real AudioTrack |
 | `controls` | Pause, play, seek, next | media3's session over the real track |
 | `queue` | A queue edit reaches the player | media3's timeline |
 | `automix` | One AutoMix transition plays, and the next song plays out of it | The mix on a real track |
 | `eq` | The equalizer on and off, with the buffer resized in place | `AudioTrack.setBufferSizeInFrames` |
 | `offload` | Offload on and off while playing | The platform's offload path |
-| `notification` | The notification's play and pause | The media notification |
+| `notification` | Play and pause from the notification. | Media notification |
 | `offline` | A downloaded song plays with the network off | media3's downloads and cache |
 | `crashes` | No crash or ANR during the run | The platform's crash and ANR reports |
 
@@ -422,59 +417,70 @@ with that reason.
 
 | Section | Checks | Why it needs a device |
 | --- | --- | --- |
-| `play` | A song plays | A real AudioTrack |
+| `play` | Playback starts | A real AudioTrack |
 | `transport` | Media keys pause and resume, also in the background and with the screen off | Media key routing, background limits |
 | `coldkey` | A play key with no process resumes a saved queue | The system's media-button routing |
 | `processing` | Offload and the equalizer switched while playing | The platform's output |
-| `crossfade` | The mix plays, and the next song plays out of it | The real track |
+| `crossfade` | The next song continues after the crossfade | The real track |
 | `eq` | Leaving the equalizer does not stop the track | The real track |
 | `tuning` | The buffer is shallow only while a sound page is open and tuned | The app's lifecycle |
 | `automix` | With AutoMix on, the app has an analysis for the next song | media3's cache read through JNI |
-| `restart` | After a force stop, the queue, its order and the place come back | A new service restoring the queue |
+| `restart` | Restore the queue order and position after a force stop | A new service restoring the queue |
 | `container-seek` | An M4A seek while paused resumes (local server) | Android's source after Rust's seek |
-| `transcode` | A transcode stated too long plays past its real end (local server) | media3 and OkHttp on real HTTP |
+| `transcode` | Playback advances at the actual end of an overestimated transcode (local server) | media3 and OkHttp on real HTTP |
 | `errors` | No playback errors during the run | The run's whole log |
 
 ### `tools/feature-e2e.sh`
 
 | Section | Checks | Why it needs a device |
 | --- | --- | --- |
-| `plugins` | A repo's plugin installs, its stage joins the chain, its slots show | The plugin runtime on the device's ABI |
-| `lyrics` | Lyrics cross the binding, and the next song's arrive after an offline skip | The binding, the network going |
+| `plugins` | Install from a repository and check the audio stage and settings slots. | Plugin runtime on the device's ABI |
+| `lyrics` | Check lyrics before and after skipping offline. | JNI and network changes |
 | `status-bar` | The status bar's icons after a theme change (local server) | Only the system reports the window state |
-| `notification` | The session's seal and shuffle act and redraw | The media session, the cover provider |
-| `media-card` | One card for nori in the system's media controls after a stop, at unlock, and after the process died, where Play on the resume card plays the saved place with the app in the background | media3's notification and SystemUI's resume browse |
-| `long-pause` | A song paused in the background keeps its notification, the service's foreground and its one card past the engine's long pause (5 min) and media3's foreground timeout (10 min), and plays from the card | media3's notification and foreground service, Android stopping a background service, SystemUI's media controls |
-| `paused-card` | Seal position on pause, **Close**, and service shutdown after removing the app from Recents | SystemUI places the custom actions from the Media3 session and Android controls the service lifetime. |
+| `notification` | Tap Favorite and Shuffle. Both buttons should update immediately. | Media session and cover provider |
+| `media-card` | Check for one media card after stopping, unlocking and process death. Play on the resume card should resume at the saved position in the background. | Media3 notification and SystemUI resume browsing |
+| `long-pause` | Pause in the background past the engine timeout (5 min) and Media3 timeout (10 min). Check for one card and a foreground service, then resume from the card. | Android can stop a background service. |
+| `paused-card` | Check the position of Favorite on pause, the Close action and service shutdown after removing the app from Recents. | SystemUI action placement and Android service lifetime |
 | `album-page` | The Play and Shuffle pills, and holding a song for its menu | Compose taps and gestures |
-| `artist-shuffle` | An artist's Shuffle after a queue paused 40 s in starts its song from the top and plays, not loading (local server) | media3's session turning a controller's start index into the player's (`PlayerConnection.play`) |
-| `bridge` | Downloads stand in while the server is out of reach | The network going and coming |
+| `artist-shuffle` | Pause 40 seconds into a song, then shuffle an artist. The new song should play from the start without getting stuck loading. | Media3 index conversion in `PlayerConnection.play` |
+| `bridge` | Play the downloaded copy while the server is unreachable. | Network loss and recovery |
 | `download-notification` | Tapping the download notification opens the queue | The notification's intent |
 | `downloads` | Several downloads at once, resumed after a force stop | media3's DownloadManager |
-| `mobile-data` | A download on mobile data waits for a yes; once one busy at the switch to Wi-Fi is done, or mobile data is gone, the next one starts at once | ConnectivityManager, OkHttp connections kept across a network change |
-| `no-internet` | A download runs on a Wi-Fi Android never validated, which reaches only the server | media3's download requirements, Android's network validation |
+| `mobile-data` | Mobile downloads wait for permission. After switching to Wi-Fi, the next download starts as soon as the current one finishes. Also test losing mobile data. | ConnectivityManager and pooled OkHttp connections |
+| `no-internet` | Download over Wi-Fi that reaches only the server. | Media3 download requirements on an unvalidated network |
 | `car-art` | Four-cover mosaics through the content provider | Content-provider pipes, Bitmap, Canvas |
-| `foryou` | Favorites and mixes open, star and play | The screens |
-| `restored-seals` | After a force stop, the restored queue's seals show each song's favorite as its account has it now, for one account and for a group of two; a list row's seal follows a star (local server) | The rule is Rust's (`sources.rs`); here the playback service asking once it restored the queue at process start, and the player's, the notification's and a row's seals reading the core's answer through JNI |
-| `group-headers` | In a group, a member behind a proxy that asks for a header searches, reads an album, shows covers, plays, stars, says what plays and downloads through it; the other member's requests never carry that header (local server) | Which member a request is for is Rust's (`MemberHosts`); here OkHttp's clients and media3's data sources sending it through that member's client, which no JVM test runs |
+| `foryou` | Open Favorites and mixes, favorite a song and play it. | Navigation and playback controls |
+| `restored-seals` | Change favorites on the local server, force stop and restore the queue. Check one account and a two-account group. Favorite a song and check its list row. | The service refreshes favorites on startup. The player, notification and list read them through JNI. |
+| `group-headers` | Require a proxy header for one group member. Check search, albums, covers, playback, favorites, now playing and downloads. The other member must never send the header. | OkHttp and Media3 must use the client chosen by `MemberHosts`. |
 | `dac` | With a faked USB DAC, the track opens bit-perfect, without offload | The platform's output devices |
 | `device-sound` | An output's sound profile applies on connect | The platform's output events |
-| `turn` | The app turned on its side lays itself out across, and upright again when turned back | The activity takes a turn itself (configChanges): what Compose is given of the new configuration |
-| `sheets` | A sheet over the sideways player keeps the status bar away | Android's status bar rules and insets |
+| `turn` | Rotate to landscape and back. Check the layout both ways. | The activity handles `configChanges` and passes the configuration to Compose. |
+| `sheets` | Open a sheet over the landscape player. The status bar should stay hidden. | Android window insets and status bar visibility |
 | `queue-panel` | Autoplay and Automix pickers, scroll position across Shuffle, Clear and Undo | Compose, the panel, media3's list |
 | `search` | The keyboard's Search key, the kind chips and Back on the search page (local server) | The keyboard's action, Compose taps, the activity's Back |
-| `unopened` | A profile whose database can't be read shows Try Again and the app stays up; the profile opens on the tap and when the app comes back to the front. Under it the saved profiles: another opens on a tap; Remove asks, then removes it and the app goes on with the other, or with none left starts at its welcome (local server only; the fixture's profile signs in again after, its rows forgotten). A debug build fails the open while `files/fail-open` exists, only the profile of the user it names when it names one | The crash was Android glue around the core's throwing constructor: the start thread, the downloads' executor, the service's main-thread callbacks. The open failing and opening again is tested in Rust |
-| `switch-queue` | Each of two profiles gets its own queue back, same songs and place, after a switch to the other, a restart, and Try Again after a failed open; a profile with no queue stays empty and is never given another's; quick switches back and forth settle on the last one's queue; a queue played from the app or the car the moment a profile is switched to is that profile's, the other's left as it was; a switch mid-song stops the song and keeps its place; the profile playing removed hands over to the next one's own queue; a group opened again for a member change plays on (local server) | The queue and its saving are Rust's (`crates/queue`); here the playback service's media3 items and the queue session, saved on the core of the profile they were played on, let go of together on a switch, restored as each profile opens, and kept when the same profile opens again |
-| `first-sign-in` | With the app's data cleared, signing in on screen starts the playback service and announces the phone over mDNS, with no restart; the first song played then gets autofill's songs after it (local server; runs last, signing the fixture in afresh) | Binding the service from the activity, NsdManager, and the service owning its first queue as media3 reports the song |
-| `offline-launch` (opt-in) | Thirty cold starts with no network: none stops answering or crashes (`NORI_OFFLINE_LAUNCHES` sets how many) | What the main thread waits for at start, and the first frame against the threads opening the profile, are the platform's scheduling, not anything Rust runs |
+| `unopened` | Simulate a database error. Try Again and returning to the app should reopen the profile once the error clears. Switch to another profile or confirm removal. Removing the last one opens the welcome screen. | A failed core constructor must leave the startup thread, downloads executor and service callbacks running. |
+| `switch-queue` | Check each profile's queue and position after a switch, restart, failed open and retry. Test empty queues, rapid switches and immediate playback from the app and car. | Media3 items and the queue session must switch together. Rust tests persistence separately. |
+| `first-sign-in` | Sign in after clearing app data. Check for service startup, mDNS discovery and autofill after the first song without restarting. Runs last and signs the fixture back in. | Activity binding, NsdManager and initial Media3 events |
+| `offline-launch` (opt-in) | Start offline 30 times. Check for crashes or hangs. Set `NORI_OFFLINE_LAUNCHES` to change the count. | Main thread scheduling during startup and the first frame |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
-| `remote-closed` | While the phone shows the terminal app playing (local server): another app playing on the phone (AOSP Music) leaves it playing, and nori holds no audio focus; closing the app (its task removed) ends the service, the media session and the phone's mDNS name while the peer plays on; closed while the phone itself plays, the music goes on | Audio focus, the task's removal and the service's end are the platform's; that a device no longer serving stops following is Rust's (`crates/core/tests/remote.rs`) |
+| `remote-closed` | Control the terminal from the phone. Start local audio in AOSP Music, then dismiss nori. The terminal keeps playing. When nori plays locally, dismissing it also leaves music playing. | Check audio focus, service shutdown, media session and mDNS cleanup in remote mode. |
 | `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
 | `scrobble` (opt-in, local) | A qualifying listen counts once, and an early skip does not | media3's track callbacks |
 | `download-albums` (opt-in, local) | Downloaded albums on the phone and in Android Auto's browser | media3's browser callbacks |
 | `youtube-music` (opt-in) | The YouTube Music plugin's profile, end to end | media3, OkHttp, the WebView |
 | `local-files` (opt-in) | A local files profile plays a song MediaStore lists, from its file, with the folder picture and the `.m3u` playlist MediaStore gives | MediaStore, the music permission, the device's storage |
 | `lyrics-services` (opt-in) | Whether each lyrics service answers | The services' health, not the app's |
+
+Three local server tests need extra setup or checks.
+
+- `unopened` uses the debug build's `files/fail-open` marker. Put a username in the file to
+  limit the failure to that profile. Removing a profile clears its rows. The fixture signs in again.
+- `switch-queue` also switches mid-song, removes the active profile and changes group members.
+  A switch must stop playback and save the position. Removing a profile restores the next
+  profile's own queue. Reopening the same group should keep playing.
+- `remote-closed` verifies that nori holds no audio focus while controlling another device.
+  Dismissing it should stop the phone's service, session and mDNS advertisement. The
+  [Rust tests](../../crates/core/tests/remote.rs) cover when to stop following the peer.
 
 Some sections need more than the emulator:
 
@@ -491,7 +497,7 @@ Some sections need more than the emulator:
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the
-visible seal and the media session's buttons through JNI. It roots the emulator for a moment to find the
+visible Favorite button and the media session's buttons through JNI. It roots the emulator for a moment to find the
 app's listener, then restores adb's previous state.
 
 ### Checked by hand
@@ -501,34 +507,31 @@ app's listener, then restores adb's previous state.
   install in place, build an older release with
   `./gradlew :app:assembleRelease -PpretendVersion=0.3.9 -PrustTargets=x86_64` and install it. Then tap
   **Check for updates** and **Update**.
-- **The car.** The core builds the tree, search and voice answers (`car.rs`). A debug build walks them
-  with `tools/app.sh do "car root"`, `"car tree <id>"`, `"car search <words>"`, `"car play <id>"` and
-  `"car voice <words>[|artist|album|playlist|genre|song]"`, and logs each row under the tag `noricar`.
-  `"car legacy <id>"` asks for a folder as a car asks, whole through the platform's browser, and logs
-  how many rows came and their size: media3 sends a car at most 256 KiB of rows.
-  Check Android Auto itself on a phone with the Desktop Head Unit.
-- **The app's language.** Pick a language in Settings that the phone doesn't use. The screens, the
-  playback and download notifications (with their buttons), the car's rows and errors, the widgets and
-  the route picker's "This phone" use the picked language. A JVM test can't read Android's localized
-  resources.
-- **A screen made anew.** With Developer options → Don't keep activities on, leave the app at a system
-  picker or permission dialog and come back. In the login form, open the certificate picker: what was
-  typed, the open sheet and the form's dialog are as they were left, and the certificate password field
-  is empty. In the local files flow, allow the music permission: the flow goes on. A certificate import
-  doesn't freeze the screen. Saved state and the activity's results are Android's.
-- **A start from outside after a failed open.** Make the profile's open fail (`files/fail-open` in a
-  debug build), then remove the file. A headset's play key, the car's browser and the system's resume
-  each open the profile with no Try Again. Which entry asks the core is wiring in the service; opening
-  again is tested in Rust.
+- **Android Auto.** Run `tools/app.sh do "car root"` and inspect the `noricar` log.
+  Try `car tree <id>`, `car search <words>`, `car play <id>` and
+  `car voice <words>[|artist|album|playlist|genre|song]`. Use `car legacy <id>` to
+  check row counts and serialized size through the platform browser. Media3 limits
+  the response to 256 KiB. Check the car interface with a phone and Desktop Head Unit.
+- **Language.** Choose an app language different from the system language. Check screens,
+  playback and download notifications, action labels, car errors and rows, widgets and
+  the route picker's **This phone** label.
+- **Activity recreation.** Enable **Don't keep activities** in Developer options.
+  Open the certificate picker from sign-in and return. Check that the input and open
+  dialogs survive, the certificate password is empty and import leaves the UI responsive.
+  Grant music permission during local setup and verify that setup continues.
+- **External launch after a failed open.** Trigger a debug failure with `files/fail-open`,
+  then remove the marker. Try a headset play key, the car browser and system resume.
+  Each must reopen the profile without requiring a tap on **Try Again**.
+
 - **No network watch while idle.** With the screen off and nothing playing or downloading,
   `adb shell dumpsys connectivity | grep -A3 dev.nori` lists no network request for the app. While a
   song plays, or a download waits, it lists one. That the watch registers only while something follows
   it is `NetworkWatchTest`'s.
-- **A TV.** Use an Android TV emulator (a `tv` system image, 1080p). The key events 19 to 23 (up,
-  down, left, right, center) walk the remote's focus: `adb shell input keyevent 19`. Those come from a
-  virtual device, which a text field doesn't count as a remote, and a headless emulator has no keyboard:
-  for a text field and the TV keyboard, register a real D-pad with `uinput` and press its keys (Linux codes:
-  up 103, down 108, left 105, right 106, select 353, back 158):
+- **Android TV.** On a 1080p TV emulator, use keycodes 19–23 for up, down, left, right
+  and select. For example, `adb shell input keyevent 19` moves up. Text input treats
+  these events differently from a remote. To exercise the TV keyboard on a headless
+  emulator, register a D-pad with `uinput`. The Linux codes are 103, 108, 105, 106,
+  353 and 158 for up, down, left, right, select and back.
 
   ```sh
   echo '{"id":1,"command":"register","name":"Test Remote","vid":6353,"pid":4660,"bus":"usb","configuration":[{"type":100,"data":[1]},{"type":101,"data":[103,108,105,106,353,158]}]}' > remote.in
@@ -536,11 +539,10 @@ app's listener, then restores adb's previous state.
   echo '{"id":1,"command":"inject","events":[1,108,1,0,0,0,1,108,0,0,0,0]}' >> remote.in   # down
   ```
 
-  Use Gboard (`adb shell ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`),
-  not a test keyboard. Focus starts on the bar along the top; in the player on play, and
-  left and right on the focused seek bar move 15 s. Check one TV image below Android 14 too (API 31's
-  `google-tv`): calls newer than API 30 that are not gated crash there, as `MediaRoute2Info.Builder.setType`
-  did while another device played.
+  Use Gboard (`adb shell ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`).
+  Check that focus starts on the top bar and on Play in the player. Left and right on the
+  focused seek bar should move 15 seconds. Include an older image such as API 31 Google TV
+  to catch unguarded platform calls during remote playback.
 
 ## Test the desktop app
 
@@ -610,16 +612,16 @@ python3 tools/desktop-app.py do pause
 | `play_album` | An album's id |
 | `tab` | A Settings tab's index |
 | `shot` | A path to save the window to, as a PNG |
-| `profiles` | Nothing, and opens the profiles menu |
+| `profiles` | No argument. Open the profiles menu. |
 | `welcome_pick` | The index of a row on the welcome page shown, and picks that source or opens its sign-in |
-| `welcome_continue` | Nothing, and presses the welcome's Continue |
+| `welcome_continue` | No argument. Select Continue. |
 | `login` | A server URL, user and password, and optionally a proxy, its user and its password |
 | `setup_answer` | The index of an answer to the first-run question shown, and picks it |
-| `setup_back` | Nothing, and goes to the first-run question before |
+| `setup_back` | No argument. Return to the previous setup question. |
 | `appearance` | 0 System, 1 Day, 2 Night or 3 Midnight |
 | `language` | 0 System, 1 English, 2 Spanish or 3 Polish |
-| `click` | An x and y in the window's logical pixels, and presses and releases the left button there |
-| `state` | Nothing, and prints the UI's state |
+| `click` | Left-click at (x, y) in logical window pixels |
+| `state` | No argument. Print the UI state. |
 
 - `login` fills the sign-in form shown and sends it.
 - Each instance needs its own socket and data folder. The app never replaces an existing socket.
@@ -637,33 +639,36 @@ measurements on and off. Automated browsers enable the measurements when the sou
 The optimizer test uses Python 3 and `wasm-opt` to rebuild a small module after a source
 edit or a damaged output.
 
-Rust tests what the web client plays (`pushed.rs`, `driven.rs` and `later.rs` in the engine's tests).
-The browser checks cover only what Rust cannot reach: the worker, the AudioWorklet, the browser's
-decoders, OPFS, streaming `fetch` and the pages.
+The engine tests cover playback. For browser-specific behavior, [build the web client](building.md#build-and-serve-it),
+then start the test server and serve the app. Leave the last command running.
 
 ```sh
 npm --prefix web/check install
 tools/dev-server.sh
 python3 web/serve.py
-node web/check/check.mjs http://localhost:8080/                  # every phase
-node web/check/check.mjs http://localhost:8080/ play,seekbar     # only these phases
 ```
 
-The checks drive headless Chrome. `CHROME` names the browser. Without it they use Google Chrome on a
-Mac, and elsewhere the first of `google-chrome-stable`, `google-chrome`, `chromium` and `chromium-browser`
-on the PATH (`web/check/chrome.mjs`). They play the fixtures of [the local server](#the-local-server),
-found by name and artist (`web/check/fixtures.mjs`), and stop with a message naming one that is missing.
+In a second terminal, run the phases you need. Omit the final argument to run all phases.
+See [`check.mjs`](../../web/check/check.mjs) for the current phase names.
 
-The phases are `browse`, `lit`, `wash`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `end`, `stats`, `queue`,
-`menus`, `topmark`, `storage`, `about`, `eq`, `albumfind`, `row`, `back`, `instant`, `automix`, `crossfade`,
-`codecs`, `seekbar`, `edit`, `stale`, `switch`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
-`stale` makes a group of two profiles of the local server, so a playlist and an album have one id in both
-members, and opens each as one member's and then the other's while that read is held: nothing of the first
-member's may show meanwhile, and an edit made then goes to the member shown. `switch` opens a second
-profile from the top bar's profile menu with a search showing (the same query must be asked of the new
-profile) and renames a playlist from its page's menu (the change must go through). `seals` stars a song on the
-server itself while its album shows, then starts the player worker again over the saved queue, which reads
-the favourites: the row's seal must follow through the page's `seals` calls, with no `read`.
+```sh
+node web/check/check.mjs http://localhost:8080/ play,seekbar
+```
+
+Set `CHROME` to override automatic browser discovery. The checks use headless Chrome
+and [look up fixtures](../../web/check/fixtures.mjs) by name and artist on the
+[local server](#the-local-server). A missing fixture stops the run and identifies the track.
+
+Three phases exercise state that can change while a page is open.
+
+- `stale` uses two group members with the same album and playlist IDs. While the second
+  member's request is pending, the first member's data must disappear. Edits must go to
+  the member on screen.
+- `switch` changes profiles during a search. The new profile must run the same query.
+  The test also renames a playlist from its page menu and checks that the change sticks.
+- `seals` marks a song as a favorite on the server while its album is open. When the player
+  worker restarts and restores the queue, the row must update through `seals` without
+  another `read` of the album.
 
 Two variables add phases on a slow network:
 
@@ -671,31 +676,29 @@ Two variables add phases on a slow network:
   times a song's first sound at 400 kbit/s (`slowstart`).
 - `SLOW_URL` adds a Play during a slow load.
 
-Headless Chrome is muted, so the checks read what the AudioWorklet played. They cannot check audio with a
-locked screen, Safari's or Firefox's codecs, or real latency.
+Headless Chrome is muted. The checks measure AudioWorklet output and can miss timing
+targets on a busy machine. Use the shared build queue for timing-sensitive runs.
+Check lock-screen behavior, real output latency and other browsers separately.
 
-The checks time sound to tens of milliseconds. On a computer where other work builds, run them under
-`python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
-line's tap and a crossfade miss their times or run dry.
-
-Two more scripts need the relay. Start it, then serve the client through it:
+For jam and screenshot tests, start the relay and serve the client through it.
 
 ```sh
 tools/jam-server.sh
 python3 web/serve.py --port 8081 --server http://localhost:5274
-node web/check/jam.mjs http://localhost:8081/                 # Play On and a jam between two browser profiles
-node web/check/shots.mjs http://localhost:8081/ <folder>      # screenshots of both layouts in Day, Night, Midnight and two seasons
 ```
 
-`node web/check/plugins.mjs <url>` checks the plugin host in the browser. Its default address is
-`http://localhost:8099/`. Every plugin the repos list must offer its install or be greyed with its reasons.
-Orbit, playback and moving-covers are then installed and run, each one the browser offers; one it doesn't
-offer is skipped, with its reasons printed.
+In a second terminal, choose a script.
 
-`node web/check/local.mjs <url> [folder]` checks a local files profile in the browser, with no server.
-It makes FLAC files with ffmpeg and puts them in the origin's private file system. That folder stands in for
-the folder picker a headless browser lacks. It checks the albums, their covers, search, a song played
-from its file, and the folder read again at the next visit. With a folder, it saves screenshots there.
+```sh
+node web/check/jam.mjs http://localhost:8081/             # two browser profiles
+node web/check/shots.mjs http://localhost:8081/ build/web-shots
+```
+
+- `node web/check/plugins.mjs <url>` checks which plugins can install and reports
+  skipped plugins with the reason. The default URL is `http://localhost:8099/`.
+- `node web/check/local.mjs <url> [folder]` checks local playback without a music server.
+  It generates FLAC files in browser storage, then checks covers, search, playback and
+  reopening the folder on the next visit. Pass a folder to save screenshots.
 
 ## Test the iPod app
 

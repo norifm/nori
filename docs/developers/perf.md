@@ -1,26 +1,22 @@
 # Performance
 
-This page shows how to measure what nori costs and how to make it cheaper. It covers the engine on the
-host, CPU and heap profiles, the perf build on a phone, and the adb tools. For the desktop app, see
-[Desktop profiling](desktop-performance.md). For the iPod app's battery, see
-[iPod internals](ipod-internals.md).
+To investigate playback, start with the [engine benchmark](#measure-the-engine-on-the-host).
+For the interface, see [Desktop profiling](desktop-performance.md). For battery use on an
+iPod, see [iPod internals](ipod-internals.md#testing-and-measuring).
 
 ## The method
 
-1. Pick one resource: CPU, memory, disk, network or wakeups. On a phone, wakeups and radio time cost
-   battery even when the CPU time is low.
-2. Estimate before you measure. 44.1 kHz stereo is about 350 KB/s of f32. So a 10 s burst is 3.5 MB,
-   and it should take milliseconds.
-3. Measure with a bench or a profile. Reading the code is not a measurement.
-4. Take the widest bar in the profile. Make it smaller, or prove it is the floor. Then take the next one.
-5. Change the design, not the symptom. Do not add a cache to hide a slow path, or a flag that steers
-   other code.
-6. Keep the output equal. For a pure speedup, compare the output bit for bit before and after. Where
-   the output may change, say why and check it against a reference.
-7. Measure again with the same bench, and keep the bench.
-
-Run benches alone. Numbers from a machine that runs something else, such as a build or another bench,
-are noise.
+1. Choose a symptom and a metric. For example, low CPU use during playback can still mean
+   high battery use if the phone wakes frequently or keeps the radio active.
+2. Estimate the workload. At 44.1 kHz, stereo audio uses 44,100 × 2 × 4 bytes per second
+   as `f32` samples. A ten-second buffer holds about 3.5 MB.
+3. Record a baseline with a benchmark or profiler. Run it on an idle machine so builds and
+   other benchmarks don't compete for resources.
+4. Start with the widest stack in the profile. Find out which work you can avoid before
+   adding a cache or another setting. If the work is necessary, move to the next stack.
+5. For a pure speedup, compare the output bit for bit. If the output should change, explain
+   why and compare it with a reference.
+6. Repeat the same measurement with the change. Keep the benchmark so others can reproduce it.
 
 ## Measure the engine on the host
 
@@ -146,19 +142,20 @@ with no computer attached. Its page is **Settings › Performance**.
 
 ### How the recorder splits time
 
-The recorder cuts the app's life into stretches. Each stretch is spent in one of these states:
+The recorder starts a new interval when charging, screen visibility, playback or
+processing settings change. It tracks equalizer, AutoMix, crossfade, offload, hi-res
+and bit-perfect playback separately so you can compare runs with the same settings.
 
-- Screen off, playing. This is the figure that matters most.
-- Screen off, paused. This should be close to nothing.
-- Screen on, playing, player open.
-- Screen on, playing, other page.
-- Screen on, playing, another app.
-- Screen on, paused.
-- Charging. The recorder leaves it out of every battery figure.
+| State | How to interpret it |
+|---|---|
+| Screen off, playing | Use this for playback battery comparisons. |
+| Screen off, paused | Check for unexpected background work. |
+| Screen on, playing | Compare runs with the same foreground view. The recorder separates the player, other nori pages and other apps. |
+| Screen on, paused | Includes display and UI costs. |
+| Charging | Excluded from battery calculations. |
 
-A stretch also ends when the equalizer, AutoMix, crossfade, offload, hi-res or bit-perfect changes, and
-it lists those settings. The recorder drops stretches under 3 seconds and keeps the rest for 14 days.
-The stretch under way, "Now", is lost if the process dies.
+The recorder discards intervals under three seconds and keeps completed intervals for
+14 days. The current interval (**Now**) is lost if the process exits unexpectedly.
 
 ### What each figure means
 
@@ -175,52 +172,54 @@ The stretch under way, "Now", is lost if the process dies.
 | frames, janky | Frames drawn on screen, those that missed their deadline, and the slowest |
 | network | Bytes received and sent (`TrafficStats`) |
 
-The battery figures are the whole phone's. CPU, wakeups, allocations and PSS are the app's alone. A
-phone without a charge counter shows the drop of its battery level in %.
+Battery drain includes the entire phone. On devices without a charge counter, the report
+shows the change in battery percentage. CPU, context switches, allocations and PSS cover
+only nori. **wakeups/s** counts voluntary context switches, so it cannot tell you how many
+times the phone woke from deep sleep.
 
-Under each stretch, the page shows the threads that woke most and the last AudioTrack against what nori
-asked for. A timeline lists up to 150 events. The Rust threads carry their own names, such as
-`nori-engine`. Offloaded stretches also show the engine wake lock's held time and the audio chip's data
-requests per second.
+Expand an interval to compare the requested and actual AudioTrack configuration, identify
+busy threads such as `nori-engine` and inspect up to 150 events. For offload, check the
+engine wake lock duration and the chip’s data requests per second.
 
-The core (`crates/perf`) files each stretch under its state, does the arithmetic and writes the report.
-Android only reads the counters (`android/app/src/perf`).
+Android reads counters in `android/app/src/perf`. `crates/perf` groups the intervals,
+computes the metrics and writes the report.
 
 ### Invariant breaks
 
-The report starts with invariant breaks (`crates/perf/src/invariants.rs`). The recorder checks them on
-events that happen anyway, never on a timer:
+Check the start of the report for playback problems detected by
+[invariants.rs](../../crates/perf/src/invariants.rs).
 
-- An output that holds music stops advancing ("stalled", "offload-starved"), or nothing feeds it
-  ("starved").
-- With no output open, the position stands still while nothing downloads ("silent").
-- One skip press moves more or less than one song.
-- The shown song or lyrics are not the song you hear, or the seek bar strays from the engine's position.
-- With AutoMix on, a queued song has no duration.
-- A changed setting has not reached the engine a second later.
-- A Rust thread panicked.
+| Symptom | Check |
+|---|---|
+| `stalled` or `offload-starved` | The output has buffered audio but playback stopped advancing. |
+| `starved` | The output ran out of audio. |
+| `silent` | No output is open, the position is stationary and no download is running. |
+| Wrong track or position | A single skip moved by something other than one entry, the displayed song or lyrics differ from the audio, or the seek bar drifted. |
+| Missing playback data | An AutoMix queue entry lacks a duration, or the engine still has an old setting after one second. |
+| Panic | A Rust thread panicked. |
 
-With each break, the recorder saves the app's own recent log: the core's and Kotlin's lines under the
-`nori` tag, from the last ten minutes. It keeps the logs of the latest three breaks.
+For the latest three failures, the recorder saves the preceding ten minutes of Kotlin
+and Rust logs tagged `nori`.
 
 ### Report, benchmarks and self test
 
-- **Share report** sends plain text through Android's share sheet. It holds the device and build, the
-  figures and benchmark results, the app's own log, the crash buffer and the last 400 logcat lines.
-- **Run call benchmark** times calls into the core against the same work in Kotlin.
-- **Run cover benchmark** times the core's cover decoding. Browse some albums first, so covers are cached.
-- Both benchmarks run the debug build's `bench` and `coverbench` code (`android/app/src/bench`). Their
-  cost lands in the stretch under way.
-- **Run self test** plays songs from the library and checks playback, the controls, offload, settings
-  applied live, lyrics and covers. It takes about six minutes, then puts back the settings, the queue and
-  the position.
+Use **Share report** to export device and build details, metrics, benchmark results,
+the app log, the crash buffer and the last 400 lines of logcat. Review logs before sharing.
+
+Run diagnostics separately from battery measurements. Their cost counts toward the
+active interval.
+
+- **Run call benchmark** compares core calls with equivalent Kotlin operations.
+- **Run cover benchmark** measures core image decoding. Browse a few albums first to
+  populate the cache. Both benchmarks reuse `android/app/src/bench`.
+- **Run self test** exercises playback, controls, offload, live settings changes, lyrics
+  and covers for about six minutes. It restores the settings, queue and position afterward.
 
 ### The recorder adds no wakeups
 
-Nothing ticks. The recorder reads the counters only when something changes: the screen, the power,
-playback, the app in front, the player or a stretch's setting. With the
-screen off and music playing, that is only a song change, which wakes the app anyway. It collects frame
-timings only while the app is on screen, and reads logcat only for the report or the page's log.
+The recorder samples on existing events such as track changes, power changes and
+foreground transitions. It collects frame timings only while visible and reads logcat
+when generating the report or displaying logs.
 
 ## Measure Android over adb
 
@@ -259,38 +258,31 @@ only what is allocated after it attaches.
 
 ## What to look for
 
-- **CPU.** Look for a loop with a branch or a division per sample. Look for work done per call that
-  could be done once per buffer or per song. Look for a dependency's generic path where nori uses one case.
-- **Memory.** Read the peak and the allocations per minute in the engine's perf report. The heap flame
-  graph shows where they come from.
-- **Disk.** Look for rows written when nothing changed, such as a sync that rewrites the library. Look
-  for indexes that SQLite keeps through a Rust callback, and reads that could use the memory map.
-- **Network.** Look for requests the user did not ask for, and requests that could go together while
-  the radio is up. Look for URLs that change, so that caches miss.
-- **Frames.** An interface draws only what changed, once. Count the frames per second while music plays
-  and nothing on screen moves.
-- **Wakeups.** A run of short sleeps under `NORI_WAKES=1` is a timer that fires too early.
-- **Plugins.** A host call per buffer, not per sample. A plugin gets events only while it listens.
-- **Dependencies.** Look for two versions of one crate (`cargo tree -d`), and for a crate used for one
-  function. A small Rust port can replace a C or C++ library.
+| Symptom | First check |
+|---|---|
+| High CPU | Inspect the hottest loop for per-sample branches or division, repeated setup and unused generic cases. |
+| Heap growth | Compare peak memory and allocations per minute. Use the heap flame graph to find the allocating caller. |
+| Excess disk I/O | Check for unchanged rows rewritten during sync, SQLite callbacks into Rust and reads that could use the memory map. |
+| Repeated downloads | Compare request URLs and cache keys. Batch related requests while the network radio is awake. |
+| Idle redraws | Count frames with a static screen. Trace which control requests the next frame. |
+| Frequent wakeups | Inspect short sleeps with `NORI_WAKES=1`. Look for an early timer or a plugin still receiving events after unsubscribing. |
+| A slow plugin | Count host calls per buffer. Move work out of the sample loop. |
+| Binary growth | Run `cargo tree -d` and check whether a single function pulls in an entire library. |
 
-To change a dependency's hot loop, copy it under `vendor/`. Its `NORI.md` says what changed. Compare a
-digest of its output before and after.
+If you change a dependency's hot loop, vendor the dependency under `vendor/` and document
+the patch in its `NORI.md`. Compare output digests before and after the patch.
 
 ## Rules for fast code
 
-- Lay data out for how it is read. Prefer a flat `Vec` indexed by position to a map keyed by strings.
-  Use a struct of arrays when a loop reads one field of many items.
-- Use a bitset (`Vec<u64>`), not a `Vec<bool>`. Use a slice or an inline array, not a `Vec` built per
-  call.
-- Allocate nothing per buffer or per sample.
-- Branch on a mode once per buffer, not per sample, so the loop can vectorize.
-- Do not use `%` or `/` per sample, because they block vectorization. Walk the ring in runs instead.
-- Keep stores that are not API responses in SQLite columns, not JSON.
-- For a sort that SQLite does itself, use a key column it compares bytewise (`nori_db::natural_key`).
-  A collation that calls back into Rust is slow.
-- Put a migration from an older store in `crates/db/src/upgrade.rs`, so it can be deleted later.
-- Do work once. One decode feeds every consumer that can share it, and each song gets one analysis.
+- Store data in access order. Use a flat `Vec` for positional access, parallel arrays to
+  scan one field across many records and a `Vec<u64>` bitset for packed flags.
+- Keep audio buffers allocation-free. Reuse slices or inline arrays. Branch on the mode
+  once per buffer and walk contiguous runs in a ring so the compiler can vectorize the
+  loop without per-sample division or remainder operations.
+- Share decoded audio across consumers and analyze each song once.
+- Store queryable data in SQLite columns. Reserve JSON for API responses. For natural
+  sorting, persist `nori_db::natural_key` so SQLite can compare bytes directly.
+  Keep migrations in `crates/db/src/upgrade.rs`.
 
 ## Further reading
 

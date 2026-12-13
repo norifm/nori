@@ -1,138 +1,116 @@
 # Plugins
 
-A plugin adds to nori what nori does not ship, such as a music source, a sound effect or controls for
-your headphones. It is a WebAssembly component that you write in
-Rust with nori's SDK, `nori-plugin-sdk`. nori runs it in a sandbox, and it reaches only what its manifest
-declares.
-
-This page says what a plugin can and cannot do. To build one, follow the
-[plugin tutorial](plugin-tutorial.md). To look up a field, a row or a limit, see the
-[plugin reference](plugin-reference.md).
+Use `nori-plugin-sdk` to write a Rust plugin that adds a music source, processes audio or
+controls a device. Follow [Build your first plugin](plugin-tutorial.md) for a working stereo
+balance control. If you're adding to an existing plugin, check the
+[API reference](plugin-reference.md) and [platform support](#which-clients-run-plugins).
 
 ## How a plugin fits into nori
 
-A plugin is one file, `plugin.wasm`, with its words and an optional icon and README beside it. The
-plugin API is the `nori:plugin` WIT package in `wit/`. The plugin exports extension points, which nori
-calls. It imports host interfaces, which it calls in nori. The SDK turns both into Rust: a trait for each
-extension point, and a module for each host interface.
+A plugin is a WebAssembly component (`plugin.wasm`) packaged with translations and optionally an
+icon and README. The `nori:plugin` package in `wit/` defines two directions of communication.
+
+- **Extension points** are functions nori calls in your plugin. Implement their Rust traits.
+- **Host interfaces** are functions your plugin calls in nori. The SDK exposes them as Rust modules.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/plugin-reach-dark.svg">
   <img alt="What a plugin can reach through the plugin host" src="diagrams/plugin-reach.svg">
 </picture>
 
-The manifest is a Rust constant in the plugin's code. The SDK's `plugin!` macro writes it into the wasm,
-and nori reads it before it runs any of the plugin. It names the plugin's id, the hosts it may reach, the
-settings it overrides, its rows, and its permissions. The install sheet shows the user what it allows.
+Declare the plugin ID, network hosts, setting overrides, UI rows and permissions in a Rust
+`Manifest` constant. The `plugin!` macro embeds it in the component. nori reads the manifest
+and displays permissions before any plugin code runs.
 
 ## What a plugin can add
 
-A plugin fills one or more extension points, each a trait of the SDK. A method the plugin does not
-write answers as nori would on its own, so a plugin writes only what it changes:
+Implement only the methods you need. The SDK supplies defaults for the rest.
 
-| Extension point | What it adds | A plugin of nori's that uses it |
+| Extension point | What it adds | Example plugin |
 |---|---|---|
 | `lifecycle` | Calls when it starts, when a row changes and when an action runs | `playback`, `remote-switch` |
 | `hooks` | nori's events: playback, songs, the queue, favorites, outputs, lyric lines, the output picker, timers | `speaker` |
-| `provider` | A kind of profile: a music source with its library, search, streams and sign-in | `youtube-music`, `soundcloud` |
+| `provider` | A music source with a library, search, streaming and sign-in | `youtube-music`, `soundcloud` |
 | `sound-stage` | A step in the sound chain, on the master or on each song | `orbit` |
-| `preparation` | Data made from each song's samples ahead of playback, for its sound stage | None |
-| `automix` | Its own song analysis and its own transition plans | None |
-| `deciders` | Its answer where nori picks something: shuffle order, autofill, a song's gain, the palette | None |
+| `preparation` | Precomputed audio data for a sound stage | None |
+| `automix` | Custom track analysis and transition planning | None |
+| `deciders` | Custom shuffle order, autofill, track gain or palette selection | None |
 | `slots` | Menu actions, lines in a song's info, the player's artwork, a line under the player's output | `moving-covers`, `showcase` |
 | `device-control` | Battery, noise control and settings for Bluetooth headphones | `sony`, `soundcore` |
-| `lyrics` | A lyrics service that nori asks beside its own | None |
-| `scrobbler` | A service that hears what you play, beside your server | None |
+| `lyrics` | An additional lyrics source | None |
+| `scrobbler` | An additional service that receives listening history | None |
 | `notification` | The buttons on Android's media notification and lock screen | None |
 
-For a provider, also read [Providers](providers.md): it says what nori expects of a music source.
+If your plugin supplies music, see [Implementing a provider](providers.md).
 
 ## What a plugin can use
 
-A plugin calls nori's host interfaces. Each one that reaches beyond the plugin's own data needs a line
-in its manifest, and the install sheet says so.
+Declare the host permissions you need in the manifest. Users see them before installation.
 
-- A page of rows that nori draws from the manifest, in each client's own look. nori keeps their values.
-- Overrides of nori's settings, and of values with no setting, such as speed, pitch and AutoMix's
-  limits. The user's own settings stay as they are, and come back when the plugin is off.
-- HTTP to the hosts its manifest names, through nori's own connection pool and proxy.
-- A store of 1 MB that nori backs up, a cache up to a quota, and large files (assets) that nori
-  downloads on Wi-Fi.
-- The session: what plays, the queue, the library and playback controls, each behind a permission. The
-  server's Subsonic API, which nori signs, needs a permission too.
-- Timers. They fire as often as asked while the plugin runs a cast or controls a device. Otherwise they
-  need a permission, and fire at most once per 15 minutes, never while music plays with the screen off.
-- Wakes that start nori at boot or when a Bluetooth device connects, and commands that other apps run.
-- A sign-in page in the client, for a provider's account.
-- The local network: TCP and UDP sockets, mDNS browsing, and HTTP endpoints at nori's LAN address. A
-  cast sends nori's audio to a device, or has a device play the songs itself.
-- Bluetooth links over RFCOMM or GATT, to the devices its manifest's filters match.
-- Pipes to Discord on the same computer, once the user allows them.
-- Notices, which are short lines shown to the user in the plugin's own words, and lines in nori's log.
+| Task | Host support |
+|---|---|
+| Collect settings | Declare rows in the manifest. Each client renders the controls and saves the values. |
+| Change playback | Override supported settings, speed, pitch or AutoMix limits until the plugin stops. |
+| Read or control a session | Request separate permissions for playback state, queue, library and transport controls. |
+| Call a service | HTTP uses the profile’s connection pool and proxy. Request server API access separately for authenticated Subsonic calls. |
+| Store data | Use the 1 MB store for data that belongs in backups, the quota-limited cache for disposable data and declared assets for large downloads. Assets download over Wi-Fi by default. |
+| Sign in | Open the provider's sign-in page in the client. |
+| Schedule work | A plugin casting or controlling a device can request frequent callbacks. Other timers require permission, run at most once every 15 minutes and pause during screen-off playback. |
+| Respond to system events | Register for boot, Bluetooth connections or commands from other apps. |
+| Find and control devices | Use TCP, UDP, mDNS or a LAN HTTP endpoint. For Bluetooth, declare filters for RFCOMM or GATT. |
+| Cast music | Send audio to the receiver or ask the receiver to fetch tracks directly. |
+| Set Discord activity | Request access to a local Discord pipe. |
+| Report a problem | Show a short notice to the user or write diagnostic details to the log. |
 
 ## What a plugin cannot do
 
-The sandbox holds these rules for every plugin:
+The sandbox limits how plugins interact with the app and operating system.
 
-- It reads and writes no files. Its data goes in its store, its cache and its assets.
-- It reaches no host that its manifest does not name. `server` names the open profile's servers, and
-  `*` any public host, which the user allows once, when installing it. Private addresses are open only
-  to a plugin that names `lan`.
-- It opens no pipe but Discord's, only those its manifest names and the user allowed for that very
-  package, and names a pipe, never a path. It holds at most 8 open, and they close when it stops.
-- It never writes the user's settings. It overrides only the keys its manifest lists.
-- It never sees the server's password or token. nori signs its Subsonic calls.
-- It draws no screen of its own. nori draws its rows and slots.
-- It cannot stall nori. Each call has a budget of work. A call that traps or spends it fails, and the
-  next call starts a fresh instance. A call that nori waits on, such as a decider's, also has a time limit.
-- Its sound stage calls nothing. Every host interface traps there, so the audio never waits for it.
-- It grows to at most 256 MB of memory.
-- It never runs on each buffer of a cast. nori moves the audio itself.
-- It cannot queue a provider song that the user did not ask for, unless the user lets autofill add them.
+- **Storage.** Use the plugin store, cache and declared assets. Direct filesystem access and
+  standard streams trap. Use the `log` interface for diagnostics. Clocks and randomness work.
+- **Networking.** Declare allowed hosts. `server` covers the active profile's servers.
+  `*` permits public hosts with user approval. Private addresses require `lan`. nori signs
+  Subsonic requests without exposing the user's password or token.
+- **Local processes.** Only named Discord pipes are available. Each package needs approval.
+  You can open up to eight, and the host closes them when the plugin stops.
+- **UI and settings.** nori renders the rows and slots you declare. Overrides apply only
+  to listed keys and leave saved preferences intact.
+- **Runtime.** Each instance has a 256 MB memory limit. A trap or exhausted execution budget
+  fails the call and forces a fresh instance for the next one. Time-sensitive decisions also
+  have a deadline. Host calls from a sound stage trap.
+- **Playback.** nori transfers cast audio directly. Respect the user's autoplay settings
+  before adding remote tracks. Opening an octo-fiesta stream can trigger a server download.
 
-A Rust plugin's standard library works inside these limits. Randomness and the clocks answer. Files,
-stdin, stdout and std's own sockets trap: write to nori's log with the `log` interface.
-
-nori never downloads native code. It compiles each plugin from its wasm at install.
+The native host compiles WebAssembly locally at installation.
 
 ## Which clients run plugins
 
-Every client except the iPod app runs plugins. Some parts need what only some platforms have:
+Check platform support before choosing an extension point.
 
-| Client | Runs plugins | What it leaves out |
-|---|---|---|
-| Android | Yes | Pipes to other programs |
-| The desktop app | Yes | Notification buttons, wakes, and Bluetooth on Windows |
-| The terminal app | Yes | The same as the desktop app |
-| The web client | Some | Most extension points and host interfaces |
-| The iPod app | No | Every plugin |
+| Client | Restrictions |
+|---|---|
+| Android | No local application pipes |
+| Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. |
+| Web | Only `lifecycle`, `hooks`, `sound-stage` and `slots` |
+| iPod | No plugin runtime |
 
-The desktop and terminal apps run commands from other apps on Linux only. The web client runs only the
-`lifecycle`, `hooks`, `sound-stage` and `slots` extension points. There, a plugin can use its rows, the
-settings, its store and cache, HTTP, timers, notices and the log. Its HTTP needs the server that serves
-the web client to carry it.
+Web plugins can use settings rows, overrides, storage, cache, HTTP, timers, notices and logs.
+For cross-origin HTTP, check the [web proxy](plugin-host.md#when-a-web-plugin-cant-reach-a-service).
 
 ## How plugins reach listeners
 
-Listeners install plugins from a plugin repo: a static `index.json` and its packages, on any web host.
-nori lists its own repo, [nori-plugins](https://github.com/norifm/nori-plugins), by default. Users can
-add other repos after a warning, by the index's URL or by a GitHub `user/repo`. A repo laid out as
-nori-plugins is, with `index.json` at the top of its default branch, needs only its `user/repo`. Users
-can rename each repo they added. A listener can also install a package from a file.
+Distribute a `.noriplugin` file directly or publish packages alongside a static
+`index.json`. Users can add a repository by URL or enter `user/repo` if the index is at
+the root of the default GitHub branch. The built-in
+[nori-plugins repository](https://github.com/norifm/nori-plugins) provides examples.
+**Get plugins** uses the manifest's `category` to group listings.
 
-Get plugins lists what the repos offer on a page per category, which a plugin's manifest names
-(`category`: a service, a device, playback, or other).
+The first signed installation pins the author's Ed25519 key. Future updates must use the
+same key. nori checks the original repository at most once a day. Users can pin a version.
+F-Droid, Flathub and Nix builds ask before updating (`Side::asks_before_updates`).
 
-A repo can sign each version with its author's ed25519 key. The first signed version a user installs
-pins that key, and every later version must be signed with it. nori updates each plugin from the repo it
-came from, at most once a day, unless the user keeps its version. A build a store installed (F-Droid,
-Flathub, Nix) downloads no code the user didn't choose: it looks for the updates daily but installs none.
-It says which plugins have one, and the user updates them in Settings › Plugins (`Side::asks_before_updates`).
-
-A plugin is built for one plugin API version, which is 8 in this nori. A plugin that opens no pipes is
-built for API 7, which this nori also runs. A nori with another API version lists the plugin but does
-not run it until its repo has a build for that API and it is updated: at once, or in a store's build by
-the user.
+The SDK chooses the oldest compatible [plugin API](plugin-reference.md#api-version).
+Check that section before using pipes or streaming partial search results.
 
 ## Next steps
 
