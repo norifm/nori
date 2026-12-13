@@ -536,7 +536,7 @@ fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> U
             SheetGroup {
                 LazyColumn(Modifier.remoteRestores().heightIn(max = 360.dp), state = list) {
                     if (shown.isEmpty()) item { Text(say.nothingMatches, Modifier.padding(GROUP_INSET), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    items(shown.size, key = { shown[it].toInt() }) { n ->
+                    keyedItems(shown.size, key = { shown[it].toInt() }) { n ->
                         val choice = all[shown[n].toInt()]
                         Box(itemMotion()) {
                             PlaylistChoiceRow(choice, songs.size, actions, divider = n < shown.lastIndex) { actions.addToPlaylist(choice); onDone() }
