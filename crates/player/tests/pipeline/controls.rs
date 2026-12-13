@@ -352,7 +352,7 @@ fn shuffle_keeps_current_and_next() {
     p.queue.live.set_shuffle(true, 7);
     p.queue_changed();
     let order: Vec<&str> = p.queue.live.play_order().map(|i| p.queue.live.ids()[i].id.as_str()).collect();
-    assert_eq!(&order[..2], &["s2", "x"], "{order:?}");
+    assert_eq!(&order[..4], &["s0", "s1", "s2", "x"], "{order:?}");
     assert!(p.next_song());
     assert_eq!(p.current_id().map(|k| k.id).as_deref(), Some("x"), "play next is next, shuffle or not");
 }
