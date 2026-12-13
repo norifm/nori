@@ -48,12 +48,20 @@ class Checks(unittest.TestCase):
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
         self.assertEqual(select(changed_paths(""), {}, {}), (ALL, None))
 
-    def test_production_edits_reach_mobile_but_integration_tests_do_not(self):
+    def test_integration_test_edits_stop_at_the_owning_crate(self):
         self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
-        jobs, tests = self.plan("crates/engine/tests/playback.rs", "docs/developers/testing.md")
-        self.assertIn("nori-engine", tests)
-        self.assertNotIn("android", jobs)
-        self.assertNotIn("ipod", jobs)
+        test = "crates/engine/tests/playback.rs"
+        self.assertEqual(self.plan(test, "docs/developers/testing.md"),
+                         ({"rust", "clippy"}, {"nori-engine", "nori-testdir"}))
+        self.assertEqual(self.plan(test, "crates/engine/src/lib.rs")[0], CLIENT_JOBS)
+        self.assertEqual(self.plan("crates/engine/src/tests/playback.rs")[0], CLIENT_JOBS)
+
+    def test_shared_test_helpers_and_fixtures_still_reach_other_crates(self):
+        for path in ["crates/engine/tests/common/card.rs", "crates/engine/tests/data/song.wav"]:
+            jobs, tests = self.plan(path)
+            self.assertIn("nori-host", tests)
+            self.assertIn("windows", jobs)
+            self.assertFalse({"android", "ipod"} & jobs)
 
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:

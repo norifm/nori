@@ -40,6 +40,8 @@ when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 
 `tools/check.sh changed` builds just the affected packages and the repository checks for a
 terminal-only or desktop-only edit. Changes that reach both clients use the workspace feature set.
+For an integration test edit, the script asks Cargo which features the workspace enables on
+the test's crate. This keeps tests behind features such as `nori-engine/core` in the run.
 Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
 match the last check. Starting another shell or tool call can reuse those results. If you then
 edit a developer guide, the repository checks run again and other passing tests stay cached.
@@ -81,7 +83,9 @@ to pass. A skipped job counts only when the change did not require it.
 
 For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs,
 workflow edits and changes to the selector run all client checks. A rename counts at both paths.
-Edits confined to Rust integration tests do not rebuild the Android or iPod app.
+Editing a Rust integration test selects its crate and the repository checks. Fixtures and helpers
+under `tests/common/` can also affect other crates. For example, the host uses the engine's
+virtual sound card. Changes under `tests/` alone skip the Android and iPod builds.
 When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and Clippy.
 For example, editing `web/compress.sh` runs those checks and the web job. Editing
 `crates/testdir/src/lib.rs` still checks the clients that use the library.

@@ -28,7 +28,18 @@ class BuildSelection(unittest.TestCase):
             "Cargo.lock": "--workspace",
         }.items():
             with self.subTest(path=path):
-                self.assertEqual(changed["build_flags"](affected([path], *graph)), expected.split())
+                self.assertEqual(changed["build_flags"](affected([path], *graph), graph[1]), expected.split())
+
+    def test_integration_tests_keep_features_enabled_by_other_crates(self):
+        graph = workspace()
+        selected = affected(["crates/engine/tests/core.rs"], *graph)
+        tree = "nori-engine v1.0 (/a path/engine)|core,testing\nnori-host v1.0|desktop\n"
+        with patch("subprocess.check_output", return_value=tree):
+            self.assertEqual(changed["build_flags"](selected, graph[1]),
+                             ["-p", "nori-engine", "-p", "nori-testdir", "--features",
+                              "nori-engine/core,nori-engine/testing"])
+        with patch("subprocess.check_output", return_value=""):
+            self.assertEqual(changed["build_flags"](selected, graph[1]), ["--workspace"])
 
 
 class TestKeys(unittest.TestCase):

@@ -13,11 +13,23 @@ import sys
 from affected import ALWAYS, affected, checkout_only, workspace
 
 
-def build_flags(selected):
+def build_flags(selected, users):
     # Shared changes use the workspace feature set. A client on its own can reuse its normal build.
     if selected is None or {"nori-cli", "nori-desktop"} <= selected:
         return ["--workspace"]
-    return [flag for name in sorted(selected) for flag in ("-p", name)]
+    flags = [flag for name in sorted(selected) for flag in ("-p", name)]
+    # An integration test can require a feature normally enabled by a consumer, such as engine/core.
+    isolated = [name for name in sorted(selected - {ALWAYS}) if users[name] - selected]
+    if isolated:
+        tree = subprocess.check_output(["cargo", "tree", "--workspace", "--depth", "0", "--prefix", "none",
+                                        "--format", "{p}|{f}"], text=True)
+        active = {line.split(" ", 1)[0]: line.rsplit("|", 1)[1] for line in tree.splitlines() if "|" in line}
+        if any(name not in active for name in isolated):
+            return ["--workspace"]
+        features = [f"{name}/{f}" for name in isolated for f in active[name].split(",") if f]
+        if features:
+            flags.extend(["--features", ",".join(features)])
+    return flags
 
 
 def git_paths(*args):
@@ -119,7 +131,7 @@ def main():
         if stale:
             print("Regenerated from CHANGELOG.md and Cargo.lock, commit them too: " + " ".join(stale), flush=True)
     selected = affected(changes, packages, users)
-    build = build_flags(selected)
+    build = build_flags(selected, users)
     selected = set(packages.values()) if selected is None else selected
     cache = Path("build/changed-tests.json")
 

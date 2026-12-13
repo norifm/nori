@@ -52,18 +52,25 @@ def affected(paths, dirs, users):
     """The crates to run, or None for all of them."""
     if not paths or any(p.startswith(EVERYWHERE) for p in paths):
         return None
-    touched = set()
+    touched, tests = set(), set()
     for path in paths:
         if checkout_only(path):
             continue
-        touched |= {name for d, name in dirs.items() if path.startswith(d)}
+        for directory, name in dirs.items():
+            if not path.startswith(directory):
+                continue
+            # Other crates can read fixtures and include files from tests/common (e.g. host's virtual card).
+            if path.startswith(directory + "tests/") and path.endswith(".rs") and "/tests/common/" not in path:
+                tests.add(name)
+            else:
+                touched.add(name)
         touched |= {name for prefix, name in READ_BY.items() if path.startswith(prefix)}
     pending, seen = list(touched), set(touched)
     while pending:
         for user in users[pending.pop()] - seen:
             seen.add(user)
             pending.append(user)
-    return seen | {ALWAYS}
+    return seen | tests | {ALWAYS}
 
 
 if __name__ == "__main__":
