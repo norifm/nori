@@ -25,6 +25,7 @@ export function sortable(list: HTMLElement, options: Options) {
   let pressed: { row: HTMLElement; id: number; x: number; y: number; touch: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
   /** A drag just ended: the click it ends in is not a click on the row. */
   let dragged = false;
+  let dropping = false;
   const reduced = () => document.documentElement.classList.contains("still");
 
   const place = (el: HTMLElement, dy: number, ms: number) => {
@@ -53,7 +54,7 @@ export function sortable(list: HTMLElement, options: Options) {
   };
 
   const down = (e: PointerEvent) => {
-    if (e.button !== 0 || held) return;
+    if (e.button !== 0 || held || dropping) return;
     const target = e.target as HTMLElement;
     const row = target.closest<HTMLElement>("[data-row]");
     if (!row) return;
@@ -112,18 +113,22 @@ export function sortable(list: HTMLElement, options: Options) {
     }
     // Its slot: where the row it lands on starts, or ends when it went down.
     const slot = to > at ? rects[to].bottom - rects[at].bottom : rects[to].top - rects[at].top;
+    dropping = true;
     place(row, slot, DROP_MS);
     setTimeout(() => {
       list.classList.add("landing");
+      const finish = () => {
+        watch.disconnect();
+        clearTimeout(timeout);
+        reset(rows);
+        dropping = false;
+      };
+      // A cover or playing indicator can change before the new row order arrives.
       const watch = new MutationObserver(() => {
-        watch.disconnect();
-        reset(rows);
+        if (list.querySelectorAll("[data-row]")[at] !== row) finish();
       });
-      watch.observe(list, { childList: true, subtree: true });
-      setTimeout(() => {
-        watch.disconnect();
-        reset(rows);
-      }, LANDING_MS);
+      watch.observe(list, { childList: true });
+      const timeout = setTimeout(finish, LANDING_MS);
       // The rows' places as drawn now: the list may have changed during the drop. A row gone from it (its
       // song taken out meanwhile) has no place left to move from or to.
       if (rows[at].isConnected && rows[to].isConnected) void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));

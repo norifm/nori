@@ -32,7 +32,7 @@
       {#each rows as r, i (r.item.kind === "homeRow" ? r.item.name : i)}
         {#if r.item.kind === "homeRow"}
           {@const it = r.item}
-          <div class="group-row" class:off={!r.enabled} data-row={it.on ? "home" : undefined} data-home-row={it.name}>
+          <div class="group-row" class:off={!r.enabled} data-row={it.on ? "home" : undefined} data-at={i} data-home-row={it.name}>
             <span class="words">{W.homeRows[it.row] ?? it.row}</span>
             <input type="checkbox" class="switch" data-still aria-label={W.homeRows[it.row] ?? it.row} checked={it.on} disabled={!r.enabled} onchange={(e) => void set(`homeRow:${it.name}`, e.currentTarget.checked ? "true" : "false")} />
           </div>
