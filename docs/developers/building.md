@@ -748,7 +748,7 @@ The workflows are in `.github/workflows/`:
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
-| Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
+| Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 The Full release workflow takes a `source` revision. With `publish` on, it creates the GitHub release,
@@ -779,8 +779,10 @@ code shared by test executables compress together.
 
 The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
-`caches.yml` removes replaced caches, master caches unused for a week, and branch caches unused
-for a day.
+`caches.yml` keeps the newest cache for each job or package separately on master, candidate
+branches and each open PR. Caches expire after a week of inactivity on master and a day
+elsewhere. Gradle and npm manage their own caches. When a PR closes, cleanup verifies it
+is still closed and removes all caches under its merge ref, including Gradle and npm.
 
 The `desktop` job covers `nori-desktop` and `nori-desktop-ui`. The `rust` job tests affected crates
 in the rest of the workspace. Its runners split [test targets](testing.md#what-ci-runs) within

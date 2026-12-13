@@ -3,11 +3,68 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
-stale = runpy.run_path(str(Path(__file__).with_name("ci-caches.py")))["stale"]
+policy = runpy.run_path(str(Path(__file__).with_name("ci-caches.py")))
+stale = policy["stale"]
 
 
 class CacheRetention(unittest.TestCase):
+    def test_check_live_state_once_per_merge_ref(self):
+        caches = [dict(ref=ref) for ref in (
+            "refs/pull/42/merge", "refs/pull/42/merge", "refs/pull/43/merge",
+            "refs/heads/master", "refs/pull/42/head", "refs/heads/refs/pull/42/merge",
+        )]
+        with patch("subprocess.check_output", side_effect=["closed\n", "open\n"]) as query:
+            closed = policy["closed_pr_refs"](caches)
+        self.assertEqual(closed, {"refs/pull/42/merge"})
+        self.assertEqual([call.args[0][2] for call in query.call_args_list], [
+            "repos/{owner}/{repo}/pulls/42", "repos/{owner}/{repo}/pulls/43",
+        ])
+
+    def test_replace_per_pr_and_job_while_the_pr_is_open(self):
+        now = datetime.now(timezone.utc)
+
+        def entry(ref, key, age):
+            created = (now - timedelta(minutes=age)).isoformat()
+            return dict(ref=ref, key=key, createdAt=created, lastAccessedAt=created)
+
+        branch = "refs/pull/42/merge"
+        older = [
+            entry(branch, "cargo-desktop-test-Linux-X64-rust-abc", 9),
+            entry(branch, "nix-nori-desktop-old", 6),
+            entry(branch, "nextest-windows-before", 3),
+            entry(branch, "rust-fixtures-ffmpeg1-a", 20),
+            entry(branch, "plugin-fixture-rust-tests-1-rustc1-a", 8),
+        ]
+        keep = [
+            entry(branch, "cargo-desktop-test-Linux-X64-rust-def", 2),
+            entry(branch, "cargo-desktop-test-Windows-X64-rust-jkl", 4),
+            entry(branch, "nix-nori-cli-other", 8),
+            entry(branch, "nix-nori-desktop-current", 4),
+            entry(branch, "nextest-windows-after", 1),
+            entry(branch, "rust-fixtures-ffmpeg2-a", 7),
+            entry(branch, "plugin-fixture-rust-tests-1-rustc2-b", 6),
+            entry(branch, "plugin-fixture-rust-tests-2-rustc2-b", 2),
+            entry(branch, "gradle-build-cache-v2-one", 8),
+            entry(branch, "gradle-build-cache-v2-two", 4),
+            entry(branch, "unknown-family-old", 7),
+            entry(branch, "unknown-family-new", 3),
+            entry("refs/pull/43/merge", older[0]["key"], 18),
+            entry("refs/heads/master", older[0]["key"], 28),
+        ]
+        self.assertCountEqual(stale(older + keep, now), older)
+
+    def test_close_reclaims_only_that_pr_including_caches_managed_by_other_actions(self):
+        now = datetime.now(timezone.utc)
+        branch = "refs/pull/42/merge"
+        caches = [
+            dict(ref=ref, key=key, createdAt=now.isoformat(), lastAccessedAt=now.isoformat())
+            for ref in (branch, "refs/pull/420/merge", "refs/heads/master", "refs/heads/candidate/a")
+            for key in ("gradle-home-v2-one", "node-cache-abc", "nix-nori-cli-abc", "other")
+        ]
+        self.assertCountEqual(stale(caches, now, closed={branch}), caches[:4])
+
     def test_only_older_copies_of_the_same_package_or_registry_expire(self):
         now = datetime.now(timezone.utc)
 
