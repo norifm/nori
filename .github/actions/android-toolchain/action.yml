@@ -45,12 +45,15 @@ runs:
         version=28.2.13676358
         root="$ANDROID_HOME"
         if [[ ! -f "$root/ndk/$version/source.properties" ]]; then
-          # Keep concurrent sdkmanager installations in separate roots.
+          install=()
           if [[ "$EMULATOR" == true ]]; then
+            # Install alongside the emulator in a separate SDK root. Gradle needs it first.
             root="$RUNNER_TEMP/ndk-sdk"
             mkdir -p "$root"
+            install=(.github/actions/background.sh start ndk)
+            echo "NORI_NDK_PENDING=true" >> "$GITHUB_ENV"
           fi
-          (set +o pipefail; yes 2>/dev/null | sdkmanager --sdk_root="$root" "ndk;$version" >/dev/null)
+          "${install[@]}" bash -e -c 'set +o pipefail; yes 2>/dev/null | sdkmanager --sdk_root="$1" "ndk;$2" >/dev/null' -- "$root" "$version"
         fi
         echo "ANDROID_NDK_HOME=$root/ndk/$version" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$root/ndk/$version" >> "$GITHUB_ENV"
