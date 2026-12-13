@@ -194,13 +194,19 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: Start the X11 and Wayland sessions
+        id: sessions
+        run: |
+          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
+          # Keep the control build separate from any binaries Cargo builds for tests.
+          cp target/debug/nori-desktop "$RUNNER_TEMP/nori-desktop"
+          NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
       - env:
           TMPDIR: /dev/shm
         run: cargo nextest run --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
-        run: |
-          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control
-          tools/desktop-window-check.sh
+        if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
+        run: .github/actions/background.sh wait sessions
       - uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
