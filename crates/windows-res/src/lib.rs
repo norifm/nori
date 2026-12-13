@@ -19,6 +19,8 @@ pub struct About<'a> {
 /// Windows; called from a build script.
 pub fn embed(about: &About, icon: &Path) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        // Without an input Cargo reruns the script on every edit to the client.
+        println!("cargo:rerun-if-changed=build.rs");
         return;
     }
     println!("cargo:rerun-if-changed={}", icon.display());
