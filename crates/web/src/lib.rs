@@ -1609,8 +1609,7 @@ impl Nori {
             eq_status: nori_core::settings_model::eq_status(&prefs, false),
             offload_paused: false,
             lyrics_sources: Vec::new(),
-            beat_model: nori_core::settings_model::BeatModel::Unavailable,
-            beat_model_mb: 0,
+            uses_beat_model: false,
         };
         let client = self.client();
         let core = client.as_ref().map(|c| c.core());

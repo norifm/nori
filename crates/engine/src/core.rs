@@ -1094,7 +1094,7 @@ impl Measurer {
                 if !self.plan.lock().worth(id, bytes, asked_to_listen) {
                     continue;
                 }
-                let listen = asked_to_listen && model.ready(&client);
+                let listen = model.ready(core, asked_to_listen);
                 if asked_to_listen {
                     core.session.planner.set_beats_read(listen);
                 }
@@ -1292,7 +1292,9 @@ impl Analyses {
 
     /// The heap the loaded beat model holds (1 where the heap is not counted); 0 when none is loaded.
     pub fn model_bytes(&self) -> u64 {
-        self.models.held.load(Ordering::Relaxed)
+        // Sampling memory must never make this thread the model's last owner.
+        let Some(loaded) = self.models.loaded.try_lock() else { return 0 };
+        if loaded.model.strong_count() == 0 { 0 } else { loaded.bytes }
     }
 
     /// Songs measured as they arrived and stored (perf report, tests).
@@ -1424,10 +1426,13 @@ impl Heard for AsItComes {
 /// Songs the beat model reads: the current and the next (the next mix needs no more).
 const LISTEN_AHEAD: usize = 2;
 
+fn beats_enabled(core: &Core) -> bool {
+    beats::AVAILABLE && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false)
+}
+
 /// The songs of `ids` for the beat model; none when it is off or not built.
 fn listen_to(core: &Core, ids: &[ItemKey], missing: &[ItemKey]) -> Vec<ItemKey> {
-    let wanted = beats::AVAILABLE && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false);
-    if !wanted {
+    if !beats_enabled(core) {
         return Vec::new();
     }
     let near = &ids[..ids.len().min(LISTEN_AHEAD)];
@@ -1447,12 +1452,16 @@ struct Job<'m, 'a> {
 
 /// Runs Beat This! over each unread end of `id`; returns whether an end was checked, which a plan waits for.
 pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) -> bool {
-    let Some(beats_model) = model.model() else { return false };
-    let Ok(Some(row)) = core.analysis_get(id.clone()) else { return false };
+    let Some(beats_model) = &model.loaded else { return false };
     let _one = model.models.running.lock();
+    // The other worker may have finished this song while we waited.
+    let Ok(Some(row)) = core.analysis_get(id.clone()) else { return false };
     let rate = ends.rate();
     let mut checked = false;
     for end in [MixEnd::Intro, MixEnd::Outro] {
+        if !beats_enabled(core) {
+            break;
+        }
         if !beats::needs_end(&row, end) {
             continue;
         }
@@ -1465,11 +1474,7 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
         let grid = match beats::window(&row, end, have) {
             Some((from, to)) => {
                 let at = |ms: i64| ((ms - start_ms) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-                // A read that fails leaves the end checked like one it was not sure of: it would fail again.
-                beats_model.read(&x[at(from)..at(to)], rate, end, from).unwrap_or_else(|e| {
-                    nori_core::alog::info(&format!("beat model on the {end:?} of {id}: {e}"));
-                    None
-                })
+                beats_model.read(&x[at(from)..at(to)], rate, end, from)
             }
             None => None,
         };
@@ -1492,114 +1497,101 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
     checked
 }
 
-/// The beat model's runs for one [`Analyses`]: one at a time (each holds tens of megabytes), and the heap
-/// the loaded model holds, for the memory report.
+/// The queue and download workers share one copy of the weights. Only one window's
+/// temporary buffers are live at a time. The last worker to finish releases the model.
 #[derive(Default)]
 pub(crate) struct Models {
     running: Mutex<()>,
-    /// The loaded model's heap growth (1 where the heap is not counted); 0 when none is loaded.
-    held: AtomicU64,
+    loaded: Mutex<LoadedModel>,
 }
 
-/// The beat model for a thread's life: loaded on first need, tried once per thread.
+#[derive(Default)]
+struct LoadedModel {
+    model: std::sync::Weak<BeatModel>,
+    bytes: u64,
+}
+
 pub(crate) struct Model<'a> {
-    load: Load,
     models: &'a Models,
-}
-
-/// Where the thread's beat model stands.
-enum Load {
-    Untried,
-    /// Tried: not there, or it would not load.
-    Missing,
-    Loaded(BeatModel),
+    loaded: Option<Arc<BeatModel>>,
 }
 
 impl Model<'_> {
     pub(crate) fn new(models: &Models) -> Model<'_> {
-        Model { load: Load::Untried, models }
+        Model { models, loaded: None }
     }
 
-    /// Whether the model is loaded, loading it on first call.
-    pub(crate) fn ready(&mut self, client: &Client) -> bool {
-        if let Load::Untried = self.load {
-            self.load = match BeatModel::load(client) {
-                Some((model, bytes)) => {
-                    self.models.held.store(bytes, Ordering::Relaxed);
-                    Load::Loaded(model)
-                }
-                None => Load::Missing,
-            };
+    pub(crate) fn ready(&mut self, core: &Core, requested: bool) -> bool {
+        if !requested || !beats_enabled(core) {
+            self.release();
+            return false;
         }
-        self.loaded()
+        #[cfg(feature = "neural-beats")]
+        self.loaded.get_or_insert_with(|| self.models.acquire());
+        self.loaded.is_some()
     }
 
-    pub(crate) fn loaded(&self) -> bool {
-        matches!(self.load, Load::Loaded(_))
-    }
-
-    fn model(&self) -> Option<&BeatModel> {
-        match &self.load {
-            Load::Loaded(m) => Some(m),
-            Load::Untried | Load::Missing => None,
-        }
-    }
-}
-
-impl Drop for Model<'_> {
-    /// Frees the model and returns its pages.
-    fn drop(&mut self) {
-        let loaded = matches!(std::mem::replace(&mut self.load, Load::Missing), Load::Loaded(_));
-        if loaded {
-            self.models.held.store(0, Ordering::Relaxed);
+    fn release(&mut self) {
+        #[cfg(feature = "neural-beats")]
+        if let Some(model) = self.loaded.take().and_then(Arc::into_inner) {
+            drop(model);
             crate::arriving::give_memory_back();
         }
     }
 }
 
-/// Beat This! through tract (`neural-beats`).
-#[cfg(feature = "neural-beats")]
-pub(crate) struct BeatModel(nori_player::automix::neural::BeatThis);
-
-#[cfg(feature = "neural-beats")]
-impl BeatModel {
-    /// The model and the heap it took (1 where the heap is not counted).
-    fn load(client: &Client) -> Option<(BeatModel, u64)> {
-        let file = nori_core::model_download::ensure(client)?;
-        let t0 = nori_time::Instant::now();
-        let before = nori_core::heap::live_bytes();
-        let loaded = nori_core::model_download::read(&file).and_then(|bytes| nori_player::automix::neural::BeatThis::from_weights(&bytes).map_err(|e| e.to_string()));
-        match loaded {
-            Ok(m) => {
-                let bytes = before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64);
-                nori_core::alog::info(&format!("beat model loaded in {} ms, {} KB", t0.elapsed().as_millis(), bytes / 1024));
-                Some((BeatModel(m), bytes))
-            }
-            Err(e) => {
-                nori_core::alog::info(&format!("loading the beat model: {e}"));
-                None
-            }
-        }
-    }
-
-    fn read(&self, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> Result<Option<beats::EndGrid>, String> {
-        beats::read(&self.0, x, rate, end, from_ms)
+impl Drop for Model<'_> {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
-/// Without `neural-beats`: never loaded.
-#[cfg(not(feature = "neural-beats"))]
-pub(crate) struct BeatModel;
+struct BeatModel {
+    #[cfg(feature = "neural-beats")]
+    tracker: nori_player::automix::neural::BeatThis,
+}
 
-#[cfg(not(feature = "neural-beats"))]
+#[cfg(feature = "neural-beats")]
+impl Models {
+    fn acquire(&self) -> Arc<BeatModel> {
+        let mut current = self.loaded.lock();
+        if let Some(model) = current.model.upgrade() {
+            return model;
+        }
+        let before = nori_core::heap::live_bytes();
+        let tracker = nori_player::automix::neural::BeatThis::bundled();
+        let bytes = before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64);
+        let model = Arc::new(BeatModel { tracker });
+        *current = LoadedModel { model: Arc::downgrade(&model), bytes };
+        model
+    }
+}
+
 impl BeatModel {
-    fn load(_: &Client) -> Option<(BeatModel, u64)> {
+    #[cfg(feature = "neural-beats")]
+    fn read(&self, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> Option<beats::EndGrid> {
+        beats::read(&self.tracker, x, rate, end, from_ms)
+    }
+
+    #[cfg(not(feature = "neural-beats"))]
+    fn read(&self, _: &[f32], _: u32, _: MixEnd, _: i64) -> Option<beats::EndGrid> {
         None
     }
+}
 
-    fn read(&self, _: &[f32], _: u32, _: MixEnd, _: i64) -> Result<Option<beats::EndGrid>, String> {
-        Ok(None)
-    }
+#[cfg(all(test, feature = "neural-beats"))]
+#[test]
+fn workers_share_the_model_only_while_active() {
+    let analyses = Analyses::new(|| None);
+    let models = &analyses.models;
+    let mut queue = Model { models, loaded: Some(models.acquire()) };
+    let downloads = Model { models, loaded: Some(models.acquire()) };
+    assert!(Arc::ptr_eq(queue.loaded.as_ref().unwrap(), downloads.loaded.as_ref().unwrap()));
+    assert!(analyses.model_bytes() > 0);
+    queue.release();
+    assert!(analyses.model_bytes() > 0);
+    drop(downloads);
+    assert_eq!(analyses.model_bytes(), 0);
 }
 
 /// Plays along with a jam's host (a [`nori_core::remote::Follower`]'s lead): the host's songs queued

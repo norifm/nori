@@ -27,12 +27,7 @@ val shipping = gradle.startParameter.taskNames.any { t -> listOf("release", "per
 val emulatorAbi = if (System.getProperty("os.arch") in listOf("aarch64", "arm64")) "arm64-v8a" else "x86_64"
 val rustTargets = (project.findProperty("rustTargets") as String? ?: if (shipping) "arm64-v8a" else emulatorAbi).split(",")
 val rustProfile = project.findProperty("rustProfile") as String? ?: if (shipping) "dist" else "android-dev"
-// Cargo features of the core. `neural-beats` builds in tract for AutoMix's beat model
-// and the model's graph, without weights: with AutoMix on the core fetches the weights from the model's
-// authors once (crates/core/src/model_download.rs), and nothing of them is in the APK.
-// Every build has it, release included (the owner's call, 2026-09-26): it makes the arm64 APK about 15.7 MB
-// bigger (the library 9.6 to 25.3 MB). `-PrustFeatures=` (empty) leaves it out of any build: no tract in the
-// library, and AutoMix keeps the classic beat grids.
+// AutoMix analyzes beats offline. Use -PrustFeatures= for classical beat grids only.
 val rustFeatures = project.findProperty("rustFeatures") as String? ?: "neural-beats"
 // `-PrustJniLibs=<dir>`: the core already built, one directory per ABI (the release workflow builds each ABI on its
 // own runner); cargo is not run.
@@ -151,7 +146,7 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
 val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-core/**", "i-slint-renderer-skia/**") })
 // Match the API crates in crates/android/build.rs. The android modules implement hand-written JNI.
 // Keep the crate root and its config for UniFFI's namespace.
-val bindingCrates = listOf("core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
+val bindingCrates = listOf("core", "model", "db", "net", "library", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
     bindingCrates.forEach { include("$it/src/**", "$it/Cargo.toml", "$it/uniffi.toml", "$it/build.rs") }
     include("*/Cargo.toml", "android/src/lib.rs", "android/uniffi.toml", "android/build.rs")

@@ -6,7 +6,6 @@ import dev.nori.music.app.R
 import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.library.TextIndex
 import dev.nori.music.ffi.model.MusicFolder
-import dev.nori.music.ffi.settings.BeatModel
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.EqStatus
 import dev.nori.music.ffi.settings.KeyAction
@@ -539,12 +538,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
 
     /** The line under a setting: only where it says how things stand now, never what the setting does. */
     fun detail(name: String): String = when (name) {
-        "autoMix" -> when (val model = s.beatModel) {
-            BeatModel.Unavailable, BeatModel.Unused -> ""
-            is BeatModel.Failed -> say.beatFailure(model.why)
-            BeatModel.Downloading -> str(R.string.settings_beat_model_downloading, s.beatModelMb.toInt())
-            else -> str(R.string.settings_beat_model_cost)
-        }
+        "autoMix" -> if (s.usesBeatModel) str(R.string.settings_beat_model_cost) else ""
         "bitPerfect" -> bitPerfectWords(f.dac)
         "offload" -> if (f.dac.device != null) str(R.string.settings_offload_usb) else if (s.offloadPaused) str(R.string.settings_offload_paused) else ""
         else -> ""

@@ -309,15 +309,13 @@ impl SettingsStore {
     }
 }
 
-/// The live settings of one app, empty (the defaults) until opened, and the beat model's file, which
-/// follows its switch. The platform holds one for the app and hands it to the queue's session.
+/// One app's settings. The platform shares them with the queue's session.
 #[derive(Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Settings {
     kept: RwLock<Option<SettingsStore>>,
     /// Where the settings' writes run, and other app database writes off the caller's thread.
     pub writer: Writer,
-    pub model: nori_automix::beat_model::ModelFile,
     /// What enabled plugins lay over the settings; never stored.
     layer: Mutex<crate::overrides::Layer>,
     /// Told the settings before and after each change, while a plugin hears of them.
@@ -590,16 +588,12 @@ impl Settings {
         }
     }
 
-    /// `f` over the open settings, the beat model's file following AutoMix under the same lock, so
-    /// concurrent edits reach it in the order they were kept.
+    /// Notify the watcher after releasing the settings lock.
     fn write<R>(&self, f: impl FnOnce(&mut Option<SettingsStore>) -> R) -> R {
         let watch = self.watch.read().clone();
         let mut k = self.kept.write();
         let before = watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.clone()));
         let r = f(&mut k);
-        if let Some(s) = k.as_ref() {
-            self.model.switched(s.prefs.auto_mix.on(), &self.writer);
-        }
         let after = k.as_ref().map(|s| s.prefs.clone());
         drop(k);
         if let (Some(watch), Some(before), Some(after)) = (watch, before, after) {

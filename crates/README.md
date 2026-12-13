@@ -5,7 +5,7 @@ for how the crates work together and [where to change things](../docs/developers
 
 | crate | Responsibility |
 |---|---|
-| player | Decoding, effects, transitions, AutoMix, queue order and audio policy without I/O |
+| player | Decoding, effects, transitions, AutoMix including the optional beat model, queue order and audio policy without I/O |
 | engine | Playback thread, sources, demux, output ring, offload and stream cache |
 | core | Per-profile Core, Subsonic client and providers |
 | host | Shared sessions, queue persistence, remote control, index sync and media controls |
@@ -13,7 +13,7 @@ for how the crates work together and [where to change things](../docs/developers
 | db | SQLite, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |
 | library | Browsing, search, mixes, playlists, layouts, menus and car tree |
-| automix | Analysis store, transition planner and beat model |
+| automix | Analysis store and transition planner |
 | local | File discovery, tags, fingerprints and identity across moves |
 | stretch | Signalsmith time stretch and pitch shift |
 | cert, backup | Client certificates and encrypted backups |

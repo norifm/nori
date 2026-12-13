@@ -37,8 +37,6 @@ pub mod sources;
 pub mod mixed_playlists;
 pub mod imported;
 mod favorites;
-#[cfg(feature = "neural-beats")]
-pub mod model_download;
 pub mod report;
 pub mod share;
 
@@ -56,7 +54,6 @@ pub use nori_backup as backup;
 #[cfg(feature = "cert")]
 pub use nori_cert as cert;
 pub use nori_local as local;
-pub use nori_automix::beat_model;
 pub use nori_devices::{autoeq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
@@ -372,7 +369,8 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
-        session.settings.model.set_home(&db_path);
+        #[cfg(feature = "neural-beats")]
+        automix::remove_downloaded_weights(&db_path);
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),

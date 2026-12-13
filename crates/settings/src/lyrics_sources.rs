@@ -374,7 +374,7 @@ mod tests {
         let cleared = set_by_name(&changed, "lyricsKey:PAXSENIX_SPOTIFY", "").unwrap().prefs;
         assert!(cleared.paxsenix_key.is_empty() && !cleared.lyrics_on.iter().any(|s| s.needs_key()), "cleared: both off");
         assert!(set_by_name(&cleared, "lyricsService:PAXSENIX_SPOTIFY", "false").is_some(), "off is always taken");
-        let state = crate::settings_model::state(&changed, crate::settings_model::Output::default(), &nori_automix::beat_model::ModelFile::default());
+        let state = crate::settings_model::state(&changed, crate::settings_model::Output::default());
         let spotify = state.lyrics_sources.iter().find(|s| s.id == "PAXSENIX_SPOTIFY").unwrap();
         assert!(spotify.needs_key && spotify.key_set);
         assert!(!state.values.contains_key("paxSenixKey"), "the key is never a value shown or reported");
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(keyed.lyrics_on, [LyricsService::BetterLyrics], "on once given");
         let cleared = set_by_name(&keyed, "lyricsKey:BETTER_LYRICS", "").unwrap().prefs;
         assert!(cleared.better_lyrics_key.is_empty() && cleared.lyrics_on == [LyricsService::BetterLyrics], "no key, still on");
-        let state = |p: &StoredPrefs| crate::settings_model::state(p, crate::settings_model::Output::default(), &nori_automix::beat_model::ModelFile::default());
+        let state = |p: &StoredPrefs| crate::settings_model::state(p, crate::settings_model::Output::default());
         let row = |p: &StoredPrefs| state(p).lyrics_sources.into_iter().find(|s| s.id == "BETTER_LYRICS").unwrap();
         assert!(!row(&keyed).needs_key && row(&keyed).key_set);
         assert!(!row(&cleared).key_set);

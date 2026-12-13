@@ -7,7 +7,6 @@ import dev.nori.music.downloads.DownloadSourceUnavailable
 import dev.nori.music.downloads.DownloadSubmission
 import dev.nori.music.ffi.JamException
 import dev.nori.music.ffi.JamJoin
-import dev.nori.music.ffi.automix.BeatFailure
 import dev.nori.music.ffi.backup.BackupException
 import dev.nori.music.ffi.backup.RestoreWarning
 import dev.nori.music.ffi.model.CoreException
@@ -821,19 +820,6 @@ class Say(private val r: Resources) {
             },
         ) else null
     }
-
-    fun beatFailure(failure: BeatFailure): String = r.getString(
-        R.string.settings_beat_model_failed,
-        r.getString(
-            when (failure) {
-                BeatFailure.NETWORK -> R.string.settings_beat_model_network
-                BeatFailure.HTTP -> R.string.settings_beat_model_http
-                BeatFailure.INVALID_RESPONSE -> R.string.settings_beat_model_invalid_response
-                BeatFailure.WRONG_FILE -> R.string.settings_beat_model_wrong_file
-                BeatFailure.STORAGE -> R.string.settings_beat_model_storage
-            },
-        ),
-    )
 
     fun menuFailure(e: Throwable): String = r.getString(
         when (e) {

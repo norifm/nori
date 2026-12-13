@@ -7587,7 +7587,7 @@ impl App {
             ui.set_settings(if plugins {
                 crate::settings::plugin_rows(&self.plugged, &prefs, &self.facts, today)
             } else {
-                crate::settings::rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, tab, today)
+                crate::settings::rows(&prefs, &self.facts, self.kinds(), &self.plugged, tab, today)
             });
         }
         if view == View::Equalizer {
@@ -7595,7 +7595,7 @@ impl App {
             self.eq_extras();
         }
         if view == View::HomeRows {
-            ui.set_sub_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+            ui.set_sub_rows(crate::settings::home_rows(&prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
         self.setup_rows_shown(&prefs, today);
     }
@@ -7644,10 +7644,9 @@ impl App {
     /// or the last page's season and appearance.
     fn setup_rows_shown(&self, prefs: &nori_core::settings::StoredPrefs, today: crate::look::Today) {
         use nori_core::setup::SetupStep;
-        let model = &self.root.app.settings.model;
         let rows = match self.setup.as_ref().map(|s| s.step()) {
-            Some(SetupStep::Look) => crate::settings::setup_look_rows(model, prefs, &self.facts, self.kinds(), &self.plugged, today),
-            Some(SetupStep::Online) => crate::settings::setup_online_rows(model, prefs, &self.facts, self.kinds(), &self.plugged, today),
+            Some(SetupStep::Look) => crate::settings::setup_look_rows(prefs, &self.facts, self.kinds(), &self.plugged, today),
+            Some(SetupStep::Online) => crate::settings::setup_online_rows(prefs, &self.facts, self.kinds(), &self.plugged, today),
             _ => ModelRc::default(),
         };
         self.ui().set_setup_rows(rows);
@@ -8128,7 +8127,7 @@ impl App {
         if kind == crate::settings::HOME_ROW {
             return self.setting("homeMove", &format!("{id}:{by}"));
         }
-        let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default(), &self.root.app.settings.model);
+        let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default());
         let order: Vec<String> = s.lyrics_sources.into_iter().map(|x| x.id).collect();
         let Some(at) = order.iter().position(|x| x == id) else { return };
         let to = (at as i32 + by).clamp(0, order.len() as i32 - 1) as usize;
@@ -9637,7 +9636,7 @@ pub(crate) mod tests {
         let mut prefs = nori_core::settings::StoredPrefs::default();
         for (folder, label, choice) in [(None, "App storage", 1), (Some("/Volumes/SD Card/Music"), "/Volumes/SD Card/Music", 0)] {
             prefs.download_folders.selected = folder.map(str::to_string);
-            ui.set_settings(settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today::now()));
+            ui.set_settings(settings::rows(&prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today::now()));
             let shot = settled(&ui);
             let row = ui.get_settings().iter().find(|r| r.name == settings::DOWNLOAD_FOLDER).expect("folder choice");
             assert_eq!(row.title, "Download location");
@@ -9787,7 +9786,7 @@ pub(crate) mod tests {
             Rc::new(move || {
                 let ui = ui.unwrap();
                 let prefs = settings.current().unwrap();
-                ui.set_settings(crate::settings::rows(&settings.model, &prefs, &facts, &kinds, &plugged, tab, today));
+                ui.set_settings(crate::settings::rows(&prefs, &facts, &kinds, &plugged, tab, today));
             })
         };
         refresh();
@@ -10980,7 +10979,7 @@ pub(crate) mod tests {
         ui.set_first_run_words(words::first_run());
         ui.set_setup_open(true);
         setup.show(&ui);
-        let rows = crate::settings::setup_online_rows(&Default::default(), &nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), today);
+        let rows = crate::settings::setup_online_rows(&nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), today);
         let names: Vec<String> = rows.iter().map(|r| r.name.to_string()).filter(|n| !n.is_empty()).collect();
         assert_eq!(names, ["lyricsOnline", "autoEqDownload", "similarListenBrainz"]);
         ui.set_setup_rows(rows);
@@ -11513,7 +11512,7 @@ pub(crate) mod tests {
         let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Lyrics)).unwrap() as i32;
         ui.set_view(View::Settings);
-        ui.set_settings(crate::settings::rows(&Default::default(), &nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
+        ui.set_settings(crate::settings::rows(&nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
         let moved = Rc::new(RefCell::new(Vec::new()));
         let seen = moved.clone();
         ui.on_row_placed(move |kind, id, by| seen.borrow_mut().push((kind, id.to_string(), by)));
@@ -11555,7 +11554,7 @@ pub(crate) mod tests {
         let rows = |guest: bool| {
             let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(guest), ..Default::default() };
             let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers)).unwrap() as i32;
-            crate::settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false })
+            crate::settings::rows(&prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false })
         };
         let moved = Rc::new(RefCell::new(Vec::new()));
         let seen = moved.clone();
@@ -11610,7 +11609,7 @@ pub(crate) mod tests {
         let prefs = nori_core::settings::StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "a".into(), ..Default::default() };
         let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers)).unwrap() as i32;
-        ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
+        ui.set_settings(crate::settings::rows(&prefs, &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
         // Only c takes a.
         ui.global::<crate::ProfileDrops>().on_takes(|held, onto| held == "a" && onto == "c");
         let did = Rc::new(RefCell::new(Vec::new()));
@@ -14548,7 +14547,7 @@ pub(crate) mod tests {
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Profiles"), SharedString::from("Sound"), SharedString::from("Appearance")])));
         let shown = |folded: Vec<String>| {
             let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), folded, ..Default::default() };
-            ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &kinds, &plugged, 0, today));
+            ui.set_settings(crate::settings::rows(&prefs, &facts, &kinds, &plugged, 0, today));
             settled(&ui)
         };
         ui.show().unwrap();

@@ -3,9 +3,7 @@
 //! its two windows run. Counted by a global allocator of this binary's own (the live bytes and their peak), so the
 //! figures are the Rust heap's exactly, not the process's RSS.
 //!
-//! Needs the model: `NORI_BEAT_THIS=<beat-this-small0-v1.onnx> cargo test -p nori-player --features neural-beats
-//! --test neural_memory -- --nocapture` (the export with its weights in it, as the app's build makes it for the
-//! assets: android/core/build/generated/beatModel). Without it, or without the feature, the test says so and passes.
+//! `cargo test -p nori-player --features neural-beats --test neural_memory -- --nocapture`
 
 #![cfg(feature = "neural-beats")]
 
@@ -61,10 +59,10 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static A: Peak = Peak;
 
-/// The process's resident memory now, MB (what a PSS reading follows), from /proc.
-fn rss_mb() -> f64 {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    s.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
+fn rss_mb() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = s.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    Some(line.split_whitespace().next()?.parse::<f64>().ok()? / 1024.)
 }
 
 /// Freed memory back to the system, as nori-engine's measurer does once the model has read a song
@@ -137,7 +135,7 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
         };
         let n = (30 * rate as usize).min(x.len());
         let piece = if end == MixEnd::Intro { &x[..n] } else { &x[x.len() - n..] };
-        let g = beats::read(model, piece, rate, end, start_ms).expect("the model runs");
+        let g = beats::read(model, piece, rate, end, start_ms);
         assert!(g.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
         windows += 1;
     }
@@ -150,36 +148,37 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
 
 #[test]
 fn beat_model_heap_is_bounded() {
-    let Ok(path) = std::env::var("NORI_BEAT_THIS") else {
-        eprintln!("no model in NORI_BEAT_THIS: skipped");
-        return;
-    };
-    let bytes = std::fs::read(&path).expect("the model file");
-    eprintln!("resident {:.1} MB before the model", rss_mb());
+    if let Some(resident) = rss_mb() {
+        eprintln!("resident {resident:.1} MiB before the model");
+    }
     let base = mark();
-    let model = BeatThis::from_bytes(&bytes).expect("the model loads");
-    drop(bytes);
+    let model = BeatThis::bundled();
     let loaded = LIVE.load(Ordering::Relaxed) - base;
     let load_peak = peak() - base;
-    eprintln!("model: {:.1} MB held once loaded, {:.1} MB at the peak of loading", mb(loaded), mb(load_peak));
+    eprintln!("model: {:.1} MiB held once loaded, {:.1} MiB at the peak of loading", mb(loaded), mb(load_peak));
+    assert!(load_peak < 10 << 20, "model load held {:.1} MiB", mb(load_peak));
     let mut runs = Vec::new();
     for secs in [360, 900] {
         let [decoded, run, left] = measure(&model, secs);
         eprintln!(
-            "{} min song: decode into the analyser and the ends {:.1} MB, the two windows {:.1} MB over them, {:.1} MB left after",
+            "{} min song: decode into the analyzer and the ends {:.1} MiB, the two windows {:.1} MiB over them, {:.1} MiB left after",
             secs / 60,
             mb(decoded),
             mb(run),
             mb(left)
         );
+        assert!(run < 32 << 20, "analysis allocated {:.1} MiB above the input", mb(run));
         runs.push(run);
         let held = rss_mb();
         give_back();
-        eprintln!("  resident {held:.1} MB after the song, {:.1} MB once freed memory is handed back", rss_mb());
+        if let (Some(held), Some(trimmed)) = (held, rss_mb()) {
+            eprintln!("  resident {held:.1} MiB after the song, {trimmed:.1} MiB once freed memory is handed back");
+        }
     }
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
-    eprintln!("after the model is dropped: {:.1} MB", mb(after));
+    eprintln!("after the model is dropped: {:.1} MiB", mb(after));
+    assert!(after < 1 << 20, "model retained {:.1} MiB after drop", mb(after));
     // The model's run does not grow with the song: both windows are 30 s whatever its length.
     assert!((runs[1] - runs[0]).abs() < 4 << 20, "a longer song costs the model no more: {runs:?}");
 }

@@ -239,7 +239,7 @@ impl Analyses {
 
     fn run(&self) {
         crate::arriving::lower_priority();
-        // Loaded by the first song that needs it, dropped with the thread.
+        // Share the model across consecutive songs that need it.
         let mut model = Model::new(&self.models);
         loop {
             let next = self.read_back.line.lock().next(|id| self.arrivals.lock().has(id));
@@ -284,9 +284,8 @@ impl Analyses {
             return finish(core, id);
         };
         tracker.with(|t| t.working(id, if classical { Work::Analysis } else { Work::Beats }));
-        let listen_now = read && model.ready(&client);
+        let listen_now = model.ready(core, read);
         if read && !listen_now {
-            nori_core::alog::info(&format!("reading {id} back: the beat model is not here"));
             tracker.with(|t| t.work_done(id, Work::Beats));
             if !classical {
                 return;
@@ -310,7 +309,7 @@ impl Analyses {
             tracker.with(|t| t.work_done(id, Work::Analysis));
         }
         if listen_now {
-            if let (true, Some(mut ends)) = (model.loaded(), ends) {
+            if let Some(mut ends) = ends {
                 if classical {
                     tracker.with(|t| t.working(id, Work::Beats));
                 }

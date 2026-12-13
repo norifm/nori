@@ -5,7 +5,7 @@
 use crate::i18n_gen::{tr, tr_plural};
 use crate::text;
 use nori_core::settings::{season_follow_value, EqLevel, EqMode, ProfileIcon, ProfilePlace, SavedServer, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
-use nori_core::settings_model::{self, BeatModel, EqStatus, KeyAction, LyricsSource, SettingKind, SettingsState};
+use nori_core::settings_model::{self, EqStatus, KeyAction, LyricsSource, SettingKind, SettingsState};
 use nori_core::settings_pages::{self, PageFacts, RowItem, SectionId, SettingsAction, SettingsClient, SettingsLink, SettingsNote, SettingsPage, SettingsPart};
 use nori_core::numbers::{self, POINT};
 use nori_core::providers::Kinds;
@@ -460,7 +460,7 @@ impl SettingsView {
     /// Every group's page, built if not cached.
     pub fn pages(&mut self, prefs: &StoredPrefs) -> &[Page] {
         if self.pages.is_none() {
-            let state = settings_model::state(prefs, settings_model::Output::default(), &self.own.shared.settings.model);
+            let state = settings_model::state(prefs, settings_model::Output::default());
             let today = Day::now();
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
@@ -867,7 +867,7 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
 /// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as Settings'
 /// choice rows, each with whether it is on.
 pub fn queue_settings(p: &StoredPrefs, elsewhere: bool) -> Vec<(Row, bool)> {
-    let state = settings_model::state(p, settings_model::Output::default(), &Default::default());
+    let state = settings_model::state(p, settings_model::Output::default());
     settings_model::queue_settings(p.clone(), elsewhere)
         .into_iter()
         .map(|q| {
@@ -882,7 +882,7 @@ pub fn queue_settings(p: &StoredPrefs, elsewhere: bool) -> Vec<(Row, bool)> {
 /// The first run's look: the Look page's season and theme sections, as Settings draws them for the
 /// profile's `rules`; `dark`: the interface is dark.
 pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::browse::ProfileRules, today: Day) -> Vec<Section> {
-    let state = settings_model::state(p, settings_model::Output::default(), &own.shared.settings.model);
+    let state = settings_model::state(p, settings_model::Output::default());
     let facts = Facts { rules, ..Facts::default() };
     let theme = section_title(SectionId::Theme);
     page(Gid::Core(SettingsPage::Look), p, &state, &facts, &Own { dark, ..own.clone() }, today)
@@ -900,7 +900,7 @@ pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::brow
 
 /// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.
 pub fn setup_online(p: &StoredPrefs, own: &Own, rules: nori_core::browse::ProfileRules, today: Day) -> Vec<Section> {
-    let state = settings_model::state(p, settings_model::Output::default(), &own.shared.settings.model);
+    let state = settings_model::state(p, settings_model::Output::default());
     core_sections(SettingsPage::SetupOnline, p, &state, &Facts { rules, ..Facts::default() }, own, today)
 }
 
@@ -1428,13 +1428,8 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
     let title = match name {
         "crossfadeSec" => tr("Crossfade"),
         "autoMix" => {
-            let state = match &s.beat_model {
-                BeatModel::Unavailable | BeatModel::Unused => String::new(),
-                BeatModel::Failed { why } => text::beat_failure(*why),
-                BeatModel::Downloading => tr("Downloading the beat model (about {name} MB)…").replace("{name}", &s.beat_model_mb.to_string()),
-                BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
-            };
-            return ("Automix".into(), state);
+            let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
+            return ("Automix".into(), detail.into());
         }
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),
@@ -2108,7 +2103,7 @@ mod tests {
     fn the_look_picks_a_season_and_follows_the_calendar_under_it() {
         let look = |season, theme| {
             let prefs = StoredPrefs { season, theme, ..StoredPrefs::default() };
-            let state = settings_model::state(&prefs, settings_model::Output::default(), &nori_core::settings_store::Settings::default().model);
+            let state = settings_model::state(&prefs, settings_model::Output::default());
             page(Gid::Core(SettingsPage::Look), &prefs, &state, &Facts::default(), &Own { paint: true, dark: true, ..Own::default() }, DAY).sections
         };
         // The seasons first, under their own title, each its value, whether it is worn and picked.
@@ -2164,7 +2159,7 @@ mod tests {
     #[test]
     fn a_guest_sees_only_this_computers_settings() {
         let prefs = StoredPrefs { servers: vec![nori_core::settings::SavedServer { id: "a".into(), ..Default::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let state = settings_model::state(&prefs, settings_model::Output::default(), &nori_core::settings_store::Settings::default().model);
+        let state = settings_model::state(&prefs, settings_model::Output::default());
         let titles = |rules: nori_core::browse::ProfileRules| -> Vec<String> {
             let facts = Facts { folders: vec![MusicFolder { id: "1".into(), name: "A".into() }, MusicFolder { id: "2".into(), name: "B".into() }], rules, ..Facts::default() };
             let pages = GROUPS.iter().map(|g| page(g.id, &prefs, &state, &facts, &Own::default(), DAY));
@@ -2208,7 +2203,7 @@ mod tests {
     }
 
     fn every_row_with(prefs: &StoredPrefs, facts: &Facts) -> Vec<(&'static str, Row)> {
-        let state = settings_model::state(prefs, settings_model::Output::default(), &nori_core::settings_store::Settings::default().model);
+        let state = settings_model::state(prefs, settings_model::Output::default());
         GROUPS
             .iter()
             .flat_map(|g| page(g.id, prefs, &state, facts, &Own::default(), DAY).sections.into_iter().flat_map(move |s| s.rows.into_iter().map(move |r| (g.title, r))))
@@ -2300,7 +2295,7 @@ mod tests {
     fn music_folders_switch_from_all() {
         let server = nori_core::settings::SavedServer { id: "a".into(), ..Default::default() };
         let prefs = StoredPrefs { servers: vec![server], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let state = settings_model::state(&prefs, settings_model::Output::default(), &nori_core::settings_store::Settings::default().model);
+        let state = settings_model::state(&prefs, settings_model::Output::default());
         let facts = Facts { folders: vec![MusicFolder { id: "1".into(), name: "A".into() }, MusicFolder { id: "2".into(), name: "B".into() }], ..Facts::default() };
         let page = page(Gid::Core(SettingsPage::Servers), &prefs, &state, &facts, &Own::default(), DAY);
         let folders = page.sections.iter().find(|s| s.rows.iter().any(|r| matches!(r, Row::Toggle { switch: Switch::Stores(n, _), .. } if n == "musicFolders"))).unwrap();

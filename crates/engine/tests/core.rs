@@ -7,8 +7,6 @@ use nori_core::ItemKey;
 use nori_engine::core::{Analyses, CoreLibrary, Downloader, Measurer, Shelf, Whole};
 use nori_engine::{Body, ByteSource, Library, Source, Store};
 use nori_core::client::{Client, NetProfile};
-#[cfg(feature = "neural-beats")]
-use nori_core::transport::{Exchange, Transport, TransportError, TransportResponse};
 use nori_core::{Core, ServerConfig, Song};
 use parking_lot::Mutex;
 use std::io::{Cursor, Read};
@@ -142,10 +140,8 @@ fn downloads_and_measuring_over_core() {
     client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
     let store = Store::open(dir.join("music"), 64 << 20).unwrap();
     let audio = Arc::new(Audio::default());
-    // The client the analyses work through; the real model's test swaps it for one that serves it.
-    let current = Arc::new(Mutex::new(client.clone()));
-    let through = current.clone();
-    let analyses = Analyses::new(move || Some(through.lock().clone()));
+    let through = client.clone();
+    let analyses = Analyses::new(move || Some(through.clone()));
 
     let song = Song { id: "dl-1".into(), title: "One".into(), duration: 3, suffix: "mp3".into(), ..Default::default() };
     core.download_queue(vec![song.clone()]).unwrap();
@@ -205,6 +201,9 @@ fn downloads_and_measuring_over_core() {
     assert!(core.analysis_get(ItemKey::own("m-2")).unwrap().is_some(), "m-2 was measured once it was whole in the cache");
     drop(measurer);
 
+    let mut prefs = settings.current().unwrap();
+    prefs.auto_mix = nori_core::settings::AutoMixMode::Off;
+    settings.put(prefs);
     // From a client's disk in pieces: decoded once when whole; a failure is not retried per look.
     let beat = beat_wav();
     let pieces = dir.join("pieces");
@@ -254,18 +253,31 @@ fn downloads_and_measuring_over_core() {
     measurer.ask(Vec::new());
     assert!(!measurer.busy(), "nothing asked: nothing to measure");
 
-    // AutoMix's beat model without its file decodes nothing more and says why.
+    // Turning AutoMix on can check the ends of earlier songs without a network or model file.
+    let before = net.asked.lock().clone();
     let mut prefs = settings.current().unwrap();
     prefs.auto_mix = nori_core::settings::AutoMixMode::Dj;
     settings.put(prefs);
     measurer.ask(core.session.measure());
     settle(&measurer);
-    assert_eq!(measurer.decoded(), 3, "no song decoded again for a model that is not there");
-    if nori_core::automix::beats::AVAILABLE {
-        assert!(matches!(settings.model.state(), nori_core::automix::beat_model::State::Failed(_)));
-    }
+    assert_eq!(*net.asked.lock(), before, "no model download");
+    assert!(!dir.join("models").exists());
+    #[cfg(not(feature = "neural-beats"))]
+    assert_eq!(measurer.decoded(), 3, "without the model no song needs a second decode");
     #[cfg(feature = "neural-beats")]
-    listens_with_a_real_model(&core, &current, &dir, &measurer, &settle);
+    {
+        use nori_core::automix::beats::GRID_CHECKED;
+        assert_eq!(measurer.decoded(), 5);
+        for id in ["m-3", "m-4"] {
+            let a = core.analysis_get(ItemKey::own(id)).unwrap().unwrap();
+            assert!(a.intro_grid_source >= GRID_CHECKED && a.outro_grid_source >= GRID_CHECKED, "{id}: both ends read");
+        }
+        assert!(core.analysis_neural_missing(vec![ItemKey::own("m-3"), ItemKey::own("m-4")]).unwrap().is_empty());
+        measurer.ask(Vec::new());
+        measurer.ask(core.session.measure());
+        settle(&measurer);
+        assert_eq!(measurer.decoded(), 5, "a completed grid survives a repeat request");
+    }
     downloads_take_up_rightly(&core, &client, &store, &analyses);
 }
 
@@ -563,66 +575,6 @@ fn provider_next_fetched_ahead(client: &Arc<Client>, store: &Arc<Store>, analyse
     let mut asked = net.0.lock();
     while !asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))) && !net.1.wait_until(&mut asked, deadline).timed_out() {}
     assert!(asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))), "the provider's song is not fetched until it plays: {asked:?}");
-}
-
-/// Serves the Beat This! checkpoint at its URL; anything else is 404.
-#[cfg(feature = "neural-beats")]
-struct Authors(Vec<u8>, Mutex<Vec<String>>);
-
-#[cfg(feature = "neural-beats")]
-#[async_trait::async_trait]
-impl Transport for Authors {
-    async fn get(&self, url: String, _timeout_ms: u32) -> Result<TransportResponse, TransportError> {
-        let found = url == nori_core::automix::beat_model::CHECKPOINT_URL;
-        self.1.lock().push(url);
-        Ok(if found { TransportResponse { status: 200, body: self.0.clone(), headers: Vec::new() } } else { TransportResponse { status: 404, body: b"<html>not found</html>".to_vec(), headers: Vec::new() } })
-    }
-
-    async fn send(&self, _request: Exchange) -> Result<TransportResponse, TransportError> {
-        Ok(TransportResponse { status: 500, body: Vec::new(), headers: Vec::new() })
-    }
-
-    fn address_changed(&self) {}
-
-    fn network(&self) -> nori_core::transport::Network {
-        nori_core::transport::Network::Unmetered
-    }
-}
-
-/// The measurer with the real model: fetched, checked, converted and stored, then earlier songs decoded
-/// again for their ends. Needs the checkpoint:
-/// `NORI_BEAT_THIS_CKPT=<small0.ckpt> cargo test --release -p nori-engine --features neural-beats --test engine core_pieces::`.
-#[cfg(feature = "neural-beats")]
-fn listens_with_a_real_model(core: &Arc<Core>, current: &Mutex<Arc<Client>>, dir: &std::path::Path, measurer: &Arc<Measurer>, settle: &dyn Fn(&Measurer)) {
-    use nori_core::automix::beat_model::{self, State};
-    use nori_core::automix::beats::GRID_CHECKED;
-    let Some(ckpt) = std::env::var("NORI_BEAT_THIS_CKPT").ok().filter(|p| std::path::Path::new(p).is_file()) else {
-        eprintln!("no checkpoint in NORI_BEAT_THIS_CKPT: skipped");
-        return;
-    };
-    let authors = Arc::new(Authors(std::fs::read(ckpt).unwrap(), Mutex::new(Vec::new())));
-    *current.lock() = Client::new(core.clone(), authors.clone(), Default::default());
-    measurer.ask(Vec::new());
-    measurer.ask(core.session.measure());
-    settle(measurer.as_ref());
-    assert_eq!(*authors.1.lock(), [beat_model::CHECKPOINT_URL], "fetched once, from the authors");
-    let model = &core.session.settings.model;
-    assert_eq!(model.state(), State::Ready);
-    let kept = dir.join("models").join(beat_model::FILE_NAME);
-    assert_eq!(model.ready(), Some(kept.clone()));
-    assert_eq!(std::fs::read_dir(dir.join("models")).unwrap().count(), 1, "the weights file only: no checkpoint left");
-    assert!(nori_core::model_download::read(&kept).is_ok());
-    for id in ["m-3", "m-4"] {
-        let a = core.analysis_get(id.into()).unwrap().unwrap();
-        assert!(a.intro_grid_source >= GRID_CHECKED && a.outro_grid_source >= GRID_CHECKED, "{id}: both ends read");
-    }
-    assert!(core.analysis_neural_missing(vec![ItemKey::own("m-3"), ItemKey::own("m-4")]).unwrap().is_empty());
-
-    // A changed file is refused.
-    let mut bytes = std::fs::read(&kept).unwrap();
-    bytes[1000] ^= 1;
-    std::fs::write(&kept, &bytes).unwrap();
-    assert!(nori_core::model_download::read(&kept).is_err());
 }
 
 /// A jam guest's queue: the host's songs, set anew only when its song and the next are not in a row.

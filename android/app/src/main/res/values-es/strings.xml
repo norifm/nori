@@ -39,13 +39,6 @@
     <string name="settings_automix_smooth">Suave</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Usa más batería mientras se miden las canciones</string>
-    <string name="settings_beat_model_downloading">Descargando el modelo de ritmo (unos %1$d MB)…</string>
-    <string name="settings_beat_model_network">la red falló</string>
-    <string name="settings_beat_model_http">el servidor rechazó la descarga</string>
-    <string name="settings_beat_model_invalid_response">el servidor devolvió una respuesta inválida</string>
-    <string name="settings_beat_model_wrong_file">el archivo que llegó no era el correcto</string>
-    <string name="settings_beat_model_storage">no se puede salvar</string>
-    <string name="settings_beat_model_failed">No se pudo descargar el modelo de ritmo (%1$s). Se volverá a intentar con la siguiente canción.</string>
     <string name="settings_keep_albums">Mantenga discos sin espacio</string>
     <string name="settings_skip_explicit">Saltar canciones con contenido explícito</string>
     <string name="queue_autoplay">Autoplay</string>

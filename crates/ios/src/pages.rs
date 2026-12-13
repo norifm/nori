@@ -2589,7 +2589,7 @@ fn setup_rows(step: SetupStep) -> Vec<String> {
         return Vec::new();
     }
     let p = nori_core::settings::StoredPrefs::default();
-    let state = settings_model::state(&p, Output::default(), &Default::default());
+    let state = settings_model::state(&p, Output::default());
     let facts = PageFacts { parts: vec![SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics], ..PageFacts::default() };
     settings_pages::page(SettingsPage::SetupOnline, SettingsClient::Phone, &p, &state, &facts)
         .into_iter()

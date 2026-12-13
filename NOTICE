@@ -14,14 +14,11 @@ Icons (android/app/src/main/kotlin/dev/nori/music/app/ui/Iconoir.kt, the widget,
   ios/Sources/Iconoir.swift)
   Iconoir — Copyright (c) 2021 Luca Burgio, MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
-Beat model network (built into the Android app's Rust core with `neural-beats`,
-  crates/player/models/beat-this-small0.graph.onnx)
-  Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; https://github.com/CPJKU/beat_this) — Copyright (c)
-    2024 Institute of Computational Perception, JKU Linz, Austria, MIT (code and weights; full text:
-    android/app/src/main/assets/licences/MIT.txt). The small0 model's graph, exported by tools/beat-this/export.py
-    from the authors' code, with no weights in it. The weights are not bundled or hosted by nori: with
-    "Better beat detection" on, the core fetches the authors' small0 checkpoint from their server
-    (cloud.cp.jku.at), checks it and converts it on the device.
+Beat This! small0 (crates/player/models/beat-this-small0.weights, included with neural-beats)
+  Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria.
+  Foscarin, Schlüter and Widmer, ISMIR 2024, https://github.com/CPJKU/beat_this.
+  MIT, full text in crates/player/models/LICENSE. The compact weights are generated from
+  the authors' small0 checkpoint by tools/beat-this/export.py.
 
 Linked into the Rust core (crates/core and the crates under it; every client unless named)
   SQLite — dedicated to the public domain (sqlite-wasm-rs builds it for the web)
@@ -55,11 +52,11 @@ Linked into the Rust core (crates/core and the crates under it; every client unl
   ed25519-dalek (a plugin package's signature, crates/plugin-index; not the iPod) — Copyright (c)
     2017-2019 isis agora lovecruft, BSD-3-Clause
   pulldown-cmark (a plugin's readme, crates/plugin-index; not the iPod) — Copyright 2015 Google Inc., MIT
-  tract (the Android app) — Sonos, Inc. and the tract contributors, MIT or Apache-2.0; with the crates it
-    builds on (ndarray, prost, nom, half, num-*, smallvec and others), each MIT, Apache-2.0 or both, some
-    also offered under the Unlicense, BSD-2-Clause or BlueOak-1.0.0. Runs the beat model; in a build with
-    the `neural-beats` feature (the Android app's builds have it), and used only with "Better beat
-    detection" on.
+  Beat detection (with neural-beats, MIT text in android/app/src/main/assets/licences/MIT.txt)
+    half — Kathryn Long and contributors, MIT or Apache-2.0
+    matrixmultiply — Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss", Copyright (c) 2021
+      DutchGhost [constparse.rs], MIT or Apache-2.0
+    wide — Copyright (c) 2020 Daniel "Lokathor" Gee, Zlib, Apache-2.0 or MIT
 
 The plugin host and backups (crates/plugins, crates/backup; the Android app, the desktop and the terminal)
   Wasmtime and Cranelift — the Bytecode Alliance and the Wasmtime Project Developers, Apache-2.0 with
@@ -108,9 +105,6 @@ Android libraries
 
 Fetched only when asked for, not bundled
   AutoEQ headphone curves — Copyright (c) 2018 Jaakko Pasanen, MIT
-  Beat This! small0 weights (the checkpoint; the Android app) — Copyright (c) 2024 Institute of
-    Computational Perception, JKU Linz, Austria, MIT; from the authors' server, only with "Better beat
-    detection" on
   LRCLIB lyrics — lrclib.net; lyrics belong to their authors
   Unison lyrics — Lyrics from Unison (https://unison.boidu.dev), ODbL-1.0; lyrics belong to their authors
   NetEase Cloud Music lyrics — music.163.com; lyrics belong to their authors

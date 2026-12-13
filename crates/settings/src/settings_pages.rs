@@ -618,12 +618,8 @@ mod tests {
         PageFacts { parts: ALL_PARTS.to_vec(), folders: vec!["1".into(), "2".into()], car: true, ..PageFacts::default() }
     }
 
-    fn model() -> nori_automix::beat_model::ModelFile {
-        nori_automix::beat_model::ModelFile::default()
-    }
-
     fn every_row(client: SettingsClient, p: &StoredPrefs, f: &PageFacts) -> Vec<SettingsRow> {
-        let s = state(p, Output::default(), &model());
+        let s = state(p, Output::default());
         pages(client, &f.parts).into_iter().flat_map(|pg| page(pg, client, p, &s, f)).flat_map(|s| s.rows).collect()
     }
 
@@ -733,7 +729,7 @@ mod tests {
     fn home_rows_are_a_page_look_links_to() {
         use HomeRow::{Newest, Pinned, Recent, TopSongs};
         let p = StoredPrefs { home_rows: vec![Newest, Pinned, Recent], ..StoredPrefs::default() };
-        let s = state(&p, Output::default(), &model());
+        let s = state(&p, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
             let look = page(SettingsPage::Look, client, &p, &s, &facts());
@@ -759,7 +755,7 @@ mod tests {
     #[test]
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default(), &model());
+        let s = state(&d, Output::default());
         let windowed = ["lyricsOnline", "autoEqDownload", "similarListenBrainz"];
         let others = ["lyricsOnline", "similarListenBrainz"];
         assert_eq!(crate::setup::setup_asks(crate::setup::SetupStep::Online), others, "the first run's question asks every client's switches");
@@ -780,7 +776,7 @@ mod tests {
         let d = StoredPrefs::default();
         assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Data, SettingsPage::About]);
         // About has no updates to check in a browser: the page draws itself.
-        assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default(), &model()), &facts()).is_empty());
+        assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default()), &facts()).is_empty());
         let rows = every_row(SettingsClient::Web, &d, &facts());
         let has = names(&rows, false);
         for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsSweep", "remoteControl", "season", "wifi"] {
@@ -800,7 +796,7 @@ mod tests {
         }).collect();
         assert_eq!(actions, [SettingsAction::ClearLyrics], "a browser keeps no songs, covers or backups of its own");
         assert!(!rows.iter().any(|r| matches!(r.item, RowItem::LyricsSource { .. })), "nothing the web has no screen or work for");
-        let data = page(SettingsPage::Data, SettingsClient::Web, &d, &state(&d, Output::default(), &model()), &facts());
+        let data = page(SettingsPage::Data, SettingsClient::Web, &d, &state(&d, Output::default()), &facts());
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage]);
         assert!(!live(SettingsClient::Web, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
     }
@@ -809,7 +805,7 @@ mod tests {
     fn a_guest_sees_only_this_devices_settings() {
         let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let s = state(&d, Output::default(), &model());
+        let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
         let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
@@ -823,7 +819,7 @@ mod tests {
     fn a_member_is_listed_under_its_group() {
         let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["b".into()], ..SavedServer::default() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "b".into(), ..SavedServer::default() }, SavedServer { id: "a".into(), ..SavedServer::default() }, group], active_server_id: "a".into(), ..StoredPrefs::default() };
-        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &state(&d, Output::default(), &model()), &facts());
+        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &state(&d, Output::default()), &facts());
         let listed: Vec<(u32, u8)> = servers[0].rows.iter().filter_map(|r| if let RowItem::Server { index } = r.item { Some((index, r.depth)) } else { None }).collect();
         assert_eq!(listed, [(1, 0), (2, 0), (0, 1)]);
     }
@@ -831,7 +827,7 @@ mod tests {
     #[test]
     fn storage_holds_no_settings() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default(), &model());
+        let s = state(&d, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
             let data = page(SettingsPage::Data, client, &d, &s, &facts());
             let storage = data.iter().find(|s| s.id == SectionId::Storage).unwrap();
@@ -844,7 +840,7 @@ mod tests {
     #[test]
     fn unsent_changes_show_when_there_are_some() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default(), &model());
+        let s = state(&d, Output::default());
         let unsent = |f: PageFacts| {
             let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &f);
             data.into_iter().flat_map(|s| s.rows).find(|r| matches!(r.item, RowItem::Unsent { .. })).map(|r| (r.shown, r.item))
