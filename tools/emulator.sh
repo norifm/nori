@@ -24,7 +24,7 @@ nohup "$sdk/emulator/emulator" \
   -no-snapshot-save > "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
-deadline=$((SECONDS + 120))
+deadline=$((SECONDS + ${NORI_EMULATOR_BOOT_TIMEOUT:-120}))
 until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
   kill -0 "$pid" 2>/dev/null || { cat "$here/../build/emulators/$serial.log" >&2; exit 1; }
   [ "$SECONDS" -lt "$deadline" ] || { echo "$serial did not boot" >&2; exit 1; }

@@ -57,7 +57,7 @@ jobs:
           if [[ "${NORI_NDK_PENDING:-}" == true ]]; then
             .github/actions/background.sh wait ndk
           fi
-          tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
+          nice -n 10 tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:

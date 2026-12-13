@@ -35,7 +35,8 @@ runs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           time tools/test-avd.sh
           sudo chmod a+rw /dev/kvm
-          time tools/emulator.sh nori-test
+          # A cold APK build shares the runner with the booting emulator.
+          time NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
         '
     - name: Locate or install the pinned NDK
       shell: bash
@@ -43,20 +44,24 @@ runs:
         EMULATOR: ${{ inputs.emulator }}
       run: |
         version=28.2.13676358
-        root="$ANDROID_HOME"
-        if [[ ! -f "$root/ndk/$version/source.properties" ]]; then
-          install=()
+        ndk="$ANDROID_HOME/ndk/$version"
+        if [[ ! -f "$ndk/source.properties" ]]; then
           if [[ "$EMULATOR" == true ]]; then
-            # Install alongside the emulator in a separate SDK root. Gradle needs it first.
-            root="$RUNNER_TEMP/ndk-sdk"
-            mkdir -p "$root"
-            install=(.github/actions/background.sh start ndk)
+            # Keep sdkmanager installs separate, then give Cargo the same compiler path on every runner.
+            .github/actions/background.sh start ndk bash -e -c '
+              root="$RUNNER_TEMP/ndk-sdk"
+              mkdir -p "$root" "$ANDROID_HOME/ndk"
+              set +o pipefail
+              yes 2>/dev/null | sdkmanager --sdk_root="$root" "ndk;$1" >/dev/null
+              mv "$root/ndk/$1" "$ANDROID_HOME/ndk/"
+            ' -- "$version"
             echo "NORI_NDK_PENDING=true" >> "$GITHUB_ENV"
+          else
+            (set +o pipefail; yes 2>/dev/null | sdkmanager "ndk;$version" >/dev/null)
           fi
-          "${install[@]}" bash -e -c 'set +o pipefail; yes 2>/dev/null | sdkmanager --sdk_root="$1" "ndk;$2" >/dev/null' -- "$root" "$version"
         fi
-        echo "ANDROID_NDK_HOME=$root/ndk/$version" >> "$GITHUB_ENV"
-        echo "ANDROID_NDK_ROOT=$root/ndk/$version" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
     - uses: taiki-e/install-action@v2
       with:
