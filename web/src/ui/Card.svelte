@@ -10,12 +10,13 @@
   import Icon from "./Icon.svelte";
 
   let { href, kind, id, cover, title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, pinned, kept, mark, onopen }: { href: string; kind: Whole; id: string; cover?: string; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; pinned?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; onopen?: () => void } = $props();
+  let icon = $derived(remote ? "cloud-download" : pinned ? "pin" : "");
 </script>
 
 <a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable, pinned)}>
   <Cover src={cover} {round} radius="var(--r-card)" {fallback} {mark} />
-  <span class="title" class:clip={!round}>{title}</span>
-  {#if sub || remote || pinned}<span class="sub clip">{#if remote}<Icon name="cloud-download" />{:else if pinned}<Icon name="pin" />{/if}{sub}</span>{/if}
+  <span class="title" class:clip={!round}>{#if icon && !sub}<Icon name={icon} inline />{/if}{title}</span>
+  {#if sub}<span class="sub clip">{#if icon}<Icon name={icon} inline />{/if}{sub}</span>{/if}
 </a>
 
 <style>
@@ -33,13 +34,6 @@
   .sub {
     font-size: 12.5px;
     line-height: 16px;
-  }
-  .sub :global(.icon) {
-    display: inline-block;
-    width: 13px;
-    height: 13px;
-    margin-right: 4px;
-    vertical-align: -2px;
   }
   .round {
     text-align: center;

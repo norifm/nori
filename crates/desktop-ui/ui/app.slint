@@ -2681,10 +2681,13 @@ component CardView inherits Moving {
             animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
         }
     }
-    Text {
-        x: root.words-x;
+    property <bool> marked: root.card.remote || root.card.pinned;
+    property <bool> mark-title: root.marked && root.card.sub == "";
+    property <length> mark-space: 18px;
+    title-line := Text {
+        x: root.words-x + (root.mark-title ? root.mark-space : 0);
         y: root.tile ? 11px : root.side + 8px;
-        width: root.words-w;
+        width: root.words-w - (root.mark-title ? root.mark-space : 0);
         text: root.card.title;
         color: Theme.text;
         font-size: 14px;
@@ -2701,19 +2704,19 @@ component CardView inherits Moving {
             }
         }
     }
-    property <bool> marked: root.card.remote || root.card.pinned;
     if root.marked: Icon {
-        x: root.round ? (root.width - min(root.words-w, sub-line.preferred-width) - 18px) / 2 : root.words-x;
-        y: root.tile ? 31px : root.side + 27px;
+        property <length> line-width: root.mark-title ? title-line.preferred-width : sub-line.preferred-width;
+        x: root.words-x + (root.round ? max(0px, (root.words-w - root.mark-space - self.line-width) / 2) : 0px);
+        y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
         glyph: root.card.remote ? Icons.cloud-download : Icons.pin;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
     }
     sub-line := Link {
-        x: root.words-x + (root.marked && !root.round ? 18px : 0);
+        x: root.words-x + (root.marked && !root.mark-title ? root.mark-space : 0);
         y: root.tile ? 30px : root.side + 26px;
-        width: root.words-w - (root.marked && !root.round ? 18px : 0);
+        width: root.words-w - (root.marked && !root.mark-title ? root.mark-space : 0);
         text: root.card.sub;
         artist: root.card.sub-artist;
         source: root.card.source;
@@ -4215,20 +4218,31 @@ component TopResult inherits ResultFace {
             font-weight: 600;
             letter-spacing: 0.7px;
         }
-        Text {
-            text: root.card.title;
-            color: Theme.text;
-            font-family: Type.title;
-            font-size: 26px;
-            font-weight: 600;
-            wrap: word-wrap;
-            overflow: elide;
-            max-lines: 2;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            if root.card.remote && root.card.sub == "": Icon {
+                y: (title-line.font-metrics.ascent - title-line.font-metrics.descent - self.height) / 2;
+                glyph: Icons.cloud-download;
+                colour: Theme.dim;
+                width: 20px;
+                height: 20px;
+            }
+            title-line := Text {
+                text: root.card.title;
+                color: Theme.text;
+                font-family: Type.title;
+                font-size: 26px;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+                max-lines: 2;
+            }
         }
         HorizontalLayout {
             spacing: 4px;
             alignment: start;
-            if root.card.remote: Icon {
+            if root.card.remote && root.card.sub != "": Icon {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.cloud-download;
                 colour: Theme.dim;
@@ -4335,8 +4349,9 @@ component ShelfSong inherits Moving {
         }
     }
     property <length> words-end: root.time == "" ? root.width : root.width - 52px;
-    Text {
-        x: 56px;
+    property <bool> mark-title: root.card.remote && root.card.sub == "";
+    title-line := Text {
+        x: root.mark-title ? 74px : 56px;
         y: 9px;
         width: root.words-end - self.x;
         text: root.card.title;
@@ -4347,14 +4362,14 @@ component ShelfSong inherits Moving {
     }
     if root.card.remote: Icon {
         x: 56px;
-        y: 30px;
+        y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
         glyph: Icons.cloud-download;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
     }
-    Link {
-        x: root.card.remote ? 74px : 56px;
+    sub-line := Link {
+        x: root.card.remote && !root.mark-title ? 74px : 56px;
         y: 29px;
         width: min(self.preferred-width, root.words-end - self.x);
         text: root.card.sub;

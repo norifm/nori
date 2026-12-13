@@ -377,7 +377,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
                         // The tile's corners are its cover's and the inset round it.
                         Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD), radius = Radius.cover, mark = a.source)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(a.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+                            RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
                             RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
                         }
                     }
