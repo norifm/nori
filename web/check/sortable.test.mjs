@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sortable } from "../src/ui/sortable.ts";
 
-test("a completed drop cannot reset the next drag", (t) => {
+function fixture(t, reduced = false) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const classes = () => ({ add() {}, remove() {}, contains: () => false });
   const rows = [0, 1].map((at) => ({
@@ -17,7 +17,7 @@ test("a completed drop cannot reset the next drag", (t) => {
     addEventListener(name, fn) { handlers[name] = fn; }, removeEventListener() {},
   };
   let changed;
-  globalThis.document = { documentElement: { classList: classes() } };
+  globalThis.document = { documentElement: { classList: { contains: (name) => reduced && name === "still" } } };
   globalThis.MutationObserver = class {
     constructor(fn) { changed = fn; }
     observe() {}
@@ -26,12 +26,20 @@ test("a completed drop cannot reset the next drag", (t) => {
   t.after(() => { delete globalThis.document; delete globalThis.MutationObserver; });
   const moves = [];
   const action = sortable(list, { whole: true, moved: (a, b) => moves.push([a, b]) });
+  t.after(() => action.destroy());
+  const down = (row, pointerType = "mouse") => handlers.pointerdown({ target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
+  const move = (clientY) => handlers.pointermove({ clientX: 0, clientY });
+  return { rows, moves, down, move, up: handlers.pointerup, changed: () => changed() };
+}
+
+test("a completed drop cannot reset the next drag", (t) => {
+  const { rows, moves, down, move, up, changed } = fixture(t);
   const drag = () => {
-    handlers.pointerdown({ target: rows[0], button: 0, pointerType: "mouse", clientX: 0, clientY: 0 });
-    handlers.pointermove({ clientX: 0, clientY: 55 });
+    down(rows[0]);
+    move(55);
   };
   drag();
-  handlers.pointerup();
+  up();
   t.mock.timers.tick(150);
   assert.deepEqual(moves, [[0, 1]]);
   assert.equal(rows[0].style.transform, "translateY(50px)");
@@ -43,5 +51,42 @@ test("a completed drop cannot reset the next drag", (t) => {
   drag();
   t.mock.timers.tick(1200);
   assert.equal(rows[0].style.transform, "translateY(55px)");
-  action.destroy();
+});
+
+test("scrolling cancels a touch hold, and reversing a held drag puts both rows back", (t) => {
+  const { rows, moves, down, move, up } = fixture(t);
+  down(rows[1], "touch");
+  move(-20);
+  t.mock.timers.tick(500);
+  move(-60);
+  up();
+  assert.ok(rows.every((row) => !row.style.transform));
+
+  down(rows[1], "touch");
+  t.mock.timers.tick(500);
+  move(-60);
+  assert.equal(rows[0].style.transform, "translateY(50px)");
+  assert.equal(rows[1].style.transform, "translateY(-60px)");
+  move(-10);
+  assert.equal(rows[0].style.transform, "");
+  up();
+  t.mock.timers.tick(1500);
+  assert.equal(rows[1].style.transform, "");
+  assert.deepEqual(moves, []);
+});
+
+test("reduced motion moves immediately and a rejected drop releases both rows", (t) => {
+  const { rows, moves, down, move, up } = fixture(t, true);
+  down(rows[0]);
+  move(60);
+  up();
+  t.mock.timers.tick(0);
+  assert.deepEqual(moves, [[0, 1]]);
+  assert.ok(rows.every((row) => row.style.transition === "none"));
+  assert.equal(rows[0].style.transform, "translateY(50px)");
+  t.mock.timers.tick(1200);
+  assert.ok(rows.every((row) => row.style.transform === ""));
+  down(rows[1]);
+  move(-60);
+  assert.equal(rows[1].style.transform, "translateY(-60px)");
 });
