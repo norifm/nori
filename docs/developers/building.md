@@ -329,13 +329,18 @@ and clippy skip it.
 ```sh
 web/build.sh                       # everything into web/dist, then a size table
 web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
-web/build.sh --check               # compile and type-check, wasm-opt at -O0, no precompression (used by CI)
+web/build.sh --check               # the same compilation and type checks as CI
 tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
 
 If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or the Android NDK, or set
 `CC_wasm32_unknown_unknown`.
+
+Use `--check` when editing the Rust modules. It skips release link-time optimization, runs
+`wasm-opt` at `-O0` and leaves the files uncompressed. For a Svelte edit, `--shell` reuses
+the modules already in `web/dist/pkg`. Both commands keep Svelte's type-checking cache in
+`web/.svelte-check`. Run `web/build.sh` without flags to measure download sizes.
 
 `web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for
 `/rest/`), `--log`, and `--kbps N` and `--files-kbps N` to slow the API or the client's own files.

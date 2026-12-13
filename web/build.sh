@@ -10,7 +10,7 @@
 # brotli, python3, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
-# `web/build.sh --check` runs wasm-opt at -O0 and skips precompression (for CI compile and type checks).
+# `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
 set -euo pipefail
 shell_only=false
 check_only=false
@@ -52,7 +52,20 @@ mkdir -p "$dist/pkg" "$here/src/pkg"
 module() {
   local name="$1"; shift
   python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
-  wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
+  local wasm="$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
+  if $check_only; then
+    # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
+    cp "$wasm" "$dist/pkg/$name.wasm"
+    bind_module "$name" "$dist/pkg/$name.wasm" &
+    jobs+=("$!")
+  else
+    bind_module "$name" "$wasm"
+  fi
+}
+
+bind_module() {
+  local name="$1"
+  wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$2"
   mv "$dist/pkg/$name.d.ts" "$here/src/pkg/$name.d.ts"
   rm -f "$dist/pkg/${name}_bg.wasm.d.ts"
   # The check runs the shipping wasm-opt command at -O0, so a broken invocation fails here too.
@@ -64,21 +77,45 @@ module() {
   sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js" && rm "$dist/pkg/$name.js.bak"
 }
 
+typecheck() (
+  cd "$here"
+  if $check_only || $shell_only; then set -- --incremental; fi
+  ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human "$@"
+)
+
+build_shell() (
+  cd "$here"
+  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
+  # Inter and Literata are the Android app's files, cut into WOFF2 for the shell to bundle (not kept in git here).
+  node fonts.mjs
+  if ! $check_only; then typecheck; fi
+  ./node_modules/.bin/vite build --logLevel warn
+  ./node_modules/.bin/vite build --mode decoder --logLevel warn
+)
+
+if $check_only; then
+  export CARGO_PROFILE_WEB_LTO="${CARGO_PROFILE_WEB_LTO:-off}"
+  export CARGO_PROFILE_WEB_OPT_LEVEL="${CARGO_PROFILE_WEB_OPT_LEVEL:-0}"
+  export CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}"
+  # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
+  trap 'wait' EXIT
+  build_shell &
+  jobs=("$!")
+fi
+
 if ! $shell_only; then
   module core --no-default-features
   module player
   module player-codecs --features rust-codecs
 fi
 
-(
-  cd "$here"
-  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
-  # Inter and Literata are the Android app's files, cut into WOFF2 for the shell to bundle (not kept in git here).
-  node fonts.mjs
-  npx svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output human
-  npx vite build --logLevel warn
-  npx vite build --mode decoder --logLevel warn
-)
+if $check_only; then
+  for job in "${jobs[@]}"; do wait "$job"; done
+  trap - EXIT
+  typecheck
+else
+  build_shell
+fi
 
 # The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under
 # the hash of them all.

@@ -56,7 +56,9 @@ def select(paths, dirs, users):
 
     build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py")
     fonts = "android/app/src/main/res/font/"
-    if "nori-web" in tests or touches("web/", "tools/wasm-clang.sh", "tools/dev-server.sh", fonts, *build_tools):
+    if "nori-web" in tests or touches(
+        "web/", "tools/check.sh", "tools/wasm-clang.sh", "tools/dev-server.sh", fonts, *build_tools,
+    ):
         jobs.add("web")
     # Gradle runs the binding generator separately from nori-android.
     if "nori-android" in builds or touches(

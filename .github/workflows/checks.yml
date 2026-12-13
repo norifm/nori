@@ -317,12 +317,7 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
-      # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
       - name: Build the web client and prepare the browser checks
-        env:
-          CARGO_PROFILE_WEB_LTO: 'off'
-          CARGO_PROFILE_WEB_OPT_LEVEL: '0'
-          CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
         run: |
           tools/dev-server.sh &
           server=$!
@@ -331,6 +326,9 @@ jobs:
           web/build.sh --check
           wait "$browser"
           wait "$server"
+      - name: Start Clippy for both web modules
+        id: web-clippy
+        run: .github/actions/background.sh start web-clippy tools/check.sh web
       - run: node --experimental-strip-types --test web/check/*.test.mjs
       - name: Sign in and browse the local library in Chrome
         run: |
@@ -340,9 +338,8 @@ jobs:
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/ -o /dev/null
           node web/check/check.mjs http://127.0.0.1:8080/ browse
       - name: Clippy, both web modules
-        run: |
-          cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
-          cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets --no-default-features -- -D warnings
+        if: ${{ !cancelled() && steps.web-clippy.outcome == 'success' }}
+        run: .github/actions/background.sh wait web-clippy
       - uses: ./.github/actions/cargo-cache-save
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:

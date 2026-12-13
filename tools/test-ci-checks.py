@@ -52,6 +52,7 @@ class Checks(unittest.TestCase):
         self.assertIn("desktop", self.plan("tools/touchpad-swipe.py")[0])
         self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
+        self.assertIn("web", self.plan("tools/check.sh")[0])
         self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
         self.assertTrue({"ipod", "web", "android", "desktop"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 
