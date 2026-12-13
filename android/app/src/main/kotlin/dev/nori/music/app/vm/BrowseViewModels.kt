@@ -695,11 +695,17 @@ data class AlbumPlayingRow(val stream: Song, val row: dev.nori.music.ffi.model.I
 
 open class AlbumViewModel(app: Application) : DetailViewModel<AlbumDetail>(app) {
     // A refreshed album can list the downloaded file while the queue still holds the provider stream.
-    val changedRow = combine(ui, nori.player.state.map { it.current }.distinctUntilChanged()) { load, current ->
-        val songs = (load as? Load.Ready)?.data?.songs ?: return@combine null
-        if (current?.albumId == null || songs.none { it.albumId == current.albumId && it.source == current.source }) return@combine null
-        if (songs.any { it.id == current.id && it.source == current.source }) return@combine null
-        val index = dev.nori.music.ffi.library.albumPlayingRow(songs, current) ?: return@combine null
+    private val playing = nori.player.state.distinctUntilChanged { old, new ->
+        old.origin == new.origin && old.current == new.current
+    }
+    val changedRow = combine(ui, playing) { load, state ->
+        val detail = (load as? Load.Ready)?.data ?: return@combine null
+        val current = state.current ?: return@combine null
+        val songs = detail.songs
+        if (current.albumId == null || songs.any { it.id == current.id && it.source == current.source }) return@combine null
+        val fromAlbum = nori.session.playlistFrom(detail.queue)
+        if (!fromAlbum && songs.none { it.albumId == current.albumId && it.source == current.source }) return@combine null
+        val index = dev.nori.music.ffi.library.albumPlayingRow(songs, current, fromAlbum) ?: return@combine null
         AlbumPlayingRow(current, songs[index.toInt()].key)
     }.flowOn(Dispatchers.Default).distinctUntilChanged()
 

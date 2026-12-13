@@ -428,7 +428,7 @@ pub struct AlbumDetail {
 /// Octo-fiesta can replace a provider id while its stream is still in the queue. Only bridge
 /// that change for one unambiguous track on the same album. Never change the stream's key.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn album_playing_row(songs: &[Song], current: &Song) -> Option<u32> {
+pub fn album_playing_row(songs: &[Song], current: &Song, playing_from_album: bool) -> Option<u32> {
     if let Some(i) = songs.iter().position(|s| s.source == current.source && s.id == current.id) {
         return Some(i as u32);
     }
@@ -438,7 +438,8 @@ pub fn album_playing_row(songs: &[Song], current: &Song) -> Option<u32> {
     let provider = current.is_provider();
     let mut matches = songs.iter().enumerate().filter(|(_, s)| {
         s.source == current.source
-            && s.album_id == current.album_id
+            // Mixed albums can give the provider row its own album id until the scan.
+            && (s.album_id == current.album_id || (playing_from_album && !current.album.is_empty() && s.album == current.album))
             && s.track == current.track
             && s.disc_number.max(1) == current.disc_number.max(1)
             && s.title == current.title
@@ -602,6 +603,7 @@ mod tests {
         let local = Song {
             id: "local".into(),
             album_id: Some("album".into()),
+            album: "Drum And Bass And Waltz".into(),
             artist: "artist".into(),
             title: "Drum And Bass And Waltz (Just Raw)".into(),
             track: 2,
@@ -610,10 +612,14 @@ mod tests {
         let remote = Song { id: "ext-deezer-song-2".into(), is_external: true, disc_number: 1, ..local.clone() };
         let first = Song { id: "first".into(), title: "Drum And Bass And Waltz".into(), track: 1, ..local.clone() };
         let refreshed = [first, local.clone()];
-        assert_eq!(album_playing_row(&refreshed, &remote), Some(1));
-        assert_eq!(album_playing_row(std::slice::from_ref(&remote), &local), Some(0));
-        assert_eq!(album_playing_row(&[remote.clone(), local.clone()], &local), Some(1));
-        assert_eq!(album_playing_row(&[local.clone(), local.clone()], &remote), None);
+        assert_eq!(album_playing_row(&refreshed, &remote, false), Some(1));
+        assert_eq!(album_playing_row(std::slice::from_ref(&remote), &local, false), Some(0));
+        assert_eq!(album_playing_row(&[remote.clone(), local.clone()], &local, false), Some(1));
+        assert_eq!(album_playing_row(&[local.clone(), local.clone()], &remote, false), None);
+        let external = Song { album_id: Some("ext-applemusic-album-617283921".into()), ..remote.clone() };
+        assert_eq!(album_playing_row(&refreshed, &external, false), None);
+        assert_eq!(album_playing_row(&refreshed, &external, true), Some(1));
+        assert_eq!(album_playing_row(&refreshed, &Song { album: "Another release".into(), ..external }, true), None);
         for other in [
             Song { source: Some("other".into()), ..local.clone() },
             Song { album_id: Some("other".into()), ..local.clone() },
@@ -621,9 +627,9 @@ mod tests {
             Song { title: "Drum And Bass And Waltz".into(), ..local.clone() },
             Song { track: 1, ..local.clone() },
         ] {
-            assert_eq!(album_playing_row(&[other], &remote), None);
+            assert_eq!(album_playing_row(&[other], &remote, false), None);
         }
-        assert_eq!(album_playing_row(&refreshed, &Song { id: "another".into(), ..local }), None);
+        assert_eq!(album_playing_row(&refreshed, &Song { id: "another".into(), ..local }, false), None);
     }
 
     #[test]
