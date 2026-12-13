@@ -575,6 +575,15 @@ mod tests {
         let folder = root.path().join(FIXTURE);
         // Its data held: the install waits before putting the new package in.
         let held = crate::store::Store::new(&folder).lock().unwrap();
+        // A worker refreshing the sound stages is about to wait on that same data.
+        // Turning the plugin off must still be able to invalidate the stage cache.
+        let (reading, started) = std::sync::mpsc::channel();
+        let refreshing = plugins.clone();
+        let stages = std::thread::spawn(move || refreshing.stages_with(|id| {
+            reading.send(()).unwrap();
+            refreshing.rows(id)
+        }));
+        started.recv_timeout(nori_testdir::STUCK).expect("reading the stage inputs");
         let installing = plugins.clone();
         let install = std::thread::spawn(move || installing.install_as(&fixture(""), None, None, crate::Turned::Off, None, None).map(|_| ()));
         // Staged, the install waits on the data held; one that failed before says why.
@@ -588,6 +597,7 @@ mod tests {
         assert_eq!(index["plugin"][0]["enabled"], false, "listed off before its package goes in");
         drop(held);
         assert_eq!(install.join().unwrap(), Ok(()));
+        assert!(stages.join().unwrap().is_empty(), "the disabled stage must not come back");
     }
 
     #[test]
