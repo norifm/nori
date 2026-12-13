@@ -586,6 +586,43 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     assert!(!plugins.updates_due(0), "nothing waits now");
 }
 
+/// A plugin installed from a file comes from no repo. Built for an older API, it can't run, so the first
+/// repo that lists it offers its update (else its profile waits for one forever); once it runs, a file's
+/// plugin is offered nothing from a repo.
+#[test]
+fn a_plugin_from_a_file_built_for_an_older_api_updates_from_the_first_repo_listing_it() {
+    use nori_plugins::{offer_of, OfferState};
+    let dir = nori_testdir::TempDir::new("plugins-old-api-file");
+    nori_plugins::testing::installed_by_an_older_nori(dir.path(), None, false);
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let (first, second) = ("https://first.example/index.json", "https://second.example/index.json");
+    let version = plugins.installed()[0].manifest.version.clone();
+    *session.web.serves.lock().unwrap() = [nori_plugins::testing::repo_offering(first, &version), nori_plugins::testing::repo_offering(second, &version)].concat();
+    add_repo(&session, &plugins, first);
+    add_repo(&session, &plugins, second);
+
+    let mut offers = nori_tasks::block_on(plugins.offers()).offers;
+    let states: Vec<_> = offers.iter().map(|o| (o.repo.url.as_str(), o.state)).collect();
+    assert_eq!(states, [(first, OfferState::Update), (second, OfferState::Installed)], "one repo offers its update");
+    let cards = plugins.cards("en".into());
+    assert_eq!(offer_of(&offers, ID, cards.first()).map(|(_, o)| o.repo.url.as_str()), Some(first), "its page offers it");
+
+    let updated = nori_tasks::block_on(plugins.update(0)).updated;
+    assert_eq!(updated.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), [ID]);
+    let now = plugins.installed();
+    assert!(now[0].runs_here() && now[0].enabled, "it runs, still on");
+    assert_eq!(now[0].repo.as_deref(), Some(first), "and updates from that repo from now on");
+
+    plugins.install(&fixture("")).unwrap();
+    assert_eq!(plugins.installed()[0].repo, None, "a file's again");
+    plugins.offers_stand(&mut offers);
+    assert!(offers.iter().all(|o| o.state == OfferState::Installed));
+    assert!(offer_of(&offers, ID, plugins.cards("en".into()).first()).is_none(), "one that runs is offered nothing");
+    assert!(nori_tasks::block_on(plugins.update(0)).updated.is_empty());
+}
+
 #[test]
 fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
     use sha2::Digest;
