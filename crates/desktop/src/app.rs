@@ -3023,15 +3023,15 @@ impl App {
     fn paint(&self, look: &crate::look::Look) {
         look.paint(&self.ui());
         if let Some(p) = &self.player {
-            look.paint(p);
+            look.paint_pill(p);
         }
         if let Some(t) = &self.top {
-            look.paint(t);
+            look.paint_pill(t);
         }
         if let Some(c) = &self.caption {
             look.paint(c);
         }
-        self.compositor.set_page_colour(look.page());
+        self.compositor.set_page_colour(look.page(), look.pill_idle_icon());
     }
 
     fn data(&mut self, req: Req, r: Result<Data, String>) {
@@ -12191,7 +12191,10 @@ pub(crate) mod tests {
         ))).unwrap();
         for dark in [false, true] {
             let bar = crate::PlayerBar::new().unwrap();
-            crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false }).paint(&bar);
+            let look = crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false });
+            look.paint_pill(&bar);
+            assert_eq!(bar.global::<crate::Theme>().get_idle_icon(), bar.global::<crate::Theme>().get_dim());
+            assert_eq!(bar.global::<crate::Chrome>().get_tint(), crate::compositor::PILL_TINT);
             bar.window().set_size(slint::PhysicalSize::new(1200, 64));
             bar.set_room(1200.0);
             bar.set_has_song(true);

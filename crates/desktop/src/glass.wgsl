@@ -12,7 +12,8 @@ struct U {
     rect: vec4<f32>,      // where the quad goes, target pixels (x, y, w, h)
     view: vec4<f32>,      // target size (w, h), source size (w, h)
     shape: vec4<f32>,     // pill: corner radius (pixels)
-    face: vec4<f32>,      // pill: blur level in w; fade: the page's colour in rgb
+    face: vec4<f32>,      // page colour in rgb, pill blur level in w
+    // Pill: page luminance, its limit and the share seen through the tint.
     light: vec4<f32>,     // fade: where its ramp meets the pill, edge at the top; focus: band top, height, pixels per blur step, scale
     gather: vec4<f32>,    // pyramid levels in z; w how much of a pill (its layer, glass and fade) is left out as it fades
     raised: array<vec4<f32>, 4>, // focus, fades and the pyramid's first level: rounded rects over the page (x, y, w, h), target pixels; none where w is 0
@@ -55,28 +56,40 @@ fn fs_opaque(v: V) -> @location(0) vec4<f32> {
 // a tap under a raised shape counts for nothing.
 @fragment
 fn fs_down(v: V) -> @location(0) vec4<f32> {
+    // Specialize the common case once per pixel. Only the first lyrics pass
+    // needs to check all thirteen taps for overlap with raised surfaces.
+    let widths = vec4<f32>(u.raised[0].z, u.raised[1].z, u.raised[2].z, u.raised[3].z);
+    if (any(widths > vec4<f32>(0.0))) {
+        return downsample(v.uv, true);
+    }
+    return downsample(v.uv, false);
+}
+
+fn downsample(s: vec2<f32>, masked: bool) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(src));
     let t = 1.0 / size;
-    let s = v.uv;
-    let a = tap(s + t * vec2<f32>(-2.0, -2.0), size);
-    let b = tap(s + t * vec2<f32>(0.0, -2.0), size);
-    let c = tap(s + t * vec2<f32>(2.0, -2.0), size);
-    let d = tap(s + t * vec2<f32>(-2.0, 0.0), size);
-    let e = tap(s, size);
-    let f = tap(s + t * vec2<f32>(2.0, 0.0), size);
-    let g = tap(s + t * vec2<f32>(-2.0, 2.0), size);
-    let h = tap(s + t * vec2<f32>(0.0, 2.0), size);
-    let i = tap(s + t * vec2<f32>(2.0, 2.0), size);
-    let j = tap(s + t * vec2<f32>(-1.0, -1.0), size);
-    let k = tap(s + t * vec2<f32>(1.0, -1.0), size);
-    let l = tap(s + t * vec2<f32>(-1.0, 1.0), size);
-    let m = tap(s + t * vec2<f32>(1.0, 1.0), size);
+    let a = tap(s + t * vec2<f32>(-2.0, -2.0), size, masked);
+    let b = tap(s + t * vec2<f32>(0.0, -2.0), size, masked);
+    let c = tap(s + t * vec2<f32>(2.0, -2.0), size, masked);
+    let d = tap(s + t * vec2<f32>(-2.0, 0.0), size, masked);
+    let e = tap(s, size, masked);
+    let f = tap(s + t * vec2<f32>(2.0, 0.0), size, masked);
+    let g = tap(s + t * vec2<f32>(-2.0, 2.0), size, masked);
+    let h = tap(s + t * vec2<f32>(0.0, 2.0), size, masked);
+    let i = tap(s + t * vec2<f32>(2.0, 2.0), size, masked);
+    let j = tap(s + t * vec2<f32>(-1.0, -1.0), size, masked);
+    let k = tap(s + t * vec2<f32>(1.0, -1.0), size, masked);
+    let l = tap(s + t * vec2<f32>(-1.0, 1.0), size, masked);
+    let m = tap(s + t * vec2<f32>(1.0, 1.0), size, masked);
     return e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
 }
 
 // A tap: the four texels around `at` (a texel corner), less what of them raised shapes cover. Only near a shape's
 // edge are they read one by one.
-fn tap(at: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+fn tap(at: vec2<f32>, size: vec2<f32>, masked: bool) -> vec4<f32> {
+    if (!masked) {
+        return textureSampleLevel(src, smp, at, 0.0);
+    }
     let away = raised_distance(at * size);
     if (away > 1.5) {
         return textureSampleLevel(src, smp, at, 0.0);
@@ -126,9 +139,9 @@ fn gathered(at: vec2<f32>, level: f32) -> vec4<f32> {
     if (l < 1.0) {
         return mix(textureSampleLevel(src, smp, at, 0.0), smooth_mip(at, 0), l);
     }
-    let k = min(floor(l), top - 1.0);
+    let k = floor(l);
     let below = smooth_mip(at, i32(k) - 1);
-    if (k >= top - 1.0 || l == k) {
+    if (l == k) {
         return below;
     }
     return mix(below, smooth_mip(at, i32(k)), l - k);
@@ -168,8 +181,50 @@ fn field(p: vec2<f32>) -> f32 {
     return sd_round_rect(p - (u.rect.xy + half), half, u.shape.x);
 }
 
-// A pill's glass: the page blurred to `face.w`, inside the rounded rect. The pill's own layer lays its
-// tint and outline over it.
+fn luminance(c: vec3<f32>) -> f32 {
+    let linear = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+    return dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Ease into the contrast limit over the last quarter of the available
+// range so the edge of a moving cover does not leave a hard contour.
+fn pill_backdrop(page: vec3<f32>, art: vec3<f32>) -> vec3<f32> {
+    let base = u.light.x;
+    let limit = u.light.y;
+    let tinted = mix(page, art, u.light.z);
+    let light = luminance(tinted);
+    let direction = select(-1.0, 1.0, limit >= base);
+    let distance = (sqrt(light) - sqrt(base)) * direction;
+    let budget = abs(sqrt(limit) - sqrt(base));
+    let knee = 0.75 * budget;
+    if (distance <= knee) { return art; }
+
+    // Estimate the crossing in near-sRGB space, then correct any remaining
+    // shortfall in linear light. Both steps are continuous at the threshold.
+    let width = budget - knee;
+    let excess = distance - knee;
+    var keep = (knee + width * excess / (width + excess)) / distance;
+    let sample_light = luminance(mix(page, tinted, keep));
+    if ((sample_light - limit) * direction > 0.0) {
+        keep *= abs(limit - base) / max(abs(sample_light - base), 0.000001);
+    }
+    return mix(page, art, keep);
+}
+
+// Correct the entire low-resolution page before the final two downsample passes.
+// Applying the contrast limit after smoothing would bring back the moving contours.
+@fragment
+fn fs_tint(v: V) -> @location(0) vec4<f32> {
+    let c = blurred(v.uv, u.face.w).rgb;
+    // Clamping repeats the first sliver of an incoming cover outside the window.
+    // Fade its contribution in over the outer rows, carrying the weight through
+    // both downsample passes so a uniform background keeps exactly its color.
+    let edge = min(v.uv.y, 1.0 - v.uv.y) * u.view.y;
+    let weight = smoothstep(0.0, 3.5, edge);
+    return vec4<f32>(pill_backdrop(u.face.rgb, c), 1.0) * weight;
+}
+
+// Clip only after blending. The bar's own layer adds its base tint, outline and controls.
 @fragment
 fn fs_pill(v: V) -> @location(0) vec4<f32> {
     let p = u.rect.xy + v.uv * u.rect.zw;
@@ -177,8 +232,9 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
     if (cover <= 0.0) {
         discard;
     }
-    let c = blurred(clamp(p / u.view.xy, vec2<f32>(0.0), vec2<f32>(1.0)), u.face.w).rgb;
-    return vec4<f32>((c + dither(p)) * cover, cover) * (1.0 - u.gather.w);
+    let weighted = smooth_mip(p / u.view.xy, 0);
+    let backdrop = weighted.rgb / max(weighted.a, 0.0001);
+    return vec4<f32>((backdrop + dither(p)) * cover, cover) * (1.0 - u.gather.w);
 }
 
 // A pill where no blur is affordable (drawn on the CPU): the page's paper (`face.rgb`) inside the rounded rect.
