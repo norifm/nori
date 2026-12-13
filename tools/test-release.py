@@ -87,7 +87,7 @@ class ProtectedRelease(unittest.TestCase):
             self.env.pop(key, None)
         gh = base / "gh"
         gh.write_text("""#!/bin/sh
-echo "$*" >> "$CALLS"
+echo "$GH_REPO $*" >> "$CALLS"
 case "$1 $2" in
   'auth status') ;;
   'release view') [ "$#" -gt 3 ] || exit 1 ;;
@@ -177,8 +177,12 @@ esac
 
     def test_beta_publishes_only_tag_from_merged_revision(self):
         self.git("switch", "-qc", "local-only")
+        self.git("remote", "add", "fork", "https://github.com/example/nori.git")
+        self.env["GH_REPO"] = "example/nori"
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
+        for call in self.calls.read_text().splitlines():
+            self.assertTrue(call.startswith(f"{self.remote} "), call)
         self.assertIn(f"release create v{VERSION}", self.calls.read_text())
         self.assertIn("--prerelease", self.calls.read_text())
         self.assertNotIn("nori-flatpak-source", self.calls.read_text())
