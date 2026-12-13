@@ -131,14 +131,7 @@ jobs:
           elif [[ $SHARDS == 3 ]]; then
             targets=(--bins --test '*' --partition "hash:$SHARD/2")
           fi
-          fixtures="$HOME/.cache/nori-tests/plugin-fixture/wasm"
-          echo "Restored test plugins"
-          ls -1 "$fixtures" 2>/dev/null || true
-          set -o pipefail
-          TMPDIR=/dev/shm NEXTEST_STATUS_LEVEL=pass cargo nextest run "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"} 2>&1 |
-            awk '/ PASS +\[/ { t=$0; sub(/^.*PASS +\[ */, "", t); if (t+0 < 1) next } 1'
-          echo "Used test plugins"
-          ls -1 "$fixtures" 2>/dev/null || true
+          TMPDIR=/dev/shm cargo nextest run "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           if [[ $SHARD != 1 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -282,18 +275,6 @@ jobs:
       # Unified build avoids compiling the windows crate twice with different feature sets.
       - run: cargo nextest run --cargo-metadata "$RUNNER_TEMP/cargo-metadata.json" --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
-      - name: Measure Windows test archive size and reuse on the same runner
-        if: github.ref == 'refs/pull/283/merge' && github.repository == 'norifm/nori'
-        run: |
-          tar --version
-          zstd --version
-          find target -type f -name '*.pdb' -path '*/deps/*' -delete
-          rm -rf target/doc target/nextest target/cargo-timings target/tmp
-          time bash tools/ci-target.sh save
-          echo "Packed Windows target bytes $(wc -c < "$RUNNER_TEMP/nori-target.tar.zst")"
-          mv target "$RUNNER_TEMP/pre-restore"
-          time bash tools/ci-target.sh restore
-          time cargo nextest run --no-run --cargo-metadata "$RUNNER_TEMP/cargo-metadata.json" --locked --build-jobs 4 -p nori-mpris -p nori-host -p nori-plugins --lib
   web:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'web')

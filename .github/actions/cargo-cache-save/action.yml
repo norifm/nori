@@ -22,16 +22,10 @@ runs:
           echo "Nothing was compiled; the cache stays as it was."
           exit 0
         fi
-        # Linux keeps runnable tests. Long-distance compression shares the code they link.
-        if [[ $RUNNER_OS != Linux ]]; then
-          find target -type f \( -name '*.exe' -o -name '*.pdb' \) -path '*/deps/*' -delete
-        fi
         find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
         rm -rf target/doc target/nextest target/cargo-timings target/tmp
         python=$(command -v python3 || command -v python)
-        if [[ $RUNNER_OS == Linux ]]; then
-          bash "$TOOLS/ci-target.sh" save
-        fi
+        bash "$TOOLS/ci-target.sh" save
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'

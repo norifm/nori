@@ -752,7 +752,7 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
-Linux jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
+Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
 The Cargo and test fixture caches are written on master and `candidate/*`. Other branches can read

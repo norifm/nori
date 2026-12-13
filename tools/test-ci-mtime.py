@@ -46,9 +46,11 @@ class CiMtime(unittest.TestCase):
         return sorted(line.split("--crate-name ", 1)[1].split()[0]
                       for line in done.stderr.splitlines() if "Running `" in line and "--crate-name " in line)
 
-    @unittest.skipUnless(shutil.which("zstd"), "the Linux cache uses zstd")
+    @unittest.skipUnless(shutil.which("zstd"), "the Cargo cache uses zstd")
     def test_target_archive_keeps_cargo_fresh_but_excludes_test_fixtures(self):
         self.assertEqual(self.compiled(self.repo), ["a", "b"])
+        tests = ["cargo", "test", "--workspace", "--lib", "--offline"]
+        self.run_in(self.repo, *tests, "--no-run")
         target = self.repo / "target"
         fixtures = [target / "plugin-fixture/out", target / "test-fixtures/ffmpeg"]
         for directory in fixtures:
@@ -65,6 +67,7 @@ class CiMtime(unittest.TestCase):
         for directory in fixtures:
             self.assertFalse(directory.exists())
         self.assertEqual(self.compiled(self.repo), [])
+        self.assertNotIn("Compiling ", self.run_in(self.repo, *tests).stderr)
 
     def test_unchanged_crate_stays_fresh_and_changed_crate_rebuilds(self):
         self.run_in(self.repo, "cargo", "build", "--workspace", "--offline")

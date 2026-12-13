@@ -19,10 +19,8 @@ runs:
         echo "NORI_CARGO_CACHE_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
         {
           echo 'NORI_CARGO_CACHE_PATHS<<EOF'
-          if [[ $RUNNER_OS == Linux ]]; then
-            echo "$RUNNER_TEMP/nori-target.tar.zst"
-          else
-            printf '%s\n' target '!target/plugin-fixture/out'
+          echo "$RUNNER_TEMP/nori-target.tar.zst"
+          if [[ $RUNNER_OS != Linux ]]; then
             printf '%s\n' '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git/db'
           fi
           echo '~/.cache/nori-ci-mtimes'
@@ -35,7 +33,7 @@ runs:
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
     # An existing combined archive can seed the split caches on the first run.
-    - if: runner.os == 'Linux' && !steps.compiled.outputs.cache-matched-key
+    - if: "!steps.compiled.outputs.cache-matched-key"
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -66,9 +64,7 @@ runs:
         TOOLS: ${{ github.action_path }}/../../../tools
       run: |
         python=$(command -v python3 || command -v python)
-        if [[ $RUNNER_OS == Linux ]]; then
-          bash "$TOOLS/ci-target.sh" restore
-        fi
+        bash "$TOOLS/ci-target.sh" restore
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
         # A fingerprint newer than this was written by this job's build.
         echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"
