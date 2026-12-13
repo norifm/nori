@@ -35,7 +35,11 @@ def prepare(version, notes):
         if changelog.notes(current) and not subprocess.check_output(["git", "tag", "--list", f"v{current}"]):
             changelog.retitle(current, version)
         else:
-            changelog.write_unreleased(changelog.render(changelog.last_tag()))
+            log = changelog.render(changelog.last_tag())
+            highlights = Path(os.environ.get("NORI_HIGHLIGHTS", ""))
+            if not notes and highlights.is_file() and (summary := highlights.read_text().strip()):
+                log = f"### Highlights\n\n{summary}\n\n{log}"
+            changelog.write_unreleased(log)
             changelog.release(version)
         if notes:
             sections = changelog.split_sections(changelog.read_changelog())

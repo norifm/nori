@@ -265,6 +265,25 @@ jobs:
           path: source/build/workflow-release/
           if-no-files-found: error
           overwrite: true
+      - name: Collect beta changes since the previous tag
+        if: inputs.publish && github.ref == 'refs/heads/master'
+        id: beta
+        continue-on-error: true
+        run: |
+          version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          if [[ "$version" == *-beta.* ]]; then
+            python3 tools/changelog.py --beta "$version" > "$RUNNER_TEMP/beta.md"
+            echo "summarize=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Summarize beta changes for listeners
+        if: steps.beta.outputs.summarize == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python3 -I ../release-tooling/tools/release_highlights.py < "$RUNNER_TEMP/beta.md" > "$RUNNER_TEMP/summary.tmp"
+          mv "$RUNNER_TEMP/summary.tmp" "$RUNNER_TEMP/beta-highlights.md"
       - name: Publish verified release artifacts
         if: inputs.publish
         env:
@@ -273,6 +292,7 @@ jobs:
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          NORI_BETA_HIGHLIGHTS: ${{ runner.temp }}/beta-highlights.md
           NORI_DRAFT: ${{ inputs.draft }}
           NORI_RELEASE_WORKSPACE: ${{ github.workspace }}/source
         run: |

@@ -585,6 +585,23 @@ rerun Full release with the commit SHA shown in the Prepare release summary and 
 enabled. Reuse the same version. A default draft still creates a Git tag and a public version
 commit. Only the release page and attached downloads stay in draft.
 
+### Short release notes
+
+To enable automatic highlights, add an `OPENAI_API_KEY` repository secret under
+**Settings → Secrets and variables → Actions**. The release workflows send the numbered
+change descriptions to OpenAI once per generation attempt. They use GPT-6.1 Terra, skip
+input over 24,000 bytes and allow up to 700 output tokens. Builds, PR checks and the
+rolling nightly make no API calls.
+
+For stable releases, **Prepare release** saves up to five highlights above the full list
+in `CHANGELOG.md`. GitHub and the in-app updater show the highlights with a link to the
+version’s full log. Flatpak and F-Droid use the same short list. For a beta, **Full release**
+summarizes changes since the previous tag and links to the comparison. The stable log stays untouched.
+
+Review the draft before publishing. To supply exact stable notes, edit the guided preview
+or fill in **Notes** in **Prepare release**. This skips the model. A missing key, failed
+request, rejected response or **Breaking** section keeps the original notes.
+
 ### Set up the release app once
 
 1. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
