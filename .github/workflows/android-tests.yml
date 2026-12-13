@@ -27,6 +27,15 @@ jobs:
         with:
           targets: x86_64-linux-android
           emulator: true
+      - name: Compile the accessibility helper while restoring the caches
+        run: |
+          .github/actions/background.sh start ui-dump bash -e -c '
+            # On an empty SDK, Gradle installs the tools and the first search builds the helper.
+            if compgen -G "$ANDROID_HOME/platforms/*/android.jar" >/dev/null &&
+               compgen -G "$ANDROID_HOME/build-tools/*/d8" >/dev/null; then
+              tools/with-resource.py build tools/ui-dump.sh --build
+            fi
+          '
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
@@ -53,9 +62,6 @@ jobs:
           NORI_E2E_SERVER: local
           PLAYBACK: ${{ inputs.playback }}
         run: |
-          # Only search needs the accessibility helper.
-          tools/with-resource.py build tools/ui-dump.sh --build &
-          helper=$!
           .github/actions/background.sh wait emulator
           trap 'adb emu kill || true' EXIT
           # A cold APK build can outlast the screen timeout.
@@ -66,7 +72,7 @@ jobs:
           done
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
-          wait "$helper"
+          .github/actions/background.sh wait ui-dump
           tools/feature-e2e.sh --only search
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
