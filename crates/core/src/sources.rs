@@ -112,6 +112,15 @@ impl Core {
         self.sources.read().iter().find(|s| s.id == id).map(|s| s.client.clone())
     }
 
+    /// The member whose account a group's remote control speaks as to the account's other devices: its
+    /// first with an account of its own. None for a profile that is no group, which speaks as itself.
+    pub(crate) fn remote_member(&self) -> Option<(String, Arc<Client>)> {
+        if !self.is_group() {
+            return None;
+        }
+        self.others().into_iter().find(|(_, c)| c.core.account.read().is_some() && c.core.rules().remote)
+    }
+
     /// The profile's other sources, in order.
     pub(crate) fn others(&self) -> Vec<(String, Arc<Client>)> {
         self.sources.read().iter().map(|s| (s.id.clone(), s.client.clone())).collect()

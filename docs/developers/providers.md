@@ -395,9 +395,15 @@ Include the source in `wire::Entry`, `Op::Star` and `wire::LibraryMark` so
 `Remote::star_asked` accepts their request only if the queue identifies a single source for
 that ID. If two accounts share the ID, ignore the request.
 
-Groups use LAN connections (`Core::lan_only`) because no single server has all the music.
-Pair by code or link. Jam guests query the host's sources through the host.
-A transfer containing a track from another source fails with `Refusal::OtherSource`.
+A group's remote control speaks as its first member with an account (`Core::remote_member`):
+that account's other devices find it by that account, reach it through that member's server,
+and see it as that member's kind. On the wire, that member's songs carry no source, as the other
+devices' own, and theirs arrive as that member's (`Naming` in `remote.rs`). Another member's
+songs keep their source, so a command or transfer containing one fails with
+`Refusal::OtherSource`: a phone on the server profile controls a computer playing a group, but
+a queue holding the computer's local files stays there. Jams hosted by a group use LAN
+connections (`Core::lan_only`), because no single server has all the music; guests query the
+host's sources through the host.
 
 ### One copy of an item
 
