@@ -41,7 +41,9 @@ when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 `tools/check.sh changed` builds just the affected packages and the repository checks for a
 terminal-only or desktop-only edit. Changes that reach both clients use the workspace feature set.
 Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
-match the last check. Clippy still runs. To run the selected tests again, use
+match the last check. Starting another shell or tool call can reuse those results. If you then
+edit a developer guide, the repository checks run again and other passing tests stay cached.
+Clippy still runs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 
 ### Which regression tests to keep

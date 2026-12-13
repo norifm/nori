@@ -57,6 +57,12 @@ def file_fingerprints(packages, build):
     tree = hashlib.sha256()
     crate_files = {name: hashlib.sha256() for name in packages.values()}
     for path in sorted(set(git_paths("ls-files", "--cached", "--others", "--exclude-standard"))):
+        # Only the checkout tests read these files. Many crates use the testdir library.
+        if (path in ("AGENTS.md", "crates/README.md")
+                or (path.startswith("crates/testdir/tests/") and path.endswith(".rs"))
+                or (path.startswith("docs/developers/") and path.endswith(".md"))):
+            add_file(tree, path)
+            continue
         crate = next((name for directory, name in packages.items() if path.startswith(directory)), None)
         digest = crate_files[crate] if crate and Path(path).name != "Cargo.toml" else shared
         add_file(digest, path)
@@ -67,7 +73,10 @@ def file_fingerprints(packages, build):
     for cargo_dir in dict.fromkeys([*(p / ".cargo" for p in Path.cwd().parents), cargo_home]):
         for name in ("config", "config.toml"):
             add_file(shared, cargo_dir / name)
-    shared.update(json.dumps([build, sorted(os.environ.items())]).encode())
+    # These identify the shell or tool invocation and can change on every call.
+    invocation = {"CODEX_TOOL_CALL_ID", "SHLVL", "XPC_SERVICE_NAME"}
+    environment = sorted((k, v) for k, v in os.environ.items() if k not in invocation)
+    shared.update(json.dumps([build, environment]).encode())
     for variable in ("NORI_BEAT_THIS", "NORI_BEAT_THIS_CKPT"):
         if os.getenv(variable):
             add_file(shared, os.environ[variable])

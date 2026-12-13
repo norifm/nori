@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check which crates are built and when their cached tests expire."""
 import hashlib
+import os
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 from affected import affected, workspace
 
@@ -28,6 +30,34 @@ class BuildSelection(unittest.TestCase):
 
 
 class TestKeys(unittest.TestCase):
+    def test_checkout_edits_only_expire_the_checkout_tests(self):
+        packages = {"crates/cli/": "nori-cli", "crates/testdir/": "nori-testdir"}
+        deps = {"nori-cli": {"nori-testdir"}, "nori-testdir": set()}
+
+        def keys(path):
+            with patch("subprocess.check_output", return_value=os.fsencode(path)):
+                return test_keys(*changed["file_fingerprints"](packages, ["--workspace"]), deps, deps)
+
+        before = keys("")
+        for path in ("docs/developers/testing.md", "AGENTS.md", "crates/README.md", "crates/testdir/tests/main.rs"):
+            with self.subTest(path=path):
+                after = keys(path)
+                self.assertEqual(before["nori-cli"], after["nori-cli"])
+                self.assertNotEqual(before["nori-testdir"], after["nori-testdir"])
+        for path in ("docs/brand/nori.ico", "Cargo.lock", "crates/testdir/src/lib.rs", "crates/cli/src/main.rs"):
+            with self.subTest(path=path):
+                self.assertNotEqual(before["nori-cli"], keys(path)["nori-cli"])
+
+    def test_invocation_ids_can_change_but_build_and_test_inputs_matter(self):
+        def key(**env):
+            with patch.dict(os.environ, env), patch("subprocess.check_output", return_value=b""):
+                return changed["file_fingerprints"]({}, ["--workspace"])[0].digest()
+
+        old = key(CODEX_TOOL_CALL_ID="a", SHLVL="1", XPC_SERVICE_NAME="one")
+        self.assertEqual(old, key(CODEX_TOOL_CALL_ID="b", SHLVL="2", XPC_SERVICE_NAME="two"))
+        self.assertNotEqual(key(RUSTFLAGS="-Copt-level=1"), key(RUSTFLAGS="-Copt-level=2"))
+        self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
+
     def test_dependency_changes_invalidate_only_its_users_and_checkout_tests(self):
         deps = {"library": set(), "core": {"library"}, "engine": {"core"}, "unrelated": set(), "nori-testdir": set()}
         sources = {crate: hashlib.sha256(crate.encode()) for crate in deps}
