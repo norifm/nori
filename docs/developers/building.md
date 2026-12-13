@@ -593,11 +593,6 @@ change descriptions to OpenAI once per generation attempt. They use GPT-6.1 Terr
 input over 24,000 bytes and allow up to 700 output tokens. Builds, PR checks and the
 rolling nightly make no API calls.
 
-To see what the next stable update would say, run **Actions → Preview release notes**
-on `master`. It makes one generation attempt and shows the result in the run summary.
-It cannot write to the repository or publish a release. Preparing the actual release
-generates a fresh summary, which may differ from the preview.
-
 For stable releases, **Prepare release** saves up to five highlights above the full list
 in `CHANGELOG.md`. GitHub and the in-app updater show the highlights with a link to the
 version’s full log. Flatpak and F-Droid use the same short list. For a beta, **Full release**
