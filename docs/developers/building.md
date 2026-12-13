@@ -149,7 +149,9 @@ to see which Gradle tasks run after an edit.
 
 Gradle caches the native library and Kotlin bindings separately. Editing a hand-written JNI module
 such as `crates/android/src/player.rs` rebuilds the library and reuses the bindings. Keep UniFFI
-exports in the domain crates. The Android crate supplies the namespace.
+exports in the domain crates. The Android crate supplies the namespace. Both generators use
+[nori's copy of uniffi_bindgen](../../vendor/uniffi_bindgen/NORI.md) to share type IDs
+between methods. Changing the generator invalidates both Gradle tasks.
 
 Add new native dependencies to `nativeCrates` in `android/core/build.gradle.kts`.
 The `android_native_crates_cover_all_android_dependencies` test checks that list.

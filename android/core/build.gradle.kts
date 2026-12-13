@@ -175,7 +175,7 @@ val cargoNdkBuild = tasks.register<CargoNdkTask>("cargoNdkBuild") {
 val uniffiBindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen") {
     group = "rust"
     description = "Generate the Kotlin bindings with uniffi-bindgen-kotlin-jni"
-    sources.from(cargoInputs, bindingInputs)
+    sources.from(cargoInputs, bindingInputs, cargoRoot.resolve("vendor/uniffi_bindgen"))
     toolchain.set(rustToolchain)
     buildEnvironment.set(rustEnvironment)
     workDir.set(cargoRoot)

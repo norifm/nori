@@ -20,7 +20,7 @@ pub struct Context {
     pub rename_tables: HashMap<String, toml::Table>,
     // Maps namespaces to exclude tables from the TOML config
     pub exclude_sets: HashMap<String, HashSet<String>>,
-    pub type_id_map: HashMap<Type, u64>,
+    pub type_id_map: std::sync::Arc<HashMap<Type, u64>>,
     pub from_unexpected_callback_error_impls: HashSet<Type>,
 }
 
@@ -36,7 +36,7 @@ impl Context {
             names_used_as_error: HashSet::default(),
             rename_tables: HashMap::default(),
             exclude_sets: HashMap::default(),
-            type_id_map: HashMap::default(),
+            type_id_map: Default::default(),
             from_unexpected_callback_error_impls: HashSet::default(),
         }
     }
@@ -259,7 +259,7 @@ impl Context {
             Ok(())
         })?;
         self.current_namespace_name = None;
-        self.type_id_map = type_id_map;
+        self.type_id_map = type_id_map.into();
         Ok(())
     }
 
