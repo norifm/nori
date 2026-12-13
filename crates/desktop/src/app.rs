@@ -12398,20 +12398,28 @@ pub(crate) mod tests {
         slint::platform::update_timers_and_animations();
         bar.window().take_snapshot().unwrap();
         assert!(!bar.window().has_active_animations(), "subpixel playback does not animate a full layer every frame");
-        for seek in [false, true] {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            let before = bar.window().take_snapshot().unwrap();
+        let mut tracks: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&bar, "Bar").collect();
+        tracks.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
+        assert_eq!(tracks.len(), 2);
+        for (track, seek) in tracks.iter().zip([true, false]) {
+            // Read only the track's center line. The volume icon can change on the first frame.
+            let p = track.absolute_position();
+            let start = (p.y + track.size().height / 2.0) as usize * 1000 + p.x as usize;
+            let sample = |ms| {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+                slint::platform::update_timers_and_animations();
+                let shot = bar.window().take_snapshot().unwrap();
+                shot.as_slice()[start..start + track.size().width as usize].to_vec()
+            };
+            let before = sample(1000);
             if seek { bar.set_position_ms(0); } else { bar.set_volume(0.8); }
-            let first = bar.window().take_snapshot().unwrap();
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(90));
-            slint::platform::update_timers_and_animations();
-            let middle = bar.window().take_snapshot().unwrap();
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            let after = bar.window().take_snapshot().unwrap();
-            assert!(first.as_slice() != after.as_slice(), "the bar must start from its previous value, seek={seek}");
-            assert!(middle.as_slice() != before.as_slice() && middle.as_slice() != after.as_slice(), "the bar must draw an intermediate value, seek={seek}");
+            let frames: Vec<_> = (0..=17).map(|i| sample(if i == 0 { 0 } else { 16 })).collect();
+            let after = sample(1000);
+            // Count pixels still different from the settled fill. A reversal increases the count.
+            let left: Vec<_> = frames.iter().map(|line| line.iter().zip(&after).filter(|(a, b)| a != b).count()).collect();
+            assert!(frames[0] == before, "seek={seek} must start at the previous fill");
+            assert!(left[0] > left[5] && left[5] > 0, "seek={seek} {left:?}");
+            assert!(left.windows(2).all(|p| p[0] >= p[1] && p[0] - p[1] <= left[0] / 4 + 1) && left.last() == Some(&0), "seek={seek} {left:?}");
         }
     }
 
@@ -13406,9 +13414,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sections_newer_answer_slides_tiles_and_songs_to_their_places() {
+    fn a_sections_newer_answer_slides_cards_tiles_and_songs_to_their_places() {
         i_slint_backend_testing::init_no_event_loop();
-        for shape in [ShelfShape::Tiles, ShelfShape::Songs] {
+        for shape in [ShelfShape::Cards, ShelfShape::Tiles, ShelfShape::Songs] {
             let (ui, shelves) = home_section(1280.0, shape, Some(3));
             let kind = if shape == ShelfShape::Songs { 3 } else { 0 };
             let first = shelves.row_data(0).unwrap();
@@ -13426,11 +13434,29 @@ pub(crate) mod tests {
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button });
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button });
             };
+            // Follow the item now first, from its old slot across columns or up the song list.
+            let name = if shape == ShelfShape::Songs { "ShelfSong" } else { "CardView" };
+            let position = || {
+                let p = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, name).next().unwrap().absolute_position();
+                if shape == ShelfShape::Songs { p.y } else { p.x }
+            };
+            let target = position();
             shelves.set_row_data(0, Shelf { cards: cards(fresh.into_iter()), ..first });
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
             slint::platform::update_timers_and_animations();
             click();
+            let mut path = vec![position()];
+            for _ in 0..nori_core::stage::stage().move_ms / 16 + 2 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                path.push(position());
+            }
             settle_home();
+            path.push(position());
+            assert!(path[0] > path[4] && path[4] > target, "{shape:?} {path:?}");
+            let max_step = (path[0] - target) / 3.0;
+            assert!(path.windows(2).all(|p| (-0.01..max_step).contains(&(p[0] - p[1]))), "{shape:?} {path:?}");
+            assert_eq!(path.last(), Some(&target), "{shape:?} {path:?}");
             click();
             // The first place holds the old first item as it leaves, then the new one: the album "0" and then
             // "2", or the song now third (index 2) and then the first.

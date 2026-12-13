@@ -26,6 +26,25 @@ class SheetSpeedTest {
         }
     }
 
+    @Test fun `predictive back keeps the player open as the finger moves and reverses`() = runBlocking {
+        val sheet = PlayerSheet(this, startOpen = true)
+        sheet.miniEdge = travel
+        // Dropping Back on the first partial frame makes the player disappear instead of following the finger.
+        val offsets = (0..20).map { step ->
+            sheet.backBy(step / 20f)
+            assertTrue(sheet.isOpen && sheet.restsOpen && sheet.shown)
+            sheet.offset().y
+        }
+        assertTrue(offsets.last() in 1f..travel / 2)
+        assertTrue(offsets.zipWithNext().all { (a, b) -> b > a && b - a < travel / 20 })
+        for (step in 19 downTo 0) {
+            sheet.backBy(step / 20f)
+            assertEquals(offsets[step], sheet.offset().y, 0.01f)
+            assertTrue(sheet.isOpen && sheet.restsOpen && sheet.shown)
+        }
+        assertTrue(sheet.covers)
+    }
+
     @Test fun `coverInFlight holds only while moving between endpoints with a measured mini cover`() = runBlocking {
         val sheet = PlayerSheet(CoroutineScope(Dispatchers.Unconfined))
         sheet.fliesCover = true
