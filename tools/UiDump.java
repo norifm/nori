@@ -5,6 +5,8 @@ import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.util.Xml;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +61,69 @@ public final class UiDump {
         xml.endTag(null, "node");
     }
 
+    private static boolean run(UiAutomation automation, Semaphore changed, String[] args) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            // Read the active window after Android finishes its window transitions.
+            UiAutomation.class.getMethod("syncInputTransactions").invoke(automation);
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        AccessibilityNodeInfo root;
+        while ((root = automation.getRootInActiveWindow()) == null) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0 || !changed.tryAcquire(left, TimeUnit.NANOSECONDS)) {
+                System.err.println("no active accessibility window");
+                return false;
+            }
+        }
+        if (args.length == 4 && (args[0].equals("click") || args[0].equals("long-click"))) {
+            boolean hold = args[0].equals("long-click");
+            String value = new String(Base64.getDecoder().decode(args[2]), StandardCharsets.UTF_8);
+            AccessibilityNodeInfo target = find(root, args[1], value, new int[] {Integer.parseInt(args[3])});
+            while (target != null && !(hold ? target.isLongClickable() : target.isClickable())) target = target.getParent();
+            int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
+            if (target == null || !target.isEnabled() || !target.performAction(action)) {
+                System.err.println("no enabled click action for " + value);
+                return false;
+            }
+            System.out.println("clicked");
+            return true;
+        }
+        if (args.length == 1 && args[0].equals("ime-enter")) {
+            // The keyboard's action key (Search, Done) on the focused field: `input keyevent` sends a
+            // hardware Enter, which a Compose field does not take as its action.
+            AccessibilityNodeInfo field = focusedField(root);
+            if (field == null || !field.performAction(android.R.id.accessibilityActionImeEnter)) {
+                System.err.println("no focused text field takes the keyboard's action");
+                return false;
+            }
+            System.out.println("entered");
+            return true;
+        }
+        if (args.length == 2 && args[0].equals("set-text")) {
+            // The field's own SetText, as a test framework's replaceText: nori's Compose text fields
+            // drop some of the keys `input keyevent` sends in one burst.
+            String value = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
+            AccessibilityNodeInfo field = focusedField(root);
+            android.os.Bundle text = new android.os.Bundle();
+            text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+            if (field == null || !field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
+                System.err.println("no focused text field takes " + value);
+                return false;
+            }
+            System.out.println("set");
+            return true;
+        }
+        XmlSerializer xml = Xml.newSerializer();
+        xml.setOutput(System.out, "UTF-8");
+        xml.startDocument("UTF-8", true);
+        xml.startTag(null, "hierarchy");
+        node(xml, root, 0);
+        xml.endTag(null, "hierarchy");
+        xml.endDocument();
+        xml.flush();
+        return true;
+    }
+
     @SuppressWarnings("deprecation")
     public static void main(String[] args) throws Exception {
         android.os.Looper.prepareMainLooper();
@@ -78,65 +143,19 @@ public final class UiDump {
             info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             automation.setServiceInfo(info);
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                // Read the active window after Android finishes its window transitions.
-                UiAutomation.class.getMethod("syncInputTransactions").invoke(automation);
-            }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            AccessibilityNodeInfo root;
-            while ((root = automation.getRootInActiveWindow()) == null) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0 || !changed.tryAcquire(left, TimeUnit.NANOSECONDS)) {
-                    System.err.println("no active accessibility window");
-                    System.exit(1);
+            if (args.length == 1 && args[0].equals("session")) {
+                BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                for (String line; (line = input.readLine()) != null; ) {
+                    changed.drainPermits();
+                    if (!automation.clearCache()) throw new IllegalStateException("stale accessibility cache");
+                    run(automation, changed, line.split(" ", -1));
+                    // XML can span lines. An empty reply means the requested action failed.
+                    System.out.write(0);
+                    System.out.flush();
                 }
+            } else if (!run(automation, changed, args)) {
+                System.exit(1);
             }
-            if (args.length == 4 && (args[0].equals("click") || args[0].equals("long-click"))) {
-                boolean hold = args[0].equals("long-click");
-                String value = new String(Base64.getDecoder().decode(args[2]), StandardCharsets.UTF_8);
-                AccessibilityNodeInfo target = find(root, args[1], value, new int[] {Integer.parseInt(args[3])});
-                while (target != null && !(hold ? target.isLongClickable() : target.isClickable())) target = target.getParent();
-                int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
-                if (target == null || !target.isEnabled() || !target.performAction(action)) {
-                    System.err.println("no enabled click action for " + value);
-                    System.exit(1);
-                }
-                System.out.println("clicked");
-                return;
-            }
-            if (args.length == 1 && args[0].equals("ime-enter")) {
-                // The keyboard's action key (Search, Done) on the focused field: `input keyevent` sends a
-                // hardware Enter, which a Compose field does not take as its action.
-                AccessibilityNodeInfo field = focusedField(root);
-                if (field == null || !field.performAction(android.R.id.accessibilityActionImeEnter)) {
-                    System.err.println("no focused text field takes the keyboard's action");
-                    System.exit(1);
-                }
-                System.out.println("entered");
-                return;
-            }
-            if (args.length == 2 && args[0].equals("set-text")) {
-                // The field's own SetText, as a test framework's replaceText: nori's Compose text fields
-                // drop some of the keys `input keyevent` sends in one burst.
-                String value = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
-                AccessibilityNodeInfo field = focusedField(root);
-                android.os.Bundle text = new android.os.Bundle();
-                text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
-                if (field == null || !field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
-                    System.err.println("no focused text field takes " + value);
-                    System.exit(1);
-                }
-                System.out.println("set");
-                return;
-            }
-            XmlSerializer xml = Xml.newSerializer();
-            xml.setOutput(System.out, "UTF-8");
-            xml.startDocument("UTF-8", true);
-            xml.startTag(null, "hierarchy");
-            node(xml, root, 0);
-            xml.endTag(null, "hierarchy");
-            xml.endDocument();
-            xml.flush();
         } finally {
             try {
                 if (connected) UiAutomation.class.getMethod("disconnect").invoke(automation);

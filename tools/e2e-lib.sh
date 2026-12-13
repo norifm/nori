@@ -12,8 +12,13 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; app="$here/app.sh"
 export ANDROID_SERIAL=${ANDROID_SERIAL:-emulator-5554}
 # Acquire before touching the device. --list is read-only.
-if [[ " $* " != *" --list "* && ",${NORI_HELD_RESOURCES:-}," != *",device:$ANDROID_SERIAL,"* ]]; then
-  exec python3 "$here/with-resource.py" "device:$ANDROID_SERIAL" bash "$0" "$@"
+if [[ " $* " != *" --list "* ]]; then
+  if [[ ",${NORI_HELD_RESOURCES:-}," != *",device:$ANDROID_SERIAL,"* ]]; then
+    exec python3 "$here/with-resource.py" "device:$ANDROID_SERIAL" bash "$0" "$@"
+  fi
+  if [[ ${NORI_UI_SESSION:-} == start ]]; then
+    exec "$here/ui-dump.sh" --session bash "$0" "$@"
+  fi
 fi
 pkg=${NORI_PKG:-dev.nori.music}
 # Other nori builds on the same device (perf, an old release) play and log under the same tag: a second
