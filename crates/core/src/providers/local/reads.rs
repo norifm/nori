@@ -70,10 +70,11 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         Read::ArtistById { id } => {
             let Some(artist) = artists(c, "AND id=?1", [&id])?.pop() else { return Ok(None) };
             let own = albums(c, "AND artist_id=?1 ORDER BY year, name_key", [&id])?;
-            // Songs on others' albums: a compilation's, or as a guest.
+            // Songs on others' albums: a compilation's, or as a guest. `artists` packs each as its id and
+            // name after a record separator (30) and before a unit separator (31): match the whole id.
             let elsewhere = songs(
                 c,
-                "AND (artist_id=?1 OR instr(artists, ?1) > 0) AND coalesce(album_id, '') NOT IN (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id=?1)
+                "AND (artist_id=?1 OR instr(char(30) || coalesce(artists, ''), char(30) || ?1 || char(31)) > 0) AND coalesce(album_id, '') NOT IN (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id=?1)
                  ORDER BY album_key, disc_number, track",
                 [&id],
             )?;

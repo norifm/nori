@@ -558,7 +558,16 @@ pub(crate) mod tests {
         let album = crate::Album { id: "al1".into(), name: "Arca".into(), artist: "Arca".into(), artist_id: Some("ar1".into()), ..Default::default() };
         let artist = crate::Artist { id: "ar1".into(), name: "Arca".into(), ..Default::default() };
         let song = |id: &str, track| crate::Song { id: id.into(), title: id.into(), album_id: Some("al1".into()), artist_id: Some("ar1".into()), track, ..Default::default() };
-        crate::db::index(&mut c.core.db.lock(), &[artist], &[album], &[song("piel", 1), song("anoche", 2)]).unwrap();
+        // A guest on another's album, beside one whose id only starts the same.
+        let guest = |id: &str, artist: &str| crate::Song {
+            id: id.into(),
+            album_id: Some("al2".into()),
+            artist_id: Some("ar2".into()),
+            artists: vec![crate::ArtistRef { id: "ar2".into(), name: "Björk".into() }, crate::ArtistRef { id: artist.into(), name: artist.into() }],
+            ..Default::default()
+        };
+        let artists = [artist, crate::Artist { id: "ar10".into(), name: "Arca 10".into(), ..Default::default() }];
+        crate::db::index(&mut c.core.db.lock(), &artists, &[album], &[song("piel", 1), song("anoche", 2), guest("guest", "ar1"), guest("other", "ar10")]).unwrap();
         let read = |read: Read| {
             let mut pages = Vec::new();
             block(c.read_each(read, |p| pages.push(p))).map(|()| pages)
@@ -568,7 +577,9 @@ pub(crate) mod tests {
         let [Page::AlbumPage { v }] = &pages[..] else { panic!("one album page: {pages:?}") };
         assert_eq!((v.album.name.as_str(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), ("Arca", vec!["piel", "anoche"]));
         wire.fail(FailureKind::Connect);
-        assert!(matches!(&read(Read::ArtistById { id: "ar1".into() }).unwrap()[..], [Page::ArtistPage { v }] if v.albums.len() == 1));
+        let pages = read(Read::ArtistById { id: "ar1".into() }).unwrap();
+        let [Page::ArtistPage { v }] = &pages[..] else { panic!("one artist page: {pages:?}") };
+        assert_eq!((v.albums.len(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), (1, vec!["guest"]), "its guest song, not ar10's");
         wire.fail(FailureKind::Connect);
         assert!(matches!(&read(Read::SongById { id: "piel".into() }).unwrap()[..], [Page::OneSong { v: Some(s) }] if s.id == "piel"));
         wire.fail(FailureKind::Connect);
