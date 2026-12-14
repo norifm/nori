@@ -132,7 +132,9 @@ class Checks(unittest.TestCase):
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
             self.assertEqual(self.plan(path)[0], {"nix"})
-        self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], ALL)
+        self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
+        self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
+        self.assertEqual(self.plan("ios/Sources/Iconoir.swift")[0], {"ipod", "macos-widgets"})
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
@@ -143,7 +145,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
         self.assertIn("web", self.plan("tools/check.sh")[0])
         self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
-        self.assertTrue({"ipod", "web", "android", "desktop"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+        self.assertTrue({"ipod", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):

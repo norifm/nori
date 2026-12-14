@@ -7,7 +7,7 @@ import subprocess
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "ipod", "windows"}
-ALL = CLIENT_JOBS | {"nix"}
+ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
 
 
 def changed_paths(base):
@@ -74,6 +74,8 @@ def select(paths, dirs, users):
         "ios/", "tools/ipod.sh", "tools/ios-build/", "android/app/src/main/assets/licences/", fonts, *build_tools,
     ):
         jobs.add("ipod")
+    if touches("macos/Widgets/", "ios/Sources/Iconoir.swift", fonts):
+        jobs.add("macos-widgets")
     return jobs, tests
 
 
