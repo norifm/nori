@@ -202,6 +202,9 @@ Turn the switch off to restore the original channels.
 
 ## Next steps
 
+- Ready to share your plugin? Fork [nori-plugins](https://github.com/norifm/nori-plugins#submit-a-plugin)
+  and open a pull request to list it in nori's built-in catalog, or see
+  [How plugins reach listeners](plugins.md#how-plugins-reach-listeners) to host your own repo.
 - Check the [plugin reference](plugin-reference.md) for manifest options, limits
   and installation on other platforms.
 - [Choose another extension point](plugins.md#what-a-plugin-can-add) to add a service
