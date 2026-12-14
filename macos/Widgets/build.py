@@ -112,8 +112,10 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
             "-target", target,
             "-sdk", str(sdk),
             "-application-extension",
+            # The driver manages supplementary outputs. Only the protocol list is frontend-only.
+            "-emit-const-values",
             "-emit-const-values-path", str(const_path),
-            "-const-gather-protocols-list", str(protocols_path),
+            "-Xfrontend", "-const-gather-protocols-file", "-Xfrontend", str(protocols_path),
             "-framework", "WidgetKit",
             "-framework", "SwiftUI",
             "-framework", "AppIntents",
@@ -127,7 +129,8 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
 
         # Generate Metadata.appintents so interactive AppIntent buttons & Edit Widget work in Chrono.
         processor = dev_dir / "Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"
-        if processor.exists() and const_path.exists():
+        if processor.exists():
+            assert const_path.is_file(), f"missing const values output: {const_path}"
             src_list = tmp_path / "sources.txt"
             src_list.write_text("\n".join(str(s) for s in sources) + "\n")
             const_list = tmp_path / "const.txt"
@@ -147,6 +150,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
                 "--force",
                 "--no-app-shortcuts-localization",
             ], check=True, env=env)
+            assert (resources_dir / "Metadata.appintents").is_dir(), "missing Metadata.appintents"
 
     # Copy Nori Seasons fonts (Literata + Inter).
     for font_name in ("literata.ttf", "inter.ttf"):

@@ -7,7 +7,7 @@ import subprocess
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "ipod", "windows"}
-ALL = CLIENT_JOBS | {"nix"}
+ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
 
 
 def changed_paths(base):
@@ -36,6 +36,9 @@ def select(paths, dirs, users):
     jobs = set()
     if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py"):
         jobs.add("nix")
+    fonts = "android/app/src/main/res/font/"
+    if touches("macos/Widgets/", "ios/Sources/Iconoir.swift", fonts):
+        jobs.add("macos-widgets")
 
     tests = affected(paths, dirs, users)
     if tests is None:
@@ -55,7 +58,6 @@ def select(paths, dirs, users):
         jobs.add("windows")
 
     build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py")
-    fonts = "android/app/src/main/res/font/"
     if "nori-web" in tests or touches(
         "web/", ".github/actions/web-toolchain/", "tools/check.sh", "tools/wasm-clang.sh",
         "tools/dev-server.sh", fonts, *build_tools,
