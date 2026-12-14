@@ -291,6 +291,12 @@ export struct Detail {
     link: string,
 }
 
+// A group of the shortcuts sheet: its rows' words as `label`, their keys as `value`.
+export struct ShortcutGroup {
+    title: string,
+    rows: [Detail],
+}
+
 // A local profile's folder in its sheet: its own name, and the folder it is in.
 export struct FolderLine {
     name: string,
@@ -2180,6 +2186,40 @@ component InfoLine inherits Rectangle {
             horizontal-alignment: right;
             wrap: word-wrap;
             selection-background-color: Theme.accent.with-alpha(0.4);
+        }
+    }
+    if root.divider: Rectangle {
+        x: 8px;
+        y: parent.height - 1px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.hairline;
+    }
+}
+
+// A row of the shortcuts sheet: what the keys do, wrapping when long, and the keys at the end in the quiet
+// ink, with a hairline under it.
+component ShortcutLine inherits Rectangle {
+    in property <string> words;
+    in property <string> keys;
+    in property <bool> divider: true;
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 16px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.words;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.keys;
+            color: Theme.dim;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
         }
     }
     if root.divider: Rectangle {
@@ -10707,11 +10747,14 @@ export component AppWindow inherits Window {
     in property <string> lyrics-shift;
     in property <bool> lyrics-yours;
     callback lyrics-nudge(int);
+    // The keyboard shortcuts (keys.rs), by group.
+    in-out property <bool> shortcuts-open;
+    in property <[ShortcutGroup]> shortcut-groups;
     // A song's details, in a sheet.
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -10737,6 +10780,7 @@ export component AppWindow inherits Window {
         root.login-cert-open = false;
         root.login-folders-open = false;
         root.meta-filter-open = false;
+        root.shortcuts-open = false;
     }
     // A dialog closed: the page's keys come back.
     changed dialog-open => {
@@ -11057,7 +11101,7 @@ export component AppWindow inherits Window {
     callback back();
     callback forward();
     // The pages are what is shown: nothing of the first run's or Now Playing over them, nor the sign-in.
-    property <bool> pages-shown: !(root.setup-open && root.view != View.login) && !(root.welcome-signing && !(root.view == View.login && !root.login-choosing)) && !root.full-player && root.view != View.login;
+    out property <bool> pages-shown: !(root.setup-open && root.view != View.login) && !(root.welcome-signing && !(root.view == View.login && !root.login-choosing)) && !root.full-player && root.view != View.login;
     // The mouse's back button: one step out of what is shown, the step its own back control takes.
     public function back-step() {
         if root.pages-shown {
@@ -11183,6 +11227,8 @@ export component AppWindow inherits Window {
     callback zoom-window();
     // Worker messages are waiting in the app's inbox.
     callback messages-arrived();
+    // A key the page did not take, with Ctrl (⌘ on macOS), Shift and Alt: true when it was a shortcut.
+    callback shortcut(string, bool, bool, bool) -> bool;
 
     function clock(ms: int) -> string {
         let s = floor(max(0, ms) / 1000);
@@ -11190,15 +11236,11 @@ export component AppWindow inherits Window {
     }
 
 
-    // The keys Music answers to without a menu: space plays and pauses, the arrows seek, escape leaves
-    // Now Playing. A text field that has the keys keeps them.
+    // The page's keys: escape leaves Now Playing, then closes the side panel; the rest are the shortcuts'
+    // (keys.rs). A text field that has the keys keeps those it types or edits with.
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
-            if e.text == " " {
-                root.toggle();
-                return accept;
-            }
             if e.text == Key.Escape && root.full-player {
                 root.full-player = false;
                 return accept;
@@ -11207,12 +11249,8 @@ export component AppWindow inherits Window {
                 root.inspector = Panel.none;
                 return accept;
             }
-            if e.text == Key.RightArrow && !e.modifiers.control {
-                root.seek-by(10000);
-                return accept;
-            }
-            if e.text == Key.LeftArrow && !e.modifiers.control {
-                root.seek-by(-10000);
+            // Meta is the system's (Control on macOS, the Windows or Super key elsewhere).
+            if !e.modifiers.meta && root.shortcut(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt) {
                 return accept;
             }
             reject
@@ -16347,6 +16385,46 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Done");
                     clicked => { root.details-open = false; }
+                }
+            }
+        }
+
+        if root.shortcuts-open: Dialog {
+            title: L10n.t("Keyboard shortcuts");
+            sheet-width: 520px;
+            dismissed => { root.shortcuts-open = false; }
+            Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(groups.preferred-height, 120px);
+                preferred-height: groups.preferred-height;
+                content-height: groups.preferred-height;
+                groups := VerticalLayout {
+                    width: parent.width;
+                    spacing: 12px;
+                    for g in root.shortcut-groups: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            Caption {
+                                text: g.title;
+                            }
+                        }
+                        DialogGroup {
+                            for r[i] in g.rows: ShortcutLine {
+                                words: r.label;
+                                keys: r.value;
+                                divider: i < g.rows.length - 1;
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Capsule {
+                    text: L10n.t("Done");
+                    clicked => { root.shortcuts-open = false; }
                 }
             }
         }

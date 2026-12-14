@@ -26,6 +26,7 @@ use nori_look::cover::CoverColours;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 
 use crate::compositor::{Compositor, Focus, Raised};
+use crate::keys;
 use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, PlaylistInput, Req, Session, Tx};
 use nori_core::menus::PlaylistRefusal;
 use nori_core::sources::{PlaylistAt, PlaylistChanged};
@@ -1631,7 +1632,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         }
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
-        menu_actions(ui, &a.compositor);
+        shortcuts(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
         a.compositor.set_focus_source(move || lyrics_focus(&weak.upgrade()?));
@@ -1697,27 +1698,109 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
-/// Menu bar items do what the window's buttons and keys do.
-fn menu_actions(ui: &AppWindow, compositor: &Compositor) {
+/// Runs shortcut `action` (keys.rs), from a key or a macOS menu item. False where it does nothing now (a
+/// dialog is open, the sign-in is shown), so the key goes on to whatever else takes it.
+fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
+    use keys::Action::*;
+    if action == Quit {
+        let _ = slint::quit_event_loop();
+        return true;
+    }
+    // The sheet is a dialog of its own: its keys close it again.
+    if action == Shortcuts && (m.get_shortcuts_open() || !m.get_dialog_open()) {
+        if !m.get_shortcuts_open() {
+            m.set_shortcut_groups(shortcut_groups());
+        }
+        m.set_shortcuts_open(!m.get_shortcuts_open());
+        return true;
+    }
+    // Space still plays and pauses over a dialog, as before the table; the rest wait for it to close.
+    if m.get_dialog_open() && action != TogglePlay {
+        return false;
+    }
+    match action {
+        Back => m.invoke_back_step(),
+        Forward => m.invoke_forward_step(),
+        // The sign-in and the first run's pages have no player nor sections yet.
+        _ if !m.get_pages_shown() && !m.get_full_player() => return false,
+        TogglePlay => m.invoke_toggle(),
+        Next => m.invoke_next(),
+        Previous => m.invoke_previous(),
+        SeekBack | SeekForward | SeekBackLong | SeekForwardLong => {
+            let s = if matches!(action, SeekBackLong | SeekForwardLong) { 30_000 } else { 5_000 };
+            m.invoke_seek_by(if matches!(action, SeekBack | SeekBackLong) { -s } else { s });
+        }
+        VolumeUp => m.invoke_wheel_volume(1),
+        VolumeDown => m.invoke_wheel_volume(-1),
+        Search | Settings | Go(_) => {
+            let view = match action {
+                Search => View::Search,
+                Settings => View::Settings,
+                Go(n) => keys::GO[n as usize],
+                _ => unreachable!(),
+            };
+            let tabs = m.get_library_tabs();
+            let reached = match view {
+                View::Albums => tabs.albums,
+                View::Artists => tabs.artists,
+                View::Songs => tabs.songs,
+                View::Playlists => tabs.playlists,
+                View::Favorites => tabs.favorites,
+                View::Downloads => tabs.downloads,
+                _ => true,
+            };
+            if !reached {
+                return false;
+            }
+            m.set_full_player(false);
+            m.invoke_go(view);
+        }
+        Queue => m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }),
+        Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
+        NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
+        NowPlaying | Shortcuts => return false,
+        Quit => unreachable!(),
+    }
+    true
+}
+
+/// The shortcuts sheet's groups, in the app's language.
+fn shortcut_groups() -> ModelRc<crate::ShortcutGroup> {
+    let groups = keys::sheet().into_iter().map(|(title, rows)| crate::ShortcutGroup {
+        title: title.into(),
+        rows: ModelRc::new(VecModel::from(rows.into_iter().map(|(keys, words)| crate::Detail { label: words.into(), value: keys.into(), link: SharedString::new() }).collect::<Vec<_>>())),
+    });
+    ModelRc::new(VecModel::from(groups.collect::<Vec<_>>()))
+}
+
+/// The keys answer the shortcuts' table: a chord that works from a text field (Ctrl+F) as the compositor
+/// hands it each key, the rest as the page passes on the keys it did not take. Menu bar items run the same.
+fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
+    let main = ui.as_weak();
+    compositor.on_shortcut(move |text, mods| {
+        let Some(m) = main.upgrade() else { return false };
+        keys::action(text, mods, true).is_some_and(|a| shortcut(&m, a))
+    });
+    page_shortcuts(ui);
+    for b in keys::BINDINGS.iter().filter(|b| keys::in_mac_menu(b.action)) {
+        let a = b.action;
+        compositor.menu().action(&crate::menu::MenuBar::id(a), to_main(ui, move |m| {
+            shortcut(m, a);
+        }));
+    }
     let on = |id: &str, f: fn(&AppWindow)| compositor.menu().action(id, to_main(ui, f));
-    on("toggle", |m| m.invoke_toggle());
-    on("next", |m| m.invoke_next());
-    on("previous", |m| m.invoke_previous());
+    on(&crate::menu::MenuBar::id(keys::Action::TogglePlay), |m| m.invoke_toggle());
     on("shuffle", |m| m.invoke_toggle_shuffle());
     on("repeat", |m| m.invoke_cycle_repeat());
-    on("home", |m| m.invoke_go(View::Home));
-    on("albums", |m| m.invoke_go(View::Albums));
-    on("artists", |m| m.invoke_go(View::Artists));
-    on("songs", |m| m.invoke_go(View::Songs));
-    on("search", |m| m.invoke_go(View::Search));
-    on("settings", |m| m.invoke_go(View::Settings));
     on("join-jam", |m| m.set_join_open(true));
-    on("queue", |m| m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }));
-    on("lyrics", |m| m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }));
-    on("full", |m| {
-        if m.get_has_song() {
-            m.set_full_player(!m.get_full_player());
-        }
+}
+
+/// The keys the page passes on, as the table has them.
+fn page_shortcuts(ui: &AppWindow) {
+    let main = ui.as_weak();
+    ui.on_shortcut(move |text, primary, shift, alt| {
+        let Some(m) = main.upgrade() else { return false };
+        keys::action(&text, keys::Mods { primary, shift, alt }, false).is_some_and(|a| shortcut(&m, a))
     });
 }
 
@@ -9757,6 +9840,120 @@ pub(crate) mod tests {
         ui.global::<Motion>().set_page(0);
         words::bind(ui.global::<crate::L10n>());
         ui
+    }
+
+    /// Presses `key` holding `mods`, as the compositor sends them: Control is ⌘ on macOS.
+    pub(crate) fn chord(ui: &AppWindow, mods: &[slint::platform::Key], key: impl Into<SharedString>) {
+        use slint::platform::WindowEvent::{KeyPressed, KeyReleased};
+        let key = key.into();
+        for m in mods {
+            ui.window().dispatch_event(KeyPressed { text: (*m).into() });
+        }
+        ui.window().dispatch_event(KeyPressed { text: key.clone() });
+        ui.window().dispatch_event(KeyReleased { text: key });
+        for m in mods {
+            ui.window().dispatch_event(KeyReleased { text: (*m).into() });
+        }
+    }
+
+    /// What the player and the page are asked to do, as words, for the keys' tests.
+    fn heard(ui: &AppWindow) -> Rc<RefCell<Vec<String>>> {
+        let heard = Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen = heard.clone();
+        ui.on_go(move |v| seen.borrow_mut().push(format!("go {v:?}")));
+        let seen = heard.clone();
+        ui.on_toggle(move || seen.borrow_mut().push("toggle".into()));
+        let seen = heard.clone();
+        ui.on_next(move || seen.borrow_mut().push("next".into()));
+        let seen = heard.clone();
+        ui.on_previous(move || seen.borrow_mut().push("previous".into()));
+        let seen = heard.clone();
+        ui.on_seek_by(move |ms| seen.borrow_mut().push(format!("seek {ms}")));
+        let seen = heard.clone();
+        ui.on_wheel_volume(move |n| seen.borrow_mut().push(format!("volume {n}")));
+        let seen = heard.clone();
+        ui.on_back(move || seen.borrow_mut().push("back".into()));
+        heard
+    }
+
+    /// The page's keys run the shortcuts' table on every platform, not only from the macOS menu bar: search
+    /// and a section with Ctrl, seeking, the volume and Next. A section the profile lacks is not gone to;
+    /// over a dialog only Space answers, and on the sign-in nothing does.
+    #[test]
+    fn the_keys_run_the_shortcuts() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        ui.set_view(View::Home);
+        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[Key::Control], "f");
+        chord(&ui, &[Key::Control], "2");
+        chord(&ui, &[Key::Control], "3");
+        chord(&ui, &[], " ");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[Key::Shift], Key::RightArrow);
+        chord(&ui, &[Key::Control], Key::RightArrow);
+        chord(&ui, &[Key::Control], Key::DownArrow);
+        chord(&ui, &[Key::Alt], Key::LeftArrow);
+        // On macOS the menu bar answers the chords with ⌘ (and page history is ⌘[), so the page leaves them.
+        let expected: &[&str] = if cfg!(target_os = "macos") {
+            &["toggle", "seek -5000", "seek 30000"]
+        } else {
+            &["go Search", "go Albums", "toggle", "seek -5000", "seek 30000", "next", "volume -1", "back"]
+        };
+        assert_eq!(*heard.borrow(), expected);
+
+        heard.borrow_mut().clear();
+        ui.set_join_open(true);
+        settled(&ui);
+        chord(&ui, &[Key::Control], "1");
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], " ");
+        assert_eq!(*heard.borrow(), ["toggle"], "over a dialog");
+        ui.set_join_open(false);
+        settled(&ui);
+        chord(&ui, &[], Key::RightArrow);
+        assert_eq!(*heard.borrow(), ["toggle", "seek 5000"], "the page has the keys again");
+
+        heard.borrow_mut().clear();
+        ui.set_view(View::Login);
+        settled(&ui);
+        chord(&ui, &[], " ");
+        chord(&ui, &[Key::Control], "1");
+        assert!(heard.borrow().is_empty(), "the sign-in: {:?}", heard.borrow());
+    }
+
+    /// F1 opens the shortcuts sheet, its groups as the table has them, over the page; F1 or Escape closes it,
+    /// and the page has the keys again.
+    #[test]
+    fn f1_shows_the_shortcuts() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        ui.set_view(View::Home);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::F1);
+        let shot = settled(&ui);
+        assert!(ui.get_shortcuts_open() && ui.get_dialog_open());
+        let titles: Vec<String> = ui.get_shortcut_groups().iter().map(|g| g.title.to_string()).collect();
+        assert_eq!(titles, ["Controls", "View"]);
+        assert!(middle(&ui, "Back or forward 5 seconds").is_some(), "its rows show");
+        keep_shot(&shot, "keyboard-shortcuts");
+        chord(&ui, &[], Key::F1);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open(), "F1 again");
+        chord(&ui, &[], Key::F1);
+        settled(&ui);
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open(), "Escape");
+        chord(&ui, &[], " ");
+        assert_eq!(*heard.borrow(), ["toggle"]);
     }
 
     #[test]

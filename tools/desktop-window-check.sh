@@ -97,6 +97,23 @@ start_player() {
   check "the tray is available" wait_until 10 find_tray
 }
 
+# The shortcuts from the window's own keys, which reach the app through the compositor rather than Slint: a
+# section and Search with Ctrl, Ctrl+1 from the search field, and Space.
+shortcuts() {
+  view_is() { [[ $(python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c 'import json, sys; print(json.load(sys.stdin)["view"])') == "$1" ]]; }
+  xdotool windowfocus --sync "$(window)" key ctrl+2
+  check "Ctrl+2 opens Albums" wait_until 10 view_is Albums
+  xdotool key ctrl+f
+  check "Ctrl+F opens Search" wait_until 10 view_is Search
+  xdotool type nori
+  xdotool key ctrl+1
+  check "Ctrl+1 goes Home from the search field" wait_until 10 view_is Home
+  xdotool key space
+  check "Space pauses" wait_until 10 status Paused
+  xdotool key space
+  check "  and plays again" wait_until 10 status Playing
+}
+
 hidden_playback() {
   local before
   before=$(position)
@@ -136,6 +153,7 @@ x11() {
 
   start_player
   wait_until 60 shown
+  shortcuts
   python3 "$here/desktop-app.py" --socket "$work/control" language 2 >/dev/null
   check "the tray switches to Spanish" wait_until 10 tray_label Salir
   python3 "$here/desktop-app.py" --socket "$work/control" language 1 >/dev/null
