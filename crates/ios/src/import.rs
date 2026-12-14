@@ -275,6 +275,8 @@ mod tests {
 
     #[test]
     fn a_picked_files_list_is_reviewed_and_a_song_left_out() {
+        // A session closed by another test forgets the import between these calls.
+        let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
         let file = b"#EXTM3U\n#EXTINF:200,Band - One\none.mp3\n#EXTINF:180,Band - Two\ntwo.mp3\n";
         let lists = taken(unsafe { nori_ios_import_file(c"trip.m3u".as_ptr(), file.as_ptr(), file.len()) });
         assert_eq!(lists, json!([{ "name": "trip", "songs": 2 }]));

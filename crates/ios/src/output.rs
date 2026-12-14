@@ -901,6 +901,10 @@ mod tests {
     use super::sim::{Manual, Sim, Ticks, Unit};
     use super::*;
     use nori_core::ItemKey;
+
+    /// Held by the tests that set or rely on the route watcher, a global that a device output sets and
+    /// clears.
+    static WATCHERS: Mutex<()> = Mutex::new(());
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
@@ -1039,6 +1043,7 @@ mod tests {
 
     #[test]
     fn the_process_callbacks_keep_an_interruption_and_a_pulled_jack() {
+        let _turn = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
         let name = std::ffi::CString::new("Pods").unwrap();
         unsafe { nori_ios_route(PORT_BLUETOOTH, name.as_ptr(), 150_000, 1) };
         assert!(take_route_lost());
@@ -1110,6 +1115,7 @@ mod tests {
 
     #[test]
     fn a_media_reset_reopens_the_card() {
+        let _turn = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
         let clock = nori_engine::testing::Virtual::default();
         let sim = Sim::new();
         let mut out = IosOutput::new(Box::new(sim.clone()), Ticks(clock.clone()));

@@ -483,7 +483,8 @@ mod tests {
             keep(&format!("journal-test {k} {long}"));
         }
         keep("stream https://user:password@private.example/track?apiKey=secret failed\nproxy socks5h://user:password@private.example:1080");
-        let last = recent().last().unwrap().1.clone();
+        // Other tests of this process log too, so this test finds its own lines rather than the newest.
+        let last = recent().into_iter().rev().find(|(_, l)| l.starts_with("stream ")).unwrap().1;
         assert_eq!(last, "stream [URL removed] failed\nproxy [URL removed]");
         let all = journal_text(JournalKind::Full);
         assert!(all.contains(&last));
@@ -523,7 +524,7 @@ mod tests {
         // Recent keeps the last lines in order: the last ten minutes' or the last 500, whichever are more,
         // and no more than 5000.
         info("alog-test line");
-        assert_eq!(recent().last().map(|(_, l)| l.as_str()), Some("alog-test line"));
+        assert!(recent().iter().rev().take(50).any(|(_, l)| l == "alog-test line"));
         for (every_ms, kept_from) in [(1_000, 1_000 - 601), (3_600_000, 1_000 - KEPT), (0, 0)] {
             let mut kept = VecDeque::new();
             let n = if every_ms == 0 { KEPT_MOST + 100 } else { 1_000 };
