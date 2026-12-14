@@ -433,7 +433,11 @@ fn a_cast_pumps_audio_into_the_plugins_socket_until_the_plugin_stops() {
     assert_eq!(rig.said("button"), Some(vec!["volume-up".into()]));
     rig.plugins.turn(ID.into(), false);
     assert_eq!(last(&sinks).as_deref(), Some("here"), "nori plays on its own output again");
-    assert_eq!(rig.session.casts.lock().unwrap().last(), Some(&None), "the cast ends with the plugin");
+    // The plugin's thread tells the end, which may come after the switch returns.
+    let casts = rig.session.casts.lock().unwrap();
+    let (casts, _) = rig.session.cast_changed.wait_timeout_while(casts, STUCK, |c| c.last() != Some(&None)).unwrap();
+    assert_eq!(casts.last(), Some(&None), "the cast ends with the plugin");
+    drop(casts);
     assert_eq!(rig.plugins.cast(), None);
 }
 
