@@ -256,8 +256,10 @@ impl Client {
     /// Walks the whole library into the offline index, a search3 page at a time, then drops what the
     /// server no longer lists; how many of each it listed. A page with nothing new ends the walk.
     pub(crate) async fn subsonic_sync(&self, songs: Option<u32>, progress: &(dyn Fn(Option<SyncProgress>) + Sync)) -> NetResult<IngestStats> {
-        // How many songs it listed of those the server said it has, where it said.
-        let read = |n: u32| songs.map(|of| SyncProgress { read: n.min(of), of, unit: SyncUnit::Songs });
+        // How many songs it listed, of those the server said it has. The server counts its whole library,
+        // with no count for each music folder: reading only some, there's no count to read toward.
+        let of = songs.filter(|_| self.profile.read().music_folder_ids.is_empty());
+        let read = |n: u32| Some(SyncProgress { read: of.map_or(n, |of| n.min(of)), of, unit: SyncUnit::Songs });
         progress(read(0));
         let page = crate::browse::library_sizes().sync_page;
         let n = page.to_string();
@@ -984,8 +986,8 @@ mod tests {
         assert_eq!(asked.len(), 2);
     }
 
-    /// A sync says how many songs it listed of those the server said it has, page by page; nothing where
-    /// the server said no count.
+    /// A sync says how many songs it listed of those the server said it has, page by page; of none where
+    /// the server said no count, or it reads only some of the server's music folders.
     #[test]
     fn a_sync_says_how_many_songs_it_listed() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -1000,9 +1002,11 @@ mod tests {
             block(c.subsonic_sync(songs, &|p| heard.lock().push(p.map(|p| (p.read, p.of, p.unit))))).unwrap();
             heard.into_inner()
         };
-        assert_eq!(said(Some(3)), [Some((0, 3, SyncUnit::Songs)), Some((2, 3, SyncUnit::Songs))]);
-        assert_eq!(said(Some(1)), [Some((0, 1, SyncUnit::Songs)), Some((1, 1, SyncUnit::Songs))], "never more than the server said");
-        assert_eq!(said(None), [None, None]);
+        assert_eq!(said(Some(3)), [Some((0, Some(3), SyncUnit::Songs)), Some((2, Some(3), SyncUnit::Songs))]);
+        assert_eq!(said(Some(1)), [Some((0, Some(1), SyncUnit::Songs)), Some((1, Some(1), SyncUnit::Songs))], "never more than the server said");
+        assert_eq!(said(None), [Some((0, None, SyncUnit::Songs)), Some((2, None, SyncUnit::Songs))]);
+        c.set_profile(NetProfile { url: "h".into(), music_folder_ids: vec!["1".into()], ..Default::default() });
+        assert_eq!(said(Some(3)), [Some((0, None, SyncUnit::Songs)), Some((2, None, SyncUnit::Songs))], "the server's count is of all its folders");
     }
 
     #[test]

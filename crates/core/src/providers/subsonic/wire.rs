@@ -352,8 +352,7 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
 }
 
 /// What a `getScanStatus` answer says of the library: None while the server scans, else a summary that
-/// changes with what it holds.
-/// A `getScanStatus` answer's summary, and its count of songs; None while the server scans.
+/// changes with what it holds, and its count of songs.
 pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     let s = parse(body)?.scan_status.unwrap_or_default();
     Ok((!s.scanning).then(|| (format!("{} {}", s.count, s.last_scan), s.count)))

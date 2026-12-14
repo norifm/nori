@@ -109,7 +109,9 @@ impl SongFile {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SyncProgress {
     pub read: u32,
-    pub of: u32,
+    /// None where how much there is to read is not known: a server reading only some of its music
+    /// folders says no count for them.
+    pub of: Option<u32>,
     pub unit: SyncUnit,
 }
 
@@ -124,15 +126,17 @@ pub enum SyncUnit {
 }
 
 impl SyncProgress {
-    /// The share read, in whole percent: 0 only before one is read, 100 only once all are.
-    pub fn percent(&self) -> u32 {
-        if self.of == 0 || self.read == 0 {
-            return 0;
-        }
-        if self.read >= self.of {
-            return 100;
-        }
-        ((u64::from(self.read) * 100 + u64::from(self.of) / 2) / u64::from(self.of)).clamp(1, 99) as u32
+    /// The share read, in whole percent: 0 only before one is read, 100 only once all are. None without
+    /// a count of what there is to read.
+    pub fn percent(&self) -> Option<u32> {
+        let of = self.of?;
+        Some(if of == 0 || self.read == 0 {
+            0
+        } else if self.read >= of {
+            100
+        } else {
+            ((u64::from(self.read) * 100 + u64::from(of) / 2) / u64::from(of)).clamp(1, 99) as u32
+        })
     }
 }
 
@@ -355,8 +359,9 @@ mod tests {
 
     #[test]
     fn a_scans_share_is_whole_and_never_rounds_to_none_or_all() {
-        let share = |read, of| SyncProgress { read, of, unit: SyncUnit::Files }.percent();
+        let share = |read, of| SyncProgress { read, of: Some(of), unit: SyncUnit::Files }.percent().unwrap();
         assert_eq!([share(0, 10), share(1, 1000), share(500, 1000), share(999, 1000), share(1000, 1000), share(0, 0)], [0, 1, 50, 99, 100, 0]);
+        assert_eq!(SyncProgress { read: 5, of: None, unit: SyncUnit::Songs }.percent(), None, "nothing to share of");
     }
 
     #[test]

@@ -2336,12 +2336,14 @@ mod tests {
         };
         let counts = "3 songs · 2 albums · 1 artist on this Mac".to_string();
         use nori_core::providers::local::{SyncProgress, SyncUnit};
-        let reading = Some(SyncProgress { read: 21_250, of: 92_925, unit: SyncUnit::Files });
+        let reading = Some(SyncProgress { read: 21_250, of: Some(92_925), unit: SyncUnit::Files });
         assert_eq!(row(false, None), (counts.clone(), "Update".into()));
         assert_eq!(row(true, None), (counts, "Updating…".into()), "still listing the files");
         assert_eq!(row(true, reading), ("Reading files: 21250 of 92925 (23%)".into(), "Updating…".into()));
-        let listing = Some(SyncProgress { read: 12_500, of: 87_431, unit: SyncUnit::Songs });
+        let listing = Some(SyncProgress { read: 12_500, of: Some(87_431), unit: SyncUnit::Songs });
         assert_eq!(row(true, listing).0, "Updating the offline index: 12500 of 87431 songs (14%)", "a server's songs");
+        let uncounted = Some(SyncProgress { read: 12_500, of: None, unit: SyncUnit::Songs });
+        assert_eq!(row(true, uncounted).0, "Updating the offline index: 12500 songs", "a server that can't say how many");
     }
 
     /// A profile's Edit page under its form: its own server first where it takes plays, each account with its

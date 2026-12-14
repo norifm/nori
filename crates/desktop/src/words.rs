@@ -1090,13 +1090,21 @@ pub fn quality(s: &Song) -> Option<String> {
 }
 
 /// How far a sync of the library is: "Reading files: 21250 of 92925 (23%)" for a library of files,
-/// "Updating the offline index: 12500 of 87431 songs (14%)" for a server's.
+/// "Updating the offline index: 12500 of 87431 songs (14%)" for a server's, "Updating the offline
+/// index: 12500 songs" for one that can't say how many it has.
 pub fn sync_line(p: nori_core::providers::local::SyncProgress) -> String {
-    let template = match p.unit {
-        nori_core::providers::local::SyncUnit::Files => tr("Reading files: {read} of {of} ({percent}%)"),
-        nori_core::providers::local::SyncUnit::Songs => tr("Updating the offline index: {read} of {of} songs ({percent}%)"),
+    use nori_core::providers::local::SyncUnit;
+    let (Some(of), Some(percent)) = (p.of, p.percent()) else {
+        return match p.unit {
+            SyncUnit::Files => message(tr("Reading files: {read}"), &[("read", p.read.to_string())]),
+            SyncUnit::Songs => message(tr("Updating the offline index: {songs}"), &[("songs", tr_plural("songs", u64::from(p.read), "1 song", "%d songs"))]),
+        };
     };
-    message(template, &[("read", p.read.to_string()), ("of", p.of.to_string()), ("percent", p.percent().to_string())])
+    let template = match p.unit {
+        SyncUnit::Files => tr("Reading files: {read} of {of} ({percent}%)"),
+        SyncUnit::Songs => tr("Updating the offline index: {read} of {of} songs ({percent}%)"),
+    };
+    message(template, &[("read", p.read.to_string()), ("of", of.to_string()), ("percent", percent.to_string())])
 }
 
 /// The song waits for the server, which playback keeps asking.
