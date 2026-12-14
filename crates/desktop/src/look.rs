@@ -93,6 +93,11 @@ impl Look {
         self.table[dress::BACKGROUND]
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn table(&self) -> &[u32; LEN] {
+        &self.table
+    }
+
     pub fn pill_idle_icon(&self) -> u32 {
         self.table[dress::ON_VARIANT]
     }

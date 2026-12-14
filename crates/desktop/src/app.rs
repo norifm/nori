@@ -2936,6 +2936,10 @@ impl App {
         self.backdrop = Some(art.to_string());
         self.wash_to(c, WASH_FADE);
         self.now_cover = Some(c.clone());
+        #[cfg(target_os = "macos")]
+        if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
+            w.player_changed(self.now_cover.clone(), self.compositor.system_dark());
+        }
         self.repaint();
     }
 
@@ -2955,6 +2959,10 @@ impl App {
 
     /// What was dyed on the paper worn before, dyed on the one worn now, with the page's colors.
     fn dye_again(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
+            w.theme_changed(self.compositor.system_dark());
+        }
         if let Some(c) = &self.now_cover {
             self.wash_to(c, FADE);
         }
@@ -6547,6 +6555,10 @@ impl App {
     /// The library's pages read again where one shows: the offline index filled (what was read before a
     /// library of files was first scanned had nothing to show), or the profile in use taken anew in place.
     fn library_changed(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
+            w.library_changed();
+        }
         self.albums_facets = None;
         self.songs_facets = None;
         // Read again where the list is scrolled to and narrowed by kept.
@@ -6700,6 +6712,8 @@ impl App {
             Msg::PickOutput(id) => self.pick_device(id),
             #[cfg(unix)]
             Msg::OutputPicker => self.devices_watched(),
+            #[cfg(target_os = "macos")]
+            Msg::WidgetOpen(route) => self.widget_open(route),
             Msg::Indexed(text) => {
                 self.say(&text, false);
                 self.library_changed();
@@ -7598,6 +7612,23 @@ impl App {
         }
         if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
             r.pick((!id.is_empty()).then_some(id));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn widget_open(&mut self, route: crate::macos_widgets::WidgetRoute) {
+        use crate::macos_widgets::WidgetRoute;
+        self.compositor.remote().show(None);
+        let ui = self.ui();
+        match route {
+            WidgetRoute::Player => ui.set_full_player(true),
+            WidgetRoute::Queue => ui.set_inspector(Panel::Queue),
+            WidgetRoute::Devices => ui.set_inspector(Panel::Devices),
+            WidgetRoute::Stats => self.go(View::Stats),
+            WidgetRoute::History => self.go(View::History),
+            WidgetRoute::Library => self.go(View::Home),
+            WidgetRoute::Settings => self.go(View::Settings),
+            WidgetRoute::Album { id, source } => self.go_to(PageAsk::Album(id, source)),
         }
     }
 
@@ -8583,6 +8614,10 @@ impl App {
         #[cfg(unix)]
         if let Some(bridge) = &s.local_api {
             bridge.changed(crate::local_api::Watch::Player);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &s.widgets {
+            w.player_changed(self.now_cover.clone(), self.compositor.system_dark());
         }
         // Copy the queue only when it changed.
         let queue = s.queue_stale(self.queue.as_ref()).then(|| s.queue_shown(self.queue.as_ref()));

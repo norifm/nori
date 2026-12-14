@@ -599,5 +599,26 @@ class NixPackaging(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class MacosWidgetPackaging(unittest.TestCase):
+    def test_widget_arch_maps_target_and_detects_macho_header(self):
+        import struct
+        app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
+        with tempfile.TemporaryDirectory(prefix="nori-widget-arch-") as temporary:
+            arm = Path(temporary) / "arm"
+            x64 = Path(temporary) / "x64"
+            arm.write_bytes(struct.pack("<2I", 0xFEEDFACF, 0x100000C))
+            x64.write_bytes(struct.pack("<2I", 0xFEEDFACF, 0x1000007))
+            self.assertEqual(app["widget_arch"](arm, "aarch64"), "arm64")
+            self.assertEqual(app["widget_arch"](x64, "x86_64"), "x86_64")
+            self.assertEqual(app["widget_arch"](arm), "arm64")
+            self.assertEqual(app["widget_arch"](x64), "x86_64")
+
+    def test_widget_builder_finds_bundled_fonts_and_icons(self):
+        builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
+        self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())
+        self.assertTrue((builder["FONTS_DIR"] / "inter.ttf").is_file())
+        self.assertTrue((builder["ROOT"] / "ios/Sources/Iconoir.swift").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
