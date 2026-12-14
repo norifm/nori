@@ -89,14 +89,9 @@ struct NowPlayingWidgetView: View {
         VStack(alignment: .leading, spacing: WidgetSpacing.compact) {
             HStack(spacing: WidgetSpacing.gap) {
                 artwork(np, art, app)
-                VStack(spacing: np.remoteDevice == nil ? WidgetSpacing.gap : 0) {
-                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
-                    if let device = np.remoteDevice {
-                        NoriGlyph(Iconoir.airplay, size: 16)
-                            .accessibilityLabel(device)
-                            .foregroundStyle(app.secondaryInk)
-                    }
+                VStack(spacing: WidgetSpacing.gap) {
                     FavoriteButton(filled: np.favorite, appearance: app)
+                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
                 }
             }
             trackLabel(np, app, size: 13, lines: 1)
