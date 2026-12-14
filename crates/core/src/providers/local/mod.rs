@@ -104,12 +104,40 @@ impl SongFile {
     }
 }
 
-/// How far a library's sync is: the files read of those it reads.
+/// How far a library's sync is: what it read of what there is to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SyncProgress {
     pub read: u32,
-    pub of: u32,
+    /// None where how much there is to read is not known: a server reading only some of its music
+    /// folders says no count for them.
+    pub of: Option<u32>,
+    pub unit: SyncUnit,
+}
+
+/// What a sync counts as it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SyncUnit {
+    /// A library of files: the files it reads.
+    Files,
+    /// A server's library: the songs it lists, of those the server says it has.
+    Songs,
+}
+
+impl SyncProgress {
+    /// The share read, in whole percent: 0 only before one is read, 100 only once all are. None without
+    /// a count of what there is to read.
+    pub fn percent(&self) -> Option<u32> {
+        let of = self.of?;
+        Some(if of == 0 || self.read == 0 {
+            0
+        } else if self.read >= of {
+            100
+        } else {
+            ((u64::from(self.read) * 100 + u64::from(of) / 2) / u64::from(of)).clamp(1, 99) as u32
+        })
+    }
 }
 
 /// The rules of a local profile.
@@ -332,6 +360,13 @@ mod tests {
     fn song(c: &Client, title: &str) -> crate::Song {
         let Page::Found { v } = read(c, Read::Search { query: title.into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
         v.songs.into_iter().find(|s| s.title == title).unwrap_or_else(|| panic!("{title} is found"))
+    }
+
+    #[test]
+    fn a_scans_share_is_whole_and_never_rounds_to_none_or_all() {
+        let share = |read, of| SyncProgress { read, of: Some(of), unit: SyncUnit::Files }.percent().unwrap();
+        assert_eq!([share(0, 10), share(1, 1000), share(500, 1000), share(999, 1000), share(1000, 1000), share(0, 0)], [0, 1, 50, 99, 100, 0]);
+        assert_eq!(SyncProgress { read: 5, of: None, unit: SyncUnit::Songs }.percent(), None, "nothing to share of");
     }
 
     #[test]

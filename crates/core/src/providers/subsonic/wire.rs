@@ -352,10 +352,10 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
 }
 
 /// What a `getScanStatus` answer says of the library: None while the server scans, else a summary that
-/// changes with what it holds.
-pub(super) fn scan_summary(body: &[u8]) -> Result<Option<String>> {
+/// changes with what it holds, and its count of songs.
+pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     let s = parse(body)?.scan_status.unwrap_or_default();
-    Ok((!s.scanning).then(|| format!("{} {}", s.count, s.last_scan)))
+    Ok((!s.scanning).then(|| (format!("{} {}", s.count, s.last_scan), s.count)))
 }
 
 /// The first album of a `getAlbumList2` answer, its id and when it was added; empty when there is none.

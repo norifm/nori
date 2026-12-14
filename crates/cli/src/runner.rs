@@ -300,6 +300,8 @@ impl Runner {
         if let Some(s) = self.session.take() {
             s.close_for(Some(&profile));
         }
+        app.sync_at = None;
+        app.settings.synced(false, None);
         (self.playback, self.queue) = (Playback::Here, None);
         self.waiting = self.root.plugins().kinds.waits(profile.clone()).map(|_| profile.clone());
         if self.waiting.is_some() {

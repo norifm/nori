@@ -117,7 +117,9 @@ pub struct Facts {
     pub folders: Vec<(String, String)>,
     pub devices: Vec<String>,
     pub device: String,
+    /// A sync of the library runs, and how far it is where it can say: followed by the app.
     pub syncing: bool,
+    pub sync: Option<nori_core::providers::local::SyncProgress>,
     /// Changes waiting for the server, and dropped unsent.
     pub unsent: (u32, u32),
     /// What the open profile offers: a jam guest's settings are this computer's own.
@@ -634,7 +636,9 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             match a {
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
-                    action(tr("Offline search"), counts, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
+                    // While a scan reads files, how far it is, in the counts' place.
+                    let detail = f.sync.filter(|_| f.syncing).map_or(counts, words::sync_line);
+                    action(tr("Offline search"), detail, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => {
                     let mut options = vec![(tr("App storage").into(), String::new())];
@@ -2319,6 +2323,29 @@ mod tests {
         assert_eq!(both.options[1].0, "5 downloads · 3.0 MB");
         assert_eq!(both.breakdown, ["Home · 2.0 MB", "A removed profile · 1.0 MB"]);
         assert!(usage(&facts(vec![("a".into(), 3 << 20)])).breakdown.is_empty(), "one profile needs no split");
+    }
+
+    /// Offline search says how far a sync is, a scan of the library's files or a server's songs listed, in its
+    /// counts' place, while it runs.
+    #[test]
+    fn offline_search_follows_a_scan() {
+        let p = StoredPrefs::default();
+        let today = Today { month: 10, day: 19, southern: false };
+        let row = |syncing, sync| {
+            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, sync, ..Default::default() };
+            let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::SyncLibrary)).expect("offline search");
+            (r.detail.to_string(), r.button.to_string())
+        };
+        let counts = "3 songs · 2 albums · 1 artist on this Mac".to_string();
+        use nori_core::providers::local::{SyncProgress, SyncUnit};
+        let reading = Some(SyncProgress { read: 21_250, of: Some(92_925), unit: SyncUnit::Files });
+        assert_eq!(row(false, None), (counts.clone(), "Update".into()));
+        assert_eq!(row(true, None), (counts, "Updating…".into()), "still listing the files");
+        assert_eq!(row(true, reading), ("Reading files: 21250 of 92925 (23%)".into(), "Updating…".into()));
+        let listing = Some(SyncProgress { read: 12_500, of: Some(87_431), unit: SyncUnit::Songs });
+        assert_eq!(row(true, listing).0, "Updating the offline index: 12500 of 87431 songs (14%)", "a server's songs");
+        let uncounted = Some(SyncProgress { read: 12_500, of: None, unit: SyncUnit::Songs });
+        assert_eq!(row(true, uncounted).0, "Updating the offline index: 12500 songs", "a server that can't say how many");
     }
 
     /// A profile's Edit page under its form: its own server first where it takes plays, each account with its

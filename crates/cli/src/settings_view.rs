@@ -278,6 +278,9 @@ pub struct Storage {
 pub struct Facts {
     /// Offline index counts: songs, albums, artists.
     pub indexed: (u32, u32, u32),
+    /// A sync of the library runs, and how far it is where it can say: followed by the app.
+    pub syncing: bool,
+    pub sync: Option<nori_core::providers::local::SyncProgress>,
     pub storage: Storage,
     /// The active server's music folders.
     pub folders: Vec<MusicFolder>,
@@ -457,8 +460,19 @@ impl SettingsView {
 
     /// The facts loaded, the folders shut as they were.
     pub fn set_facts(&mut self, f: Facts) {
-        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), ..f };
+        // The folders shut, and the sync, are followed here.
+        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..f };
         self.invalidate();
+    }
+
+    /// Whether the library's sync runs and how far it is now ([`Facts::syncing`]); returns whether it changed.
+    pub fn synced(&mut self, syncing: bool, sync: Option<nori_core::providers::local::SyncProgress>) -> bool {
+        if (self.facts.syncing, self.facts.sync) != (syncing, sync) {
+            (self.facts.syncing, self.facts.sync) = (syncing, sync);
+            self.invalidate();
+            return true;
+        }
+        false
     }
 
     /// Every group's page, built if not cached.
@@ -820,6 +834,7 @@ fn page_facts(f: &Facts) -> PageFacts {
         parts: f.rules.settings.clone(),
         folders: f.folders.iter().map(|m| m.id.clone()).collect(),
         indexed_songs: f.indexed.0,
+        syncing: f.syncing,
         stream_bytes: f.storage.stream,
         cover_bytes: f.storage.covers,
         lyrics_bytes: f.storage.lyrics,
@@ -1652,7 +1667,9 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             match action {
                 SettingsAction::SyncLibrary => {
                     let counts = text::message(tr("{value1} · {value2} · {value3} on this device"), &[("value1", (counted(indexed_songs, "song", "songs")).to_string()), ("value2", (counted(albums, "album", "albums")).to_string()), ("value3", (counted(artists, "artist", "artists")).to_string())]);
-                    chore(tr("Offline search"), counts, tr("Update"), Chore::SyncLibrary)
+                    // While a scan reads files, how far it is, in the counts' place.
+                    let detail = f.sync.filter(|_| f.syncing).map_or(counts, text::sync_line);
+                    chore(tr("Offline search"), detail, if f.syncing { tr("Updating…") } else { tr("Update") }, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => Row::Action {
                     title: tr("Download location").into(),
@@ -2206,6 +2223,32 @@ mod tests {
         assert!(both.contains("Home 1.9 MB") && both.contains("Away 977 KB"), "{both}");
         let one = stored(Storage { download_profiles: vec![("a".into(), 3_000_000)], ..storage });
         assert!(!one.contains("Home"), "one profile needs no split: {one}");
+    }
+
+    /// Offline search says how far a sync is, a scan of the library's files or a server's songs listed, in its
+    /// counts' place, while it runs.
+    #[test]
+    fn offline_search_follows_a_scan() {
+        let row = |syncing, sync| {
+            let facts = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, sync, ..Facts::default() };
+            every_row_with(&everything_on(), &facts)
+                .into_iter()
+                .find_map(|(_, r)| match r {
+                    Row::Action { title, detail, button, .. } if title == "Offline search" => Some((detail, button)),
+                    _ => None,
+                })
+                .expect("offline search")
+        };
+        let counts = "3 songs · 2 albums · 1 artist on this device".to_string();
+        use nori_core::providers::local::{SyncProgress, SyncUnit};
+        let reading = Some(SyncProgress { read: 21_250, of: Some(92_925), unit: SyncUnit::Files });
+        assert_eq!(row(false, None), (counts.clone(), "Update".into()));
+        assert_eq!(row(true, None), (counts, "Updating…".into()), "still listing the files");
+        assert_eq!(row(true, reading), ("Reading files: 21250 of 92925 (23%)".into(), "Updating…".into()));
+        let listing = Some(SyncProgress { read: 12_500, of: Some(87_431), unit: SyncUnit::Songs });
+        assert_eq!(row(true, listing).0, "Updating the offline index: 12500 of 87431 songs (14%)", "a server's songs");
+        let uncounted = Some(SyncProgress { read: 12_500, of: None, unit: SyncUnit::Songs });
+        assert_eq!(row(true, uncounted).0, "Updating the offline index: 12500 songs", "a server that can't say how many");
     }
 
     fn every_row_with(prefs: &StoredPrefs, facts: &Facts) -> Vec<(&'static str, Row)> {
