@@ -439,10 +439,30 @@ impl Client {
         if let (true, Some(origin), Ok(Some(Page::PlaylistPage { v }))) = (parted, listed_origin(&read, source), &answer) {
             plays.page_listed(origin, Listed::Whole(v.songs.len()));
         }
+        let answer = match answer {
+            // No answer came, and nothing was shown: what the offline index holds of it.
+            Err(e) if !shown && e.outcome() == nori_net::transport::Outcome::Offline => match self.indexed_page(&read)? {
+                Some(page) => Ok(Some(page)),
+                None => Err(e),
+            },
+            answer => answer,
+        };
         if let Some(p) = answer? {
             each(p);
         }
         Ok(())
+    }
+
+    /// An item's page, an album's, an artist's or a song's, as this profile's offline index holds it, for
+    /// a source that can't be reached; None for another read, a profile without the index, or an item
+    /// it doesn't hold. Never kept: the source's own page takes its place once it answers.
+    fn indexed_page(&self, read: &Read) -> crate::Result<Option<Page>> {
+        let item = matches!(read, Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. });
+        if !item || !self.core.rules().indexed {
+            return Ok(None);
+        }
+        let page = crate::providers::local::reads::page(&self.core, read.clone(), &[])?;
+        Ok(page.map(|p| self.overlaid(read, p)))
     }
 
     /// Hands the starred songs to the favourites mix: the stored ones at once, the server's when they
@@ -532,6 +552,46 @@ pub(crate) mod tests {
         let artist = crate::Artist { id: "ar1".into(), name: "Daft Punk".into(), ..Default::default() };
         assert!(matches!(artist_top_songs(artist.clone(), false), Some(Read::TopSongs { name, id: Some(id) }) if name == "Daft Punk" && id == "ar1"));
         assert!(artist_top_songs(artist, true).is_none(), "a provider's page lists them");
+    }
+
+    /// A server that can't be reached opens an album, an artist and a song its offline index holds, from
+    /// the index; one the index doesn't hold fails as before, and a server that answers is the page.
+    #[test]
+    fn an_unreachable_servers_items_open_from_the_offline_index() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let album = crate::Album { id: "al1".into(), name: "Arca".into(), artist: "Arca".into(), artist_id: Some("ar1".into()), ..Default::default() };
+        let artist = crate::Artist { id: "ar1".into(), name: "Arca".into(), ..Default::default() };
+        let song = |id: &str, track| crate::Song { id: id.into(), title: id.into(), album_id: Some("al1".into()), artist_id: Some("ar1".into()), track, ..Default::default() };
+        // A guest on another's album, beside one whose id only starts the same.
+        let guest = |id: &str, artist: &str| crate::Song {
+            id: id.into(),
+            album_id: Some("al2".into()),
+            artist_id: Some("ar2".into()),
+            artists: vec![crate::ArtistRef { id: "ar2".into(), name: "Björk".into() }, crate::ArtistRef { id: artist.into(), name: artist.into() }],
+            ..Default::default()
+        };
+        let artists = [artist, crate::Artist { id: "ar10".into(), name: "Arca 10".into(), ..Default::default() }];
+        crate::db::index(&mut c.core.db.lock(), &artists, &[album], &[song("piel", 1), song("anoche", 2), guest("guest", "ar1"), guest("other", "ar10")]).unwrap();
+        let read = |read: Read| {
+            let mut pages = Vec::new();
+            block(c.read_each(read, |p| pages.push(p))).map(|()| pages)
+        };
+        wire.fail(FailureKind::Connect);
+        let pages = read(Read::AlbumById { id: "al1".into() }).unwrap();
+        let [Page::AlbumPage { v }] = &pages[..] else { panic!("one album page: {pages:?}") };
+        assert_eq!((v.album.name.as_str(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), ("Arca", vec!["piel", "anoche"]));
+        wire.fail(FailureKind::Connect);
+        let pages = read(Read::ArtistById { id: "ar1".into() }).unwrap();
+        let [Page::ArtistPage { v }] = &pages[..] else { panic!("one artist page: {pages:?}") };
+        assert_eq!((v.albums.len(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), (1, vec!["guest"]), "its guest song, not ar10's");
+        wire.fail(FailureKind::Connect);
+        assert!(matches!(&read(Read::SongById { id: "piel".into() }).unwrap()[..], [Page::OneSong { v: Some(s) }] if s.id == "piel"));
+        wire.fail(FailureKind::Connect);
+        assert!(read(Read::AlbumById { id: "other".into() }).is_err(), "an album the index doesn't hold");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Arca (server)","song":[]}}}"#);
+        let pages = read(Read::AlbumById { id: "al1".into() }).unwrap();
+        assert!(matches!(&pages[..], [Page::AlbumPage { v }] if v.album.name == "Arca (server)"), "the server's own page, the index's never kept: {pages:?}");
     }
 
     /// The seal the core answers for the song each time its marks move; None where the marks were not

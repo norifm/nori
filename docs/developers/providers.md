@@ -174,6 +174,11 @@ Keep the most recent 200 pages per profile for up to 30 days. Ignore responses s
 write. Signing out clears saved pages and Home. Removing a profile also removes its data.
 Cached pages never populate search, library or autofill indexes.
 
+When no answer arrives (offline, or the server is down) and no saved page exists, build album,
+artist and song pages from the profile's offline index (`Client::indexed_page`, which reuses the
+local profile's reads). Never keep these pages: the source's own answer replaces them once it
+arrives.
+
 ### A playlist shown in parts
 
 A provider can stream partial results through `Provider::read_in_parts`
