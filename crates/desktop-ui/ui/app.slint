@@ -2417,11 +2417,21 @@ component MenuLine inherits Rectangle {
     in property <bool> opens;
     // A quiet check at its end: the one chosen.
     in property <bool> chosen;
+    // Its place among its menu's lines for the keys (`MenuKeys`), -1 for none: lit as under the pointer, and
+    // Enter does it.
+    in property <int> key-at: -1;
+    property <bool> lit: root.key-at >= 0 && MenuKeys.at == root.key-at;
+    property <int> pressed: MenuKeys.pressed;
+    changed pressed => {
+        if root.lit && root.enabled {
+            root.clicked();
+        }
+    }
     callback clicked;
     height: MenuShape.row;
     opacity: root.enabled ? 1 : 0.38;
     border-radius: MenuShape.inner;
-    background: Theme.wash(ta.has-hover && root.enabled, ta.pressed && root.enabled, transparent);
+    background: Theme.wash((ta.has-hover || root.lit) && root.enabled, ta.pressed && root.enabled, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -2469,6 +2479,45 @@ component MenuLine inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// An open menu's keys: up and down light its lines (`MenuLine::key-at`, while `can-light` has one there), Enter
+// does the one lit, Escape or Backspace closes the menu (`dismissed`). It takes the keys as the menu opens.
+component MenuKeyScope inherits FocusScope {
+    callback can-light(int) -> bool;
+    callback dismissed;
+    width: 0;
+    height: 0;
+    init => {
+        MenuKeys.at = MenuKeys.start;
+        MenuKeys.start = -1;
+        self.focus();
+    }
+    key-pressed(e) => {
+        if e.text == Key.DownArrow {
+            if root.can-light(MenuKeys.at + 1) {
+                MenuKeys.at += 1;
+            }
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            if MenuKeys.at > 0 {
+                MenuKeys.at -= 1;
+            } else if root.can-light(0) {
+                MenuKeys.at = 0;
+            }
+            return accept;
+        }
+        if e.text == Key.Return && MenuKeys.at >= 0 {
+            MenuKeys.pressed += 1;
+            return accept;
+        }
+        if e.text == Key.Escape || e.text == Key.Backspace {
+            root.dismissed();
+            return accept;
+        }
+        reject
     }
 }
 
@@ -2581,9 +2630,22 @@ component CollectionMenu inherits PopupWindow {
     callback pinned;
     property <bool> jams: Jam.on && !Jam.hosting && !Jam.guest;
     property <[PluginMenuEntry]> extra: PluginMenus.entries(root.kind, root.id, PluginMenus.rev);
+    // Each line's place for the keys, in the order they stand.
+    property <int> at-next: Jam.guest ? 0 : root.can-shuffle ? 2 : 1;
+    property <int> at-album: root.at-next + 2;
+    property <int> at-download: root.at-album + (root.add-album ? 1 : 0);
+    property <int> at-pin: root.at-download + (root.can-download ? 1 : 0);
+    property <int> at-jam: root.at-pin + (root.pin > 0 ? 1 : 0);
+    property <int> at-extra: root.at-jam + (root.jams ? 1 : 0);
+    property <int> at-edit: root.at-extra + root.extra.length;
+    property <int> lines: root.at-edit + (root.editable ? 2 : 0);
     width: MenuShape.width;
     close-policy: close-on-click-outside;
     Popover {
+        MenuKeyScope {
+            can-light(i) => { return i >= 0 && i < root.lines; }
+            dismissed => { root.close(); }
+        }
         VerticalLayout {
             padding: MenuShape.inset;
             MenuHead {
@@ -2597,45 +2659,53 @@ component CollectionMenu inherits PopupWindow {
                 if !Jam.guest: MenuLine {
                     icon: Icons.play;
                     text: L10n.t("Play");
+                    key-at: 0;
                     clicked => { root.play(); root.close(); }
                 }
                 if root.can-shuffle && !Jam.guest: MenuLine {
                     icon: Icons.shuffle;
                     text: L10n.t("Shuffle");
+                    key-at: 1;
                     clicked => { root.shuffle(); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.playlist-play;
                     text: L10n.t("Play next");
+                    key-at: root.at-next;
                     clicked => { root.queue(true); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.playlist;
                     text: L10n.t("Add to queue");
+                    key-at: root.at-next + 1;
                     divider: root.add-album || root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.queue(false); root.close(); }
                 }
                 if root.add-album: MenuLine {
                     icon: Icons.plus-circle;
                     text: L10n.t("Add to playlist");
+                    key-at: root.at-album;
                     divider: root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.pick-album(); root.close(); }
                 }
                 if root.can-download: MenuLine {
                     icon: Icons.download;
                     text: L10n.t("Download");
+                    key-at: root.at-download;
                     divider: root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.download(); root.close(); }
                 }
                 if root.pin > 0: MenuLine {
                     icon: Icons.pin;
                     text: root.pin == 2 ? L10n.t("Unpin") : L10n.t("Pin");
+                    key-at: root.at-pin;
                     divider: root.jams || root.extra.length > 0;
                     clicked => { root.pinned(); root.close(); }
                 }
                 if root.jams: MenuLine {
                     icon: Icons.community;
                     text: L10n.t("Start a jam");
+                    key-at: root.at-jam;
                     divider: root.extra.length > 0;
                     clicked => { root.jam(); root.close(); }
                 }
@@ -2653,6 +2723,7 @@ component CollectionMenu inherits PopupWindow {
                     if entry.scale == 0: MenuLine {
                         icon: Icons.info-circle;
                         text: entry.label;
+                        key-at: root.at-extra + i;
                         divider: i < root.extra.length - 1;
                         clicked => {
                             PluginMenus.run(root.kind, i, root.id, root.title);
@@ -2665,11 +2736,13 @@ component CollectionMenu inherits PopupWindow {
                 MenuLine {
                     icon: Icons.edit-pencil;
                     text: L10n.t("Edit playlist");
+                    key-at: root.at-edit;
                     clicked => { root.close(); root.edit(); }
                 }
                 MenuLine {
                     icon: Icons.trash;
                     text: L10n.t("Delete playlist");
+                    key-at: root.at-edit + 1;
                     divider: false;
                     clicked => { root.close(); root.remove(); }
                 }
@@ -3092,6 +3165,14 @@ component ListBar inherits HorizontalLayout {
 // Cards in rows filling the page width; only nearby rows keep components and images.
 // Where the page shown is scrolled: `at` as it scrolls, `want` where the next page shown starts, and `asked`
 // counts the pages shown, so a page view that stays (an album opened from an artist) starts again too.
+// The line of an open menu the keys light (`MenuLine::key-at`, -1 for none) and Enter on it; `start`: the line
+// a menu lights as it opens (app.rs: the first, where the keys opened it).
+export global MenuKeys {
+    in-out property <int> at: -1;
+    in-out property <int> pressed;
+    in-out property <int> start: -1;
+}
+
 // The row or card of the page's list chosen with the keys (app.rs moves it, -1 for none), and what is asked
 // of it: its menu, or a card opened (a song plays from app.rs). On a page of sections (Home, the search's
 // All), `at` is the item of section `section`: app.rs's `Section`s, top to bottom.
@@ -4163,9 +4244,17 @@ component SongMenuBody inherits Popover {
     callback play;
     // Line `i` chosen.
     callback chosen(SongGo, int);
+    // Escape or Backspace: the menu closes.
+    callback dismissed;
+    // The keys' places (`MenuKeys`): Play, then the rows, which the app lists first (`menu_lines`).
+    property <int> first-row: root.playable ? 1 : 0;
     property <bool> glyphs: root.lines.length > 0 && (root.lines[root.lines.length - 1].place == SongPlace.glyphs || root.lines[root.lines.length - 1].place == SongPlace.note);
     pure function is-row(m: SongGo) -> bool {
         return m.place == SongPlace.main || m.place == SongPlace.names || m.place == SongPlace.rest;
+    }
+    MenuKeyScope {
+        can-light(i) => { return i >= 0 && (i < root.first-row || (i - root.first-row < root.lines.length && root.is-row(root.lines[i - root.first-row]))); }
+        dismissed => { root.dismissed(); }
     }
     VerticalLayout {
         padding: MenuShape.inset;
@@ -4231,6 +4320,7 @@ component SongMenuBody inherits Popover {
             if root.playable: MenuLine {
                 icon: Icons.play;
                 text: L10n.t("Play");
+                key-at: 0;
                 divider: root.lines.length > 0 && root.lines[0].place == SongPlace.main;
                 clicked => { root.play(); }
             }
@@ -4255,6 +4345,7 @@ component SongMenuBody inherits Popover {
                     icon: SongLines.song-icon(m);
                     text: m.title;
                     enabled: m.enabled;
+                    key-at: root.first-row + i;
                     divider: i < root.lines.length - 1 && root.lines[i + 1].place == m.place;
                     clicked => { root.chosen(m, i); }
                 }
@@ -4282,6 +4373,7 @@ component SongPopup inherits PopupWindow {
         line: root.line;
         lines: root.lines;
         playable: !Jam.guest;
+        dismissed => { root.close(); }
         play => {
             root.play();
             root.close();
@@ -15187,6 +15279,7 @@ export component AppWindow inherits Window {
                 title: root.now-title;
                 line: root.now-album != "" ? root.now-artist + " · " + root.now-album : root.now-artist;
                 lines: root.player-lines;
+                dismissed => { player-pop.close(); }
                 // The menu closes after: closed, it can no longer reach the window.
                 chosen(m, i) => {
                     if m.kind == 1 {
@@ -15220,6 +15313,7 @@ export component AppWindow inherits Window {
                 line: root.row-line;
                 lines: root.row-lines;
                 playable: !Jam.guest;
+                dismissed => { row-pop.close(); }
                 play => {
                     root.search-preview-open = false;
                     root.song(root.row-list, root.row-index, root.row-id, -1);

@@ -1999,7 +1999,7 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
             };
             pick.set_at(to);
         }
-        (Menu, _, Some(_)) => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
+        (Menu, _, Some(_)) => ask_menu(m),
         (Open, Some(Keyed::Cards(_)), Some(_)) => pick.set_open_asked(pick.get_open_asked().wrapping_add(1)),
         (Open, Some(Keyed::Artists(cards)), Some(at)) => {
             let Some(card) = cards.row_data(at as usize) else { return false };
@@ -2049,12 +2049,20 @@ fn card_key(m: &AppWindow, card: &crate::Card, action: keys::Action) -> bool {
     true
 }
 
+/// The menu of what the keys chose opens, its first line lit for the keys to move on from.
+fn ask_menu(m: &AppWindow) {
+    m.global::<crate::MenuKeys>().set_start(0);
+    let pick = m.global::<crate::KeyPick>();
+    pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1));
+}
+
 /// With nothing chosen, f favorites the song playing and m opens its menu, as the player's buttons do.
 fn playing_song_key(m: &AppWindow, action: keys::Action) -> bool {
     match action {
         keys::Action::Star if m.get_has_song() => m.invoke_star(),
         keys::Action::Menu if m.get_has_song() => {
             let (x, y) = over_pill(m, 60.0);
+            m.global::<crate::MenuKeys>().set_start(0);
             m.invoke_song_menu_at(x, y);
         }
         _ => return false,
@@ -2076,7 +2084,7 @@ fn section_key(m: &AppWindow, of: SectionsOf, sections: &[Section], action: keys
     };
     match action {
         Unpick => pick.set_at(-1),
-        Menu => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
+        Menu => ask_menu(m),
         Open | Enqueue | PlayNext | Star | PlayAll | ShuffleAll => return section_act(m, of, section, at, action),
         _ => return section_step(sections, on, action).map(|to| choose(m, to)).is_some(),
     }
@@ -10738,6 +10746,73 @@ pub(crate) mod tests {
         pick.set_at(columns - 1);
         chord(&ui, &[], Key::DownArrow);
         assert_eq!(pick.get_at(), 2 * columns - 1, "a whole row below: straight down");
+    }
+
+    /// A menu the keys open lights its first line; up and down light another, Enter does it, and Escape or
+    /// Backspace closes the menu.
+    #[test]
+    fn the_keys_move_in_a_menu() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        ui.on_song_menu(|_, _, _| {
+            let line = |title: &str, kind, place| SongGo { title: title.into(), kind, place, enabled: true, ..Default::default() };
+            ModelRc::new(VecModel::from(vec![line("Play next", 5, SongPlace::Main), line("Add to queue", 6, SongPlace::Main), line("Favorite", 0, SongPlace::Title)]))
+        });
+        let seen = heard.clone();
+        ui.on_queue_card(move |kind, id, _, _, next| seen.borrow_mut().push(format!("queue {kind} {id} {next}")));
+        let main = ui.as_weak();
+        ui.global::<crate::Go>().on_card_menu(move |card, picture, x, y| main.unwrap().invoke_card_menu_at(card, picture, x, y));
+        let rows: Vec<SongRow> = ["One", "Two"].iter().enumerate().map(|(i, t)| SongRow { title: (*t).into(), id: format!("s{i}").into(), index: i as i32, ..Default::default() }).collect();
+        ui.set_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_view(View::Songs);
+        ui.show().unwrap();
+        settled(&ui);
+        let popups = || i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
+        let lit = || ui.global::<crate::MenuKeys>().get_at();
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        settled(&ui);
+        assert_eq!((popups(), lit()), (1, 0), "the song's menu, Play lit");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(lit(), 2, "Play, then its two rows; the favorite in its head is not a row");
+        keep_shot(&settled(&ui), "keys-menu-lit");
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*heard.borrow(), ["song 1 0 s0 5"], "Enter did Play next, and not the list's");
+        assert_eq!(popups(), 0, "and closed the menu");
+        chord(&ui, &[], "m");
+        settled(&ui);
+        chord(&ui, &[], Key::Backspace);
+        settled(&ui);
+        assert_eq!(popups(), 0, "Backspace closes it");
+        assert_eq!(heard.borrow().len(), 1, "and goes nowhere: {:?}", heard.borrow());
+
+        ui.set_albums(cards((1..=4).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        Spot::default().start(&ui);
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        settled(&ui);
+        assert_eq!((popups(), lit()), (1, 0), "the album's menu");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(heard.borrow().last().map(String::as_str), Some("queue 0 a1 false"), "Add to queue");
+        chord(&ui, &[], "m");
+        settled(&ui);
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert_eq!(popups(), 0, "Escape closes it");
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "and leaves the album chosen");
     }
 
     /// x plays the card chosen and X shuffles it, a and A queue it; with nothing chosen on a page, x and X are
