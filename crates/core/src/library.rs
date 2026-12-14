@@ -257,6 +257,12 @@ impl Client {
         let stored = self.read_stored(Read::PullQueue)?;
         Ok(self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page))
     }
+
+    /// Playlist `id`'s songs as its source answers now, never as kept for the offline index: what keeping
+    /// it downloaded follows, where an outdated copy would let go of songs still in it.
+    pub(crate) async fn playlist_songs_answered(&self, id: String) -> NetResult<Vec<Song>> {
+        Ok(playlist_songs(self.read_now_parts(Read::PlaylistSongs { id }, None).await?))
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -264,11 +270,7 @@ impl Client {
 
     /// What playing playlist `id` plays, asked of the server now.
     pub async fn playlist_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
-        Ok(match self.read_now(Read::PlaylistSongs { id }).await? {
-            Page::Songs { v } => v,
-            Page::PlaylistPage { v } => v.songs,
-            _ => Vec::new(),
-        })
+        Ok(playlist_songs(self.read_now(Read::PlaylistSongs { id }).await?))
     }
 
     /// Draws mix `id` unless this period's draw exists (`again`: redraw), falling back to random server
@@ -456,14 +458,14 @@ impl Client {
     /// An item's page, an album's, an artist's, a song's or a playlist's, as this profile's offline index
     /// holds it, for a source that can't be reached; None for another read, a profile without the index,
     /// or an item it doesn't hold. Never kept: the source's own page takes its place once it answers.
-    pub(crate) fn indexed_page(&self, read: &Read) -> crate::Result<Option<Page>> {
+    pub(crate) fn indexed_page(&self, read: &Read) -> NetResult<Option<Page>> {
         if !self.core.rules().indexed {
             return Ok(None);
         }
         let page = match read {
             Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. } => crate::providers::local::reads::page(&self.core, read.clone(), &[])?,
-            Read::PlaylistById { id } => self.indexed_playlist(id),
-            Read::PlaylistSongs { id } => self.indexed_playlist(id).map(|p| match p {
+            Read::PlaylistById { id } => self.indexed_playlist(id)?,
+            Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
                 Page::PlaylistPage { v } => Page::Songs { v: v.songs },
                 p => p,
             }),
@@ -543,6 +545,14 @@ impl Client {
         if let Ok(json) = serde_json::to_string(&place) {
             let _ = nori_db::kv_put(&self.core.db.lock(), key, &json);
         }
+    }
+}
+
+fn playlist_songs(page: Page) -> Vec<Song> {
+    match page {
+        Page::Songs { v } => v,
+        Page::PlaylistPage { v } => v.songs,
+        _ => Vec::new(),
     }
 }
 
@@ -638,15 +648,21 @@ pub(crate) mod tests {
         wire.unroute("getPlaylists");
         assert_eq!(offline_songs("p2"), None, "no longer listed: dropped");
 
+        // Opened, then changed: opening it offline and playing it offline give what the sync read.
+        wire.unroute("id=p1");
+        wire.route("id=p1", &playlist("p1", "opened"));
+        let opened = block(c.read_now(Read::PlaylistById { id: "p1".into() })).unwrap();
+        assert!(matches!(opened, Page::PlaylistPage { v } if v.songs[0].id == "opened"));
         wire.route("getPlaylists", &listed(&[("p1", "2026-12-12T00:00:00Z")]));
         wire.unroute("id=p1");
         wire.route("id=p1", &playlist("p1", "new"));
         block(c.index_playlists()).unwrap();
-        assert_eq!(asked("id=p1"), before + 1, "changed: read again");
+        assert_eq!(asked("id=p1"), before + 2, "changed: read again");
         for part in ["getPlaylists", "id=p1"] {
             wire.unroute(part);
         }
         assert_eq!(offline_songs("p1"), Some(vec!["new".to_string()]));
+        assert_eq!(block(c.playlist_songs_of("p1".into())).unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["new"], "the same played");
 
         // A sync keeps them before its songs, which may take long or fail.
         wire.route("getPlaylists", &listed(&[("p3", "2026-12-13T00:00:00Z")]));
@@ -656,6 +672,26 @@ pub(crate) mod tests {
             wire.unroute(part);
         }
         assert_eq!(offline_songs("p3"), Some(vec!["three".to_string()]));
+    }
+
+    /// Keeping a playlist downloaded follows only what the server answers: one that can't be read now
+    /// leaves its downloads as they are, never following the copy kept for the offline index, which can
+    /// be older than them.
+    #[test]
+    fn a_kept_playlist_never_follows_its_offline_copy() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let song = |id: &str| Song { id: id.into(), title: id.into(), ..Default::default() };
+        wire.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"p1","changed":"2026-12-01T00:00:00Z"}]}}}"#);
+        wire.route("id=p1", r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"p1","entry":[{"id":"one","title":"one","isDir":false}]}}}"#);
+        block(c.index_playlists()).unwrap();
+        wire.unroute("id=p1");
+        // Kept downloaded once "two" was added to it.
+        c.core.download_playlist("p1".into(), vec![song("one"), song("two")]).unwrap();
+        wire.fail(FailureKind::Connect);
+        let change = block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert!(change.gone.is_empty(), "\"two\" is still kept: {change:?}");
+        assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
     /// The seal the core answers for the song each time its marks move; None where the marks were not

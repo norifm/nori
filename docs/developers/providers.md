@@ -179,11 +179,13 @@ artist, song and playlist pages from the profile's offline index (`Client::index
 reuses the local profile's reads). Never keep these pages: the source's own answer replaces them
 once it arrives. Playing an album or playlist (`read_now`) falls back the same way.
 
-The index has no playlists of its own, so a server profile keeps each playlist's page under
-`indexed:` plus its kept key, without expiry (`Client::index_playlists`). Each sync does this
-first, before the songs: it reads the playlist list, refetches playlists whose `changed_ms` moved
-(all of them when the server doesn't say), and drops playlists no longer listed. Opening a
-playlist online also refreshes its kept page.
+The index has no playlists of its own, so a server profile's sync keeps each playlist's page as
+opening it would (`Client::index_playlists`), in the one copy that both opening and playing the
+playlist offline read. A Subsonic server's pages are kept as it answered, with no age or count
+limit. Each sync does this first, before the songs: it reads the playlist list, refetches
+playlists whose `changed_ms` moved (all of them when the server doesn't say), and drops the pages
+of playlists no longer listed. Keeping a playlist downloaded never uses this copy: when the
+server can't be read, its downloads stay as they are.
 
 ### A playlist shown in parts
 

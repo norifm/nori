@@ -7,7 +7,7 @@
 //! session's marks lay over every page as it is read; a write makes the pages of its kind stale
 //! ([`stale`]); Home stays put for the session and a refresh merges into what was shown.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use rusqlite::OptionalExtension;
@@ -36,10 +36,7 @@ const SAVED_PAGES: u32 = 200;
 const SAVED_FOR: i64 = 30 * DAY;
 /// The keys of the saved provider pages: this, then the page's kept key.
 const SAVED: &str = "saved:";
-/// The keys of the playlists' pages kept for the offline index: this, then the page's kept key. They don't
-/// expire: a sync reads again those changed since, and drops those gone ([`Client::index_playlists`]).
-const INDEXED: &str = "indexed:";
-/// The `kv` key of when each playlist kept for the offline index had last changed, by id.
+/// The `kv` key of the playlists kept for the offline index, by id, with when each had last changed.
 const INDEXED_CHANGED: &str = "indexed_playlists";
 const HOME: &str = "page:home";
 
@@ -677,73 +674,55 @@ impl Client {
         rules.indexed && rules.playlists && !rules.rescans
     }
 
-    /// Keeps each of the source's own playlists' page for the offline index: those changed since they were
-    /// kept are read again, the rest left as kept; those no longer listed go. A playlist that could not be
-    /// read stays as kept, and is read again next time.
+    /// Keeps each of the source's own playlists' page for the offline index, as any page opened is kept
+    /// ([`Client::read_fetch`]): those changed since are read again, the rest left as kept; the pages of
+    /// those no longer listed go. A playlist that could not be read stays as kept, and is read again next
+    /// time. Only a Subsonic server keeps them today: its pages are kept as it answered, which no age or
+    /// count evicts.
     pub(crate) async fn index_playlists(&self) -> NetResult<()> {
         if !self.indexes_playlists() {
             return Ok(());
         }
         let Page::Playlists { v: lists } = self.read_now_own(Read::PlaylistList).await? else { return Ok(()) };
-        let then: HashMap<String, i64> = self.core.kv_get(INDEXED_CHANGED).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let then: HashMap<String, Option<i64>> = self.core.kv_get(INDEXED_CHANGED).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         let mut now = HashMap::new();
         let mut failed = None;
         for list in &lists {
             let read = Read::PlaylistById { id: list.id.clone() };
-            let kept = self.indexed_playlist(&list.id).is_some();
+            let stored = self.read_stored(read.clone())?;
             let changed = list.changed_ms;
-            if kept && changed.is_some() && then.get(&list.id) == changed.as_ref() {
-                now.insert(list.id.clone(), changed.unwrap_or_default());
+            let unchanged = changed.is_some() && then.get(&list.id) == Some(&changed);
+            if stored.page.is_some() && unchanged {
+                now.insert(list.id.clone(), changed);
                 continue;
             }
-            match self.read_now_parts(read.clone(), None).await {
-                Ok(page) => {
-                    self.keep_indexed(&read, &page)?;
-                    if let Some(changed) = changed {
-                        now.insert(list.id.clone(), changed);
-                    }
+            match self.read_fetch(read, stored.digest, None).await {
+                Ok(_) => {
+                    now.insert(list.id.clone(), changed);
                 }
                 Err(e) => {
                     failed.get_or_insert(e);
                 }
             }
         }
-        let listed: HashSet<String> = lists.iter().filter_map(|l| self.kept_key(&Read::PlaylistById { id: l.id.clone() })).map(|(k, _)| format!("{INDEXED}{k}")).collect();
-        let gone: Vec<String> = {
-            let c = self.core.db.lock();
-            let mut st = c.prepare_cached("SELECT key FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'")?;
-            let keys = st.query_map([INDEXED], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            keys.into_iter().filter(|k| !listed.contains(k)).collect()
-        };
-        for key in gone {
-            self.core.cache_drop(&key)?;
+        for id in then.keys().filter(|id| !lists.iter().any(|l| &l.id == *id)) {
+            if let Some((key, _)) = self.kept_key(&Read::PlaylistById { id: id.clone() }) {
+                self.core.cache_drop(&key)?;
+                self.core.kept.lock().remove(&key);
+            }
         }
         self.core.kv_put(INDEXED_CHANGED, &serde_json::to_string(&now).expect("plain data"));
         failed.map_or(Ok(()), Err)
     }
 
-    /// Keeps `page`, `read`'s answer, for the offline index, where it is a playlist's of a profile that
-    /// keeps them.
-    fn keep_indexed(&self, read: &Read, page: &Page) -> crate::Result<()> {
-        let (Some(saved), Some((key, _))) = (SavedPage::of(read, page).filter(|_| matches!(read, Read::PlaylistById { .. })), self.kept_key(read)) else { return Ok(()) };
+    /// Playlist `id`'s page as kept, which [`Client::index_playlists`] keeps up to date for the offline
+    /// index: the one opening the playlist shows, so playing it plays the same. None where none is kept,
+    /// or the profile doesn't keep its playlists.
+    pub(crate) fn indexed_playlist(&self, id: &str) -> NetResult<Option<Page>> {
         if !self.indexes_playlists() {
-            return Ok(());
+            return Ok(None);
         }
-        let body = serde_json::to_vec(&Saved { digest: page_digest(page), page: saved }).map_err(|e| crate::CoreError::Parse { reason: e.to_string() })?;
-        self.core.cache_put(format!("{INDEXED}{key}"), body)
-    }
-
-    /// Playlist `id`'s page as kept for the offline index; None where none is.
-    pub(crate) fn indexed_playlist(&self, id: &str) -> Option<Page> {
-        let (key, _) = self.kept_key(&Read::PlaylistById { id: id.to_string() })?;
-        let body: Option<Vec<u8>> = {
-            let c = self.core.db.lock();
-            let mut st = c.prepare_cached("SELECT body FROM cache WHERE server=sid() AND key=?1").ok()?;
-            let body = st.query_row([format!("{INDEXED}{key}")], |r| r.get(0)).optional().ok()?;
-            body
-        };
-        let body = body?;
-        serde_json::from_slice::<Saved>(&body).ok().map(|saved| saved.page.page())
+        Ok(self.read_stored(Read::PlaylistById { id: id.to_string() })?.page)
     }
 }
 
@@ -936,7 +915,6 @@ impl Client {
                         page => {
                             let page = page?;
                             self.index(&page, folders)?;
-                            self.keep_indexed(&read, &page)?;
                             Some(page)
                         }
                     }
@@ -952,7 +930,6 @@ impl Client {
                     _ => empty(&read)?,
                 };
                 self.index(&page, folders)?;
-                self.keep_indexed(&read, &page)?;
                 let digest = page_digest(&page);
                 if let Some(saved) = SavedPage::of(&read, &page) {
                     self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
