@@ -1781,6 +1781,7 @@ fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
     let main = ui.as_weak();
     compositor.on_shortcut(move |text, mods| {
         let Some(m) = main.upgrade() else { return false };
+        take_lost_keys(&m);
         keys::action(text, mods, true).is_some_and(|a| shortcut(&m, a))
     });
     page_shortcuts(ui);
@@ -1795,6 +1796,14 @@ fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
     on("shuffle", |m| m.invoke_toggle_shuffle());
     on("repeat", |m| m.invoke_cycle_repeat());
     on("join-jam", |m| m.set_join_open(true));
+}
+
+/// A text field that had the keys and let them go (Escape), or went with its page, leaves nothing in the
+/// window to take them, not even the page's shortcuts: the page takes them back.
+fn take_lost_keys(m: &AppWindow) {
+    if i_slint_core::window::WindowInner::from_pub(m.window()).focus_item.borrow().upgrade().is_none() {
+        m.invoke_take_keys();
+    }
 }
 
 /// The keys the page passes on, as the table has them.
@@ -10002,6 +10011,49 @@ pub(crate) mod tests {
         chord(&ui, &[Key::Control], Key::RightArrow);
         assert!(heard.borrow().is_empty(), "the field's keys: {:?}", heard.borrow());
         assert_eq!(typed.borrow().first().map(String::as_str), Some("n"), "n is typed");
+    }
+
+    /// A text field lets go of the keys on Escape, and one that goes with its page leaves none: either way the
+    /// page takes them back as the next key comes, and its shortcuts answer again.
+    #[test]
+    fn the_page_takes_back_the_keys_a_field_leaves() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let seen = typed.clone();
+        ui.on_find_edited(move |t| seen.borrow_mut().push(t.to_string()));
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_page_filter_offered(true);
+        ui.show().unwrap();
+        settled(&ui);
+        // As the compositor does before it hands the window a key.
+        let key = |text: &str| {
+            take_lost_keys(&ui);
+            chord(&ui, &[], text);
+        };
+        let field = middle(&ui, "Filter").expect("the page's filter field");
+        for leave in ["Escape", "the page"] {
+            press(ui.window(), field.0, field.1, slint::platform::PointerEventButton::Left);
+            settled(&ui);
+            key("p");
+            assert!(heard.borrow().is_empty(), "typed: {:?}", heard.borrow());
+            if leave == "Escape" {
+                key(&SharedString::from(Key::Escape));
+            } else {
+                ui.set_view(View::Albums);
+                settled(&ui);
+            }
+            key("n");
+            assert_eq!(*heard.borrow(), ["next"], "after {leave}");
+            heard.borrow_mut().clear();
+            ui.set_view(View::Page);
+            settled(&ui);
+        }
+        assert_eq!(*typed.borrow(), ["p", "pp"], "the field typed until it let go");
     }
 
     #[test]

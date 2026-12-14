@@ -4763,17 +4763,27 @@ component Field inherits Rectangle {
         Rectangle {
             min-width: 0px;
             clip: true;
-            input := TextInput {
-                width: 100%;
-                text <=> root.text;
-                color: Theme.text;
-                font-size: 13px;
-                vertical-alignment: center;
-                single-line: true;
-                input-type: root.secret ? InputType.password : InputType.text;
-                selection-background-color: Theme.accent.with-alpha(0.4);
-                edited => { root.edited(self.text); }
-                accepted => { root.accepted(); }
+            // Escape lets go of the keys, which the page takes back, and goes on up: a dialog it is in closes.
+            FocusScope {
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        input.clear-focus();
+                    }
+                    reject
+                }
+                input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    text <=> root.text;
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    input-type: root.secret ? InputType.password : InputType.text;
+                    selection-background-color: Theme.accent.with-alpha(0.4);
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(); }
+                }
             }
             if root.text == "": Text {
                 x: 0;
@@ -11237,6 +11247,11 @@ export component AppWindow inherits Window {
     }
 
 
+    // The page takes the keys back when nothing has them: a text field that had them let go, or went with its
+    // page (app.rs asks as each key comes).
+    public function take-keys() {
+        keys.focus();
+    }
     // The page's keys: escape leaves Now Playing, then closes the side panel; the rest are the shortcuts'
     // (keys.rs). A text field that has the keys keeps those it types or edits with.
     keys := FocusScope {
