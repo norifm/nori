@@ -1805,7 +1805,7 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
             let missing = songs.len() - done;
             let rules = s.rules();
             let mix = artist.is_some_and(|id| nori_core::menus::artist_mix_offered(&rules, &id));
-            owned(&Value::from(head_actions(kind, songs.len(), missing, pending, done, rules.downloads, mix, rules.share_pages && shared)))
+            owned(&Value::from(head_actions(kind, songs.len(), missing, pending, rules.downloads, mix, rules.share_pages && shared)))
         })
         .unwrap_or(std::ptr::null_mut())
     })
@@ -1847,8 +1847,9 @@ pub extern "C" fn nori_ios_download_answer(yes: i32) {
     })
 }
 
-/// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded, `pending` in flight, and `done` downloaded.
-fn head_actions(kind: PageKind, songs: usize, missing: usize, pending: usize, done: usize, downloads: bool, mix: bool, shares: bool) -> Vec<Value> {
+/// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded, and `pending` in flight.
+fn head_actions(kind: PageKind, songs: usize, missing: usize, pending: usize, downloads: bool, mix: bool, shares: bool) -> Vec<Value> {
+    let done = songs.saturating_sub(missing);
     page_actions(kind, songs as u32, missing as u32, pending as u32, downloads, mix, shares)
         .into_iter()
         .map(|a| match a {
@@ -3123,14 +3124,14 @@ mod tests {
 
     #[test]
     fn a_pages_head_offers_its_glyphs_with_what_each_takes() {
-        let lines = head_actions(PageKind::Album, 8, 3, 0, 5, true, false, true);
+        let lines = head_actions(PageKind::Album, 8, 3, 0, true, false, true);
         assert_eq!(lines, [json!({ "a": 0, "act": 1, "n": 3 }), json!({ "a": 2 }), json!({ "a": 7 })]);
-        let stopping = head_actions(PageKind::Album, 8, 3, 2, 5, true, false, false);
+        let stopping = head_actions(PageKind::Album, 8, 3, 2, true, false, false);
         assert_eq!(stopping, [json!({ "a": 0, "act": 3, "n": 2 }), json!({ "a": 2 })]);
-        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 0, 4, true, false, false);
+        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 0, true, false, false);
         assert_eq!(mix, [json!({ "a": 3 }), json!({ "a": 0, "act": 2, "n": 4 }), json!({ "a": 2 })]);
-        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, 0, false, false, false), [json!({ "a": 2 })]);
-        assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, 0, false, true, false), [json!({ "a": 2 }), json!({ "a": 5 })]);
+        assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false, false, false), [json!({ "a": 2 })]);
+        assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, false, true, false), [json!({ "a": 2 }), json!({ "a": 5 })]);
     }
 
     #[test]
