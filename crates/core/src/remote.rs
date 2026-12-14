@@ -2922,12 +2922,18 @@ impl crate::Core {
     }
 }
 
-fn remote_url(client: &Client, endpoint: &str, params: &[(String, String)], method: &str, body: &[u8]) -> String {
-    lan_jam_url(&client.core, endpoint, params, method, body).unwrap_or_else(|| client.core.server.read().url(endpoint, params))
+fn remote_url(client: &Arc<Client>, endpoint: &str, params: &[(String, String)], method: &str, body: &[u8]) -> String {
+    lan_jam_url(&client.core, endpoint, params, method, body).unwrap_or_else(|| speaker(client).core.server.read().url(endpoint, params))
+}
+
+/// The client `client`'s remote control speaks as to the account's other devices: its group's member
+/// whose account it is ([`Core::remote_member`]), else itself. A jam it hosts is still its own.
+fn speaker(client: &Arc<Client>) -> Arc<Client> {
+    client.core.remote_member().map_or_else(|| client.clone(), |(_, member)| member)
 }
 
 /// Sends `o`; `who` is this device's [`Remote::who`].
-async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
+async fn deliver(client: &Arc<Client>, who: &[(String, String)], o: Out) {
     let relay = |json: &str| remote_url(client, "noriRemote.send", who, "POST", json.as_bytes());
     let (url, json, timeout_ms, relayed) = match o {
         Out::Get(url) | Out::Leave(url) => (url, None, SEND_TIMEOUT_MS, None),
@@ -2936,12 +2942,12 @@ async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
             match link {
                 Link::Relay => (relay(&json), Some(json), SEND_TIMEOUT_MS, None),
                 Link::Lan(base) => {
-                    let Some(secret) = outgoing.to.as_deref().and_then(|to| pairing::lan_key(client, to)) else { return };
+                    let Some(secret) = outgoing.to.as_deref().and_then(|to| pairing::lan_key(&speaker(client), to)) else { return };
                     let dev = &who[0].1;
                     let url = format!("{base}{}", lan::signed(&secret, "POST", &format!("/rest/noriRemote.send?dev={dev}"), json.as_bytes(), client.core.lan_wall_ms()));
                     // A time exchange measures the door itself; anything else may go by the relay.
                     let timing = matches!(&outgoing.body, Some(Body::Command { op, .. }) if matches!(**op, Op::Clock { .. })) || matches!(outgoing.body, Some(Body::Clock { .. }));
-                    let relayed = (!timing && !client.core.lan_only()).then(|| relay(&json));
+                    let relayed = (!timing && !speaker(client).core.lan_only()).then(|| relay(&json));
                     (url, Some(json), DOOR_TIMEOUT_MS, relayed)
                 }
             }
@@ -2976,7 +2982,8 @@ impl Remote {
     /// Hands this device's queue and position to device `to`, which plays on; this one pauses.
     pub fn hand_over(self: Arc<Self>, to: String) {
         let me = self.id.clone();
-        self.transfer(&Via::Relay(None), &me, to, None, false);
+        // Refused here, the refusal shows here: nothing to answer.
+        let _ = self.transfer(&Via::Relay(None), &me, to, None, false);
     }
 
     /// A remote whose work runs on `tasks`.
@@ -2994,7 +3001,7 @@ impl Remote {
         let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         remote.tasks.spawn(Box::pin(send_all(sends, remote.client.clone(), remote.who())));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
-        if remote.client.core.lan_only() && remote.client.core.lan_jam.read().is_none() {
+        if speaker(&remote.client).core.lan_only() && remote.client.core.lan_jam.read().is_none() {
             remote.inner.lock().relay = RelaySupport::Unsupported;
         } else { remote.probe(); }
         remote
@@ -3252,8 +3259,9 @@ impl Remote {
     /// What the account's devices (or a LAN jam's) announce their doors with; None where devices pair
     /// one by one and are known by id.
     fn account_tag(&self) -> Option<String> {
-        let user = self.client.core.account.read().as_ref().map(|a| a.user.clone()).unwrap_or_else(|| "youtube".into());
-        pairing::shared_key(&self.client).map(|secret| lan::account_tag(&user, &secret))
+        let speaker = speaker(&self.client);
+        let user = speaker.core.account.read().as_ref().map(|a| a.user.clone()).unwrap_or_else(|| "youtube".into());
+        pairing::shared_key(&speaker).map(|secret| lan::account_tag(&user, &secret))
     }
 
     /// Likes this account made on another device: this session's marks in the source each is kept in,
@@ -3288,8 +3296,12 @@ impl Remote {
                 .map(|p| (p.member.id.clone(), p.base())).collect();
             (command, peers)
         };
+        let naming = Naming::of(&self.client);
         for (to, base) in peers {
-            let op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
+            let mut op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
+            if let Some(n) = &naming {
+                op = n.out_op(op);
+            }
             self.out(Out::send(Link::Lan(base), Outgoing { to: Some(to), body: Some(Body::Command { id: command, op: Box::new(op) }), ..Default::default() }));
         }
     }
@@ -3375,7 +3387,10 @@ impl Remote {
                 page.ok_or(lan::Unanswered::Failed)?.map(|p| lan::Told::Page(Box::new(p))).map_err(failed)
             }
             lan::Ask::Source { id, kbps, anew } => {
-                let key = crate::ItemKey::from_text(&id);
+                let mut key = crate::ItemKey::from_text(&id);
+                if let Some(n) = Naming::of(&self.client) {
+                    n.in_source(&mut key.source);
+                }
                 let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().contains(&key));
                 if !plays {
                     return Err(lan::Unanswered::NotAllowed);
@@ -3387,7 +3402,7 @@ impl Remote {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_door(self: &Arc<Self>) -> Option<Door> {
-        let access = pairing::door_access(&self.client)?;
+        let access = pairing::door_access(&speaker(&self.client))?;
         let me = Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None };
         let weak = Arc::downgrade(self);
         let paired = weak.clone();
@@ -3412,7 +3427,7 @@ impl Remote {
     /// Asks whether the server relays: the relay poller's first poll, which is not held. Polls side by
     /// side could reach the relay out of order, a late one saying this device does not serve.
     fn probe(self: &Arc<Self>) {
-        if self.client.core.lan_only() && self.client.core.lan_jam.read().is_none() { return; }
+        if speaker(&self.client).core.lan_only() && self.client.core.lan_jam.read().is_none() { return; }
         let poller = {
             let mut i = self.inner.lock();
             i.probes_asked += 1;
@@ -3651,7 +3666,7 @@ impl Remote {
                 }
                 (i.peers[at].base(), i.peers[at].since, i.peers[at].member.id.clone())
             };
-            let Some(secret) = pairing::lan_key(&self.client, &peer) else { return };
+            let Some(secret) = pairing::lan_key(&speaker(&self.client), &peer) else { return };
             let query = match since {
                 Some(s) => format!("/rest/noriRemote.poll?dev={}&since={s}&hold=1", self.id),
                 None => format!("/rest/noriRemote.poll?dev={}", self.id),
@@ -3660,7 +3675,7 @@ impl Remote {
             let Some(got) = self.get(url, POLL_TIMEOUT_MS, |_| true).await else { return };
             let got = got.ok().and_then(|b| serde_json::from_slice::<Answer>(&b).ok());
             let received = self.now();
-            let Some(a) = got else {
+            let Some(mut a) = got else {
                 // Not there at this address: the next one it was seen at, until none answers.
                 let gone = {
                     let mut i = self.inner.lock();
@@ -3675,6 +3690,9 @@ impl Remote {
                 }
                 continue;
             };
+            if let Some(n) = Naming::of(&self.client) {
+                n.in_answer(&mut a);
+            }
             let mut commands = Vec::new();
             let (from, base) = {
                 let mut i = self.inner.lock();
@@ -3708,6 +3726,9 @@ impl Remote {
     fn took(self: &Arc<Self>, mut a: Answer, received: i64) {
         if self.client.core.lan_jam.read().is_some() {
             songs_of_guest(&mut a);
+        }
+        if let Some(n) = Naming::of(&self.client) {
+            n.in_answer(&mut a);
         }
         // A request from before this device served, reaching the relay late, takes it off the list.
         let unlisted = !a.rooms.iter().filter(|r| !r.jam).flat_map(|r| &r.members).any(|m| m.id == self.id && m.state.is_some());
@@ -3932,7 +3953,7 @@ impl Remote {
                     }
                 }
                 (Timed::Device { id, .. }, Some(Link::Lan(base))) => {
-                    let Some(secret) = pairing::lan_key(&self.client, &id) else { return };
+                    let Some(secret) = pairing::lan_key(&speaker(&self.client), &id) else { return };
                     let t1 = self.now();
                     let url = format!("{base}{}", lan::signed(&secret, "GET", &format!("/rest/noriRemote.time?dev={}&t1={t1}", self.id), b"", self.tasks.unix_ms()));
                     let Some(got) = self.get(url, 5_000, |_| true).await else { return };
@@ -4063,6 +4084,10 @@ impl Remote {
 
     /// Carries out a command, received at `received` (this device's clock), and answers it.
     fn obey(self: &Arc<Self>, via: Via, from: String, id: u64, op: Op, received: i64) {
+        let op = match Naming::of(&self.client) {
+            Some(n) => n.in_op(op),
+            None => op,
+        };
         let body = match op {
             Op::LibraryMarks { marks } => {
                 let allowed = matches!(via, Via::Door) && !self.inner.lock().stopped
@@ -4108,6 +4133,10 @@ impl Remote {
     }
 
     fn answer_to(&self, via: Via, to: String, body: Body) {
+        let body = match Naming::of(&self.client) {
+            Some(n) => n.out_body(body),
+            None => body,
+        };
         match via {
             Via::Relay(room) => self.out(Out::send(Link::Relay, Outgoing { room, to: Some(to), body: Some(body), state: None })),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4199,7 +4228,7 @@ impl Remote {
         match op {
             Op::Transfer { to, listen_handoff } => {
                 let transfer = (to == from).then_some(id);
-                self.transfer(via, from, to, transfer, listen_handoff);
+                self.transfer(via, from, to, transfer, listen_handoff)?;
             }
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
@@ -4231,7 +4260,12 @@ impl Remote {
 
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
-        if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &op {
+        // Foreseen as named here, sent as the device names it.
+        let sent = match Naming::of(&self.client) {
+            Some(n) => n.out_op(op.clone()),
+            None => op.clone(),
+        };
+        if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
             if self.refuse_other_source(&device) || self.refuse_sources_songs(&device, songs) {
                 return;
             }
@@ -4265,7 +4299,7 @@ impl Remote {
         if foreseen {
             self.end_foresight();
         }
-        self.out(Out::send(link, Outgoing { to: Some(device), body: Some(Body::Command { id, op: Box::new(op) }), ..Default::default() }));
+        self.out(Out::send(link, Outgoing { to: Some(device), body: Some(Body::Command { id, op: Box::new(sent) }), ..Default::default() }));
         self.shown.changed();
     }
 
@@ -4288,7 +4322,7 @@ impl Remote {
     /// Whether songs handed between this device and device `id` would not play on the other (as its last
     /// state says): they are refused here, as the device would ([`songs_refused`]).
     fn refuse_other_source(&self, id: &str) -> bool {
-        let kind = self.client.core.kind();
+        let kind = speaker(&self.client).core.kind();
         let mut i = self.inner.lock();
         let refused = i.state_of(id).and_then(|(s, _)| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
         if let Some(r) = refused {
@@ -4367,17 +4401,32 @@ impl Remote {
     /// Hands the queue, its play order, shuffle, repeat and the position to device `to`, then pauses here
     /// and follows `to`, the active device now. In the middle of a mix it hands the song mixed out of, where
     /// its ending is, with the transition's plan, so the mix plays on there as it was.
-    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool) {
+    /// Refused, where `to` asked for it itself and can't play a song of the queue (another of the
+    /// profile's sources'): told why, it stays here.
+    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool) -> Result<(), Refusal> {
         if to != self.id && self.inner.lock().jams() {
-            return;
+            return Ok(());
         }
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
         let (ids, index, order, shuffle, repeat) = session.playlist(|p| (p.ids().to_vec(), p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat()));
-        let Some(current) = index else { return };
-        let songs: Vec<Song> = ids.iter().map(|id| session.song(id).unwrap_or_else(|| Song::only_key(id.clone()))).collect();
+        let Some(current) = index else { return Ok(()) };
+        let naming = Naming::of(&self.client);
+        let songs: Vec<Song> = ids
+            .iter()
+            .map(|id| {
+                let mut song = session.song(id).unwrap_or_else(|| Song::only_key(id.clone()));
+                if let Some(n) = &naming {
+                    n.out_source(&mut song.source);
+                }
+                song
+            })
+            .collect();
+        if to == from && songs.iter().any(|s| s.source.is_some()) {
+            return Err(Refusal::OtherSource);
+        }
         if to != from && self.refuse_sources_songs(&to, &songs) {
-            return;
+            return Ok(());
         }
         let (playing, index, position_ms, mix, handed) = {
             let mut i = self.inner.lock();
@@ -4414,6 +4463,7 @@ impl Remote {
         self.end_foresight();
         self.shown.changed();
         self.publish();
+        Ok(())
     }
 
     /// The songs at the turns of the play order `span` picks (from where the song heard is, and how many
@@ -4485,7 +4535,7 @@ impl Remote {
             at_us: None,
             server_us: None,
             rate: Some(p.rate),
-            source: Some(self.client.core.kind().id().to_string()),
+            source: Some(speaker(&self.client).core.kind().id().to_string()),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
         };
@@ -4521,6 +4571,9 @@ impl Remote {
             i.seq += 1;
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
+            if let Some(n) = Naming::of(&self.client) {
+                state = n.out_state(state);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(d) = &i.door {
                 d.publish(state.clone());
@@ -4622,6 +4675,89 @@ fn songs_of_host(op: Op) -> Op {
     }
 }
 
+/// How a group's remote names its songs to the account's other devices, which have its speaking member's
+/// server as their own ([`speaker`]): that member's songs go out as theirs, without a source, and theirs
+/// come in as that member's. Another member's songs keep their source, which no other device has, so it
+/// refuses them. Coming in, only a song naming no source is renamed: renaming twice changes nothing.
+struct Naming {
+    member: String,
+}
+
+impl Naming {
+    /// The naming of `client`'s remote; None for a profile that speaks as itself.
+    fn of(client: &Client) -> Option<Naming> {
+        client.core.remote_member().map(|(member, _)| Naming { member })
+    }
+
+    fn out_source(&self, source: &mut Option<String>) {
+        if source.as_deref() == Some(self.member.as_str()) {
+            *source = None;
+        }
+    }
+
+    fn in_source(&self, source: &mut Option<String>) {
+        if source.is_none() {
+            *source = Some(self.member.clone());
+        }
+    }
+
+    fn out_entries(&self, entries: &mut [Entry]) {
+        entries.iter_mut().for_each(|e| self.out_source(&mut e.source));
+    }
+
+    fn in_entries(&self, entries: &mut [Entry]) {
+        entries.iter_mut().for_each(|e| self.in_source(&mut e.source));
+    }
+
+    /// `op`'s songs and sources as `rename` names them.
+    fn op(&self, mut op: Op, rename: fn(&Self, &mut Option<String>)) -> Op {
+        match &mut op {
+            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| rename(self, &mut s.source)),
+            Op::Restore { song, .. } | Op::Request { song } => rename(self, &mut song.source),
+            Op::Star { source, .. } => rename(self, source),
+            Op::LibraryMarks { marks } => marks.iter_mut().for_each(|m| rename(self, &mut m.source)),
+            _ => {}
+        }
+        op
+    }
+
+    fn out_op(&self, op: Op) -> Op {
+        self.op(op, Naming::out_source)
+    }
+
+    fn in_op(&self, op: Op) -> Op {
+        self.op(op, Naming::in_source)
+    }
+
+    fn out_body(&self, body: Body) -> Body {
+        match body {
+            Body::Command { id, op } => Body::Command { id, op: Box::new(self.out_op(*op)) },
+            Body::Page { id, rev, from, mut entries } => {
+                self.out_entries(&mut entries);
+                Body::Page { id, rev, from, entries }
+            }
+            body => body,
+        }
+    }
+
+    fn out_state(&self, mut state: DeviceState) -> DeviceState {
+        self.out_entries(&mut state.entries);
+        state
+    }
+
+    /// The queues the account's other devices listed in `a`, as their songs are here.
+    fn in_answer(&self, a: &mut Answer) {
+        for s in a.rooms.iter_mut().filter(|r| !r.jam).flat_map(|r| &mut r.members).filter_map(|m| m.state.as_mut()) {
+            self.in_entries(&mut s.entries);
+        }
+        for e in &mut a.events {
+            if let Body::Page { entries, .. } = &mut e.body {
+                self.in_entries(entries);
+            }
+        }
+    }
+}
+
 /// A page of the queue of device `from` arrived.
 fn paged(i: &mut Inner, from: &str, rev: u64, turn: u32, entries: Vec<Entry>) {
     if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
@@ -4640,11 +4776,16 @@ fn timed(i: &mut Inner, from: &str, exchange: clock::Exchange) {
     }
 }
 
-/// Device `from` answered command `id`; a refusal ends its foresight.
+/// Device `from` answered command `id`; a refusal ends its foresight, and the wait for the queue it was
+/// asked for.
 fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) {
     match refusal {
         Some(r) => {
             i.refused.insert(from.to_string(), r);
+            // The queue asked for won't come: the device keeps playing it.
+            if i.active.taking().is_some_and(|t| t.from == from && t.id == id) {
+                i.active.cancel_taking();
+            }
             if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
                 m.forget(Some(id), now);
             }
@@ -4982,6 +5123,121 @@ mod tests {
         m.reached();
         assert!(!m.asked_time(true, 7), "heard from, it counts again");
         assert!(m.lost(8), "a door that refuses is gone at once");
+    }
+
+    /// A group's remote speaks as its first member with an account to that account's other devices: they
+    /// find it by that account, it reaches them through that member's server, and that member's songs go
+    /// to them; another member's do not.
+    #[test]
+    fn a_group_speaks_as_its_server_member() {
+        let (_dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
+        let me = || RemoteMe { name: "T".into(), kind: DeviceKind::Desktop };
+        let laptop = Remote::new(g.clone(), me(), Arc::new(Quiet), Arc::new(Quiet), None);
+        let phone = Remote::new(phone, me(), Arc::new(Quiet), Arc::new(Quiet), None);
+        assert!(laptop.account_tag().is_some() && laptop.account_tag() == phone.account_tag(), "found by the member's account");
+        assert!(laptop.relay_url("noriRemote.poll", &[]).starts_with("http://a/"), "through the member's server");
+        let kind = laptop.state_now(&laptop.inner.lock()).source;
+        assert_eq!(kind.as_deref(), Some("subsonic"), "of the member's kind, whose songs the account's devices play");
+
+        let device = |source: &str| Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: Some(DeviceState { source: Some(source.into()), ..Default::default() }) };
+        laptop.inner.lock().rooms = vec![Room { room: "u".into(), jam: false, members: vec![device("subsonic")] }];
+        let add = |source: &str| Op::Add { songs: vec![Song { id: "s".into(), source: Some(source.into()), ..Default::default() }], next: false };
+        laptop.clone().command(1, "phone".into(), add("a"));
+        assert_eq!(laptop.inner.lock().refused.get("phone").copied(), None, "the member's song goes");
+        laptop.clone().command(2, "phone".into(), add("b"));
+        assert_eq!(laptop.inner.lock().refused.get("phone").copied(), Some(Refusal::OtherSource), "another member's does not");
+    }
+
+    /// A device of the account taking a group's queue, which holds another member's song it can't play, is
+    /// told why, and the queue plays on here; one of only the speaking member's songs goes. The device
+    /// stops waiting for the queue refused.
+    #[test]
+    fn a_group_keeps_a_queue_the_device_taking_it_cant_play() {
+        #[derive(Default)]
+        struct Player(Mutex<Vec<Op>>);
+        impl RemotePlayer for Player {
+            fn apply(&self, op: Op) {
+                self.0.lock().push(op);
+            }
+        }
+        let (_dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let player = Arc::new(Player::default());
+        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, player.clone(), Arc::new(Quiet), None);
+        let song = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
+        let take = || Op::Transfer { to: "phone".into(), listen_handoff: false };
+        g.core.session.set(vec![song("a", "1"), song("b", "2")], Some(0), false, None);
+        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 1, take()), Err(Refusal::OtherSource));
+        assert!(player.0.lock().is_empty(), "it plays on here");
+        assert_eq!(laptop.inner.lock().handed_to, None);
+        g.core.session.set(vec![song("a", "1")], Some(0), false, None);
+        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 2, take()), Ok(()));
+        assert_eq!(*player.0.lock(), [Op::Pause], "handed over");
+
+        let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
+        let phone = Remote::new(phone, RemoteMe { name: "P".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None);
+        phone.inner.lock().active.set_mirror(Some(Mirrored::new("laptop".into(), 0)));
+        phone.pull("laptop".into());
+        let asked = phone.inner.lock().active.taking().map(|t| t.id).expect("asked for the laptop's queue");
+        note(&mut phone.inner.lock(), "laptop", asked, Some(Refusal::OtherSource), 0);
+        let i = phone.inner.lock();
+        assert!(i.active.taking().is_none() && i.active.mirror().is_some_and(|m| m.id == "laptop"), "the laptop still plays");
+        assert_eq!(i.refused.get("laptop").copied(), Some(Refusal::OtherSource), "said why");
+    }
+
+    /// A like made on a group's computer reaches the account's nearby devices named as they name the song:
+    /// the speaking member's song as their own.
+    #[test]
+    fn a_groups_likes_reach_the_accounts_devices_as_theirs() {
+        let (dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let mut prefs = g.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        prefs.remote_control = true;
+        g.core.session.settings.put(prefs);
+        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+        let sends = Arc::new(Sends::default());
+        *laptop.out.lock() = Some(Outbox(sends.clone()));
+        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
+        laptop.inner.lock().peers.push(Peer { library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
+        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
+        let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {
+            Out::Send(_, out) => match out.body {
+                Some(Body::Command { op, .. }) => Some(*op),
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        let [Op::LibraryMarks { marks }] = &told[..] else { panic!("one like told: {told:?}") };
+        assert_eq!((marks[0].id.as_str(), marks[0].on, marks[0].source.as_deref()), ("1", true, None));
+    }
+
+    /// A group's speaking member's songs go out as the account's other devices' own, and theirs come in as
+    /// that member's; another member's keep their source, and renaming in twice changes nothing.
+    #[test]
+    fn a_groups_songs_are_named_as_its_member_to_the_accounts_devices() {
+        use nori_remote::wire::{Answer, Entry, Member, Room};
+        let (_dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let n = Naming::of(&g).expect("a group speaks as a member");
+        let song = |source: Option<&str>| Song { id: "s".into(), source: source.map(Into::into), ..Default::default() };
+        let sources = |op: Op| match op {
+            Op::Add { songs, .. } => songs.into_iter().map(|s| s.source).collect::<Vec<_>>(),
+            _ => panic!("an add"),
+        };
+        let add = |songs| Op::Add { songs, next: false };
+        assert_eq!(sources(n.out_op(add(vec![song(Some("a")), song(Some("b"))]))), [None, Some("b".into())]);
+        assert_eq!(sources(n.in_op(n.in_op(add(vec![song(None), song(Some("b"))])))), [Some("a".into()), Some("b".into())]);
+        let Op::Star { source, .. } = n.in_op(Op::Star { id: "s".into(), on: true, source: None }) else { panic!("a star") };
+        assert_eq!(source.as_deref(), Some("a"));
+
+        let entry = |source: Option<&str>| Entry { id: "s".into(), source: source.map(Into::into), ..Default::default() };
+        let state = DeviceState { entries: vec![entry(Some("a")), entry(Some("b"))], ..Default::default() };
+        assert_eq!(n.out_state(state).entries.iter().map(|e| e.source.clone()).collect::<Vec<_>>(), [None, Some("b".into())]);
+        let mut heard = Answer { rooms: vec![Room { members: vec![Member { state: Some(DeviceState { entries: vec![entry(None)], ..Default::default() }), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        n.in_answer(&mut heard);
+        assert_eq!(heard.rooms[0].members[0].state.as_ref().unwrap().entries[0].source.as_deref(), Some("a"));
+
+        let (plain, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        assert!(Naming::of(&plain).is_none(), "a profile alone speaks as itself");
     }
 
     #[test]
