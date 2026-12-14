@@ -4055,6 +4055,9 @@ fn app_with_provider(dir: &nori_testdir::TempDir) -> App {
     let plugins = nori_plugins::open(dir.join("plugins"), a.shared.settings.clone(), std::sync::Arc::new(nori_plugins::testing::Quiet));
     plugins.install(&nori_plugins::testing::fixture("")).unwrap();
     plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+    // Let the fixture finish starting before the form's timed readiness check.
+    let worker = plugins.worker(nori_plugins::testing::FIXTURE).unwrap();
+    block_on(worker.call(|_, _| Ok(()))).expect("the fixture started");
     a.settings.own.kinds = nori_core::providers::Kinds::with_plugins(plugins);
     a.view = View::Login;
     a
