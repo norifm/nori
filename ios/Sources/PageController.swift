@@ -25,7 +25,7 @@ class PageController: TablePage {
     enum Layout { case list, shelf, grid }
 
     /// Pages drawn under a hero with their cover and name.
-    private static let headed: Set<Int32> = [NORI_PAGE_ALBUM, NORI_PAGE_DOWNLOADED_ALBUM, NORI_PAGE_ARTIST, NORI_PAGE_PLAYLIST, NORI_PAGE_MIX, NORI_PAGE_SMART, NORI_PAGE_GENRE]
+    private static let headed: Set<Int32> = [NORI_PAGE_ALBUM, NORI_PAGE_DOWNLOADED_ALBUM, NORI_PAGE_ARTIST, NORI_PAGE_PLAYLIST, NORI_PAGE_MIX, NORI_PAGE_SMART, NORI_PAGE_GENRE, NORI_PAGE_FOLDER]
     /// Pages whose prints stand in a grid rather than on shelves.
     private static let grids: Set<Int32> = [NORI_PAGE_ALBUMS, NORI_PAGE_HOME_ROW]
     /// Under a hero with its cover and name.
@@ -701,6 +701,7 @@ class PageController: TablePage {
         case "artist": push(PageController(kind: NORI_PAGE_ARTIST, arg: item.ref, title: item.title))
         case "playlist": push(PageController(kind: NORI_PAGE_PLAYLIST, arg: item.ref, title: item.title))
         case "genre": push(PageController(kind: NORI_PAGE_GENRE, arg: item.id, title: item.title))
+        case "folder": push(PageController(kind: NORI_PAGE_FOLDER, arg: item.ref, title: item.title))
         case "mix": push(PageController(kind: NORI_PAGE_MIX, arg: item.id, title: Say.mix(item.count)))
         case "smart":
             let name = item.title.isEmpty ? Say.smart(item.count) : item.title

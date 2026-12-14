@@ -4,11 +4,11 @@ import { ui } from "./ui.svelte";
 import type { Kept } from "./types";
 
 /** Pages under the Library tab on a phone. */
-const LIBRARY = ["library", "all", "albums", "artists", "playlists", "genres", "decades", "songs", "favorites", "history", "stats"];
+const LIBRARY = ["library", "all", "albums", "artists", "playlists", "genres", "decades", "folders", "songs", "favorites", "history", "stats"];
 /** Library hub sections remembered when reopening the Library tab. */
-const LIBRARY_SECTIONS: Record<string, string> = { all: "All", albums: "Albums", artists: "Artists", songs: "Songs", playlists: "Playlists", genres: "Genres", decades: "Decades" };
+const LIBRARY_SECTIONS: Record<string, string> = { all: "All", albums: "Albums", artists: "Artists", songs: "Songs", playlists: "Playlists", genres: "Genres", decades: "Decades", folders: "Folders" };
 /** Pages opened from a tab's page, each with the one it sits under when its address is opened alone. */
-const OPENED: Record<string, string> = { album: "albums", artist: "artists", playlist: "playlists", import: "playlists", genre: "genres", decade: "decades", mix: "home" };
+const OPENED: Record<string, string> = { album: "albums", artist: "artists", playlist: "playlists", import: "playlists", genre: "genres", decade: "decades", folder: "folders", mix: "home" };
 
 /** `a` unescaped; as typed when it holds a malformed escape. */
 function decoded(a: string): string {
@@ -62,7 +62,7 @@ addEventListener("hashchange", () => {
 });
 
 /** The pages of an item kept in a source: their addresses carry it ([`itemHref`]). */
-export type ItemPage = "album" | "artist" | "playlist";
+export type ItemPage = "album" | "artist" | "playlist" | "folder";
 /** Any page but an item's, which [`itemHref`] and [`goItem`] address with its source. */
 type Plain<T extends string> = T extends ItemPage ? never : T;
 

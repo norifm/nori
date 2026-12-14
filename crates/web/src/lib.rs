@@ -1371,7 +1371,7 @@ impl Nori {
         use nori_core::settings::LibrarySection::*;
         let shown = nori_core::browse::library_sections_shown(self.rules().sections);
         let places = [History].into_iter().filter(|s| self.rules().sections.contains(s));
-        let drawn = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Decades | Favourites)).chain(places);
+        let drawn = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Decades | Folders | Favourites)).chain(places);
         Value::from(drawn.map(|s| format!("{s:?}")).collect::<Vec<_>>()).to_string()
     }
 

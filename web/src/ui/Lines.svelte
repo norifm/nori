@@ -5,12 +5,19 @@
   // 8 px past it.
   import Icon from "./Icon.svelte";
 
-  let { lines }: { lines: { key: string; href: string; name: string; count: number }[] } = $props();
+  let { lines }: { lines: { key: string; href: string; name: string; count?: number; icon?: string }[] } = $props();
 </script>
 
 <ul class="lines">
   {#each lines as l, ki (keyAt(lines, ki, (l) => l.key))}
-    <li><a href={l.href}><span class="name clip">{l.name}</span><span class="count">{l.count}</span><Icon name="nav-arrow-right" /></a></li>
+    <li>
+      <a href={l.href}>
+        {#if l.icon}<Icon name={l.icon} />{/if}
+        <span class="name clip">{l.name}</span>
+        {#if l.count !== undefined}<span class="count">{l.count}</span>{/if}
+        <Icon name="nav-arrow-right" />
+      </a>
+    </li>
   {/each}
 </ul>
 

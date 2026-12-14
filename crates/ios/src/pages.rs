@@ -76,6 +76,8 @@ pub const PAGE_HISTORY: i32 = 20;
 /// The listening stats: `arg` as [`stats`] reads it.
 pub const PAGE_STATS: i32 = 21;
 pub const PAGE_LIBRARY: i32 = 24;
+pub const PAGE_FOLDERS: i32 = 25;
+pub const PAGE_FOLDER: i32 = 26;
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
 /// `(token, width, height, rgba, len, owner, stand_in)`: the pixels stay valid until `owner` is given to
@@ -501,6 +503,10 @@ fn mix_json(t: &MixTile) -> Value {
 
 fn genre_json(g: &nori_core::browse::GenreTile) -> Value {
     json!({ "k": "genre", "id": g.name, "t": g.name, "n": g.song_count, "c": g.cover_art })
+}
+
+fn folder_json(f: &Artist) -> Value {
+    json!({ "k": "folder", "id": f.id, "ref": ItemRef::sent(&f.id, &f.source, false), "t": f.name, "src": f.source })
 }
 
 /// The period, the source and whether to ask the server's new plays first, from [`stats`]' `arg`.
@@ -1094,6 +1100,40 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
             Err(e) => send_error(token, &e),
         },
+        // Top-level music folders (`Read::FolderIndex`).
+        PAGE_FOLDERS => pages(&client, token, Read::FolderIndex, &|p| match p {
+            Page::Artists { v } => Some(json!({
+                "sections": [section("folders", false, v.iter().map(folder_json).collect())]
+            })),
+            _ => None,
+        }),
+        // One level of the folder tree (`Read::FolderById`): subfolders first, then its songs.
+        PAGE_FOLDER => {
+            let it = ItemRef::taken(&arg);
+            pages_from(
+                token,
+                &mut |got| nori_host::session::read_pages_in(&client, it.source.clone(), Read::FolderById { id: it.id.clone() }, got),
+                &|p| match p {
+                    Page::DirectoryPage { v } => {
+                        let seconds: u64 = v.songs.iter().map(|s| s.duration as u64).sum();
+                        let mut sections = Vec::new();
+                        if !v.folders.is_empty() {
+                            sections.push(section("folders", false, v.folders.iter().map(folder_json).collect()));
+                        }
+                        if !v.songs.is_empty() {
+                            sections.push(songs_section("songs", &v.songs, 0));
+                        }
+                        let body = json!({
+                            "head": { "k": "folder", "id": v.id, "t": v.name, "n": v.songs.len(), "count": v.songs.len(), "sec": seconds },
+                            "sections": sections,
+                        });
+                        let list = keep_list(token, v.songs, Some(PageOrigin::of(OriginKind::Folder, it.id.as_str(), it.source.clone())));
+                        Some(with_list(body, list))
+                    }
+                    _ => None,
+                },
+            );
+        }
         // What this iPod played, newest first, a page from the place the last one ended.
         PAGE_HISTORY => {
             let after = paging::From::history(&arg);
@@ -1743,13 +1783,13 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_ARTISTS => Reading::Artists,
             PAGE_PLAYLISTS | PAGE_SMARTS | PAGE_LIBRARY => Reading::Playlists,
             PAGE_SONGS | PAGE_HISTORY | PAGE_QUEUE => Reading::Songs,
-            PAGE_GENRES | PAGE_STATS => Reading::Genres,
+            PAGE_GENRES | PAGE_FOLDERS | PAGE_STATS => Reading::Genres,
             PAGE_STARRED | PAGE_DOWNLOADS => Reading::Favorites,
             PAGE_SEARCH => Reading::Search,
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
             PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => Reading::Artist,
             PAGE_PLAYLIST | PAGE_DOWNLOADED_PLAYLIST => Reading::Playlist,
-            PAGE_MIX | PAGE_SMART | PAGE_GENRE => Reading::Mix,
+            PAGE_MIX | PAGE_SMART | PAGE_GENRE | PAGE_FOLDER => Reading::Mix,
             _ => return std::ptr::null_mut(),
         };
         let part = |s: Sketch| {
@@ -1790,7 +1830,7 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
         let artist = (kind == PAGE_ARTIST).then_some(it.id);
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
-            PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
+            PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE | PAGE_FOLDER => PageKind::Album,
             PAGE_ARTIST => PageKind::Artist,
             PAGE_PLAYLIST => PageKind::Playlist { imported: flag != 0 },
             PAGE_MIX => PageKind::Mix { refreshable: flag != 0 },
@@ -2166,6 +2206,7 @@ fn page_origin(kind: i32, id: &str) -> Option<PageOrigin> {
         PAGE_MIX => OriginKind::Mix,
         PAGE_SMART => OriginKind::Smart,
         PAGE_GENRE => OriginKind::Genre,
+        PAGE_FOLDER => OriginKind::Folder,
         _ => return None,
     };
     let item = ItemRef::taken(id);

@@ -1459,8 +1459,8 @@ mod tests {
     #[test]
     fn library_sections_listed() {
         use LibrarySection::*;
-        assert_eq!(library_sections_shown(profile_rules(false).sections), [All, Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
-        assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders]), [Albums, Songs], "only what is offered, and only the page's rows");
+        assert_eq!(library_sections_shown(profile_rules(false).sections), [All, Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Folders, Radio], "every listed one an account offers, in order");
+        assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders]), [Albums, Songs, Folders], "only what is offered, and only the page's rows");
         assert_eq!(library_sections_shown(vec![Playlists, Albums]), [All, Albums, Playlists], "All with the playlists or the favorites alone");
     }
 

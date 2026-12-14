@@ -26,11 +26,11 @@ import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
 // The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, licences, home-rows, import }
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
-export enum PageLayout { album, artist, list }
+export enum PageLayout { album, artist, list, folder }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
 // artist, the rest; a bare glyph beside the title; the song's format at the start of the line under the head
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
@@ -51,6 +51,7 @@ export struct LibraryTabs {
     playlists: bool,
     genres: bool,
     decades: bool,
+    folders: bool,
     favorites: bool,
     downloads: bool,
     history: bool,
@@ -3279,6 +3280,9 @@ component Grid inherits Remembered {
 component PlainLine inherits Rectangle {
     in property <string> text;
     in property <int> count;
+    in property <bool> has-icon;
+    in property <Glyph> icon;
+    in property <bool> show-count: true;
     callback clicked();
     callback menu(length, length);
     height: 48px;
@@ -3288,6 +3292,13 @@ component PlainLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
+        if root.has-icon: Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: root.icon;
+            colour: Theme.dim;
+            width: 18px;
+            height: 18px;
+        }
         Text {
             horizontal-stretch: 1;
             text: root.text;
@@ -3296,7 +3307,7 @@ component PlainLine inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
-        Text {
+        if root.show-count: Text {
             text: root.count;
             color: Theme.dim;
             font-size: 13px;
@@ -9664,8 +9675,8 @@ component TopContent inherits Rectangle {
     in property <length> room;
     property <bool> named: root.room >= 820px;
     property <bool> tight: root.room < 560px;
-    property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.downloads || root.tabs.history;
-    property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
+    property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.downloads || root.tabs.history;
+    property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // The field's preview shows under it: the field is as wide as the preview.
     in property <bool> previewing;
     // Where the field is: its width, and how far its right edge is from the pill's.
@@ -9978,6 +9989,8 @@ export component AppWindow inherits Window {
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
     callback open-decade(int);
+    in property <[Card]> folders;
+    callback open-folder(string, string);
     // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
     // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
     in property <string> downloads-line;
@@ -10102,6 +10115,7 @@ export component AppWindow inherits Window {
     in property <string> page-caption;
     in property <string> page-art;
     in property <[SongRow]> page-songs;
+    in property <[Card]> page-folders;
     // More songs wait behind Show all: an artist's (callback all-songs: 0 the page).
     in property <bool> page-songs-more;
     // The playlist shown is still filling in: the rest of its songs are on their way.
@@ -10320,12 +10334,12 @@ export component AppWindow inherits Window {
     // Where the page shown starts: an album's narrow column, import, downloads, or the gutter.
     property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
     // The views hosted inside the Library hub (sharing the pinned Library title, Places, Find and section chips).
-    property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades;
+    property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades || root.view == View.folders;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folders.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12685,8 +12699,8 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // The genres by name or decades newest first, each opening its songs.
-                if root.view == View.genres || root.view == View.decades: Fade {
+                // The genres by name, decades newest first, or music folders, each opening what it holds.
+                if root.view == View.genres || root.view == View.decades || root.view == View.folders: Fade {
                     if waiting.sketch > 0: PageSketch {
                         x: root.page-gutter;
                         y: Frame.library-bar-y;
@@ -12709,6 +12723,14 @@ export component AppWindow inherits Window {
                             text: d.name;
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
+                        }
+                        for f in root.view == View.folders ? root.folders : []: PlainLine {
+                            opacity: waiting.answer;
+                            has-icon: true;
+                            icon: Icons.folder;
+                            show-count: false;
+                            text: f.title;
+                            clicked => { root.open-folder(f.id, f.source); }
                         }
                     }
                     Veil {
@@ -13319,7 +13341,7 @@ export component AppWindow inherits Window {
                                 // standing on the artwork's foot, as Android's head reads: the title, who, what the list
                                 // holds, then the buttons, the core's glyphs for its songs (`page_actions`) at the end.
                                 // A mix's four covers two by two.
-                                if root.page-kind != PageLayout.artist: VerticalLayout {
+                                if root.page-kind == PageLayout.album || root.page-kind == PageLayout.list: VerticalLayout {
                                     spacing: 24px;
                                     HorizontalLayout {
                                         spacing: 28px;
@@ -13440,6 +13462,77 @@ export component AppWindow inherits Window {
                                     Rectangle {
                                         height: 1px;
                                         background: Theme.hairline;
+                                    }
+                                }
+                                // A folder: its name, what it holds ("2 folders · 14 songs · 48:10"), Play and Shuffle
+                                // while it holds songs, then a hairline.
+                                if root.page-kind == PageLayout.folder: VerticalLayout {
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.page-title;
+                                            color: Theme.text;
+                                            font-family: Type.title;
+                                            font-size: 34px;
+                                            font-weight: 700;
+                                            letter-spacing: -0.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.page-caption != "": Text {
+                                            opacity: 0;
+                                            init => { self.opacity = 1; }
+                                            animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+                                            text: root.page-caption;
+                                            color: Theme.dim;
+                                            font-size: 13px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    if root.page-songs.length > 0: HorizontalLayout {
+                                        spacing: 2px;
+                                        PageActions {
+                                            alignment: start;
+                                            on: true;
+                                            seal: false;
+                                            liked: false;
+                                            shuffle-lit: root.page-shuffle-lit;
+                                            pausing: root.page-pausing;
+                                            can-save: root.page-can-save;
+                                            play(shuffle) => { root.play-page(shuffle); }
+                                            save => { root.page-save(); }
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                        }
+                                        for a in root.page-acts: IconButton {
+                                            y: (parent.height - self.height) / 2;
+                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                            quiet: true;
+                                            size: 44px;
+                                            icon: 24px;
+                                            clicked => { root.page-act(a); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Theme.hairline;
+                                    }
+                                }
+                                // Subfolders inside a folder page, aligned to the column's edge.
+                                if root.page-kind == PageLayout.folder && root.page-folders.length > 0: Rectangle {
+                                    opacity: waiting.answer;
+                                    height: page-folder-rows.preferred-height;
+                                    page-folder-rows := VerticalLayout {
+                                        x: -8px;
+                                        width: parent.width + 16px;
+                                        for f in root.page-folders: PlainLine {
+                                            has-icon: true;
+                                            icon: Icons.folder;
+                                            show-count: false;
+                                            text: f.title;
+                                            clicked => { root.open-folder(f.id, f.source); }
+                                        }
                                     }
                                 }
                                 // An artist's list head: what it holds ("4 releases · 16 songs") and the core's glyphs
@@ -13604,10 +13697,10 @@ export component AppWindow inherits Window {
                                         clicked => { root.all-songs(0); }
                                     }
                                 }
-                                // A playlist or mix that holds nothing says so under its head.
-                                if root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading: EmptyNote {
+                                // A playlist, mix or folder that holds nothing says so under its head.
+                                if (root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading) || (root.page-kind == PageLayout.folder && root.page-folders.length == 0 && root.page-songs.length == 0 && !root.loading): EmptyNote {
                                     padding-top: 48px;
-                                    icon: Icons.music-note;
+                                    icon: root.page-kind == PageLayout.folder ? Icons.folder : Icons.music-note;
                                     title: L10n.t("No songs yet");
                                 }
                                 // The similar artists, a shelf that scrolls sideways as Home's do.
@@ -13912,8 +14005,8 @@ export component AppWindow inherits Window {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? 300px + (parent.width - 300px) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - 300px) * 0.7 : parent.width * 0.6;
-                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
-                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
+                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
+                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
                 if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
@@ -14023,6 +14116,11 @@ export component AppWindow inherits Window {
                             text: L10n.t("Decades");
                             lit: root.view == View.decades;
                             clicked => { root.go(View.decades); }
+                        }
+                        if root.library-tabs.folders: Chip {
+                            text: L10n.t("Folders");
+                            lit: root.view == View.folders;
+                            clicked => { root.go(View.folders); }
                         }
                     }
                 }

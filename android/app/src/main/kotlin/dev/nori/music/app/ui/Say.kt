@@ -924,6 +924,16 @@ class Say(private val r: Resources) {
     /** A decade by its first year: "1990s". */
     fun decade(start: Int): String = r.getString(R.string.decade_name, start)
 
+    /** A folder's title: its name, or "Folder" for one the server did not name. */
+    fun folderTitle(name: String): String = name.ifBlank { r.getString(R.string.folder_untitled) }
+    val noFolders: String = r.getString(R.string.no_folders)
+    /** A folder's list head: "2 folders · 14 songs · 48:10", each part only when present. */
+    fun folderCaption(folders: Int, songs: Int, seconds: Long): String = listOfNotNull(
+        r.getQuantityString(R.plurals.folders, folders, folders).takeIf { folders > 0 },
+        songs(songs).takeIf { songs > 0 },
+        Fmt.duration(seconds).takeIf { songs > 0 && seconds > 0 },
+    ).joinToString(" · ")
+
     /** The download queue's row in the library: "4 to go · 1 failed", or that nothing is downloading. */
     fun downloadQueue(waiting: Int, failed: Int): String {
         val toGo = if (waiting > 0) r.getString(R.string.download_queue_to_go, waiting) else null

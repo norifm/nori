@@ -253,6 +253,7 @@ struct Lists {
     artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<Card>,
+    folders: Vec<Card>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
     /// Others' playlists saved to the account's library, where its source keeps such.
@@ -955,6 +956,7 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
         playlists: has(Playlists),
         genres: has(Genres),
         decades: has(Decades),
+        folders: has(Folders),
         favorites: has(Favourites),
         downloads: place(Downloads),
         history: place(History),
@@ -962,7 +964,7 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
 }
 
 fn is_library_section(view: View) -> bool {
-    matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Decades)
+    matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Decades | View::Folders)
 }
 
 fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
@@ -974,6 +976,7 @@ fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
         View::Playlists => tabs.playlists,
         View::Genres => tabs.genres,
         View::Decades => tabs.decades,
+        View::Folders => tabs.folders,
         View::Downloads => tabs.downloads,
         View::History => tabs.history,
         _ => false,
@@ -981,7 +984,7 @@ fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
 }
 
 fn first_library_section(tabs: &LibraryTabs) -> View {
-    [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Downloads, View::History]
+    [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders, View::Downloads, View::History]
         .into_iter()
         .find(|&v| library_section_offered(tabs, v))
         .unwrap_or(View::Albums)
@@ -2028,6 +2031,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
+    on!(ui.on_open_folder, h, |a, id, source| a.open_page(PageAsk::Folder(id.into(), source_of(&source))));
     on!(ui.on_open_downloaded_album, h, |a, id, source| a.open_page(PageAsk::DownloadedAlbum(id.into(), source_of(&source))));
     on!(ui.on_open_downloaded_artist, h, |a, id, name, source| a.open_page(PageAsk::DownloadedArtist { id: id.into(), name: name.into(), source: source_of(&source) }));
     on!(ui.on_open_downloaded_playlist, h, |a, id, source, mixed| a.open_page(PageAsk::DownloadedPlaylist { id: id.into(), source: source_of(&source), mixed }));
@@ -2732,6 +2736,7 @@ impl App {
             }
             View::Genres => Some(Req::Page(PageAsk::Genres)),
             View::Decades => Some(Req::Page(PageAsk::Decades)),
+            View::Folders => Some(Req::Page(PageAsk::Folders)),
             View::Search => Some(Req::Page(PageAsk::Browse)),
             View::History => {
                 self.history_pages.reset();
@@ -2887,6 +2892,7 @@ impl App {
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
+            PageAsk::Folder(id, source) => (Fetch::Folder(id.clone(), source.clone()), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
             PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, saves: false }),
@@ -2896,17 +2902,18 @@ impl App {
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {
-            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id, _) | PageAsk::DownloadedArtist { id, .. } | PageAsk::DownloadedPlaylist { id, .. } => id.as_str().into(),
+            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::Folder(id, _) | PageAsk::DownloadedAlbum(id, _) | PageAsk::DownloadedArtist { id, .. } | PageAsk::DownloadedPlaylist { id, .. } => id.as_str().into(),
             _ => "".into(),
         });
         ui.set_page_mixed(matches!(&ask, PageAsk::Playlist(_, PlaylistAt::Device) | PageAsk::DownloadedPlaylist { mixed: true, .. }));
         ui.set_page_source(match &ask {
-            PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::DownloadedArtist { source, .. } | PageAsk::Playlist(_, PlaylistAt::Source { source }) | PageAsk::DownloadedPlaylist { source, .. } => card_source(source),
+            PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::DownloadedArtist { source, .. } | PageAsk::Playlist(_, PlaylistAt::Source { source }) | PageAsk::DownloadedPlaylist { source, .. } | PageAsk::Folder(_, source) => card_source(source),
             _ => SharedString::default(),
         });
         ui.set_page_kind(match &ask {
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => PageLayout::Album,
             PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => PageLayout::Artist,
+            PageAsk::Folder(..) => PageLayout::Folder,
             _ => PageLayout::List,
         });
         ui.set_page_mix(matches!(ask, PageAsk::Mix(_)));
@@ -2924,6 +2931,7 @@ impl App {
         ui.set_page_can_save(false);
         ui.set_page_editable(false);
         ui.set_page_songs(ModelRc::default());
+        ui.set_page_folders(ModelRc::default());
         ui.set_page_filling(false);
         ui.set_page_shelves(ModelRc::default());
         ui.set_page_bio("".into());
@@ -3333,6 +3341,18 @@ impl App {
                 self.page_actions(PageKind::Playlist { imported: false });
                 self.show_page_songs();
             }
+            Data::Page(PageGot::Folders(v)) => {
+                self.lists.folders = v.iter().map(folder_card).collect();
+                self.narrowed();
+            }
+            Data::Page(PageGot::Folder(d)) if shown => {
+                ui.set_page_title(words::folder_title(&d.name).into());
+                ui.set_page_caption(words::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()).into());
+                ui.set_page_folders(cards(d.folders.iter().map(folder_card)));
+                self.page_songs = d.songs;
+                self.page_actions(PageKind::Album);
+                self.show_page_songs();
+            }
             Data::Page(PageGot::History(page)) => {
                 let Req::Page(PageAsk::History(after)) = req else { return };
                 if ui.get_view() != View::History || !self.history_pages.answered(&after, page.next.map(Some)) {
@@ -3366,7 +3386,7 @@ impl App {
                 self.show_page_songs();
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
         }
     }
 
@@ -3747,6 +3767,7 @@ impl App {
         put_cards(ui.get_playlists(), split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card).collect(), |m| ui.set_playlists(m));
         put_cards(ui.get_shared_playlists(), split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card).collect(), |m| ui.set_shared_playlists(m));
         put_cards(ui.get_genres(), pick(&self.lists.genres), |m| ui.set_genres(m));
+        put_cards(ui.get_folders(), pick(&self.lists.folders), |m| ui.set_folders(m));
         let library = self.library.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
         put_cards(ui.get_library_cards(), library.collect(), |m| ui.set_library_cards(m));
         self.show_favorites();
@@ -4529,7 +4550,7 @@ impl App {
         let page = (list == 0).then(|| ui.get_page_id().to_string()).filter(|id| !id.is_empty()).and_then(|id| match ui.get_page_kind() {
             PageLayout::Album => Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, id)),
             PageLayout::Artist => Some(nori_core::PageOrigin::new(nori_core::OriginKind::Artist, id)),
-            PageLayout::List => None,
+            PageLayout::List | PageLayout::Folder => None,
         });
         let mut lines = self.menu_lines(one, false, page);
         if list == 0 {
@@ -5362,6 +5383,7 @@ impl App {
                 }
                 return;
             }
+            PageLayout::Folder => return,
         };
         let on = !ui.get_page_starred();
         ui.set_page_starred(on);
@@ -6644,7 +6666,7 @@ impl App {
         self.songs_facets = None;
         // Read again where the list is scrolled to and narrowed by kept.
         let view = self.ui().get_view();
-        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
+        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Favorites) {
             self.read_view(view);
         }
     }
@@ -9132,6 +9154,11 @@ fn genre_card(g: &nori_core::browse::GenreTile) -> Card {
     Card { id: g.name.as_str().into(), title: g.name.as_str().into(), sub: words::songs(g.song_count as usize).into(), art: g.cover_art.clone().unwrap_or_default().into(), kind: 6, count: g.song_count as i32, ..Default::default() }
 }
 
+/// A folder entry's card: its id, name, and source (in a group).
+fn folder_card(f: &nori_core::Artist) -> Card {
+    Card { id: f.id.as_str().into(), title: words::folder_title(&f.name).into(), source: card_source(&f.source), ..Default::default() }
+}
+
 /// An item's name on the All list, which the find field keeps it by.
 fn library_item_name(item: &nori_core::browse::LibraryItem) -> String {
     use nori_core::browse::LibraryItem;
@@ -10472,7 +10499,7 @@ pub(crate) mod tests {
         .unwrap();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
-        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
         ui.set_albums(cards(40, "Album"));
         ui.set_artists(cards(40, "Artist"));
@@ -12576,7 +12603,7 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
         // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
         // named, while there is room, even while the others are not.
@@ -12677,7 +12704,7 @@ pub(crate) mod tests {
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
         let server = nori_core::browse::profile_rules(false);
         let server_tabs = library_tabs(&server);
-        assert!(server_tabs.downloads && server_tabs.history && server_tabs.genres && server_tabs.decades, "server profile exposes places and genres/decades");
+        assert!(server_tabs.downloads && server_tabs.history && server_tabs.genres && server_tabs.decades && server_tabs.folders, "server profile exposes places, genres, decades and folders");
         bar.set_tabs(server_tabs);
         assert_eq!(tabs(&bar), 3, "Home, Library and Favorites");
         let guest = nori_core::browse::profile_rules(true);
@@ -14919,7 +14946,7 @@ pub(crate) mod tests {
         let jumped = Rc::new(RefCell::new(Vec::new()));
         let seen_go = jumped.clone();
         ui.on_go(move |v| seen_go.borrow_mut().push(v));
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.show().unwrap();
         for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades] {
             ui.set_view(view);
@@ -15044,7 +15071,7 @@ pub(crate) mod tests {
     #[test]
     fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true };
         ui.set_library_tabs(all);
         ui.set_now_title("Light Which Shakes Quietly".into());
         ui.set_now_artist("Yutaka Hirose".into());
@@ -15126,7 +15153,7 @@ pub(crate) mod tests {
         use nori_core::browse::{library_sort_direction, library_sorts};
         let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
         let picked = Rc::new(std::cell::Cell::new((LibrarySort::Recent, false)));
         let seen = picked.clone();
@@ -15181,7 +15208,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         let cards = |kind: i32| ModelRc::new(VecModel::from(vec![card("a", kind), card("b", kind)]));
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
             set(&ui, strings(&["Name"]));
@@ -15197,6 +15224,7 @@ pub(crate) mod tests {
         ui.set_favorite_albums(cards(0));
         ui.set_genres(cards(6));
         ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 1990, name: "1990s".into(), count: 4 }])));
+        ui.set_folders(cards(0));
         ui.show().unwrap();
         let top = |e: &ElementHandle| e.absolute_position().y;
         let mut gaps = Vec::new();
@@ -15209,6 +15237,7 @@ pub(crate) mod tests {
             (View::Playlists, "playlists-shared", true),
             (View::Genres, "genres", false),
             (View::Decades, "decades", false),
+            (View::Folders, "folders", false),
         ] {
             ui.set_shared_playlists(if shared { cards(2) } else { ModelRc::default() });
             ui.set_view(view);
@@ -15241,7 +15270,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
         let ui = shown_window(1000.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
@@ -15258,7 +15287,7 @@ pub(crate) mod tests {
         for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
             ui.set_inspector(sidebar);
-            for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades] {
+            for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders] {
                 ui.set_view(view);
                 settled(&ui);
                 let pills = ["Downloads", "History"].map(|l| {
@@ -15291,5 +15320,41 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Folders sits right after Decades in Library's section strip; clicking a root folder or a subfolder
+    /// fires `open-folder` with its id and source.
+    #[test]
+    fn folders_chip_sits_after_decades_and_opens_nested_folders() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        let folder = |id: &str, name: &str, source: &str| Card { id: id.into(), title: name.into(), source: source.into(), ..Default::default() };
+        ui.set_folders(ModelRc::new(VecModel::from(vec![folder("f-1", "Ambient", ""), folder("f-2", "Vinyl Rips", "local")])));
+        let opened: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
+        let o = opened.clone();
+        ui.on_open_folder(move |id, source| o.borrow_mut().push((id.into(), source.into())));
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+
+        let decades_x = middle(&ui, "Decades").expect("Decades chip").0;
+        let folders_x = middle(&ui, "Folders").expect("Folders chip").0;
+        assert!(folders_x > decades_x, "Folders chip ({folders_x}) sits after Decades ({decades_x})");
+
+        click(&ui, "Vinyl Rips");
+        assert_eq!(*opened.borrow(), [("f-2".to_string(), "local".to_string())]);
+
+        // Inside a folder page: subfolders and songs render cleanly and clicking a subfolder forwards its id/source.
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Folder);
+        ui.set_page_title("Vinyl Rips".into());
+        ui.set_page_caption(words::folder_caption(1, 2, 430).into());
+        ui.set_page_folders(ModelRc::new(VecModel::from(vec![folder("f-2-a", "1970s", "local")])));
+        ui.set_page_songs(song_rows(&["Side A", "Side B"]));
+        settled(&ui);
+        assert!(ElementHandle::find_by_accessible_label(&ui, "Play").next().is_some(), "folder with songs offers Play");
+        click(&ui, "1970s");
+        assert_eq!(*opened.borrow(), [("f-2".to_string(), "local".to_string()), ("f-2-a".to_string(), "local".to_string())]);
     }
 }

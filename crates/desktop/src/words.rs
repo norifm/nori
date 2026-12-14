@@ -847,6 +847,7 @@ pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
         ("plugin", "plugins") => tr_plural("plugins_repo_count", n, "1 plugin", "%d plugins").replace("%1$d", &n.to_string()),
         ("download", "downloads") => tr_plural("settings_stored_downloads", n, "1 download", "%d downloads").replace("%1$d", &n.to_string()),
         ("playlist", "playlists") => tr_plural("playlists", n, "1 playlist", "%d playlists"),
+        ("folder", "folders") => tr_plural("folders", n, "1 folder", "%d folders"),
         _ => format!("{n} {}", if n == 1 { one } else { many }),
     }
 }
@@ -1082,6 +1083,26 @@ pub fn queue_next(songs: u32, seconds: u64) -> String {
 
 pub fn songs_caption(n: usize, seconds: u64) -> String {
     format!("{} · {}", songs(n), numbers::clock(seconds as i64, false))
+}
+
+/// A folder's title: its name, or "Folder" for one the server did not name.
+pub fn folder_title(name: &str) -> String {
+    if name.trim().is_empty() { tr("Folder").into() } else { name.to_string() }
+}
+
+/// A folder's list head: "2 folders · 14 songs · 48:10", each part only when present.
+pub fn folder_caption(folders: usize, n_songs: usize, seconds: u64) -> String {
+    let mut parts = Vec::new();
+    if folders > 0 {
+        parts.push(count(folders as u64, "folder", "folders"));
+    }
+    if n_songs > 0 {
+        parts.push(songs(n_songs));
+        if seconds > 0 {
+            parts.push(numbers::clock(seconds as i64, false));
+        }
+    }
+    parts.join(" · ")
 }
 
 /// "FLAC 24/96.0", "MP3 320 kbps".

@@ -29,6 +29,9 @@
     "extra_header_count": {
       "other": "%d 个标头"
     },
+    "folders": {
+      "other": "%d 个文件夹"
+    },
     "playlist_has_all": {
       "other": "已全部包含 %d 首"
     },
@@ -910,6 +913,7 @@
     "Finished": "已完成",
     "First or last": "第一个或最后一个",
     "Flat": "平直",
+    "Folder": "文件夹",
     "Folder for new downloads (empty for app storage)": "新下载的文件夹（留空：应用存储）",
     "Folders": "文件夹",
     "Follow the seasons": "跟随季节",
@@ -1333,6 +1337,7 @@
     "No favorites": "没有收藏",
     "No favorites yet · f marks one": "还没有收藏 · 按 f 收藏",
     "No filters found in that text": "该文本中未找到滤波器",
+    "No folders": "没有文件夹",
     "No genres": "没有流派",
     "No group": "不分组",
     "No license text to reproduce.": "没有需要展示的许可证文本。",

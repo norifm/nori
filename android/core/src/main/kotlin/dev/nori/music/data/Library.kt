@@ -290,6 +290,11 @@ class Library(
 
     suspend fun decades(): List<dev.nori.music.ffi.library.Decade> = withContext(Dispatchers.IO) { core.browseDecades() }
 
+    /** The profile's folder tree, for libraries organised by directory rather than by tags. */
+    fun folders(): Flow<List<Artist>> = cached(Read.FolderIndex) { (it as Page.Artists).v }
+    fun folder(id: String, source: String? = null): Flow<dev.nori.music.ffi.model.Directory> =
+        cachedIn(source, Read.FolderById(id)) { (it as Page.DirectoryPage).v }
+
     /** The [limit] genres with most indexed songs, each with a cover (the core's `genre_tiles`). */
     suspend fun genreTiles(limit: Int): List<dev.nori.music.ffi.library.GenreTile> = withContext(Dispatchers.IO) { core.genreTiles(limit.toUInt()) }
     suspend fun genreCover(genre: String): String? = withContext(Dispatchers.IO) { core.genreCover(genre) }

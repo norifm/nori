@@ -52,6 +52,7 @@ pub enum View {
     Songs,
     Playlists,
     Genres,
+    Folders,
     Favorites,
     Downloads,
     History,
@@ -79,6 +80,7 @@ impl View {
             View::Songs => tr("Songs"),
             View::Playlists => tr("Playlists"),
             View::Genres => tr("Genres"),
+            View::Folders => tr("Folders"),
             View::Favorites => tr("Favorites"),
             View::History => tr("History"),
             View::Stats => tr("Listening"),
@@ -566,6 +568,8 @@ pub enum Page {
     Genre { name: String, songs: Load<Vec<Song>>, sel: Sel },
     /// A decade's songs, by its first year.
     Decade { start: u32, songs: Load<Vec<Song>>, sel: Sel },
+    /// One level of the folder tree: subfolders first, then its songs.
+    Folder { id: String, source: Option<String>, detail: Load<Box<nori_core::Directory>>, sel: Sel },
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
     /// you's as Home has them.
     Row { title: String, items: Vec<Item>, row: Option<HomeRow>, pages: Paged<u32>, sel: Sel },
@@ -596,6 +600,7 @@ impl Page {
             Page::Mix { id, .. } => Req::Mix(id.clone()),
             Page::Genre { name, .. } => Req::Genre(name.clone()),
             Page::Decade { start, .. } => Req::Decade(*start),
+            Page::Folder { id, source, .. } => Req::Folder(id.clone(), source.clone()),
             Page::Row { row, .. } => Req::Row { row: (*row)?, offset: 0 },
             Page::Import { .. } => return None,
         })
@@ -603,7 +608,7 @@ impl Page {
 
     fn sel(&mut self) -> &mut Sel {
         match self {
-            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Row { sel, .. } | Page::Import { sel, .. } => sel,
+            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Folder { sel, .. } | Page::Row { sel, .. } | Page::Import { sel, .. } => sel,
         }
     }
 
@@ -616,6 +621,7 @@ impl Page {
             Page::Playlist { detail, filter, .. } => detail.ready().map_or(0, |d| filter.songs(&d.songs).len()),
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map_or(0, Vec::len),
+            Page::Folder { detail, .. } => detail.ready().map_or(0, |d| d.folders.len() + d.songs.len()),
             Page::Row { items, .. } => items.len(),
             Page::Import { review, .. } => review.ready().map_or(0, |r| r.picks.len()),
         }
@@ -629,6 +635,7 @@ impl Page {
             Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Mix { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(Vec::as_slice),
+            Page::Folder { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
             Page::Row { .. } | Page::Import { .. } => None,
         }
@@ -722,6 +729,7 @@ pub enum Item {
     Playlist(Playlist),
     Mix(MixTile),
     Genre(nori_core::browse::GenreTile),
+    Folder(Artist),
 }
 
 /// An All list item as what it opens and plays.
@@ -856,6 +864,8 @@ pub struct Library {
     pub playlists_shared_at: usize,
     pub genres: Load<Vec<nori_core::browse::GenreTile>>,
     pub genres_sel: Sel,
+    pub folders: Load<Vec<Artist>>,
+    pub folders_sel: Sel,
     pub songs: Load<Vec<Song>>,
     pub song_pages: Paged<u32>,
     pub songs_sel: Sel,
@@ -905,6 +915,8 @@ impl Default for Library {
             playlist_sort: nori_core::browse::playlist_sort_saved(Default::default()),
             genres: Load::Idle,
             genres_sel: Sel::default(),
+            folders: Load::Idle,
+            folders_sel: Sel::default(),
             songs: Load::Idle,
             song_pages: Paged::new(0),
             songs_sel: Sel::default(),
@@ -1918,6 +1930,7 @@ pub enum ListRef {
     Songs,
     Playlists,
     Genres,
+    Folders,
     Favorites,
     History,
     Search,
@@ -1948,7 +1961,7 @@ impl ListRef {
 
     /// Whether a single click opens: lists of things with pages, not of songs.
     fn opens_on_click(self) -> bool {
-        matches!(self, ListRef::All | ListRef::Albums | ListRef::Artists | ListRef::Playlists | ListRef::Genres)
+        matches!(self, ListRef::All | ListRef::Albums | ListRef::Artists | ListRef::Playlists | ListRef::Genres | ListRef::Folders)
     }
 }
 
@@ -2284,6 +2297,7 @@ impl App {
                 LibrarySection::Songs => Some(View::Songs),
                 LibrarySection::Playlists => Some(View::Playlists),
                 LibrarySection::Genres => Some(View::Genres),
+                LibrarySection::Folders => Some(View::Folders),
                 _ => None,
             })
             .collect()
@@ -2320,6 +2334,7 @@ impl App {
             View::Songs => l.songs.ready().map_or(0, Vec::len),
             View::Playlists => l.playlists.ready().map_or(0, Vec::len),
             View::Genres => l.genres.ready().map_or(0, Vec::len),
+            View::Folders => l.folders.ready().map_or(0, Vec::len),
             _ => 0,
         };
         let find = nori_core::pages::Find::new(&l.find.text);
@@ -2331,6 +2346,7 @@ impl App {
                     View::Songs => l.songs.ready().is_some_and(|v| find.keeps_song(&v[k])),
                     View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                     View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                    View::Folders => l.folders.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                     _ => true,
                 }
         };
@@ -2385,6 +2401,7 @@ impl App {
             View::Songs => (&mut l.songs_sel, l.songs.ready().is_some_and(|v| !v.is_empty())),
             View::Playlists => (&mut l.playlists_sel, l.playlists.ready().is_some_and(|v| !v.is_empty())),
             View::Genres => (&mut l.genres_sel, l.genres.ready().is_some_and(|v| !v.is_empty())),
+            View::Folders => (&mut l.folders_sel, l.folders.ready().is_some_and(|v| !v.is_empty())),
             _ => return,
         };
         if has && first > 0 && sel.at < first {
@@ -2411,6 +2428,7 @@ impl App {
             View::Songs => l.songs_sel,
             View::Playlists => l.playlists_sel,
             View::Genres => l.genres_sel,
+            View::Folders => l.folders_sel,
             _ => return None,
         };
         self.library_lines().get(sel.at).copied()
@@ -2521,6 +2539,10 @@ impl App {
                 l.genres = Load::Loading;
                 self.read_list(view);
             }
+            View::Folders if matches!(l.folders, Load::Idle) => {
+                l.folders = Load::Loading;
+                self.read_list(view);
+            }
             View::Favorites if matches!(l.favorites, Load::Idle) => {
                 l.favorites = Load::Loading;
                 self.read_list(view);
@@ -2586,6 +2608,7 @@ impl App {
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
             View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, reversed: l.library_reversed })),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
+            View::Folders => self.cmds.push(Cmd::Load(Req::Folders)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
         }
@@ -2806,6 +2829,7 @@ impl App {
             Some(Page::Playlist { id, .. } | Page::DownloadedPlaylist { id, .. }) => format!("Playlist {id}"),
             Some(Page::Mix { id, .. }) => format!("Mix {id}"),
             Some(Page::Genre { .. }) => "Genre".into(),
+            Some(Page::Folder { .. }) => "Folder".into(),
             Some(Page::Decade { start, .. }) => format!("Decade {start}"),
             Some(Page::Row { row, .. }) => format!("HomeRow {row:?}"),
             Some(Page::Import { .. }) => "Import".into(),
@@ -3335,6 +3359,11 @@ impl App {
                 self.onto_entries(View::Genres);
             }
             (Req::Genres, Err(e)) => self.library.genres = Load::Failed(e),
+            (Req::Folders, Ok(Data::Folders(v))) => {
+                self.library.folders = Load::Ready(v);
+                self.onto_entries(View::Folders);
+            }
+            (Req::Folders, Err(e)) => self.library.folders = Load::Failed(e),
             (Req::Browse, Ok(Data::Browse(b))) => {
                 self.search.browse = Some(b);
                 self.search.settle(true);
@@ -3513,6 +3542,8 @@ impl App {
                         (Page::Genre { songs, .. }, Ok(Data::Genre(v))) => *songs = Load::Ready(v),
                         (Page::Decade { songs, .. }, Ok(Data::Decade(v))) => *songs = Load::Ready(v),
                         (Page::Genre { songs, .. } | Page::Decade { songs, .. }, Err(e)) => *songs = Load::Failed(e),
+                        (Page::Folder { detail, .. }, Ok(Data::Folder(d))) => *detail = Load::Ready(d),
+                        (Page::Folder { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         (Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         (Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         (Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. }, Err(e)) => *detail = Load::Failed(e),
@@ -3809,6 +3840,7 @@ impl App {
             View::Songs => l.songs.ready().is_some(),
             View::Playlists => l.playlists.ready().is_some(),
             View::Genres => l.genres.ready().is_some(),
+            View::Folders => l.folders.ready().is_some(),
             View::Favorites => l.favorites.ready().is_some(),
             _ => false,
         };
@@ -5274,6 +5306,9 @@ impl App {
         if !shown(View::Genres) {
             l.genres = Load::Idle;
         }
+        if !shown(View::Folders) {
+            l.folders = Load::Idle;
+        }
         if !shown(View::Favorites) {
             l.favorites = Load::Idle;
         }
@@ -5299,7 +5334,7 @@ impl App {
             return;
         }
         match self.view {
-            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Favorites => return self.read_list(self.view),
+            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Folders | View::Favorites => return self.read_list(self.view),
             View::History => return self.read_view(View::History),
             View::Settings => self.settings.facts_asked = false,
             View::Stats => self.stats.server = None,
@@ -5340,6 +5375,7 @@ impl App {
             View::Playlists => (&mut self.library.playlists_sel, lines),
             View::All => (&mut self.library.all_sel, lines),
             View::Genres => (&mut self.library.genres_sel, lines),
+            View::Folders => (&mut self.library.folders_sel, lines),
             View::Favorites => (&mut self.library.favorites_sel, favorites),
             View::History => (&mut self.library.history_sel, history),
             View::Stats => (&mut self.stats.sel, self.stats.room),
@@ -5405,7 +5441,7 @@ impl App {
                 View::Settings => self.settings.skip_titles(down),
                 View::Search => self.search.settle(down),
                 View::Home => self.home.settle(down),
-                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
+                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => {
                     let len = self.library_lines().len();
                     let step = if down { 1 } else { -1 };
                     while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) {
@@ -5481,6 +5517,14 @@ impl App {
             return match p {
                 Page::Playlist { sel, filter, .. } => p.songs().and_then(|s| filter.songs(s).get(sel.at).map(|&i| Item::Song(s.to_vec(), i))),
                 Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Folder { detail, sel, .. } => detail.ready().and_then(|d| {
+                    if sel.at < d.folders.len() {
+                        Some(Item::Folder(d.folders[sel.at].clone()))
+                    } else {
+                        let i = sel.at - d.folders.len();
+                        (i < d.songs.len()).then(|| Item::Song(d.songs.clone(), i))
+                    }
+                }),
                 Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
                 Page::DownloadedArtist { detail, sel, .. } => match artist_lines(detail.ready()?, None).get(sel.at)? {
                     ArtistLine::Album(i) => detail.ready()?.albums.get(*i).cloned().map(Item::DownloadedAlbum),
@@ -5503,7 +5547,7 @@ impl App {
         };
         match self.view {
             View::Home => self.home.item(),
-            View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => match self.library_line()? {
+            View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => match self.library_line()? {
                 LibLine::Shelf(start) => shelf(start),
                 LibLine::Entry(i) => match self.view {
                     View::All => Some(library_item(&l.all.ready()?.get(i)?.item)),
@@ -5511,6 +5555,7 @@ impl App {
                     View::Artists => l.artists.ready()?.get(i).cloned().map(Item::Artist),
                     View::Songs => l.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
                     View::Genres => l.genres.ready()?.get(i).cloned().map(Item::Genre),
+                    View::Folders => l.folders.ready()?.get(i).cloned().map(Item::Folder),
                     _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
                 },
                 LibLine::Place(_) | LibLine::Gap | LibLine::PlaylistSection(_) => None,
@@ -5632,6 +5677,7 @@ impl App {
             (Action::Open, item @ (Item::Artist(_) | Item::Playlist(_))) => self.open_known(item),
             (Action::Open, Item::Mix(m)) => self.open_page(Page::Mix { id: m.id, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::Folder(f)) => self.open_page(Page::Folder { id: f.id, source: f.source, detail: Load::Loading, sel: Sel::default() }),
             (Action::Enqueue | Action::PlayNext, item) => {
                 let next = a == Action::PlayNext;
                 match item {
@@ -5644,6 +5690,7 @@ impl App {
                     Item::Playlist(p) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), next)),
                     Item::Mix(m) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Mix(m.id), next)),
                     Item::Genre(g) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Genre(g.name), next)),
+                    Item::Folder(f) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Folder(f.id, f.source), next)),
                 }
             }
             // Seals are where songs carry them, downloads the account's.
@@ -5657,6 +5704,7 @@ impl App {
                 Item::Playlist(p) => self.cmds.push(Cmd::DownloadFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)))),
                 Item::Mix(m) => self.cmds.push(Cmd::DownloadFetch(Fetch::Mix(m.id))),
                 Item::Genre(g) => self.cmds.push(Cmd::DownloadFetch(Fetch::Genre(g.name))),
+                Item::Folder(f) => self.cmds.push(Cmd::DownloadFetch(Fetch::Folder(f.id, f.source))),
             },
             (Action::Star, item) => {
                 let (kind, id, listed) = match item {
@@ -5669,7 +5717,7 @@ impl App {
                         Some(listed) => (Starrable::Playlist, nori_core::Keyed::key(&p), listed),
                         None => return,
                     },
-                    Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => return,
+                    Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) | Item::Folder(_) => return,
                 };
                 self.star(kind, id, listed);
             }
@@ -5988,6 +6036,7 @@ impl App {
                 Page::Mix { id, .. } => PageOrigin::new(OriginKind::Mix, id.as_str()),
                 Page::Genre { name, .. } => PageOrigin::new(OriginKind::Genre, name.as_str()),
                 Page::Decade { .. } => PageOrigin::new(OriginKind::Songs, ""),
+                Page::Folder { id, source, .. } => PageOrigin::of(OriginKind::Folder, id.as_str(), source.clone()),
                 Page::Row { .. } | Page::Import { .. } => return None,
             });
         }
@@ -6075,6 +6124,7 @@ impl App {
             Some(Item::Playlist(p)) => self.cmds.push(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), shuffle)),
             Some(Item::Mix(m)) => self.cmds.push(Cmd::PlayFetch(Fetch::Mix(m.id), shuffle)),
             Some(Item::Genre(g)) => self.cmds.push(Cmd::PlayFetch(Fetch::Genre(g.name), shuffle)),
+            Some(Item::Folder(f)) => self.cmds.push(Cmd::PlayFetch(Fetch::Folder(f.id, f.source), shuffle)),
             Some(Item::Song(songs, _)) => {
                 let from = self.origin_here();
                 self.cmds.push(Cmd::Play { songs, start: 0, shuffle, from })
@@ -6115,6 +6165,7 @@ impl App {
             Page::Artist { .. } | Page::DownloadedArtist { .. } => PageKind::Artist,
             Page::Playlist { detail, editable, .. } => PageKind::Playlist { imported: *editable && detail.ready().is_some_and(|d| d.imported) },
             Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist { imported: false },
+            Page::Folder { .. } => PageKind::Album,
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
             Page::Row { .. } | Page::Import { .. } => return Vec::new(),
         };
@@ -6155,6 +6206,7 @@ impl App {
             Page::Mix { id, .. } => Some(Fetch::Mix(id.clone())),
             Page::Genre { name, .. } => Some(Fetch::Genre(name.clone())),
             Page::Decade { start, .. } => Some(Fetch::Decade(*start)),
+            Page::Folder { id, source, .. } => Some(Fetch::Folder(id.clone(), source.clone())),
             Page::Row { .. } | Page::Import { .. } => None,
         };
         match a {
@@ -6525,6 +6577,7 @@ impl App {
             Some(Item::Playlist(p)) => Some(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), false)),
             Some(Item::Mix(m)) => Some(Cmd::PlayFetch(Fetch::Mix(m.id), false)),
             Some(Item::Genre(g)) => Some(Cmd::PlayFetch(Fetch::Genre(g.name), false)),
+            Some(Item::Folder(f)) => Some(Cmd::PlayFetch(Fetch::Folder(f.id, f.source), false)),
             None => None,
         };
         if self.devices.jam.is_none() && self.devices.jam_start == Some(JamStart::Offered) {

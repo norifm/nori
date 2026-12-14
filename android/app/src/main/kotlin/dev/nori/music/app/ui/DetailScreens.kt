@@ -39,6 +39,7 @@ import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.AlbumViewModel
 import dev.nori.music.app.vm.ArtistUi
 import dev.nori.music.app.vm.ArtistViewModel
+import dev.nori.music.app.vm.FolderViewModel
 import dev.nori.music.app.vm.GenreViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistViewModel
@@ -653,6 +654,34 @@ fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = vi
             // As a mix's page has it: keep the genre's songs on the account as a playlist.
             afterPlay = { if (LocalRules.current.playlists && page.songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, page.songs) } },
         ) {
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
+        }
+    }
+}
+
+/** One level of the folder tree: subfolders first, then the songs in it. */
+@Composable
+fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: FolderViewModel = viewModel()) {
+    LaunchedEffect(id, source) { vm.open(id, source) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    val list = rememberSongListState(actions)
+    val nav = LocalNav.current
+    val from = rememberOrigin(OriginKind.FOLDER, id, source)
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { d ->
+        val whole = rememberPageWhole(d.songs, list.downloaded)
+        val sealed = rememberSealed(d.songs, actions)
+        SongListPage(
+            remember(d.name) { say.folderTitle(d.name) }, d.songs, list.downloaded, from, actions,
+            headLabel = remember(d) { say.folderCaption(d.folders.size, d.songs.size, d.songs.sumOf { it.duration.toLong() }) },
+        ) {
+            items(d.folders, key = { "f-${it.source.orEmpty()}-${it.id}" }) { f ->
+                NavRow(
+                    remember(f.name) { say.folderTitle(f.name) },
+                    { nav.folder(f.id, f.source) },
+                    leading = { Icon(Iconoir.Folder, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    chevron = true,
+                )
+            }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
         }
     }

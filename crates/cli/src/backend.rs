@@ -256,6 +256,9 @@ pub enum Req {
     Browse,
     /// A decade's songs, by its first year.
     Decade(u32),
+    /// Top-level music folders, and one folder's subfolders and songs by id and source.
+    Folders,
+    Folder(String, Option<String>),
     /// What the downloads weigh.
     DownloadsSize,
     /// An album or artist by id, in its source (None: the profile's own).
@@ -308,6 +311,8 @@ pub enum Data {
     Genre(Vec<Song>),
     Browse(crate::app::SearchBrowse),
     Decade(Vec<Song>),
+    Folders(Vec<nori_core::Artist>),
+    Folder(Box<nori_core::Directory>),
     DownloadsSize(i64),
     /// The starred songs.
     Favorites(Vec<Song>),
@@ -452,6 +457,8 @@ impl Session {
             Req::Genres => Some(PageAsk::Genres),
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
+            Req::Folders => Some(PageAsk::Folders),
+            Req::Folder(id, source) => Some(PageAsk::Folder(id, source)),
             Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
         };
         if let Some(ask) = ask {
@@ -665,6 +672,8 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         PageGot::Genres(v) => Data::Genres(v),
         PageGot::Genre { songs, .. } => Data::Genre(songs),
         PageGot::Decade(songs) => Data::Decade(songs),
+        PageGot::Folders(v) => Data::Folders(v),
+        PageGot::Folder(d) => Data::Folder(d),
         // Asked for by `Req::Browse` alone, which reads the recent searches with them.
         PageGot::Browse { .. } | PageGot::Decades(_) => unreachable!("an empty search's browse is read whole by Req::Browse"),
         PageGot::History(page) => Data::History(page),

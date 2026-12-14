@@ -582,10 +582,15 @@
     <plurals name="releases">
         <item quantity="other">%d 張作品</item>
     </plurals>
+    <plurals name="folders">
+        <item quantity="other">%d 個資料夾</item>
+    </plurals>
     <string name="selected_count">已選 %1$d 項</string>
     <string name="selected_count_short">%1$d</string>
     <string name="download_queue_to_go">還剩 %1$d 首</string>
     <string name="decade_name">%1$d 年代</string>
+    <string name="folder_untitled">資料夾</string>
+    <string name="no_folders">沒有資料夾</string>
     <string name="caption_explicit">露骨</string>
     <string name="disc_heading">光碟 %1$d</string>
     <string name="disc_heading_titled">光碟 %1$d · %2$s</string>

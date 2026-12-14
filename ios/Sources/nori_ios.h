@@ -326,6 +326,8 @@ void nori_ios_forget(const char *id);
 #define NORI_PAGE_DOWNLOADED_ARTIST 22
 #define NORI_PAGE_DOWNLOADED_PLAYLIST 23
 #define NORI_PAGE_LIBRARY 24
+#define NORI_PAGE_FOLDERS 25
+#define NORI_PAGE_FOLDER 26
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 

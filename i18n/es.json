@@ -35,6 +35,10 @@
       "one": "%d cabecera",
       "other": "%d cabeceras"
     },
+    "folders": {
+      "one": "%d carpeta",
+      "other": "%d carpetas"
+    },
     "playlist_has_all": {
       "one": "La tiene",
       "other": "Tiene las %d"
@@ -949,6 +953,7 @@
     "Finished": "Terminado",
     "First or last": "Primero o último",
     "Flat": "Plano",
+    "Folder": "Carpeta",
     "Folder for new downloads (empty for app storage)": "Carpeta para nuevas descargas (vacía: almacenamiento de la app)",
     "Folders": "Carpetas",
     "Follow the seasons": "Seguir las estaciones",
@@ -1372,6 +1377,7 @@
     "No favorites": "Sin favoritos",
     "No favorites yet · f marks one": "Aún no hay favoritos · f marca uno",
     "No filters found in that text": "No hay filtros en ese texto",
+    "No folders": "Sin carpetas",
     "No genres": "Sin géneros",
     "No group": "Sin grupo",
     "No license text to reproduce.": "No hay texto de licencia que mostrar.",

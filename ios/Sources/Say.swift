@@ -117,6 +117,7 @@ enum Say {
         case "myPlaylists": return L("My playlists")
         case "sharedPlaylists": return L("Shared playlists")
         case "genres": return L("Genres")
+        case "folders": return L("Folders")
         case "active": return L("Downloading")
         case "queued": return L("Waiting")
         case "failed": return L("Failed")
@@ -374,6 +375,7 @@ enum Say {
     static var albumsTitle: String { L("Albums") }
     static var songsTitle: String { L("Songs") }
     static var genres: String { L("Genres") }
+    static var folders: String { L("Folders") }
     static var favorites: String { L("Favorites") }
     static var smartPlaylists: String { L("Smart playlists") }
     static var downloaded: String { L("Downloaded") }

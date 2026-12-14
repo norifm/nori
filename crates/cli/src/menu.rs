@@ -152,6 +152,7 @@ impl App {
             Page::Artist { detail: Load::Ready(d), .. } | Page::DownloadedArtist { detail: Load::Ready(d), .. } => d.artist.name.clone(),
             Page::Mix { detail: Load::Ready(m), .. } => crate::text::mix_name(m.name).into(),
             Page::Genre { name, songs: Load::Ready(_), .. } => name.clone(),
+            Page::Folder { detail: Load::Ready(d), .. } if !d.songs.is_empty() => crate::text::folder_title(&d.name),
             _ => return Vec::new(),
         };
         let mut lines = vec![MenuLine::Heading(title), MenuLine::Act(MenuAct::PlayPage), MenuLine::Act(MenuAct::ShufflePage)];

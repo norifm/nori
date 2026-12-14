@@ -591,10 +591,16 @@
         <item quantity="one">%d lanzamiento</item>
         <item quantity="other">%d lanzamientos</item>
     </plurals>
+    <plurals name="folders">
+        <item quantity="one">%d carpeta</item>
+        <item quantity="other">%d carpetas</item>
+    </plurals>
     <string name="selected_count">%1$d seleccionadas</string>
     <string name="selected_count_short">%1$d</string>
     <string name="download_queue_to_go">Faltan %1$d</string>
     <string name="decade_name">Años %1$d</string>
+    <string name="folder_untitled">Carpeta</string>
+    <string name="no_folders">Sin carpetas</string>
     <string name="caption_explicit">explícita</string>
     <string name="disc_heading">Disco %1$d</string>
     <string name="disc_heading_titled">Disco %1$d · %2$s</string>

@@ -11,6 +11,7 @@ final class LibraryPage: UIViewController {
         (Say.songsTitle, 3, NORI_PAGE_SONGS),
         (Say.playlists, 4, NORI_PAGE_PLAYLISTS),
         (Say.genres, 7, NORI_PAGE_GENRES),
+        (Say.folders, 9, NORI_PAGE_FOLDERS),
     ]
     /// The chips the open profile has (a jam guest's: the host's albums, artists, songs and genres).
     private var chips: [(String, Int, Int32)] = []

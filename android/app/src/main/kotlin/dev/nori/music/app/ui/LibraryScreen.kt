@@ -56,6 +56,7 @@ import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
 import dev.nori.music.app.vm.DecadesViewModel
+import dev.nori.music.app.vm.FoldersViewModel
 import dev.nori.music.app.vm.LibraryAllViewModel
 import dev.nori.music.app.vm.emptyLibraryFilter
 import dev.nori.music.ffi.model.Artist
@@ -451,6 +452,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
             LibrarySection.PLAYLISTS -> Playlists(actions)
             LibrarySection.GENRES -> Genres()
             LibrarySection.DECADES -> Decades()
+            LibrarySection.FOLDERS -> Folders()
             LibrarySection.RADIO -> Radio()
             else -> Unit
         }
@@ -585,7 +587,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.GENRES -> Genres()
             LibrarySection.DECADES -> Decades()
             LibrarySection.RADIO -> Radio()
-            LibrarySection.FOLDERS -> Unit
+            LibrarySection.FOLDERS -> Folders()
             LibrarySection.DOWNLOADS -> Unit
         }
     }
@@ -812,6 +814,28 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
                 GroupCard {
                     decades.forEachIndexed { i, d ->
                         GroupRow(remember(d.start) { say.decade(d.start.toInt()) }, { nav.decade(d.start.toInt()) }, value = "${d.songCount}", chevron = true, divider = i < decades.lastIndex)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Folders(vm: FoldersViewModel = viewModel()) {
+    val load by vm.roots.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { roots ->
+        val scroll = rememberLazyListState()
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (roots.isEmpty()) {
+                item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
+            } else {
+                item {
+                    GroupCard {
+                        roots.forEachIndexed { i, f ->
+                            GroupRow(remember(f.name) { say.folderTitle(f.name) }, { nav.folder(f.id, f.source) }, icon = Iconoir.Folder, chevron = true, divider = i < roots.lastIndex)
+                        }
                     }
                 }
             }

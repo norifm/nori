@@ -44,6 +44,8 @@
     genre: () => import("../pages/Genre.svelte"),
     decades: () => import("../pages/Decades.svelte"),
     decade: () => import("../pages/Decade.svelte"),
+    folders: () => import("../pages/Folders.svelte"),
+    folder: () => import("../pages/Folder.svelte"),
     songs: () => import("../pages/Songs.svelte"),
     history: () => import("../pages/History.svelte"),
     stats: () => import("../pages/Stats.svelte"),
@@ -101,6 +103,7 @@
         return { start: Number(a) };
       case "album":
       case "artist":
+      case "folder":
         return { id: a, source: route.sub || undefined };
       case "playlist":
         return { id: a, source: route.sub && route.sub !== "~" ? route.sub : undefined, mixed: route.sub === "~" };

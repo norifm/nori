@@ -447,6 +447,8 @@ pub enum Fetch {
     Genre(String),
     /// A decade's songs, by its first year, as the library's song list plays them.
     Decade(u32),
+    /// A folder's own songs, by its id, in the source it comes from.
+    Folder(String, Option<String>),
 }
 
 impl Fetch {
@@ -466,6 +468,7 @@ impl Fetch {
             Fetch::Mix(id) => PageOrigin::new(OriginKind::Mix, id.as_str()),
             Fetch::Genre(name) => PageOrigin::new(OriginKind::Genre, name.as_str()),
             Fetch::Decade(_) => PageOrigin::new(OriginKind::Songs, ""),
+            Fetch::Folder(id, source) => PageOrigin::of(OriginKind::Folder, id.as_str(), source.clone()),
         }
     }
 
@@ -483,6 +486,18 @@ impl Fetch {
             Fetch::ArtistRadio(id, source) => client.clone().artist_radio_in(source, id).await?,
             Fetch::Genre(name) => client.genre_songs(name).await?,
             Fetch::Decade(start) => client.core().decade_songs(start)?,
+            Fetch::Folder(id, source) => {
+                let mut songs = Vec::new();
+                client
+                    .clone()
+                    .read_each_in(source, nori_core::cache_policy::Read::FolderById { id }, |p| {
+                        if let nori_core::cache_policy::Page::DirectoryPage { v } = p {
+                            songs = v.songs;
+                        }
+                    })
+                    .await?;
+                songs
+            }
         })
     }
 }

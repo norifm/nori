@@ -186,11 +186,24 @@ export const W = localized({
     Starred: "Favorite albums",
   } as Record<string, string>,
   /** The Library's sections, by the core's `LibrarySection`. */
-  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Favourites: "Favorites", History: "History" } as Record<string, string>,
+  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Favourites: "Favorites", History: "History" } as Record<string, string>,
   /** No decades: the offline index is empty. */
   noIndex: "No songs on this device yet. Settings, then Library and lists, then Update.",
+  noFolders: "No folders",
   /** A decade by its first year: "1990s". */
   decade: (start: number) => `${start}s`,
+  /** A folder's title: its name, or Folder when unnamed. */
+  folderTitle: (name: string) => name.trim() || t("Folder"),
+  /** A folder's list head (folders, songs and duration), each part only when present. */
+  folderCaption: (folders: number, songs: number, seconds: number) => {
+    const parts: string[] = [];
+    if (folders > 0) parts.push(tp("folders", folders, "%d folder", "%d folders"));
+    if (songs > 0) {
+      parts.push(tp("songs", songs, "%d song", "%d songs"));
+      if (seconds > 0) parts.push(clock(seconds * 1000));
+    }
+    return parts.join(" · ");
+  },
   /** The songs list's orders, by the core's names (`song_sorts`). */
   songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", RECENT: "Played", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
   /** The artists list's orders, by the core's names (`artist_sorts`). */

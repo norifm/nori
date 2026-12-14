@@ -29,6 +29,9 @@
     "extra_header_count": {
       "other": "%d 個標頭"
     },
+    "folders": {
+      "other": "%d 個資料夾"
+    },
     "playlist_has_all": {
       "other": "已全部包含 %d 首"
     },
@@ -910,6 +913,7 @@
     "Finished": "已完成",
     "First or last": "第一個或最後一個",
     "Flat": "平直",
+    "Folder": "資料夾",
     "Folder for new downloads (empty for app storage)": "新下載的資料夾（留空：應用程式儲存空間）",
     "Folders": "資料夾",
     "Follow the seasons": "跟隨季節",
@@ -1333,6 +1337,7 @@
     "No favorites": "沒有收藏",
     "No favorites yet · f marks one": "還沒有收藏 · 按 f 收藏",
     "No filters found in that text": "該文字中找不到濾波器",
+    "No folders": "沒有資料夾",
     "No genres": "沒有曲風",
     "No group": "不分組",
     "No license text to reproduce.": "沒有需要顯示的授權文字。",
