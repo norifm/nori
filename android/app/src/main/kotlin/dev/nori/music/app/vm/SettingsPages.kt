@@ -273,7 +273,7 @@ private val NAMED: Map<String, IntArray> = mapOf(
     "maxRate" to intArrayOf(R.string.settings_max_rate_auto, R.string.settings_max_rate_48, R.string.settings_max_rate_96, R.string.settings_max_rate_192),
     "season" to intArrayOf(R.string.settings_season_follow, R.string.settings_season_spring, R.string.settings_season_summer, R.string.settings_season_autumn, R.string.settings_season_winter),
     "theme" to intArrayOf(R.string.settings_theme_system, R.string.settings_theme_light, R.string.settings_theme_dark, R.string.settings_theme_midnight),
-    "language" to intArrayOf(R.string.settings_language_system, R.string.settings_language_en, R.string.settings_language_es, R.string.settings_language_pl),
+    "language" to intArrayOf(R.string.settings_language_system, R.string.settings_language_en, R.string.settings_language_es, R.string.settings_language_pl, R.string.settings_language_zh_hans, R.string.settings_language_zh_hant),
     "motion" to intArrayOf(R.string.settings_motion_full, R.string.settings_motion_reduced, R.string.settings_motion_eink),
     "hideStatusBar" to HIDE_BAR,
     "keepAwake" to intArrayOf(R.string.settings_hide_bar_sideways, R.string.settings_hide_bar_upright, R.string.settings_when_charging),

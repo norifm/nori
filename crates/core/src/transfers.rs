@@ -65,7 +65,7 @@ impl Core {
     }
 
     /// Every song of this profile's index, in index order.
-    fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
+    pub(crate) fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
         let c = self.db.lock();
         let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
         let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
@@ -454,7 +454,7 @@ impl Core {
             })?;
             for (source, id, stored_name, song_count, duration, ts, cover) in crate::db::decoded(rows, "kept playlists")? {
                 let mut p = lookup(&id, &source, stored_name);
-                p.song_count = song_count;
+                p.song_count = Some(song_count);
                 p.duration = duration;
                 if p.cover_art.is_none() {
                     p.cover_art = cover.map(|c| match &source {
@@ -473,7 +473,7 @@ impl Core {
                 continue;
             }
             let mut p = detail.playlist;
-            p.song_count = kept.len() as u32;
+            p.song_count = Some(kept.len() as u32);
             p.duration = kept.iter().fold(0u32, |n, s| s.duration.saturating_add(n));
             if p.cover_art.is_none() {
                 p.cover_art = kept.iter().find_map(|s| s.cover_art.clone());

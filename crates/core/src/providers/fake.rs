@@ -32,6 +32,11 @@ struct Fake {
     /// Its long playlist's reads, and what holds a read after its first part.
     long_reads: Mutex<u32>,
     part_held: Mutex<Option<futures_channel::oneshot::Receiver<()>>>,
+    /// Others' playlists the account saved, and those its library lists, which follow a save only
+    /// while it doesn't list them late (as YouTube lists a save seconds later).
+    saved: Mutex<Vec<String>>,
+    listed: Mutex<Vec<String>>,
+    lists_late: Mutex<bool>,
 }
 
 /// Signed out, its favorites are kept on this device.
@@ -54,7 +59,7 @@ fn album() -> AlbumDetail {
 /// Its long playlist as far as `songs` of it.
 fn long(songs: usize) -> Page {
     let all = [song("f-1", "One"), song("f-2", "Two"), song("f-3", "Three")];
-    Page::PlaylistPage { v: crate::PlaylistDetail::new(crate::Playlist { id: "f-long".into(), song_count: 3, ..Default::default() }, all[..songs].to_vec()) }
+    Page::PlaylistPage { v: crate::PlaylistDetail::new(crate::Playlist { id: "f-long".into(), song_count: Some(3), ..Default::default() }, all[..songs].to_vec()) }
 }
 
 #[async_trait::async_trait]
@@ -88,9 +93,9 @@ impl Provider for Fake {
         true
     }
 
-    /// Its account has hearts for songs alone.
+    /// Its account has hearts for songs and saves others' playlists.
     fn keeps_favorites(&self, kind: Starrable) -> bool {
-        kind == Starrable::Song
+        matches!(kind, Starrable::Song | Starrable::Playlist)
     }
 
     fn scope(&self, _: &Client, read: &Read) -> String {
@@ -107,7 +112,8 @@ impl Provider for Fake {
         Ok(match read {
             Read::StarredItems => {
                 let hearts = self.hearts.lock();
-                Some(Page::StarredPage { v: crate::Starred::new(Vec::new(), Vec::new(), album().songs.into_iter().filter(|s| hearts.contains(&s.id)).collect()) })
+                let saved = self.listed.lock().iter().map(|id| someones(id, true)).collect();
+                Some(Page::StarredPage { v: crate::Starred::new(Vec::new(), Vec::new(), album().songs.into_iter().filter(|s| hearts.contains(&s.id)).collect()).with_playlists(saved) })
             }
             Read::Search { query, .. } => {
                 let songs = album().songs.into_iter().filter(|s| s.title.to_lowercase().contains(&query)).collect();
@@ -149,10 +155,14 @@ impl Provider for Fake {
                 let song = |n: usize| crate::Song { id: format!("w-{n}"), title: format!("{} {n}", c.core.id), artist: "Fay".into(), genre: Some("Wide".into()), duration: 100, ..Default::default() };
                 Some(Page::Songs { v: (0..WIDE).map(song).skip(offset.max(0) as usize).take(count.max(0) as usize).collect() })
             }
-            // Its own playlist names no owner; one it follows names who made it.
+            // Its own playlist names no owner and can't be saved; those it saved name who made them.
             Read::PlaylistList => {
-                let list = |id: &str, owner: Option<&str>| crate::Playlist { id: id.into(), name: id.into(), owner: owner.map(str::to_string), ..Default::default() };
-                Some(Page::Playlists { v: vec![list("f-own", None), list("f-followed", Some("someone"))] })
+                let own = crate::Playlist { id: "f-own".into(), name: "f-own".into(), ..Default::default() };
+                Some(Page::Playlists { v: std::iter::once(own).chain(self.listed.lock().iter().map(|id| someones(id, true))).collect() })
+            }
+            Read::PlaylistById { id } if id.starts_with("f-other") || id == "f-followed" => {
+                let saved = self.saved.lock().contains(&id);
+                Some(Page::PlaylistPage { v: crate::PlaylistDetail::new(someones(&id, saved), vec![album().songs.remove(0)]) })
             }
             Read::PlaylistById { id } if id == "f-own" => Some(Page::PlaylistPage { v: crate::PlaylistDetail::new(crate::Playlist { id, ..Default::default() }, vec![album().songs.remove(0)]) }),
             Read::HomeFeed => {
@@ -193,6 +203,17 @@ impl Provider for Fake {
                 hearts.retain(|h| *h != id);
                 if on {
                     hearts.push(id);
+                }
+                Ok(())
+            }
+            Write::Star { kind: Starrable::Playlist, id, on } if self.signed_in.lock().is_some() => {
+                let mut saved = self.saved.lock();
+                saved.retain(|s| *s != id);
+                if on {
+                    saved.push(id);
+                }
+                if !*self.lists_late.lock() {
+                    *self.listed.lock() = saved.clone();
                 }
                 Ok(())
             }
@@ -261,6 +282,11 @@ impl std::future::Future for Moment {
     }
 }
 
+/// Someone's playlist `id`, saved or not.
+fn someones(id: &str, saved: bool) -> crate::Playlist {
+    crate::Playlist { id: id.into(), name: id.into(), owner: Some("someone".into()), starred: Some(saved), ..Default::default() }
+}
+
 struct Opens;
 
 impl ResolveStream for Opens {
@@ -306,10 +332,48 @@ mod tests {
     /// [`fake_at`], its rows those of server `id`.
     pub(crate) fn fake_in(db: String, id: &str) -> (Arc<Client>, Arc<Fake>) {
         let core = Core::new(db, id.into(), Default::default()).unwrap();
-        let provider = Arc::new(Fake::default());
+        let followed = vec!["f-followed".to_string()];
+        let provider = Arc::new(Fake { saved: Mutex::new(followed.clone()), listed: Mutex::new(followed), ..Fake::default() });
         core.install(ServerKind::default(), provider.clone());
         core.configure_profile(SavedServer::default()).unwrap();
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
+    }
+
+    /// Someone's playlist shows a seal, saved or not, and the account's own none. A save or an unsave
+    /// shows in the library's playlists and the favourites at once, though the source lists it late; a
+    /// source that saves no playlists refuses it and the seal stays.
+    #[test]
+    fn a_saved_playlist_follows_its_seal_before_the_source_lists_it() {
+        use crate::providers::harness::Marked;
+        let (c, fake) = fake();
+        block(c.sign_in("let me in".into()));
+        c.core.provider.write().kind = ServerKind::Plugin { id: "fake".into() };
+        *fake.lists_late.lock() = true;
+        let lists = || match block(c.cached_or_fetched(Read::PlaylistList)).unwrap() {
+            Some(Page::Playlists { v }) => v.into_iter().map(|p| (p.id, p.starred)).collect::<Vec<_>>(),
+            p => panic!("{p:?}"),
+        };
+        let saved = |id: &str| (id.to_string(), Some(true));
+        assert_eq!(lists(), [("f-own".into(), None), saved("f-followed")]);
+        let Some(Page::PlaylistPage { v }) = block(c.cached_or_fetched(Read::PlaylistById { id: "f-other".into() })).unwrap() else { panic!() };
+        assert_eq!(v.playlist.starred, Some(false), "found elsewhere, not saved");
+
+        block(c.star(Starrable::Playlist, "f-other".into(), true, Arc::new(Marked))).unwrap();
+        block(c.star(Starrable::Playlist, "f-followed".into(), false, Arc::new(Marked))).unwrap();
+        assert_eq!(lists(), [saved("f-other"), ("f-own".into(), None)]);
+        let Some(Page::StarredPage { v }) = block(c.cached_or_fetched(Read::StarredItems)).unwrap() else { panic!() };
+        assert_eq!(v.playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["f-other"]);
+        let Some(Page::PlaylistPage { v }) = block(c.cached_or_fetched(Read::PlaylistById { id: "f-other".into() })).unwrap() else { panic!() };
+        assert_eq!(v.playlist.starred, Some(true));
+        // Listed now: each once.
+        *fake.listed.lock() = fake.saved.lock().clone();
+        let Page::Playlists { v } = block(c.read_now_own(Read::PlaylistList)).unwrap() else { panic!() };
+        assert_eq!(v.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["f-own", "f-other"]);
+
+        c.core.provider.write().kind = ServerKind::Subsonic;
+        *fake.signed_in.lock() = None;
+        assert!(block(c.star(Starrable::Playlist, "f-other-2".into(), true, Arc::new(Marked))).is_err());
+        assert!(!c.core.starred(Starrable::Playlist, "f-other-2", false), "refused: the seal stays off");
     }
 
     /// Playing an artist whose page lists its top songs plays those at once, reading none of its albums.

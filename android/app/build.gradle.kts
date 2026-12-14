@@ -20,8 +20,8 @@ android {
         applicationId = "dev.nori.music"
         minSdk = 26
         targetSdk = 36
-        versionName = "1.3.5-beta.1"
-        versionCode = 1030501
+        versionName = "1.3.5-beta.2"
+        versionCode = 1030502
         // For checking the updater only: `-PpretendVersion=0.3.9` builds this as that older version (its code as
         // bump-version.sh makes it), so it finds the latest GitHub release newer and can install it in place.
         (project.findProperty("pretendVersion") as String?)?.let { v ->
@@ -145,8 +145,8 @@ android {
 
     buildFeatures { compose = true; buildConfig = true }
 
-    // Keep only nori's shipped locales; third-party libraries (Stripe's sheet ships some 160) would only add weight.
-    androidResources { localeFilters += listOf("en", "es", "pl") }
+    // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries (Stripe's sheet ships some 160) would only add weight.
+    androidResources { localeFilters += listOf("en", "es", "pl", "b+zh+Hans", "b+zh+Hant", "zh-rCN", "zh-rTW", "zh-rHK") }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"

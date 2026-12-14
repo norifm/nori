@@ -193,6 +193,7 @@ def parse_changelog(changelog: Path, limit: int = MAX_RELEASES) -> list[tuple[st
     releases: list[tuple[str, str, list[str]]] = []
     current: tuple[str, str, list[str]] | None = None
     heading = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$")
+    highlights = False
     for line in changelog.read_text(encoding="utf-8").splitlines():
         match = heading.match(line)
         if match:
@@ -201,12 +202,16 @@ def parse_changelog(changelog: Path, limit: int = MAX_RELEASES) -> list[tuple[st
                 if len(releases) >= limit:
                     break
             current = (match.group(1), match.group(2), [])
-        elif line.startswith("## "):
+            highlights = False
+        elif line.startswith("## ") or (highlights and line.startswith("### ") and current and current[2]):
+            # A store listing ends after the highlights, before the detailed list.
             if current is not None:
                 releases.append(current)
                 current = None
                 if len(releases) >= limit:
                     break
+        elif current is not None and line == "### Highlights":
+            highlights = True
         elif current is not None and line.startswith("- "):
             item = clean_markdown(line[2:])
             if item and len(current[2]) < MAX_RELEASE_ITEMS:

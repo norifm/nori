@@ -152,6 +152,7 @@ pub struct Playing {
     /// Waiting for the song's bytes while it should play.
     pub buffering: bool,
     pub mixing: bool,
+    pub mix_out: Option<wire::MixRange>,
     /// The queue entry mixed out of, even after the incoming song becomes current.
     pub mix_from: Option<u32>,
     pub mix_position_ms: i64,
@@ -169,6 +170,7 @@ impl Default for Playing {
     fn default() -> Self {
         Playing { playing: false, buffering: false,
             mixing: false,
+            mix_out: None,
             mix_from: None,
             mix_position_ms: 0,
             mix_rate: 1.0, position_ms: 0, rate: 1.0, index: None, volume: None }
@@ -238,6 +240,7 @@ pub struct Mirror {
     pub playing: bool,
     pub buffering: bool,
     pub mixing: bool,
+    pub mix_out: Option<wire::MixRange>,
     /// Where the song was at `at_us`; it runs on at `rate` from there while `playing`.
     pub position_ms: i64,
     /// Song ms per real ms there; zero while paused or waiting for audio.
@@ -764,6 +767,8 @@ enum Change {
     Playing { playing: bool, ms: i64, at: i64 },
     /// Goes to list index `index` at `ms`, as of `at`.
     Place { index: Option<u32>, ms: i64, at: i64 },
+    /// A seek changes only the position. The phone can acknowledge it before its player moves.
+    Seek { index: Option<u32>, ms: i64, at: i64 },
     Shuffle(bool),
     Repeat(u8),
     Volume(u8),
@@ -775,10 +780,16 @@ enum Change {
 impl Change {
     /// Whether the device's `state` shows what this changed. A device says it carried a command out in
     /// the next state it publishes, which may be before its player has played or paused.
-    fn shown_in(&self, state: &DeviceState) -> bool {
+    fn shown_in(&self, state: &DeviceState, arrived: i64) -> bool {
         match *self {
             Change::Playing { playing, .. } => state.playing == playing,
             Change::Place { index, .. } => state.index == index,
+            Change::Seek { index, ms, at } => {
+                // Allow for decoder rounding and playback since the request, in either seek direction.
+                let ran = ((arrived - at).max(0) as f64 / 1000.0 * nori_remote::pace(state)) as i64;
+                let delta = state.position_ms.saturating_sub(ms);
+                state.index == index && (-250..=ran.saturating_add(250)).contains(&delta)
+            }
             Change::Handed { state: ref handed, .. } => state.playing == handed.playing && song_at(state) == song_at(handed),
             _ => true,
         }
@@ -820,15 +831,15 @@ impl Mirrored {
                 self.shown = None;
             }
         }
-        self.foreseen.retain(|f| !matches!(f.change, Change::Handed { .. }) || !f.change.shown_in(state));
+        self.foreseen.retain(|f| !matches!(f.change, Change::Handed { .. }) || !f.change.shown_in(state, at));
         if let Some(done) = state.obeyed.iter().find(|o| o.from == me) {
-            let confirmed = self.foreseen.iter().filter(|f| f.id <= done.id && f.change.shown_in(state));
+            let confirmed = self.foreseen.iter().filter(|f| f.id <= done.id && f.change.shown_in(state, at));
             let playing = confirmed.clone().filter(|f| matches!(f.change, Change::Playing { .. })).map(|f| f.id).max();
-            let place = confirmed.filter(|f| matches!(f.change, Change::Place { .. })).map(|f| f.id).max();
+            let place = confirmed.filter(|f| matches!(f.change, Change::Place { .. } | Change::Seek { .. })).map(|f| f.id).max();
             self.foreseen.retain(|f| f.id > done.id || match f.change {
                 Change::Playing { .. } => playing.is_none_or(|id| f.id > id),
-                Change::Place { .. } => place.is_none_or(|id| f.id > id),
-                _ => !f.change.shown_in(state),
+                Change::Place { .. } | Change::Seek { .. } => place.is_none_or(|id| f.id > id),
+                _ => !f.change.shown_in(state, at),
             });
             for f in self.foreseen.iter_mut().filter(|f| f.id <= done.id && matches!(f.change, Change::Place { .. })) {
                 f.until = None;
@@ -944,7 +955,18 @@ impl Mirrored {
                 st.buffering &= playing;
                 (st.index, ms, at)
             }
-            Change::Place { index, ms, at } => (index, ms, at),
+            Change::Place { index, ms, at } => {
+                if index != st.index {
+                    st.mix_out = None;
+                }
+                (index, ms, at)
+            }
+            Change::Seek { index, ms, at } => {
+                if index != st.index {
+                    return;
+                }
+                (index, ms, at)
+            }
             Change::Shuffle(on) => return st.shuffle = on,
             Change::Repeat(mode) => return st.repeat = mode,
             Change::Volume(percent) => return st.volume = Some(percent),
@@ -1036,7 +1058,7 @@ impl Mirrored {
         let change = match *op {
             Op::Play => Change::Playing { playing: true, ms: now, at: here },
             Op::Pause => Change::Playing { playing: false, ms: now, at: here },
-            Op::Seek { ms } => place(st.index, ms),
+            Op::Seek { ms } => Change::Seek { index: st.index, ms, at: here },
             Op::Next => match to(at.map(|a| a + 1)).or_else(|| (st.repeat != 0).then(|| to(Some(0))).flatten()) {
                 Some(i) => place(Some(i), 0),
                 None => return,
@@ -1073,6 +1095,7 @@ impl Mirrored {
             buffering: st.buffering,
 
             mixing: st.mixing,
+            mix_out: st.mix_out,
             position_ms: st.position_ms,
             rate: nori_remote::pace(st),
             at_us: self.shown_at(),
@@ -2522,6 +2545,7 @@ impl Remote {
             buffering: st.buffering,
 
             mixing: st.mixing,
+            mix_out: st.mix_out,
             position_ms: st.position_ms,
             rate: nori_remote::pace(st),
             at_us: i.heard_at(st, self.now()).or_else(|| i.received.get(&host.id).copied()).unwrap_or_else(|| self.now()),
@@ -3240,9 +3264,7 @@ impl Remote {
         }
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
-            for prefix in crate::cache_policy::STAR_PAGES {
-                let _ = kept.core.cache_stale(prefix);
-            }
+            let _ = kept.star_moved(mark.kind);
             kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
         }
         self.shown.marks_changed();
@@ -4448,6 +4470,7 @@ impl Remote {
             playing: p.playing,
             buffering: p.buffering,
             mixing: p.mixing,
+            mix_out: p.mix_out.filter(|_| p.index.is_some() && p.index == q.index),
             position_ms: p.position_ms,
             index: q.index,
             rev: q.rev,
@@ -4650,7 +4673,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (a, b) => a == b,
     };
     // Each field named, so a new one is compared too.
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, position_ms: _, at_us: _, server_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, outputs, lyrics } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, outputs, lyrics } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -4664,6 +4687,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *playing == now.playing
         && *buffering == now.buffering
         && *mixing == now.mixing
+        && *mix_out == now.mix_out
         && *rate == now.rate
         && *index == now.index
         && *rev == now.rev
@@ -4806,7 +4830,7 @@ mod tests {
 
     #[test]
     fn the_players_controls_become_the_devices_commands() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
         let pressed = [
             (Press::Toggle, Some(Op::Pause)),
             (Press::Play, Some(Op::Play)),
@@ -4830,7 +4854,7 @@ mod tests {
 
     #[test]
     fn a_bluetooth_play_or_pause_leaves_the_device_playing_and_its_skips_reach_it() {
-        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
         // press: from this device, from Bluetooth
         let table = [
             (Press::Pause, Some(Op::Pause), None),
@@ -4847,7 +4871,7 @@ mod tests {
 
     #[test]
     fn a_volume_key_steps_the_devices_volume_by_fives_within_its_range() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_key(true), None, "a volume the device does not offer");
         // volume now: up, down
         let table = [(40, 45, 35), (42, 45, 40), (98, 100, 95), (100, 100, 95), (3, 5, 0), (0, 5, 0)];
@@ -4859,7 +4883,7 @@ mod tests {
 
     #[test]
     fn a_system_volume_panel_sees_the_devices_volume_one_key_step_a_notch() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_step(), None, "a volume the device does not offer");
         // volume now: the notch shown, the volume of the notch above
         for (now, step, above) in [(0, 0, 5), (2, 0, 5), (3, 1, 10), (45, 9, 50), (47, 9, 50), (100, 20, 100)] {
@@ -5174,9 +5198,31 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_seeks_wait_for_the_latest_position() {
+        let old = DeviceState { seq: 1, index: Some(0), position_ms: 10_000, playing: true, ..Default::default() };
+        let mut m = Mirrored::new("phone".into(), 0);
+        m.heard(&old, 0, "me");
+        m.foresee(1, &Op::Seek { ms: 15_000 }, 0);
+        m.foresee(2, &Op::Seek { ms: 20_000 }, 10_000);
+        // The phone queues both commands on its main thread before the player reports either.
+        let accepted = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
+        m.heard(&accepted, 20_000, "me");
+        assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_000);
+        m.heard(&DeviceState { seq: 3, position_ms: 15_030, ..accepted.clone() }, 30_000, "me");
+        assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_000);
+        m.heard(&DeviceState { seq: 4, position_ms: 20_020, ..accepted.clone() }, 40_000, "me");
+        assert!(m.foreseen.is_empty());
+        assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_020);
+
+        m.foresee(3, &Op::Seek { ms: 5_000 }, 50_000);
+        m.heard(&DeviceState { seq: 5, obeyed: vec![Obeyed { from: "me".into(), id: 3 }], ..accepted }, 60_000, "me");
+        assert!(m.forget(None, FORESEEN_US + 50_000), "an unfulfilled seek expires");
+    }
+
+    #[test]
     fn acknowledged_skip_waits_for_the_heard_song() {
         let entries = (0..3).map(|index| Entry { index, turn: index, duration: 300, ..Default::default() }).collect();
-        let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, ..Default::default() };
+        let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, mix_out: Some(wire::MixRange { start_ms: 290_000, length_ms: 10_000 }), ..Default::default() };
         for refused in [false, true] {
             let mut m = Mirrored::new("desk".into(), clock::now_us());
             m.heard(&old, 0, "me");
@@ -5185,6 +5231,7 @@ mod tests {
             let accepted = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old.clone() };
             m.heard(&accepted, 1, "me");
             assert_eq!(m.shown.as_ref().unwrap().index, Some(1), "accepting the command keeps the next song");
+            assert_eq!(m.shown.as_ref().unwrap().mix_out, None, "it does not inherit the previous ending");
             assert!(!m.forget(None, clock::now_us() + FORESEEN_US * 2), "an accepted skip waits for the player");
             assert_eq!(m.shown.as_ref().unwrap().index, Some(1));
             if refused {
@@ -5273,6 +5320,8 @@ mod tests {
         assert!(same_but_time(&last, &later(15_003)));
         assert!(!same_but_time(&last, &later(15_020)), "a place 20 ms off is said again");
         assert!(!same_but_time(&last, &later(40_000)), "a seek");
+        let planned = DeviceState { mix_out: Some(wire::MixRange { start_ms: 90_000, length_ms: 8_000 }), ..later(15_000) };
+        assert!(!same_but_time(&last, &planned), "a plan arriving on its own is published");
         assert!(!same_but_time(&last, &DeviceState { rev: 3, ..later(15_000) }), "the queue changed");
         assert!(!same_but_time(&last, &DeviceState { playing: false, ..later(15_000) }), "paused");
         // At another speed: the place runs on at it, and a new speed is news at once.

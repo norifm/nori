@@ -696,17 +696,23 @@ class PlaybackService : MediaLibraryService() {
         closeShown = close
         val commands = buttons.mapTo(ArrayList(buttons.size + 1)) { commandButton(it, own, repeat) }
         // Some system cards use the first two custom actions in order, ignoring Media3's slot hints.
-        if (close) commands.add(minOf(1, commands.size), closeButton())
+        if (close) {
+            // Keep the seal next to Close. With no seal, preserve the other actions' order.
+            if ((buttons.getOrNull(1)?.press as? ButtonPress.Nori)?.button == NoriButton.FAVORITE) {
+                commands.add(0, commands.removeAt(1))
+            }
+            commands.add(0, closeButton())
+        }
         session.setMediaButtonPreferences(commands)
     }
 
     /**
-     * Close takes the forward secondary slot while paused. On Android 13 and older a foreground
+     * Close takes Shuffle's left slot while paused, keeping Favorite on the right. On Android 13 and older a foreground
      * card can be neither hidden nor swiped away.
      */
     private fun closeButton(): CommandButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED).setCustomIconResId(R.drawable.ic_stat_cancel)
         .setDisplayName(nori.language.words.getString(R.string.session_close)).setSessionCommand(SessionCommand(CMD_CLOSE, Bundle.EMPTY))
-        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build()
+        .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build()
 
     /**
      * One button as media3 is given it. nori's seal and shuffle sit in the secondary slots the way other
@@ -733,8 +739,8 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         val slots = when ((press as? ButtonPress.Nori)?.button) {
-            NoriButton.FAVORITE -> intArrayOf(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
-            NoriButton.SHUFFLE -> intArrayOf(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
+            NoriButton.FAVORITE -> intArrayOf(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
+            NoriButton.SHUFFLE -> intArrayOf(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
             else -> intArrayOf(CommandButton.SLOT_OVERFLOW)
         }
         val glyph = b.glyph?.let(::glyphIcon)

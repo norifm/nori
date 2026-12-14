@@ -11,11 +11,13 @@ use crate::stars::Ids;
 use crate::transport::NetError;
 use crate::{Album, Artist, Core, Result, Song, Starred};
 
-fn item_kind(kind: Starrable) -> ItemKind {
+/// None for a saved playlist, which only its source keeps.
+fn item_kind(kind: Starrable) -> Option<ItemKind> {
     match kind {
-        Starrable::Song => ItemKind::Song,
-        Starrable::Album => ItemKind::Album,
-        Starrable::Artist => ItemKind::Artist,
+        Starrable::Song => Some(ItemKind::Song),
+        Starrable::Album => Some(ItemKind::Album),
+        Starrable::Artist => Some(ItemKind::Artist),
+        Starrable::Playlist => None,
     }
 }
 
@@ -34,6 +36,7 @@ impl Record {
             Starrable::Song => songs.into_iter().find(|s| s.id == id).map(|s| Record::Song(Box::new(s.clone()))),
             Starrable::Album => albums.into_iter().find(|a| a.id == id).map(|a| Record::Album(Box::new(a.clone()))),
             Starrable::Artist => artists.into_iter().find(|a| a.id == id).map(|a| Record::Artist(a.clone())),
+            Starrable::Playlist => None,
         }
     }
 
@@ -53,6 +56,7 @@ fn lookup(kind: Starrable, id: String) -> Read {
         Starrable::Song => Read::SongById { id },
         Starrable::Album => Read::AlbumById { id },
         Starrable::Artist => Read::ArtistById { id },
+        Starrable::Playlist => Read::PlaylistById { id },
     }
 }
 
@@ -101,13 +105,14 @@ impl Client {
     /// Seals (`on`) or unseals item `id` of `kind` on this device. A seal keeps the record this session
     /// showed of the item, else the one the source has for it (a read of its page, never a stream).
     pub(crate) async fn star_here(&self, kind: Starrable, id: &str, on: bool) -> NetResult<()> {
+        let Some(item) = item_kind(kind) else { return Err(crate::providers::nowhere("place for a saved playlist")) };
         if !on {
-            favorites::drop(&self.core.db.lock(), item_kind(kind), id)?;
+            favorites::drop(&self.core.db.lock(), item, id)?;
             self.core.here.lock().set(kind, id, false);
             return Ok(());
         }
         let Some(record) = self.record_of(kind, id).await? else { return Err(NetError::Http { status: 404 }) };
-        let kept = Favorite { kind: item_kind(kind), id: id.to_string(), record: record.json(), sealed_ms: crate::db::now_ms() };
+        let kept = Favorite { kind: item, id: id.to_string(), record: record.json(), sealed_ms: crate::db::now_ms() };
         favorites::keep(&self.core.db.lock(), &kept)?;
         self.core.here.lock().set(kind, id, true);
         Ok(())

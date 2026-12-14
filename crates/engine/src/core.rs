@@ -270,6 +270,7 @@ impl Library for CoreLibrary {
             return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
         }
         if let Some(file) = self.client.file_of(id) {
+            nori_core::alog::info(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
         let target = self.client.resolve(id.clone(), false, self.client.metered()).ok_or_else(|| format!("{id}: its source is not the profile's"))?;
@@ -1625,6 +1626,7 @@ pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Play
         playing: s.state == crate::State::Playing,
         buffering: s.buffering,
         mixing: s.mixing,
+        mix_out: s.mix_out.map(|m| nori_core::remote::wire::MixRange { start_ms: m.start_ms, length_ms: m.length_ms }),
         mix_from: s.mix_from.map(|i| i as u32),
         mix_position_ms,
         mix_rate: s.speed,

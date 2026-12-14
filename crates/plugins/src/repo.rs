@@ -12,7 +12,7 @@ use nori_plugin_index::package::{checked, Listed, PackageRefusal};
 use nori_plugin_index::{address, older, resolved, Index};
 use serde::{Deserialize, Serialize};
 
-use crate::{PluginCard, Plugins, Refusal, Turned};
+use crate::{Installed, PluginCard, Plugins, Refusal, Turned};
 
 pub use nori_plugin_index::OFFICIAL;
 
@@ -293,22 +293,40 @@ impl Plugins {
     /// as its update, as [`Plugins::update`] does.
     pub fn offers_stand(&self, offers: &mut [Offer]) {
         let installed = self.installed();
-        for o in offers {
+        let firsts: Vec<bool> = offers.iter().enumerate().map(|(at, o)| offers[..at].iter().all(|e| e.id != o.id)).collect();
+        for (o, first) in offers.iter_mut().zip(firsts) {
             let here = installed.iter().find(|i| i.manifest.id == o.id);
             o.installed = here.map(|i| i.manifest.version.clone());
             o.state = match here {
                 None => OfferState::New,
-                Some(i) if i.repo.as_ref() == Some(&o.repo.url) && o.versions.first().is_some_and(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) => OfferState::Update,
+                Some(i) if updates_from(i, &o.repo.url, first) && o.versions.first().is_some_and(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) => OfferState::Update,
                 Some(_) => OfferState::Installed,
             };
         }
     }
 }
 
+/// Whether installed plugin `i` takes its updates from repo `url`, whose offer of it is the `first` of
+/// any repo's: its own repo. One from a file has none, so while it can't run here it takes the first
+/// repo that lists it, or it would wait for an update forever.
+fn updates_from(i: &Installed, url: &str, first: bool) -> bool {
+    match &i.repo {
+        Some(repo) => repo == url,
+        None => first && !i.runs_here(),
+    }
+}
+
 /// What `offers` hold of plugin `id`, with its place among them: from the repo `card` came from when it
-/// is installed (one from a file comes from no repo), else from the first repo that lists it.
+/// is installed, else from the first repo that lists it. One from a file comes from no repo, and has an
+/// offer only while that is its update ([`Plugins::offers_stand`]).
 pub fn offer_of<'a>(offers: &'a [Offer], id: &str, card: Option<&PluginCard>) -> Option<(usize, &'a Offer)> {
-    offers.iter().enumerate().find(|(_, o)| o.id == id && card.is_none_or(|c| c.repo.as_ref() == Some(&o.repo.url)))
+    offers.iter().enumerate().find(|(_, o)| {
+        o.id == id
+            && card.is_none_or(|c| match &c.repo {
+                Some(repo) => *repo == o.repo.url,
+                None => o.state == OfferState::Update,
+            })
+    })
 }
 
 /// Those of `offers` with an update for a plugin of `cards` that isn't kept at its version.
@@ -458,8 +476,8 @@ impl Plugins {
         self.keep_checked(now_ms);
         let mut looked = Looked { updated: Vec::new(), waiting: Vec::new() };
         for i in self.installed().into_iter().filter(|i| !i.held || !i.runs_here()) {
-            let Some(repo) = &i.repo else { continue };
-            let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && o.repo.url == *repo).and_then(|o| o.versions.first());
+            let first = offers.offers.iter().find(|o| o.id == i.manifest.id);
+            let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && updates_from(&i, &o.repo.url, first.is_some_and(|f| std::ptr::eq(f, *o)))).and_then(|o| o.versions.first());
             let Some(v) = newest.filter(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) else { continue };
             let update = Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() };
             if self.asks_before_updates() {
@@ -484,9 +502,9 @@ mod tests {
         let repo = Repo { url: "https://example.com/nori/index.json".into(), official: false, name: None };
         let text = br#"{"plugins": [
             {"id": "a.b", "name": "A", "source": "https://git.example/a", "versions": [
-                {"version": "0.9.0", "api": 7, "url": "a-0.9.0.noriplugin", "sha256": "AB"},
-                {"version": "0.10.0", "api": 8, "url": "https://cdn.example/a-0.10.0.noriplugin", "sha256": "cd", "released": "2026-11-02"},
-                {"version": "0.11.0", "api": 9, "url": "a-0.11.0.noriplugin", "sha256": "DB"},
+                {"version": "0.9.0", "api": 9, "url": "a-0.9.0.noriplugin", "sha256": "AB"},
+                {"version": "0.10.0", "api": 10, "url": "https://cdn.example/a-0.10.0.noriplugin", "sha256": "cd", "released": "2026-11-02"},
+                {"version": "0.11.0", "api": 10, "url": "a-0.11.0.noriplugin", "sha256": "DB"},
                 {"version": "2.0.0", "api": 6, "url": "a-2.0.0.noriplugin", "sha256": "ef"}
             ]},
             {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 99, "url": "c.noriplugin", "sha256": "00"}]}
@@ -494,7 +512,7 @@ mod tests {
         let o = offers(&repo, nori_plugin_index::parse(text).unwrap());
         assert_eq!(o.len(), 1, "a plugin with no version this host runs isn't offered");
         let v: Vec<(&str, &str, &str)> = o[0].versions.iter().map(|v| (v.version.as_str(), v.url.as_str(), v.sha256.as_str())).collect();
-        assert_eq!(v, vec![("0.11.0", "https://example.com/nori/a-0.11.0.noriplugin", "db"), ("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd"), ("0.9.0", "https://example.com/nori/a-0.9.0.noriplugin", "ab")], "compatible versions across all supported APIs, newest first");
+        assert_eq!(v, vec![("0.11.0", "https://example.com/nori/a-0.11.0.noriplugin", "db"), ("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd")], "the versions built for this API, newest first");
         assert_eq!(o[0].source.as_deref(), Some("https://git.example/a"));
     }
 }

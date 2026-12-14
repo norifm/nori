@@ -412,6 +412,6 @@ fn a_skip_shows_only_the_new_songs_mix_out() {
     }), "the mix out of j2 shows: {:?}", rig.engine.status());
     let own = planned_span(&rig, "j2");
     assert_ne!(own, planned_span(&rig, "j1"), "the songs' mixes differ, so a wrong one shows");
-    assert!(spans.iter().all(|s| s.is_none() || *s == own), "{spans:?}, j2's {own:?}");
+    assert_eq!(spans, [own], "the preanalyzed mix is ready with j2");
     assert_eq!(rig.mix_outs.lock().unwrap().last(), Some(&own), "said as it came");
 }

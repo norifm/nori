@@ -29,15 +29,15 @@ I18N_DIR = ROOT / "i18n"
 ANDROID_XMLS = [
     (
         ROOT / "android/app/src/main/res/values/strings.xml",
-        lambda lang: ROOT / f"android/app/src/main/res/values-{lang}/strings.xml",
+        lambda lang: ROOT / f"android/app/src/main/res/{android_dir(lang)}/strings.xml",
     ),
     (
         ROOT / "android/app/src/main/res/values/strings_ui.xml",
-        lambda lang: ROOT / f"android/app/src/main/res/values-{lang}/strings_ui.xml",
+        lambda lang: ROOT / f"android/app/src/main/res/{android_dir(lang)}/strings_ui.xml",
     ),
     (
         ROOT / "android/core/src/main/res/values/strings.xml",
-        lambda lang: ROOT / f"android/core/src/main/res/values-{lang}/strings.xml",
+        lambda lang: ROOT / f"android/core/src/main/res/{android_dir(lang)}/strings.xml",
     ),
 ]
 
@@ -59,7 +59,19 @@ REQUIRED_PLURALS = {
     "en": ("one", "other"),
     "es": ("one", "other"),
     "pl": ("one", "few", "many"),
+    "zh-Hans": ("other",),
+    "zh-Hant": ("other",),
 }
+
+
+def android_dir(lang: str) -> str:
+    """The resource qualifier: `values-pl`, or BCP 47 `values-b+zh+Hans` for a tag with a script."""
+    return f"values-{lang}" if "-" not in lang else "values-b+" + lang.replace("-", "+")
+
+
+def rust_ident(lang: str) -> str:
+    """The generated table's name for a tag: `PL`, `ZH_HANS`."""
+    return lang.upper().replace("-", "_")
 
 
 def unescape_android(text: str) -> str:
@@ -216,7 +228,7 @@ def web_word_literals() -> set[str]:
     # Match object property string values (`key: "Value"`), skipping non-translatable technical keys.
     skip = {
         "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "Automix",
-        "MP3", "Opus", "DJ", "English", "Español", "Polski", "EUR", "USD", "GBP", "PLN",
+        "MP3", "Opus", "DJ", "English", "Español", "Polski", "简体中文", "繁體中文", "EUR", "USD", "GBP", "PLN",
         "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/nori/jam#…",
         "user/repo or https://…/index.json",
     }
@@ -375,7 +387,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
         "",
         "static LANG: AtomicU8 = AtomicU8::new(0);",
         "",
-        "/// Sets the active UI language tag (`\"en\"`, `\"es\"`, `\"pl\"`).",
+        "/// Sets the active UI language tag (`\"en\"`, `\"pl\"`, `\"zh-Hans\"`, …).",
         "pub fn set_language(tag: &str) {",
         "    let code = match tag {",
     ]
@@ -404,7 +416,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
         "    let table: &[(&str, &str)] = match lang {",
     ]
     for lang in lang_names:
-        lines.append(f'        "{lang}" => {lang.upper()},')
+        lines.append(f'        "{lang}" => {rust_ident(lang)},')
     lines += [
         "        _ => return en,",
         "    };",
@@ -421,7 +433,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
         "    let table: &[(&str, &str)] = match LANG.load(Ordering::Relaxed) {",
     ]
     for idx, lang in enumerate(lang_names, start=1):
-        lines.append(f"        {idx} => {lang.upper()},")
+        lines.append(f"        {idx} => {rust_ident(lang)},")
     lines += [
         "        _ => return en,",
         "    };",
@@ -434,7 +446,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
         "    let table: &[(&str, [&str; 4])] = match lang {",
     ]
     for lang in lang_names:
-        lines.append(f'        "{lang}" => {lang.upper()}_PLURALS,')
+        lines.append(f'        "{lang}" => {rust_ident(lang)}_PLURALS,')
     lines += [
         "        _ => &[],",
         "    };",
@@ -471,7 +483,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
                 continue
             if v and v != k:
                 pairs.append((k, v))
-        lines.append(f"const {lang.upper()}: &[(&str, &str)] = &[")
+        lines.append(f"const {rust_ident(lang)}: &[(&str, &str)] = &[")
         for k, v in pairs:
             lines.append(f"    ({rust_literal(k)}, {rust_literal(v)}),")
         lines.append("];")
@@ -484,7 +496,7 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
             many = forms.get("many", "")
             other = forms.get("other", many or one)
             pl_rows.append((name, (one, few, many, other)))
-        lines.append(f"const {lang.upper()}_PLURALS: &[(&str, [&str; 4])] = &[")
+        lines.append(f"const {rust_ident(lang)}_PLURALS: &[(&str, [&str; 4])] = &[")
         for name, (one, few, many, other) in pl_rows:
             lines.append(
                 f"    ({rust_literal(name)}, [{rust_literal(one)}, {rust_literal(few)}, {rust_literal(many)}, {rust_literal(other)}]),"

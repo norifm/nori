@@ -159,6 +159,8 @@
     <string name="settings_language_en" translatable="false">English</string>
     <string name="settings_language_es" translatable="false">Español</string>
     <string name="settings_language_pl" translatable="false">Polski</string>
+    <string name="settings_language_zh_hans" translatable="false">简体中文</string>
+    <string name="settings_language_zh_hant" translatable="false">繁體中文</string>
     <string name="settings_season">Season</string>
     <string name="settings_season_follow">Follow the seasons</string>
     <string name="settings_season_spring">Spring</string>

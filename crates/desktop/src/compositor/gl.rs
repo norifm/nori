@@ -356,6 +356,7 @@ pub(super) struct Draw {
     copy: Program,
     opaque: Program,
     down: Program,
+    tint: Program,
     pill: Program,
     plate: Program,
     fade: Program,
@@ -372,6 +373,9 @@ pub(super) struct Draw {
 struct Pyramid {
     texture: glow::NativeTexture,
     levels: Vec<glow::NativeTexture>,
+    sizes: [PhysicalSize; 3],
+    tint: Vec<glow::NativeTexture>,
+    corrected: Cell<Option<Tint>>,
     framebuffer: glow::NativeFramebuffer,
     size: PhysicalSize,
     native: Rc<Native>,
@@ -382,7 +386,7 @@ impl Drop for Pyramid {
         let _ = self.native.surface.with_active_surface(&mut || unsafe {
             let gl = &self.native.gl;
             gl.delete_framebuffer(self.framebuffer);
-            for texture in &self.levels {
+            for texture in self.levels.iter().chain(&self.tint) {
                 gl.delete_texture(*texture);
             }
             gl.delete_texture(self.texture);
@@ -391,10 +395,10 @@ impl Drop for Pyramid {
 }
 
 impl Pyramid {
-    fn new(native: Rc<Native>, size: PhysicalSize) -> Result<Self, String> {
+    fn new(native: Rc<Native>, size: PhysicalSize, sizes: [PhysicalSize; 3]) -> Result<Self, String> {
         let count = PYRAMID_LEVELS.min(32 - size.width.max(size.height).leading_zeros());
         let gl = &native.gl;
-        let (texture, framebuffer, levels) = unsafe {
+        let (texture, framebuffer, levels, tint) = unsafe {
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_storage_2d(
@@ -410,26 +414,30 @@ impl Pyramid {
                 glow::TEXTURE_MIN_FILTER,
                 glow::LINEAR_MIPMAP_NEAREST as i32,
             );
-            let mut levels = Vec::new();
-            for level in 0..count {
+            let make = |w: u32, h: u32| -> Result<_, String> {
                 let texture = gl.create_texture()?;
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.tex_storage_2d(
                     glow::TEXTURE_2D,
                     1,
                     glow::RGBA16F,
-                    (size.width >> level).max(1) as i32,
-                    (size.height >> level).max(1) as i32,
+                    w.max(1) as i32,
+                    h.max(1) as i32,
                 );
                 sampling(gl);
-                levels.push(texture);
-            }
-            (texture, gl.create_framebuffer()?, levels)
+                Ok(texture)
+            };
+            let levels = (0..count).map(|k| make(size.width >> k, size.height >> k)).collect::<Result<Vec<_>, _>>()?;
+            let tint = sizes.map(|s| make(s.width, s.height)).into_iter().collect::<Result<Vec<_>, _>>()?;
+            (texture, gl.create_framebuffer()?, levels, tint)
         };
         Ok(Self {
             texture,
             framebuffer,
             levels,
+            sizes,
+            tint,
+            corrected: Cell::new(None),
             size,
             native,
         })
@@ -444,6 +452,7 @@ impl Drop for Draw {
                 &self.copy,
                 &self.opaque,
                 &self.down,
+                &self.tint,
                 &self.pill,
                 &self.plate,
                 &self.fade,
@@ -537,6 +546,18 @@ impl Draw {
             ),
             include!(concat!(env!("OUT_DIR"), "/fs_down.bindings")),
         )?;
+        let tint = program(
+            gl,
+            shader(
+                include_str!(concat!(env!("OUT_DIR"), "/vs_texture.glsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/vs_texture_es.glsl")),
+            ),
+            shader(
+                include_str!(concat!(env!("OUT_DIR"), "/fs_tint.glsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/fs_tint_es.glsl")),
+            ),
+            include!(concat!(env!("OUT_DIR"), "/fs_tint.bindings")),
+        )?;
         let pill = program(
             gl,
             vertex,
@@ -595,6 +616,7 @@ impl Draw {
             copy,
             opaque,
             down,
+            tint,
             pill,
             plate,
             fade,
@@ -718,6 +740,9 @@ impl Draw {
         if !self.software && (shared.seen(Role::Top) > 0.0 || shared.seen(Role::Player) > 0.0 || focus.is_some()) {
             self.blur_page(page, focus.as_ref().map_or(&[], |f| &f.raised), scale)?;
         }
+        if !self.software && (shared.seen(Role::Top) > 0.0 || shared.seen(Role::Player) > 0.0) {
+            self.tint_page(page, Tint { page: shared.page_colour.get(), light: shared.pill_light.get(), scale });
+        }
         let pyramid = self.pyramid.as_ref().map_or(page, |p| p.texture);
         let full = uniforms(
             [0.0, 0.0, w, h],
@@ -782,20 +807,20 @@ impl Draw {
             let u = with_raised(u, &raised, scale);
             self.pass(target, &self.fade, &u, [page, pyramid], false, true);
             let rect = pill_rect(role, win, corner, sidebar).scaled(scale);
-            let (program, face) = if self.software {
-                (&self.plate, [red, green, blue, 0.0])
+            let (program, backdrop) = if self.software {
+                (&self.plate, page)
             } else {
-                (&self.pill, [0.0, 0.0, 0.0, blur_level(scale)])
+                (&self.pill, self.pyramid.as_ref().unwrap().tint[2])
             };
             let u = uniforms(
                 rect,
                 [w, h, w, h],
                 [pill_radius(role) * scale, 0.0, 0.0, 0.0],
-                face,
+                [red, green, blue, 0.0],
                 [0.0; 4],
                 gone,
             );
-            self.pass(target, program, &u, [page, pyramid], false, true);
+            self.pass(target, program, &u, [page, backdrop], false, true);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }
@@ -861,18 +886,42 @@ impl Draw {
         }
     }
 
+    fn tint_page(&self, page: glow::NativeTexture, tint: Tint) {
+        let p = self.pyramid.as_ref().unwrap();
+        if p.corrected.get() == Some(tint) {
+            return;
+        }
+        let gl = &self.native.gl;
+        for (k, size) in p.sizes.iter().enumerate() {
+            let (program, inputs) = if k == 0 {
+                (&self.tint, [page, p.texture])
+            } else {
+                (&self.down, [p.tint[k - 1]; 2])
+            };
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(p.framebuffer));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(p.tint[k]), 0);
+            }
+            let target = (Some(p.framebuffer), [size.width as i32, size.height as i32]);
+            self.pass(target, program, &tint.uniforms(*size), inputs, false, false);
+        }
+        p.corrected.set(Some(tint));
+    }
+
     /// Draws the page's blur pyramid, the first level leaving out what is `raised` over the page, unless it
     /// already holds the page as last rendered with those left out.
     fn blur_page(&mut self, page: glow::NativeTexture, raised: &[Raised], scale: f32) -> Result<(), String> {
         let size = PhysicalSize::new((self.size.width / 2).max(1), (self.size.height / 2).max(1));
-        if self.pyramid.as_ref().is_none_or(|p| p.size != size) {
-            self.pyramid = Some(Pyramid::new(self.native.clone(), size)?);
+        let sizes = tint_sizes(self.size, scale);
+        if self.pyramid.as_ref().is_none_or(|p| p.size != size || p.sizes != sizes) {
+            self.pyramid = Some(Pyramid::new(self.native.clone(), size, sizes)?);
             self.blurred = None;
         }
         if self.blurred.as_deref() == Some(raised) {
             return Ok(());
         }
         let pyramid = self.pyramid.as_ref().unwrap();
+        pyramid.corrected.set(None);
         for (level, texture) in pyramid.levels.iter().enumerate() {
             let source = if level == 0 {
                 page
@@ -1448,12 +1497,15 @@ mod tests {
                         .unwrap();
                     let mut draw = draw.borrow_mut();
                     draw.resize(size.width, size.height);
-                    draw.blur_page(texture.texture, &[], 1.0).unwrap();
+                    // Keep the blur proportional to this tiny test window.
+                    let scale = 0.125;
+                    draw.blur_page(texture.texture, &[], scale).unwrap();
+                    draw.tint_page(texture.texture, Tint { page: [0.0; 3], light: [0.0, 1.0, 0.0, 0.0], scale });
                     let u = uniforms(
                         [0.0, 0.0, 72.0, 64.0],
                         [72.0, 64.0, 72.0, 64.0],
                         [0.0; 4],
-                        [0.0, 0.0, 0.0, if checker { 4.5 } else { 2.0 }],
+                        [0.0; 4],
                         [0.0; 4],
                         [0.0; 4],
                     );
@@ -1461,7 +1513,7 @@ mod tests {
                         (None, [72, 64]),
                         &draw.pill,
                         &u,
-                        [texture.texture, draw.pyramid.as_ref().unwrap().texture],
+                        [texture.texture, draw.pyramid.as_ref().unwrap().tint[2]],
                         true,
                         false,
                     );

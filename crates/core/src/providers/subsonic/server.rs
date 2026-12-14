@@ -40,16 +40,18 @@ impl ServerConfig {
     }
 }
 
-/// The endpoint and parameters of a write.
-pub(super) fn request(w: Write) -> (&'static str, Vec<(String, String)>) {
+/// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
+/// playlists are the account's own or shared).
+pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)> {
     let one = |k: &str, v: String| vec![(k.to_string(), v)];
     let many = |k: &str, ids: Vec<String>| ids.into_iter().map(|v| (k.to_string(), v)).collect::<Vec<_>>();
-    match w {
+    Some(match w {
         Write::Star { kind, id, on } => {
             let param = match kind {
                 Starrable::Song => "id",
                 Starrable::Album => "albumId",
                 Starrable::Artist => "artistId",
+                Starrable::Playlist => return None,
             };
             (if on { "star" } else { "unstar" }, one(param, id))
         }
@@ -89,7 +91,7 @@ pub(super) fn request(w: Write) -> (&'static str, Vec<(String, String)>) {
             p.push(("position".into(), position_ms.to_string()));
             ("savePlayQueue", p)
         }
-    }
+    })
 }
 
 async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) -> NetResult<()> {
@@ -350,7 +352,7 @@ impl Client {
     /// that must not reach the server twice is queued only when the failure shows nothing was sent.
     pub(super) async fn subsonic_write(&self, w: Write) -> NetResult<()> {
         let repeatable = w.repeatable();
-        let (endpoint, params) = request(w);
+        let Some((endpoint, params)) = request(w) else { return Err(crate::providers::nowhere("place for a saved playlist")) };
         if self.core.pending_any()? {
             let row = {
                 let _replaying = self.replaying.lock();

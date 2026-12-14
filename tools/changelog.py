@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import re
 import subprocess
 import sys
@@ -83,7 +84,10 @@ def previous_tag(version: str) -> str | None:
 
 
 def repo_url() -> str | None:
-    remote = run("remote", "get-url", "origin").strip()
+    try:
+        remote = run("remote", "get-url", "origin").strip()
+    except subprocess.CalledProcessError:
+        return None
     m = re.match(r"^(?:git@github\.com:|https://github\.com/)(?P<repo>[^/]+/[^/]+?)(?:\.git)?$", remote)
     return f"https://github.com/{m.group('repo')}" if m else None
 
@@ -92,6 +96,11 @@ def beta_notes(version: str) -> str:
     """A beta lists only what is new since the build before it, pointing back to that one."""
     since = previous_tag(version)
     body = render(since)
+    highlights = Path(os.environ.get("NORI_BETA_HIGHLIGHTS", ""))
+    if since and highlights.is_file() and (summary := highlights.read_text().strip()):
+        url = repo_url()
+        if url:
+            body = f"{summary}\n\n[All changes on GitHub]({url}/compare/{since}...v{version})\n"
     if not since or "-beta." not in since:
         return body
     name = f"nori {since.removeprefix('v')}"
@@ -239,6 +248,17 @@ def retitle(old: str, new: str) -> bool:
     return found
 
 
+def published_notes(version: str, text: str) -> str:
+    """Older apps display the entire GitHub body as plain text, including HTML."""
+    heading = re.search(r"^### Highlights\n(.+?)^### ", text, re.M | re.S)
+    if not heading or not heading[1].strip():
+        return text
+    url = repo_url()
+    if not url:
+        return text
+    return f"{text[:heading.start()]}{heading[1].strip()}\n\n[Full changelog on GitHub]({url}/blob/v{version}/CHANGELOG.md)\n"
+
+
 def notes(version: str) -> str:
     """One version's section, without its heading — what a release page shows."""
     for heading, content in split_sections(read_changelog()):
@@ -268,7 +288,7 @@ def main() -> int:
         if not text:
             print(f"no section for {a.notes} in CHANGELOG.md", file=sys.stderr)
             return 1
-        print(text, end="")
+        print(published_notes(a.notes, text), end="")
         return 0
     if a.beta:
         print(beta_notes(a.beta), end="")

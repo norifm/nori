@@ -437,7 +437,7 @@ At startup, `nori-plugins` in `localStorage` tells the client whether it has plu
 
 - `nori_plugin_index::web_blocks` checks both the repo listing and the package. Lifecycle, hooks,
   sound stages, slots and overrides run. The browser grays out unsupported plugins and explains why.
-  API 7 plugins can import the repeat type alone from the session. When the index lists the session,
+  A plugin can import the repeat type alone from the session. When the index lists the session,
   the browser checks the generated bindings before asking you to confirm the install.
   A plugin that calls a session function still needs a native client.
 - Run blocking host calls in a dedicated worker (`runner.ts`). `wasi.ts` supplies clocks
@@ -480,10 +480,9 @@ requires a local file and Playlists hides Spotify import. The worker uses
   `tools/pack.py`. Then release every plugin for the new API.
 - **A new row kind.** Add it at the end of `RowKind` in the SDK, in `crates/plugins/src/manifest.rs`
   and in `ROW_KINDS`, then draw it in every client that runs plugins.
-- **A host call an older nori lacks.** The SDK chooses the oldest API that supports the plugin's
-  imports. A provider that sets `search_parts` uses API 9 for `parts.show-search`. Otherwise the SDK
-  writes API 8 for a plugin that names pipes and API 7 for the rest. `section::runs` accepts all
-  three. `runtime::missing` checks the calls against the declared API.
+- **A host call an older nori lacks.** `section::runs` accepts only the current API, so every plugin
+  is built for it and may use every call it has. A call added later without a new API reaches only
+  newer hosts: `runtime::missing` names the interfaces a plugin calls that this host doesn't link.
 - **A new manifest field.** Write it after the last group in the SDK's `manifest::write`, so a manifest
   written before it reads as declaring none. Read it in `crates/plugin-index/src/section.rs` and
   `crates/plugins/src/manifest.rs`.

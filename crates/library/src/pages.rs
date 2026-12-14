@@ -425,6 +425,31 @@ pub struct AlbumDetail {
     pub queue: std::sync::Arc<PageQueue>,
 }
 
+/// Octo-fiesta can replace a provider id while its stream is still in the queue. Only bridge
+/// that change for one unambiguous track on the same album. Never change the stream's key.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn album_playing_row(songs: &[Song], current: &Song, playing_from_album: bool) -> Option<u32> {
+    if let Some(i) = songs.iter().position(|s| s.source == current.source && s.id == current.id) {
+        return Some(i as u32);
+    }
+    if current.track == 0 || current.album_id.as_deref().is_none_or(str::is_empty) || current.title.is_empty() || current.artist.is_empty() {
+        return None;
+    }
+    let provider = current.is_provider();
+    let mut matches = songs.iter().enumerate().filter(|(_, s)| {
+        s.source == current.source
+            // Mixed albums can give the provider row its own album id until the scan.
+            && (s.album_id == current.album_id || (playing_from_album && !current.album.is_empty() && s.album == current.album))
+            && s.track == current.track
+            && s.disc_number.max(1) == current.disc_number.max(1)
+            && s.title == current.title
+            && s.artist == current.artist
+            && s.is_provider() != provider
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index as u32)
+}
+
 impl AlbumDetail {
     pub fn new(album: Album, songs: Vec<Song>, disc_titles: Vec<DiscTitle>) -> Self {
         let discs = album_discs(&album, &songs, &disc_titles);
@@ -488,7 +513,7 @@ impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
-        let total = playlist.song_count.max(songs.len() as u32);
+        let total = playlist.song_count.unwrap_or(0).max(songs.len() as u32);
         PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false }
     }
 }
@@ -525,12 +550,19 @@ pub struct Starred {
     pub songs: Vec<Song>,
     /// Starred songs in the library (a starred provider song is still being fetched).
     pub library_songs: u32,
+    /// Others' playlists saved to the account's library, where the source keeps such (a plugin's).
+    pub playlists: Vec<Playlist>,
 }
 
 impl Starred {
     pub fn new(artists: Vec<Artist>, albums: Vec<Album>, songs: Vec<Song>) -> Self {
         let library_songs = songs.iter().filter(|s| !s.is_provider()).count() as u32;
-        Starred { artists, albums, songs, library_songs }
+        Starred { artists, albums, songs, library_songs, playlists: Vec::new() }
+    }
+
+    /// These favourites with `playlists` saved too.
+    pub fn with_playlists(self, playlists: Vec<Playlist>) -> Self {
+        Starred { playlists, ..self }
     }
 }
 
@@ -547,7 +579,7 @@ mod tests {
     /// longer plays), so the count it showed while filling holds once the whole has come.
     #[test]
     fn a_playlist_counts_what_its_source_says_where_that_is_more() {
-        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: said, ..Default::default() }, vec![song(1); listed]).total;
+        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: Some(said), ..Default::default() }, vec![song(1); listed]).total;
         assert_eq!((count(248, 244), count(0, 3), count(2, 3)), (248, 3, 3));
     }
 
@@ -571,6 +603,40 @@ mod tests {
         assert_eq!(d.albums.iter().map(|a| (a.id.as_str(), a.source.as_deref())).collect::<Vec<_>>(), [("x", None), ("y", None), ("x", Some("ext"))]);
         assert_eq!(d.groups.iter().map(|g| g.albums.len()).sum::<usize>(), 3);
         assert_eq!(d.release_songs, Some(12));
+    }
+
+    #[test]
+    fn album_playing_row_survives_a_provider_download() {
+        let local = Song {
+            id: "local".into(),
+            album_id: Some("album".into()),
+            album: "Drum And Bass And Waltz".into(),
+            artist: "artist".into(),
+            title: "Drum And Bass And Waltz (Just Raw)".into(),
+            track: 2,
+            ..Default::default()
+        };
+        let remote = Song { id: "ext-deezer-song-2".into(), is_external: true, disc_number: 1, ..local.clone() };
+        let first = Song { id: "first".into(), title: "Drum And Bass And Waltz".into(), track: 1, ..local.clone() };
+        let refreshed = [first, local.clone()];
+        assert_eq!(album_playing_row(&refreshed, &remote, false), Some(1));
+        assert_eq!(album_playing_row(std::slice::from_ref(&remote), &local, false), Some(0));
+        assert_eq!(album_playing_row(&[remote.clone(), local.clone()], &local, false), Some(1));
+        assert_eq!(album_playing_row(&[local.clone(), local.clone()], &remote, false), None);
+        let external = Song { album_id: Some("ext-applemusic-album-617283921".into()), ..remote.clone() };
+        assert_eq!(album_playing_row(&refreshed, &external, false), None);
+        assert_eq!(album_playing_row(&refreshed, &external, true), Some(1));
+        assert_eq!(album_playing_row(&refreshed, &Song { album: "Another release".into(), ..external }, true), None);
+        for other in [
+            Song { source: Some("other".into()), ..local.clone() },
+            Song { album_id: Some("other".into()), ..local.clone() },
+            Song { disc_number: 2, ..local.clone() },
+            Song { title: "Drum And Bass And Waltz".into(), ..local.clone() },
+            Song { track: 1, ..local.clone() },
+        ] {
+            assert_eq!(album_playing_row(&[other], &remote, false), None);
+        }
+        assert_eq!(album_playing_row(&refreshed, &Song { id: "another".into(), ..local }, false), None);
     }
 
     #[test]

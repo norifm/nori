@@ -278,7 +278,7 @@ impl Provider for Test {
             // A playlist of three pages, a request each: what came is shown before each next one is asked.
             provider::Request::Playlist(id) if id == "test-long" => {
                 let list = |titles: &[&str]| PlaylistPage {
-                    playlist: Playlist { id: id.clone(), name: "Long".into(), comment: None, owner: None, song_count: 3, duration: 0, cover: None },
+                    playlist: Playlist { id: id.clone(), name: "Long".into(), comment: None, owner: None, song_count: Some(3), duration: 0, cover: None, starred: None },
                     songs: titles.iter().map(|t| song(t.to_string())).collect(),
                 };
                 nori_plugin_sdk::parts::show_playlist(&list(&["first"]));
@@ -290,7 +290,7 @@ impl Provider for Test {
             provider::Request::Search((query, ..)) => provider::Page::Found(Found { songs: vec![song(query)], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new() }),
             provider::Request::Artists => provider::Page::Artists(["Followed", "Subscribed"].map(|name| Artist { id: format!("test-{name}"), name: name.into(), cover: None, image_url: None, album_count: None, starred: true, external: false }).into()),
             // One playlist, the channel's.
-            provider::Request::Playlists => provider::Page::Playlists(vec![Playlist { id: format!("test-list-{}", self.channel), name: CHANNELS[self.channel].0.into(), comment: None, owner: None, song_count: 1, duration: 0, cover: None }]),
+            provider::Request::Playlists => provider::Page::Playlists(vec![Playlist { id: format!("test-list-{}", self.channel), name: CHANNELS[self.channel].0.into(), comment: None, owner: None, song_count: Some(1), duration: 0, cover: None, starred: None }]),
             provider::Request::Songs((count, offset)) => provider::Page::Songs(LIBRARY.iter().skip(offset as usize).take(count as usize).map(|t| song(t.to_string())).collect()),
             _ => provider::Page::None,
         })

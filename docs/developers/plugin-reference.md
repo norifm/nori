@@ -63,7 +63,6 @@ In `pipes`, use a specific Discord pipe such as `discord-ipc-0` or allow all of 
 `discord-ipc-*`. Other names and paths fail installation. The installer asks about each
 pipe. Updates signed by the pinned key retain permissions for pipes still listed. For other
 installs that skip the prompt, the user must approve pipes on the plugin page.
-Pipes require [API 8 or later](#api-version).
 
 If your provider uses `{size}` in cover URLs, list the image sizes the server keeps ready
 in `cover_sizes`. For example, YouTube Music lists `&[226, 544, 1200]`. A request for 320 px
@@ -338,7 +337,7 @@ independent requests together with `join_all` to run them concurrently.
 
 | Request | What to send early | What happens when `provider.read` returns |
 | --- | --- | --- |
-| Search | Set `search_parts: true` and call `parts.show-search` with playable or navigable matches, including IDs. | The full result replaces early matches. Changing the query discards them. |
+| Search | Call `parts.show-search` with playable or navigable matches, including IDs. | The full result replaces early matches. Changing the query discards them. |
 | Playlist | Call `parts.show-playlist` before each subsequent request. Include **all** tracks loaded so far, in order. | The full playlist replaces the preview and completes any queue started from it. |
 
 nori shows a playlist preview only when there's no cached page. It never caches partial
@@ -434,12 +433,12 @@ seek or track change.
 
 ## API version
 
-nori runs plugins for APIs 7, 8 and 9. The SDK writes the oldest API that supports the imports
-the plugin uses. A provider that sets `search_parts` needs API 9. Other plugins that name pipes
-need API 8. The rest use API 7. Older hosts skip updates that need a newer API.
+nori runs plugins built for API 10, the WIT package `nori:plugin@10.0.0` in `wit/`. API 10 changed
+the playlist record (a song count that may be unknown, and whether it is saved), so a plugin built
+for an older API can't start. Older hosts skip updates built for a newer API.
 
-The WIT package remains `nori:plugin@7.0.0` in `wit/`. Changing an existing record, function or
-export requires a new API. An older host can ignore new manifest fields such as `cover_sizes`.
+Changing an existing record, function or export requires a new API. An older host can ignore new
+manifest fields such as `cover_sizes`.
 
 An incompatible plugin stays installed with its data, but its profile can't open. nori checks
 for a compatible update immediately, even for pinned versions. Repository entries list builds
@@ -453,7 +452,7 @@ A repo is a static `index.json` with its packages, on any host. nori's own repo 
 {"name": "Example plugins", "plugins": [{"id": "com.example.balance", "name": "Balance", "about": "…",
   "source": "https://…", "readme": "balance/README.md", "icon": "balance/icon.png",
   "points": ["sound-stage"], "imports": ["types"], "net": [], "category": "playback",
-  "versions": [{"version": "0.2.0", "api": 7, "released": "2026-11-02", "url": "balance-0.2.0.noriplugin",
+  "versions": [{"version": "0.2.0", "api": 10, "released": "2026-11-02", "url": "balance-0.2.0.noriplugin",
     "sha256": "<hex>", "key": "<hex, 32 bytes>", "signature": "<hex, 64 bytes>"}]}]}
 ```
 

@@ -59,9 +59,8 @@ const CAPTION_GAP: f32 = 12.0;
 /// edge from a corner it takes the corner.
 const RESIZE_BORDER: f32 = 6.0;
 const RESIZE_CORNER: f32 = 16.0;
-/// The pills blur the page by this much, and the content fades into the page over this much, as Android's
-/// chrome does (`BACKDROP_BLUR`, `EDGE_REACH`).
-const BLUR_SIGMA: f32 = 24.0;
+/// As on Android, soften the artwork before correcting contrast, then blend the corrected colors.
+const BLUR_SIGMA: f32 = 26.0;
 const EDGE_REACH: f32 = 24.0;
 /// How far a fade's strip runs on past the pill's outer edge.
 const FADE_PAD: f32 = 6.0;
@@ -154,8 +153,8 @@ enum Role {
 /// Layers in creation order, each with its role once assigned.
 type Layers = RefCell<Vec<(Rc<Layer>, Cell<Option<Role>>)>>;
 
-/// Halvings in the page's blur pyramid: its smallest level is 1/128 of the page.
-const PYRAMID_LEVELS: u32 = 7;
+/// The deepest level sampled by gathered() is 1/64 of the page.
+const PYRAMID_LEVELS: u32 = 6;
 
 /// State shared by the platform, the event loop and [`Compositor`] handles (main thread only).
 struct Shared {
@@ -179,6 +178,7 @@ struct Shared {
     on_maximized: RefCell<Option<Maximized>>,
     /// The page's colour as painted (RGB, 0 to 1): what the content fades into.
     page_colour: Cell<[f32; 3]>,
+    pill_light: Cell<[f32; 4]>,
     /// The window is not on screen (minimised, covered, locked): nothing is drawn until it shows again.
     occluded: Cell<bool>,
     /// Queried each frame for the lyrics focus blur.
@@ -604,6 +604,7 @@ pub fn install() -> Result<Compositor, String> {
         maximized: Cell::new(false),
         on_maximized: RefCell::new(None),
         page_colour: Cell::new([0.0; 3]),
+        pill_light: Cell::new([0.0; 4]),
         occluded: Cell::new(false),
         focus: RefCell::new(None),
         raised: RefCell::new(None),
@@ -706,10 +707,12 @@ impl Compositor {
     }
 
     /// The page's colour as it is painted now (ARGB), which the content under the pills fades into.
-    pub fn set_page_colour(&self, argb: u32) {
+    pub fn set_page_colour(&self, argb: u32, idle: u32) {
         let [_, r, g, b] = argb.to_be_bytes();
         let colour = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
-        if self.0.page_colour.replace(colour) != colour {
+        let light = pill_light(argb, idle);
+        let changed = self.0.pill_light.replace(light) != light;
+        if self.0.page_colour.replace(colour) != colour || changed {
             redraw(&self.0);
         }
     }
@@ -967,6 +970,33 @@ fn fade_of(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Fade {
     let strip = if top { pill.y + pill.h + FADE_PAD } else { window.height - pill.y + FADE_PAD };
     let h = strip + EDGE_REACH;
     Fade { strip: Rect { x: 0.0, y: if top { 0.0 } else { window.height - h }, w: window.width - sidebar, h }, at: EDGE_REACH / h, top }
+}
+
+/// Both bars sample the same corrected page, including the artwork beyond their edges.
+/// Widen the blend with the bar up to its maximum width. Keep at least 48 logical
+/// pixels per final texel on narrow windows so lines of text don't pulse under the glass.
+/// Exact halvings keep the downsample taps aligned even on odd-sized windows.
+fn tint_sizes(size: PhysicalSize, scale: f32) -> [PhysicalSize; 3] {
+    let spacing = (size.width as f32 / scale / 14.0).clamp(48.0, 72.0);
+    // Spread row transitions further along the scroll axis without mixing adjacent columns.
+    let count = |px: u32, step: f32| (px as f32 / (step * scale)).round().max(1.0) as u32;
+    let (w, h) = (count(size.width, spacing), count(size.height, spacing * 1.25));
+    [4, 2, 1].map(|n| PhysicalSize::new(w * n, h * n))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Tint {
+    page: [f32; 3],
+    light: [f32; 4],
+    scale: f32,
+}
+
+impl Tint {
+    fn uniforms(self, size: PhysicalSize) -> Uniforms {
+        let [r, g, b] = self.page;
+        let (w, h) = (size.width as f32, size.height as f32);
+        uniforms([0.0, 0.0, w, h], [w, h, w, h], [0.0; 4], [r, g, b, blur_level(self.scale)], self.light, [0.0; 4])
+    }
 }
 
 /// The pyramid level that blurs by [`BLUR_SIGMA`] logical pixels: level k blurs about 0.6 * 2^k pixels.
@@ -1748,6 +1778,17 @@ impl ApplicationHandler<Wake> for Runner {
     }
 }
 
+pub(crate) const PILL_TINT: f32 = 0.40;
+
+/// Leave headroom for the thin strokes of the seal and output glyph. Their
+/// antialiased pixels lose contrast when the bar is composited over the glass.
+fn pill_light(page: u32, idle: u32) -> [f32; 4] {
+    use nori_look::color::luminance;
+    let (base, ink) = (luminance(page), luminance(idle));
+    let limit = if ink > base { base.max((ink + 0.05) / 3.5 - 0.05) } else { base.min((ink + 0.05) * 3.5 - 0.05) };
+    [base, limit, 1.0 - PILL_TINT, 0.0]
+}
+
 /// The bytes of glass.wgsl's uniforms: six vec4s, then the raised shapes.
 type Uniforms = [u8; 96 + 16 * (RAISED_MAX + 1)];
 
@@ -1923,10 +1964,20 @@ mod tests {
     }
 
     #[test]
+    fn tint_blending_follows_window_width_in_logical_pixels() {
+        let map = |w, h, scale| tint_sizes(PhysicalSize::new(w, h), scale)[2];
+        let tablet = map(768, 1024, 1.0);
+        assert_eq!(tablet, map(1536, 2048, 2.0));
+        let wide = map(1440, 900, 1.0);
+        assert!(1440 / wide.width > 768 / tablet.width);
+        assert_eq!(map(1, 1, 1.0), PhysicalSize::new(1, 1));
+    }
+
+    #[test]
     fn the_blur_level_follows_the_screens_density() {
         let (one, two) = (blur_level(1.0), blur_level(2.0));
         assert!((two - one - 1.0).abs() < 1e-5, "twice the pixels, one level more");
-        assert!(two < PYRAMID_LEVELS as f32, "the pyramid is deep enough");
+        assert_eq!(two.floor() as u32, PYRAMID_LEVELS, "2× uses the deepest blur level");
     }
 
     #[test]

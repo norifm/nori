@@ -163,7 +163,7 @@ pub struct Plugins {
     side: Arc<dyn Side>,
     installed: Mutex<Vec<Installed>>,
     /// The enabled sound stages' makers, made at first need and kept while the set is the same.
-    stages: Mutex<Option<Vec<Made>>>,
+    stages: Mutex<Option<Arc<[Made]>>>,
     /// The enabled plugins' own instances, each made at its first call.
     workers: Arc<lan::Workers>,
     /// What they hold on the LAN.
@@ -682,27 +682,42 @@ impl Plugins {
     /// The enabled plugins' sound stages, with their rows as inputs. Empty, with nothing compiled,
     /// while none is enabled.
     pub fn stages(&self) -> Vec<StageSpec> {
-        let wanted: Vec<Installed> = self.laying().into_iter().filter(|i| i.manifest.extends("sound-stage")).collect();
-        if wanted.is_empty() {
-            return Vec::new();
-        }
-        let mut made = held(&self.stages);
-        let makers = made.get_or_insert_with(|| {
-            wanted
+        self.stages_with(|id| self.rows(id))
+    }
+
+    fn stages_with(&self, read_rows: impl Fn(&str) -> BTreeMap<String, Value>) -> Vec<StageSpec> {
+        loop {
+            let mut made = held(&self.stages);
+            let wanted: Vec<Installed> = self.laying().into_iter().filter(|i| i.manifest.extends("sound-stage")).collect();
+            if wanted.is_empty() {
+                return Vec::new();
+            }
+            let makers = made.get_or_insert_with(|| self.make_stages(&wanted)).clone();
+            // Reading rows can wait on a store held until an install disables the plugin.
+            // That install needs the stage lock to invalidate these makers.
+            drop(made);
+            let specs = makers
                 .iter()
-                .filter_map(|i| {
-                    let mark = self.marks.mark(&i.manifest.id, safe::Caller::Stage);
-                    let (c, _) = mark.calling(|| runtime::component(&self.folder(&i.manifest.id))).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
-                    Some((i.manifest.id.clone(), Arc::new(stage::Maker { id: i.manifest.id.clone(), component: c, mark })))
+                .filter_map(|(id, maker)| {
+                    let i = wanted.iter().find(|i| &i.manifest.id == id)?;
+                    let rows: BTreeMap<String, f64> = read_rows(id).into_iter().filter_map(|(k, v)| Some((k, v.number()?))).collect();
+                    Some(StageSpec { maker: maker.clone(), slot: i.manifest.stage?, rows: i.manifest.row_numbers(&rows) })
                 })
-                .collect()
-        });
-        makers
+                .collect();
+            // The plugin may have been disabled or replaced while its rows were locked.
+            if held(&self.stages).as_ref().is_some_and(|current| Arc::ptr_eq(current, &makers)) {
+                return specs;
+            }
+        }
+    }
+
+    fn make_stages(&self, wanted: &[Installed]) -> Arc<[Made]> {
+        wanted
             .iter()
-            .filter_map(|(id, maker)| {
-                let i = wanted.iter().find(|i| &i.manifest.id == id)?;
-                let rows: BTreeMap<String, f64> = self.rows(id).into_iter().filter_map(|(k, v)| Some((k, v.number()?))).collect();
-                Some(StageSpec { maker: maker.clone(), slot: i.manifest.stage?, rows: i.manifest.row_numbers(&rows) })
+            .filter_map(|i| {
+                let mark = self.marks.mark(&i.manifest.id, safe::Caller::Stage);
+                let (c, _) = mark.calling(|| runtime::component(&self.folder(&i.manifest.id))).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
+                Some((i.manifest.id.clone(), Arc::new(stage::Maker { id: i.manifest.id.clone(), component: c, mark })))
             })
             .collect()
     }

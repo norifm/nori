@@ -236,12 +236,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * start it again: the list becomes the queue around it and it goes on. True when the player should
      * open on it.
      */
-    fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false): Boolean {
+    fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false, stream: Song? = null): Boolean {
         if (guest) return false.also { start(songs, index) }
         val plan = nori.session.tapPlan(picked.items.value.isNotEmpty())
         when (plan) {
             TapPlan.SELECT -> toggleSelected(songs[index])
-            TapPlan.PLAY_LIST -> if (playing) nori.player.keepPlaying(songs, index, from) else nori.player.play(songs, index, from = from)
+            TapPlan.PLAY_LIST -> if (playing) {
+                // keepPlaying checks the live media key. Only the playing slot keeps its original id.
+                val queue = if (stream == null) songs else songs.toMutableList().apply { set(index, stream) }
+                nori.player.keepPlaying(queue, index, from)
+            } else nori.player.play(songs, index, from = from)
             TapPlan.PLAY_ONE -> if (!playing) nori.player.play(listOf(songs[index]))
             TapPlan.QUEUE -> enqueue(listOf(songs[index]))
             TapPlan.PLAY_NEXT -> playNext(listOf(songs[index]))
@@ -361,6 +365,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
     fun starAlbum(album: Album, on: Boolean) = attempt(null) { nori.library.star(StarKind.ALBUM, album.id, on, album.source) }
     fun starArtist(artist: Artist, on: Boolean) = attempt(null) { nori.library.star(StarKind.ARTIST, artist.id, on, artist.source) }
+    /** Saves someone else's playlist to the account's library, or takes it out, where its source keeps such. */
+    fun savePlaylist(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) = attempt(null) { nori.library.star(StarKind.PLAYLIST, playlist.id, on, playlist.source) }
 
     private val _shares = Channel<String>(Channel.BUFFERED)
     /** Links ready to hand to the system share sheet. */

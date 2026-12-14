@@ -476,7 +476,7 @@ impl Server {
             if let Ok(Page::Playlists { v }) = self.page(Read::PlaylistList) {
                 rows.extend(
                     v.iter()
-                        .filter(|p| p.song_count > 0 && self.playlist_pinned(p))
+                        .filter(|p| p.song_count != Some(0) && self.playlist_pinned(p))
                         .map(|p| self.playlist(p)),
                 );
             }

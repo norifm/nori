@@ -504,7 +504,7 @@ private fun All(vm: LibraryAllViewModel = viewModel()) {
                     is LibraryItem.Playlist -> item.playlist.let { p ->
                         NavRow(
                             p.name, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
-                            subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, say.songs(p.songCount.toInt())) },
+                            subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, p.songCount?.let { say.songs(it.toInt()) }) },
                             leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
                             subtitleLead = pin,
                         )
@@ -882,7 +882,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         fun PlaylistRow(p: dev.nori.music.ffi.model.Playlist, showOwner: Boolean) {
             val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
             val subtitle = remember(p.owner, p.songCount, p.duration, showOwner) {
-                val caption = say.listCaption(p.songCount.toInt(), p.duration.toLong())
+                val caption = say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong())
                 val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
                 listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
             }
@@ -924,12 +924,13 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
             albums = found(all.albums, find) { listOf(it.name, it.artist) },
             artists = found(all.artists, find) { listOf(it.name) },
             songs = found(all.songs, find) { listOf(it.title, it.artist, it.album) },
+            playlists = found(all.playlists, find) { listOf(it.name, it.owner.orEmpty()) },
         )
         val scroll = rememberLazyListState()
         val sealed = rememberSealed(s.songs, actions)
         LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
             item(key = "find") { FindBar(find) { find = it } }
-            if (s.albums.isEmpty() && s.artists.isEmpty() && s.songs.isEmpty()) item(key = "none") {
+            if (s.albums.isEmpty() && s.artists.isEmpty() && s.playlists.isEmpty() && s.songs.isEmpty()) item(key = "none") {
                 if (find.isBlank()) EmptyNote(Note.NO_FAVOURITE_SONGS) else EmptyNote(say.nothingMatches, icon = Iconoir.Search)
             }
             if (s.albums.isNotEmpty()) item(key = "albums") {
@@ -942,6 +943,14 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 NavRow(
                     a.name, { nav.artist(a.id, a) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
                     leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = a.source) },
+                )
+            }
+            // Others' playlists saved to the account's library, where the source keeps such.
+            items(s.playlists, key = { "pl" + it.rowKey }) { p ->
+                val cardMenu = LocalCardMenu.current
+                NavRow(
+                    p.name, { nav.playlist(p.id, p) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
+                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 44.dp, mark = p.source) },
                 )
             }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
@@ -1050,7 +1059,7 @@ private fun Downloads(actions: ActionsViewModel) {
                 val playlists = library?.playlists.orEmpty()
                 if (active == null && playlists.isNotEmpty()) item(key = "head-playlists") { SectionTitle(say.playlists) }
                 items(playlists, key = { "pl-" + it.rowKey }) { p ->
-                    val subtitle = remember(p.songCount, p.duration) { say.listCaption(p.songCount.toInt(), p.duration.toLong()).ifEmpty { null } }
+                    val subtitle = remember(p.songCount, p.duration) { say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong()).ifEmpty { null } }
                     NavRow(
                         p.name, { nav.downloadedPlaylist(p.id, p) },
                         subtitle = subtitle,

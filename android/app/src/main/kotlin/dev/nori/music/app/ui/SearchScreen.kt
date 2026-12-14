@@ -254,7 +254,7 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
             Top(a.name, a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty(), a.coverArt, a.isExternal, { vm.remember(); nav.artist(a.id, a) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfArtist(a)) })
         }
         SearchKind.PLAYLISTS -> r.playlists[at].let { p ->
-            Top(p.name, if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty(), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
+            Top(p.name, p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty(), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
         }
     }
     val scheme = MaterialTheme.colorScheme
@@ -277,10 +277,10 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
                         remember(t.kind) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
                         color = ink.copy(alpha = 0.65f),
                     )
-                    Text(
-                        top.name, Modifier.padding(top = 6.dp),
+                    RemoteLine(
+                        top.name, top.remote && top.line.isBlank(), modifier = Modifier.padding(top = 6.dp),
                         style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                        color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = ink, maxLines = 2,
                     )
                     RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
                 }
@@ -337,7 +337,7 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
 private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewModel, cloud: CloudResults, modifier: Modifier, fill: Boolean = false) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
-    val line = remember(p.songCount, p.comment) { if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty() }
+    val line = remember(p.songCount, p.comment) { p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty() }
     val remote = remember(p.id) { isProviderId(p.id) }
     CoverCard(
         p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) },

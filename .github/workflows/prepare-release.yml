@@ -8,7 +8,7 @@ on:
       base:
         description: Reviewed master commit (leave empty to use the selected master revision)
       notes:
-        description: Stable release notes (leave empty to generate from commits)
+        description: Exact stable notes (leave blank for automatic highlights and the full change list)
       draft:
         description: Leave the release as a draft
         type: boolean
@@ -19,6 +19,9 @@ permissions:
 
 jobs:
   prepare:
+    permissions:
+      contents: read
+      pull-requests: read
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -35,9 +38,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Summarize stable changes for listeners
+        if: inputs.notes == '' && !contains(inputs.version, '-beta.')
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          NORI_PR_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        shell: bash
+        run: |
+          python3 tools/changelog.py | python3 -I tools/release_highlights.py > "$RUNNER_TEMP/summary.tmp"
+          mv "$RUNNER_TEMP/summary.tmp" "$RUNNER_TEMP/highlights.md"
       - name: Generate and check the version files
         env:
           VERSION: ${{ inputs.version }}
+          NORI_HIGHLIGHTS: ${{ runner.temp }}/highlights.md
           NORI_RELEASE_NOTES: ${{ inputs.notes }}
           RUSTC_WRAPPER: ''
         run: python3 tools/prepare-release.py --output "$RUNNER_TEMP/changes.json" -- "$VERSION"

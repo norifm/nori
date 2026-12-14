@@ -432,8 +432,17 @@ fn a_cast_pumps_audio_into_the_plugins_socket_until_the_plugin_stops() {
     rig.settle();
     assert_eq!(rig.said("button"), Some(vec!["volume-up".into()]));
     rig.plugins.turn(ID.into(), false);
+    // The plugin's thread gives the music back and tells the end, either of which may come after the
+    // switch returns.
+    let until = std::time::Instant::now() + STUCK;
+    while last(&sinks).as_deref() != Some("here") && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert_eq!(last(&sinks).as_deref(), Some("here"), "nori plays on its own output again");
-    assert_eq!(rig.session.casts.lock().unwrap().last(), Some(&None), "the cast ends with the plugin");
+    let casts = rig.session.casts.lock().unwrap();
+    let (casts, _) = rig.session.cast_changed.wait_timeout_while(casts, STUCK, |c| c.last() != Some(&None)).unwrap();
+    assert_eq!(casts.last(), Some(&None), "the cast ends with the plugin");
+    drop(casts);
     assert_eq!(rig.plugins.cast(), None);
 }
 

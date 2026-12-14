@@ -255,6 +255,8 @@ struct Lists {
     genres: Vec<Card>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
+    /// Others' playlists saved to the account's library, where its source keeps such.
+    favorite_playlists: Vec<Card>,
 }
 
 /// Decoded covers, looked up by the `art` callback while drawing. A missing cover is requested once;
@@ -538,7 +540,9 @@ enum PageShown {
     Artist,
     /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); and
     /// whether it follows the link it was imported from.
-    Playlist { editable: Option<nori_core::Playlist>, imported: bool },
+    /// `saves` while its heart saves it to the account's library, where its source keeps others' playlists
+    /// (a plugin's), rather than pinning it here.
+    Playlist { editable: Option<nori_core::Playlist>, imported: bool, saves: bool },
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
@@ -590,8 +594,6 @@ pub struct App {
     lyric_faces: Option<crate::sung::Faces>,
     /// Id and record of the song being heard.
     heard: Option<nori_core::ItemKey>,
-    /// The song the seek bar shows, by its place and key: another one counts on `mix-song`.
-    bar_song: (Option<usize>, Option<nori_core::ItemKey>),
     song: Option<Song>,
     queue: Option<QueueShown>,
     /// Songs behind the clickable lists: the page's, the Songs view's, the search's.
@@ -892,6 +894,7 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
 /// The player pill's window; its buttons forward to the main window.
 fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) -> Option<PlayerBar> {
     let bar = PlayerBar::new().map_err(|e| nori_core::alog::info(&format!("no player window: {e}"))).ok()?;
+    bar.global::<Motion>().set_move(ui.global::<Motion>().get_move());
     words::bind(bar.global::<crate::L10n>());
     bar.on_art(move |id, size, _rev| art(id, size));
     bar.on_toggle(to_main(ui, |m| m.invoke_toggle()));
@@ -1232,7 +1235,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             art,
             lyric_faces: crate::sung::Faces::inter(),
             heard: None,
-            bar_song: (None, None),
             song: None,
             queue: None,
             page_songs: Vec::new(),
@@ -2821,13 +2823,13 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false, saves: false }),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, saves: false }),
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
@@ -3029,15 +3031,15 @@ impl App {
     fn paint(&self, look: &crate::look::Look) {
         look.paint(&self.ui());
         if let Some(p) = &self.player {
-            look.paint(p);
+            look.paint_pill(p);
         }
         if let Some(t) = &self.top {
-            look.paint(t);
+            look.paint_pill(t);
         }
         if let Some(c) = &self.caption {
             look.paint(c);
         }
-        self.compositor.set_page_colour(look.page());
+        self.compositor.set_page_colour(look.page(), look.pill_idle_icon());
     }
 
     fn data(&mut self, req: Req, r: Result<Data, String>) {
@@ -3132,6 +3134,7 @@ impl App {
             Data::Page(PageGot::Favorites(v)) => {
                 self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
                 self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
+                self.lists.favorite_playlists = v.playlists.iter().map(shared_playlist_card).collect();
                 self.show_favorites();
                 if ui.get_view() != View::Favorites {
                     return;
@@ -3204,7 +3207,14 @@ impl App {
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Playlist(d)) if shown => {
-                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
+                // Someone else's playlist its source can save: the heart saves it there, as on Android.
+                let saves = d.playlist.starred.is_some();
+                if let Some(listed) = d.playlist.starred {
+                    ui.set_page_pinnable(true);
+                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
+                } else {
+                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
+                }
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
@@ -3219,7 +3229,7 @@ impl App {
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 let imported = d.imported && editable.is_some();
-                self.page = Some(PageShown::Playlist { editable, imported });
+                self.page = Some(PageShown::Playlist { editable, imported, saves });
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(d.songs);
                 self.page_actions(PageKind::Playlist { imported });
@@ -3607,6 +3617,7 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         put_cards(ui.get_favorite_albums(), kept_cards(&find, &self.lists.favorite_albums), |m| ui.set_favorite_albums(m));
         put_cards(ui.get_favorite_artists(), kept_cards(&find, &self.lists.favorite_artists), |m| ui.set_favorite_artists(m));
+        put_cards(ui.get_favorite_playlists(), kept_cards(&find, &self.lists.favorite_playlists), |m| ui.set_favorite_playlists(m));
     }
 
     /// Re-applies the find filter to every list.
@@ -4532,6 +4543,9 @@ impl App {
         };
         match how {
             -1 if list == 3 => self.on_session(|s| s.jump(i)),
+            -1 if list == 0 && matches!(self.page_fetch, Some(Fetch::Album(..) | Fetch::DownloadedAlbum(..))) => self.on_session(|s| {
+                s.keep_playing(songs, i, origin);
+            }),
             -1 => self.on_session(|s| s.play(songs, i, false, origin)),
             18 => self.edit_playlist(i, PlaylistEdit::Remove),
             20 => self.edit_playlist(i, PlaylistEdit::MoveUp),
@@ -5215,7 +5229,9 @@ impl App {
 
     /// Seeks to `ms`; the lyrics show that place at once.
     fn seek_to(&mut self, ms: i64) {
-        self.on_session(|s| s.seek(ms));
+        if let Some(s) = &self.session {
+            self.playback.seek(s, ms);
+        }
         self.lyrics_step(true);
     }
 
@@ -5239,6 +5255,13 @@ impl App {
             PageLayout::Album => nori_core::client::Starrable::Album,
             PageLayout::Artist => nori_core::client::Starrable::Artist,
             PageLayout::List => {
+                if let (Some(PageShown::Playlist { saves: true, .. }), Some(Fetch::Playlist(id, PlaylistAt::Source { source }))) = (&self.page, &self.page_fetch) {
+                    let on = !ui.get_page_starred();
+                    ui.set_page_starred(on);
+                    let (source, id) = (source.clone(), id.clone());
+                    self.on_session(|s| s.star(source, nori_core::client::Starrable::Playlist, id, on));
+                    return;
+                }
                 if let (true, Some(Fetch::Playlist(id, at)), Some(s)) = (ui.get_page_pinnable(), &self.page_fetch, &self.session) {
                     let on = !ui.get_page_starred();
                     ui.set_page_starred(on);
@@ -6802,6 +6825,16 @@ impl App {
                     self.load(self.library_req());
                     self.ui().set_loading(false);
                 }
+                // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like
+                // changes which it lists. Read again in place.
+                if self.ui().get_view() == View::Artists {
+                    self.load(Req::Page(PageAsk::Artists));
+                    self.ui().set_loading(false);
+                }
+                if self.ui().get_view() == View::Albums {
+                    self.reload_albums();
+                    self.ui().set_loading(false);
+                }
                 if let Some(s) = &self.session {
                     let core = s.core.clone();
                     let taste = self.root.app.settings.in_effect(|p| p.taste_model);
@@ -7219,7 +7252,6 @@ impl App {
             p.set_duration_ms(ui.get_duration_ms());
             p.set_mix_from(ui.get_mix_from());
             p.set_mix_to(ui.get_mix_to());
-            p.set_mix_song(ui.get_mix_song());
             p.set_live(ui.get_live());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
@@ -8540,11 +8572,6 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
-        let bar_song = (now.index, now.song.as_ref().map(nori_core::Keyed::key));
-        if bar_song != self.bar_song {
-            self.bar_song = bar_song;
-            ui.set_mix_song(ui.get_mix_song().wrapping_add(1));
-        }
         let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
         ui.set_mix_from(mix_from);
         ui.set_mix_to(mix_to);
@@ -9016,19 +9043,22 @@ fn card_playlist(c: &Card) -> nori_core::Playlist {
 
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
 fn playlist_card(p: &nori_core::Playlist) -> Card {
-    let sub = match &p.comment {
-        Some(line) if p.song_count == 0 => line.clone(),
-        _ => words::songs(p.song_count as usize),
+    let sub = match (p.song_count, &p.comment) {
+        (Some(0) | None, Some(line)) => line.clone(),
+        (Some(n), _) => words::songs(n as usize),
+        (None, None) => String::new(),
     };
-    Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
+    Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count.unwrap_or(0) as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
 
 /// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
 fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
     let mut card = playlist_card(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-        let count = words::songs(p.song_count as usize);
-        card.sub = if p.song_count > 0 { format!("{owner} · {count}").into() } else { owner.into() };
+        card.sub = match p.song_count.filter(|n| *n > 0) {
+            Some(n) => format!("{owner} · {}", words::songs(n as usize)).into(),
+            None => owner.into(),
+        };
     }
     card
 }
@@ -10348,41 +10378,54 @@ pub(crate) mod tests {
         assert!(titles.iter().all(|&(_, x)| x == Some(40.0)), "every title at the margin: {titles:?}");
     }
 
-    /// A new song's mix mark fades in where it stands, even when its plan comes with the song: never the
-    /// old song's mark moved or a new one drawn whole at once.
     #[test]
-    fn a_new_songs_mix_mark_fades_in_with_it() {
+    fn both_players_animate_the_mix_mark_even_when_a_skip_interrupts_it() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         )))
         .unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let (ui, bar) = window_and_pill();
         ui.set_view(View::Home);
         ui.set_full_player(true);
         ui.set_now_title("Playing track".into());
-        ui.set_has_song(true);
         ui.set_duration_ms(200_000);
-        ui.set_mix_from(0.5);
-        ui.set_mix_to(0.6);
-        ui.set_mix_song(1);
-        ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap()
+        bar.set_duration_ms(200_000);
+        let mark = |start: f32| {
+            let end = if start > 0.0 { 1.0 } else { 0.0 };
+            ui.set_mix_from(start);
+            ui.set_mix_to(end);
+            bar.set_mix_from(start);
+            bar.set_mix_to(end);
         };
-        settle();
-        let old: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "MixMark").collect();
-        assert!(!old.is_empty(), "the mark shows");
-        ui.set_mix_from(0.7);
-        ui.set_mix_to(0.9);
-        ui.set_mix_song(2);
-        let at_once = ui.window().take_snapshot().unwrap();
-        assert!(old.iter().all(|m| !m.is_valid()), "the old song's mark goes");
-        let settled = settle();
-        assert!(at_once.as_slice() != settled.as_slice(), "the new song's mark fades in");
-        assert_eq!(settle().as_slice(), settled.as_slice(), "and then holds");
+        let frame = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            bar.window().take_snapshot().unwrap();
+        };
+        mark(0.9);
+        frame(0);
+        frame(1000);
+        use i_slint_backend_testing::ElementHandle;
+        let marks = [ElementHandle::find_by_element_type_name(&ui, "MixMark").next().unwrap(), ElementHandle::find_by_element_type_name(&bar, "MixMark").next().unwrap()];
+        let widths = || marks.each_ref().map(|m| m.size().width);
+        let initial = widths();
+        mark(0.0);
+        frame(0);
+        frame(140);
+        let fading = widths();
+        for (i, m) in marks.iter().enumerate() {
+            assert!(m.computed_opacity() > 0.0 && m.computed_opacity() < 1.0);
+            assert!(fading[i] > 0.0 && fading[i] < initial[i]);
+        }
+        mark(0.8);
+        frame(0);
+        assert_eq!(widths(), fading);
+        frame(1000);
+        for (i, m) in marks.iter().enumerate() {
+            assert_eq!(m.computed_opacity(), 1.0);
+            assert!((m.size().width - 2.0 * initial[i]).abs() < 0.1);
+        }
     }
 
     #[test]
@@ -11419,6 +11462,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn scrolling_the_queue_stops_at_the_last_song() {
+        use slint::platform::WindowEvent;
+        let ui = testing_window();
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_now_title("Song 1".into());
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen = jumped.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        for full in [false, true] {
+            ui.set_inspector(if full { Panel::None } else { Panel::Queue });
+            ui.set_full_panel(Panel::Queue);
+            ui.set_full_player(full);
+            for count in [40, 4] {
+                let rows = (0..count).map(|i| SongRow { title: format!("Song {}", i + 1).into(), index: i, playing: i == 0, ..Default::default() }).collect::<Vec<_>>();
+                ui.set_queue(ModelRc::new(VecModel::from(rows)));
+                settled(&ui);
+                settled(&ui);
+                let panel = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "QueueView").next().unwrap();
+                let top = panel.absolute_position();
+                let position = slint::LogicalPosition::new(top.x + 120.0, top.y + 200.0);
+                ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -30_000.0 });
+                settled(&ui);
+                let y = if count == 40 { top.y + panel.size().height - 87.0 } else { position.y };
+                press(ui.window(), position.x, y, slint::platform::PointerEventButton::Left);
+                ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 30_000.0 });
+                settled(&ui);
+                press(ui.window(), position.x, position.y, slint::platform::PointerEventButton::Left);
+            }
+        }
+        assert_eq!(*jumped.borrow(), [39, 2, 2, 2, 39, 2, 2, 2]);
+    }
+
+    #[test]
     fn the_queue_follows_the_next_song_to_its_top() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -12170,7 +12249,10 @@ pub(crate) mod tests {
         ))).unwrap();
         for dark in [false, true] {
             let bar = crate::PlayerBar::new().unwrap();
-            crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false }).paint(&bar);
+            let look = crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), dark, crate::look::Today { month: 10, day: 19, southern: false });
+            look.paint_pill(&bar);
+            assert_eq!(bar.global::<crate::Theme>().get_idle_icon(), bar.global::<crate::Theme>().get_dim());
+            assert_eq!(bar.global::<crate::Chrome>().get_tint(), crate::compositor::PILL_TINT);
             bar.window().set_size(slint::PhysicalSize::new(1200, 64));
             bar.set_room(1200.0);
             bar.set_has_song(true);
@@ -14839,7 +14921,7 @@ pub(crate) mod tests {
             id: id.into(),
             name: name.into(),
             owner: owner.map(String::from),
-            song_count: songs,
+            song_count: Some(songs),
             ..Default::default()
         };
         let own = vec![playlist_card(&p("p1", "Late Night", Some("alice"), 18)), playlist_card(&p("p2", "Ambient Study", Some("alice"), 24))];

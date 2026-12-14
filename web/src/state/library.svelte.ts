@@ -58,15 +58,19 @@ export async function syncImports() {
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
 
 /** The marks moved elsewhere (another device; the favourites read anew), as the player worker says
- * (`starred`): a list shown asks for its seals again (`sealed`). A seal pressed here reads the pages again
- * instead. */
+ * (`starred`): a list shown asks for its seals again (`sealed`), and the pages are read again, since a
+ * plugin's Artists and Albums are the account's subscriptions and saved releases. A seal pressed here reads
+ * the pages again too. */
 class Seals {
   rev = $state(0);
 }
 
 export const seals = new Seals();
 onSaid((s) => {
-  if (s.kind === "starred") seals.rev++;
+  if (s.kind === "starred") {
+    seals.rev++;
+    library.rev++;
+  }
 });
 
 let firstDrawn: () => void;
@@ -163,7 +167,7 @@ type Sealable = { id: string; source: string | null | undefined; starred?: boole
  * elsewhere after it was first shown (`seals.rev`); then the items shown before the move are asked for once
  * (`seals`), and an answer a newer move outran is dropped. Nothing is asked while the marks stay. Called while
  * a component starts. */
-export function sealed(kind: "song" | "album" | "artist", items: () => readonly Sealable[]): (x: Sealable) => boolean {
+export function sealed(kind: "song" | "album" | "artist" | "playlist", items: () => readonly Sealable[]): (x: Sealable) => boolean {
   /** The revision each item was first shown at, and the one its seal was last answered at. */
   const shownAt = new WeakMap<Sealable, number>();
   const answeredAt = new WeakMap<Sealable, number>();

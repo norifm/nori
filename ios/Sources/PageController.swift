@@ -328,8 +328,10 @@ class PageController: TablePage {
         let kind = head["k"] as? String ?? ""
         let item = Item(head)
         guard !item.external else { return [] }
-        if kind == "album" || kind == "artist" {
-            guard Core.shared.rules.stars else { return [] }
+        // Someone else's playlist its source can save to the account's library (a plugin's): saved there, not pinned here.
+        let saves = kind == "playlist" && head["saves"] as? Bool == true
+        if kind == "album" || kind == "artist" || saves {
+            guard Core.shared.rules.stars || saves else { return [] }
             let on = Core.shared.isFavorite(item)
             let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
             seal.look = look
@@ -530,7 +532,9 @@ class PageController: TablePage {
     }
 
     @objc private func favoritesChanged() {
-        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY {
+        // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like changes
+        // which it lists.
+        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY || kind == NORI_PAGE_ARTISTS || kind == NORI_PAGE_ALBUMS {
             reload()
         } else {
             paintVisibleRows()

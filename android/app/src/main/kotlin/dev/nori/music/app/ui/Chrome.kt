@@ -45,8 +45,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,7 +68,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
@@ -185,7 +191,7 @@ private fun ChromePill(
     val hairline = with(androidx.compose.ui.platform.LocalDensity.current) { 1f.toDp() }
     Pill(RoundedCornerShape(CHROME_CORNER), chrome, Modifier.fillMaxWidth()) {
         Column {
-            MiniPlayer(player, actions, onOpenPlayer, look)
+            MiniPlayer(player, actions, onOpenPlayer, look, chrome.quiet)
             Box(Modifier.fillMaxWidth().height(hairline).background(chrome.divider))
             TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth())
         }
@@ -213,7 +219,7 @@ private fun ChromeDock(
         Row(Modifier.padding(DOCK_INSET), verticalAlignment = Alignment.CenterVertically) {
             // On a TV left off the first tab goes to the mini player's last control, its nearest, not past it to the song.
             val miniEnd = remember { androidx.compose.ui.focus.FocusRequester() }
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(CHROME_CORNER))) { MiniPlayer(player, actions, onOpenPlayer, look, end = miniEnd) }
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(CHROME_CORNER))) { MiniPlayer(player, actions, onOpenPlayer, look, chrome.quiet, end = miniEnd) }
             Box(Modifier.padding(horizontal = DOCK_SPLIT).width(1.dp).height(DOCK_LINE).background(chrome.divider))
             TabRow(route, tabs, onTab, chrome, Modifier.width(tabsWidth), before = miniEnd)
         }
@@ -221,32 +227,116 @@ private fun ChromeDock(
 }
 
 /**
- * The chrome's one outline: inside it the page behind, blurred ([LocalBackdrop]) and lightly tinted with the
- * page's own color, or only tinted, more thickly, where there is no blur; nothing reaches past its edge.
+ * The page behind the outline is blurred when [LocalBackdrop] is available.
  */
 @Composable
 private fun Pill(shape: androidx.compose.ui.graphics.Shape, chrome: ChromeColours, modifier: Modifier, content: @Composable () -> Unit) {
     val backdrop = LocalBackdrop.current
+    val adaptive = backdrop != null && android.os.Build.VERSION.SDK_INT >= 33
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val windowSize = if (adaptive) androidx.compose.ui.platform.LocalWindowInfo.current.containerSize else androidx.compose.ui.unit.IntSize.Zero
+    // Covers are wider on tablets. Let the blend grow with the window, independently
+    // of pixel density, with a cap for TV-sized windows.
+    val blend = if (adaptive) {
+        with(density) { (windowSize.width.toDp() / 10f).coerceIn(42.dp, 72.dp) }
+    } else 0.dp
+    // On larger layouts soften row transitions along the scroll axis, keeping columns distinct.
+    val verticalBlend = if (adaptive) blend + (blend - 42.dp) * 0.6f else 0.dp
+    val padding = if (adaptive) verticalBlend * 1.6f else BACKDROP_BLUR
+    // Keep roughly two samples per first-blur sigma. Cap at three halvings so
+    // interpolation stays smooth even on the widest layouts.
+    val firstSigma = with(density) { 2f * blurSigma(blend.toPx() / 6f) }
+    val steps = if (firstSigma >= 14f) 3 else 2
+    val scale = 1 shl steps
+    val effect = if (backdrop != null) {
+        val page = chrome.page
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val tint = remember { PillTint() }
+            val radius = with(density) { blend.toPx() }
+            val vertical = with(density) { verticalBlend.toPx() }
+            remember(radius, vertical, scale, page, chrome.quiet) { tint.effect(radius, vertical, scale, page, chrome.quiet) }
+        } else {
+            val radius = with(density) { BACKDROP_BLUR.toPx() }
+            remember(radius) { androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp) }
+        }
+    } else null
     var at by remember { mutableStateOf(Offset.Zero) }
     Box(modifier.onGloballyPositioned { at = it.placeInRoot() }.clip(shape)) {
-        if (backdrop != null) Box(
-            Modifier.matchParentSize()
-                .graphicsLayer {
-                    val r = BACKDROP_BLUR.toPx()
-                    renderEffect = androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp)
+        if (adaptive && backdrop != null && effect != null) {
+            val layers = List(steps) { rememberBackdropLayer() }
+            Box(Modifier.matchParentSize().drawBehind {
+                // Align the padded band to whole texels at the coarsest level.
+                val margin = padding.roundToPx().ceilDiv(scale) * scale
+                val width = size.width.toInt().ceilDiv(scale)
+                val height = (size.height.toInt() + 2 * margin).ceilDiv(scale)
+                if (width <= 0 || size.height <= 0f) return@drawBehind
+                val origin = backdrop.origin - at + Offset(0f, margin.toFloat())
+                // Fill off-screen rows with page color only at the final level.
+                val top = kotlin.math.floor(origin.y / scale).toInt().coerceIn(0, height)
+                val bottom = kotlin.math.ceil((origin.y + windowSize.height) / scale).toInt().coerceIn(top, height)
+                if (bottom == top) {
+                    drawRect(chrome.page)
+                    return@drawBehind
                 }
+                // Downsample in halves so thin details contribute even as they scroll.
+                // Keep the expensive shader and both blurs on the smallest layer.
+                for (i in layers.indices) {
+                    val last = i == layers.lastIndex
+                    val ratio = scale shr (i + 1)
+                    val rows = if (last) height else bottom - top
+                    val layer = layers[i]
+                    // Resizing can turn the old final layer into an intermediate one.
+                    val filter = if (last) effect else null
+                    if (layer.renderEffect != filter) layer.renderEffect = filter
+                    layer.record(IntSize(width * ratio, rows * ratio)) {
+                        if (i == 0 || last && rows != bottom - top) drawRect(chrome.page)
+                        withTransform({
+                            if (last) translate(0f, top.toFloat())
+                            scale(0.5f, 0.5f, Offset.Zero)
+                            if (i == 0) translate(origin.x, origin.y - top * scale)
+                        }) { drawLayer(if (i == 0) backdrop.layer else layers[i - 1]) }
+                    }
+                }
+                withTransform({
+                    translate(0f, -margin.toFloat())
+                    scale(scale.toFloat(), scale.toFloat(), Offset.Zero)
+                }) { drawLayer(layers.last()) }
+            })
+        } else if (backdrop != null) Box(
+            Modifier.matchParentSize()
+                // Blur past the scrolling edges. Clamping to the pill itself stretches
+                // the first row of a passing cover over the bar as it enters.
+                .layout { measurable, constraints ->
+                    val margin = padding.roundToPx()
+                    val child = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(constraints.maxWidth, constraints.maxHeight + 2 * margin))
+                    layout(constraints.maxWidth, constraints.maxHeight) { child.place(0, -margin) }
+                }
+                .graphicsLayer { renderEffect = effect }
                 .drawBehind {
                     // The page's own color under it: the page is drawn over the app's background, not with it.
                     drawRect(chrome.page)
-                    translate(backdrop.origin.x - at.x, backdrop.origin.y - at.y) { drawLayer(backdrop.layer) }
+                    val margin = padding.roundToPx()
+                    withTransform({ translate(backdrop.origin.x - at.x, backdrop.origin.y - at.y + margin) }) { drawLayer(backdrop.layer) }
                 },
         )
         Box(
             Modifier.matchParentSize()
-                .background(if (backdrop != null) chrome.fill.copy(alpha = BLURRED_TINT) else chrome.fill)
+                .background(chrome.fill.copy(alpha = if (adaptive) BLURRED_TINT else 0.96f))
                 .border(androidx.compose.ui.unit.Dp.Hairline, chrome.outline, shape),
         )
         content()
+    }
+}
+
+private fun Int.ceilDiv(divisor: Int) = (this + divisor - 1) / divisor
+
+@Composable
+private fun rememberBackdropLayer(): GraphicsLayer {
+    val layer = rememberGraphicsLayer()
+    return remember(layer) {
+        layer.compositingStrategy = CompositingStrategy.Offscreen
+        layer.clip = true
+        layer
     }
 }
 
@@ -364,7 +454,77 @@ private val DOCK_SPLIT = 12.dp
 private val DOCK_OFF = 24.dp
 /** How much the page behind the chrome is blurred, and how much of the page's own color is laid over that. */
 private val BACKDROP_BLUR = 24.dp
-private const val BLURRED_TINT = 0.55f
+private const val BLURRED_TINT = 0.40f
+/** Android's RenderEffect.createBlurEffect converts radius to Skia sigma via radius * 0.57735 + 0.5. */
+private const val BLUR_SIGMA_SCALE = 0.57735f
+
+private fun blurSigma(radius: Float): Float = if (radius > 0f) radius * BLUR_SIGMA_SCALE + 0.5f else 0f
+private fun blurRadius(sigma: Float): Float = ((sigma - 0.5f) / BLUR_SIGMA_SCALE).coerceAtLeast(0.01f)
+
+/** As in desktop's glass.wgsl, soften only the parts of the blur that compete with the ink.
+ * The base page tint is still painted over this. Older devices have no programmable blur input. */
+@androidx.annotation.RequiresApi(33)
+private class PillTint {
+    private val shader = android.graphics.RuntimeShader(
+        """
+        uniform shader content;
+        uniform float3 page;
+        uniform float share;
+        uniform float4 tone;
+        uniform float3 curve;
+
+        float luminance(float3 c) {
+            float3 linear = toLinearSrgb(c);
+            return dot(linear, float3(0.2126, 0.7152, 0.0722));
+        }
+
+        half4 main(float2 p) {
+            float3 art = content.eval(p).rgb;
+            float3 tinted = mix(page, art, share);
+            float light = luminance(tinted);
+            // Match desktop's gradual transition into the contrast limit.
+            float shift = (sqrt(light) - curve.x) * tone.z;
+            if (shift <= curve.y) return half4(art, 1.0);
+            float excess = shift - curve.y;
+            float keep = (curve.y + curve.z * excess / (curve.z + excess)) / shift;
+            float3 corrected = mix(page, tinted, keep);
+            float sampleLight = luminance(corrected);
+            if ((sampleLight - tone.y) * tone.z > 0.0) {
+                keep *= tone.w / max(abs(sampleLight - tone.x), 0.000001);
+            }
+            return half4(mix(page, art, keep), 1.0);
+        }
+        """,
+    )
+
+    fun effect(blend: Float, vertical: Float, scale: Int, page: Color, idle: Color): androidx.compose.ui.graphics.RenderEffect {
+        val base = page.luminance()
+        val ink = idle.luminance()
+        val limit = if (ink > base) maxOf(base, (ink + 0.05f) / 3f - 0.05f) else minOf(base, (ink + 0.05f) * 3f - 0.05f)
+        val direction = if (limit >= base) 1f else -1f
+        val span = kotlin.math.abs(limit - base)
+        val sqrtBase = kotlin.math.sqrt(base.coerceAtLeast(0f))
+        val budget = kotlin.math.abs(kotlin.math.sqrt(limit.coerceAtLeast(0f)) - sqrtBase)
+        val knee = 0.75f * budget
+        val width = budget - knee
+        shader.setFloatUniform("tone", base, limit, direction, span)
+        shader.setFloatUniform("curve", sqrtBase, knee, width)
+        shader.setFloatUniform("share", 1f - BLURRED_TINT)
+        shader.setFloatUniform("page", page.red, page.green, page.blue)
+        // Preserve the exact screen-space Gaussian sigmas after accounting for Android's
+        // radius-to-sigma offset (+0.5) at the downsampled layer scale.
+        val firstX = blurRadius(2f * blurSigma(blend / 6f) / scale)
+        val firstY = blurRadius(2f * blurSigma(vertical / 6f) / scale)
+        val secondX = blurRadius(2f * blurSigma(blend / 2f) / scale)
+        val secondY = blurRadius(2f * blurSigma(vertical / 2f) / scale)
+        // A contrast limit applied last gives the blur a sharp contour that shimmers
+        // as covers scroll. Blur the corrected colors too, before drawing any controls.
+        val blur = android.graphics.RenderEffect.createBlurEffect(firstX, firstY, android.graphics.Shader.TileMode.CLAMP)
+        val tint = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+        val corrected = android.graphics.RenderEffect.createChainEffect(tint, blur)
+        return android.graphics.RenderEffect.createBlurEffect(secondX, secondY, corrected, android.graphics.Shader.TileMode.CLAMP).asComposeRenderEffect()
+    }
+}
 
 /**
  * The chrome's colors, all of them the page's: its ink, the idle tabs' quieter ink, the outline and the
@@ -375,12 +535,16 @@ private const val BLURRED_TINT = 0.55f
 @androidx.compose.runtime.Immutable
 private class ChromeColours(look: Look) {
     val ink = look.color(CoverLook.CHROME_CONTENT)
-    val quiet = look.color(CoverLook.IDLE_ICON)
-    val outline = look.color(CoverLook.CHROME_OUTLINE)
-    val divider = outline.copy(alpha = outline.alpha * 0.45f)
+    // Idle ink barely clears 3:1 on plain paper. Use the subtitle ink on adaptive
+    // glass so dark and colorful covers can still show through at that contrast.
+    val quiet = look.color(if (android.os.Build.VERSION.SDK_INT >= 33) CoverLook.ON_VARIANT else CoverLook.IDLE_ICON)
+    private val edge = look.color(CoverLook.CHROME_OUTLINE)
+    val divider = edge.copy(alpha = edge.alpha * 0.45f)
     val fill = look.color(CoverLook.CHROME_FILL)
     val accent = look.color(CoverLook.ACCENT)
     val page = look.color(CoverLook.CHROME_PAGE)
+    // Keep the single physical pixel visible when both the cover and the page are pale.
+    val outline = if (page.luminance() > 0.5f) edge.copy(alpha = 0.30f) else edge
 }
 
 /**
@@ -456,7 +620,7 @@ private fun TabButton(tab: Tab, selected: Boolean, chrome: ChromeColours, modifi
  * No progress bar on purpose: it would tick for as long as the app is open.
  */
 @Composable
-fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Unit, look: Look, end: androidx.compose.ui.focus.FocusRequester? = null) {
+private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Unit, look: Look, quiet: Color, end: androidx.compose.ui.focus.FocusRequester? = null) {
     val content = look.color(CoverLook.CHROME_CONTENT)
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
@@ -587,16 +751,16 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) }) } }
+            jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { quiet }, lit = { look.color(CoverLook.ACCENT) }) } }
             if (!state.jamGuest) {
                 NoiseAppearing(if (jam == null) noiseHeadphones(state.playingOn) else null) { d ->
-                    Box(standing) { NoiseButton(d, 22.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { content }) }
+                    Box(standing) { NoiseButton(d, 22.dp, idle = { quiet }, lit = { content }) }
                 }
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
                 if (LocalRules.current.stars) song?.let { s ->
                     val starred = seal.of(s)
-                    Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.IDLE_ICON)) { tap(s, !starred) } }
+                    Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = quiet) { tap(s, !starred) } }
                 }
             }
             if (state.offersPlayPause) IconButton(vm::toggle, standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }

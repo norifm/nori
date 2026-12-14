@@ -444,8 +444,8 @@ fn a_repo_offers_and_installs_the_version_asked() {
     // Two versions: the newer one's package is not the one listed.
     let index = format!(
         r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [
-            {{"version": "0.2.0", "api": 7, "url": "test-0.2.0.noriplugin", "sha256": "{}"}},
-            {{"version": "0.1.0", "api": 7, "url": "test-0.1.0.noriplugin", "sha256": "{sha}"}}]}}]}}"#,
+            {{"version": "0.2.0", "api": 10, "url": "test-0.2.0.noriplugin", "sha256": "{}"}},
+            {{"version": "0.1.0", "api": 10, "url": "test-0.1.0.noriplugin", "sha256": "{sha}"}}]}}]}}"#,
         "0".repeat(64)
     );
     *session.web.serves.lock().unwrap() = vec![(repo.into(), index.into_bytes()), ("https://friend.example/nori/test-0.2.0.noriplugin".into(), pkg.clone()), ("https://friend.example/nori/test-0.1.0.noriplugin".into(), pkg)];
@@ -475,7 +475,7 @@ fn an_offer_says_where_it_stands_and_shows_its_readme() {
     add_repo(&session, &plugins, other);
     let pkg = package();
     let sha: String = sha2::Sha256::digest(&pkg).iter().map(|b| format!("{b:02x}")).collect();
-    let index = |v: &str| format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "about": "Loud covers", "readme": "t.md", "icon": "t.png", "points": ["provider"], "versions": [{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}"}}]}}]}}"#).into_bytes();
+    let index = |v: &str| format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "about": "Loud covers", "readme": "t.md", "icon": "t.png", "points": ["provider"], "versions": [{{"version": "{v}", "api": 10, "url": "t-{v}.noriplugin", "sha256": "{sha}"}}]}}]}}"#).into_bytes();
     let serve = |mine: &str| {
         *session.web.serves.lock().unwrap() = vec![
             (own.to_string(), index(mine)),
@@ -529,7 +529,7 @@ fn offers_read_earlier_follow_what_is_installed() {
     add_repo(&session, &plugins, own);
     let pkg = package();
     let sha: String = sha2::Sha256::digest(&pkg).iter().map(|b| format!("{b:02x}")).collect();
-    let index = |v: &str| format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{{"version": "{v}", "api": 7, "url": "t.noriplugin", "sha256": "{sha}"}}]}}]}}"#).into_bytes();
+    let index = |v: &str| format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{{"version": "{v}", "api": 10, "url": "t.noriplugin", "sha256": "{sha}"}}]}}]}}"#).into_bytes();
     *session.web.serves.lock().unwrap() = vec![(other.to_string(), index("9.0.0")), (own.to_string(), index("9.0.0")), ("https://own.example/t.noriplugin".to_string(), pkg.clone())];
 
     let mut offers = nori_tasks::block_on(plugins.offers()).offers;
@@ -586,6 +586,43 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     assert!(!plugins.updates_due(0), "nothing waits now");
 }
 
+/// A plugin installed from a file comes from no repo. Built for an older API, it can't run, so the first
+/// repo that lists it offers its update (else its profile waits for one forever); once it runs, a file's
+/// plugin is offered nothing from a repo.
+#[test]
+fn a_plugin_from_a_file_built_for_an_older_api_updates_from_the_first_repo_listing_it() {
+    use nori_plugins::{offer_of, OfferState};
+    let dir = nori_testdir::TempDir::new("plugins-old-api-file");
+    nori_plugins::testing::installed_by_an_older_nori(dir.path(), None, false);
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let (first, second) = ("https://first.example/index.json", "https://second.example/index.json");
+    let version = plugins.installed()[0].manifest.version.clone();
+    *session.web.serves.lock().unwrap() = [nori_plugins::testing::repo_offering(first, &version), nori_plugins::testing::repo_offering(second, &version)].concat();
+    add_repo(&session, &plugins, first);
+    add_repo(&session, &plugins, second);
+
+    let mut offers = nori_tasks::block_on(plugins.offers()).offers;
+    let states: Vec<_> = offers.iter().map(|o| (o.repo.url.as_str(), o.state)).collect();
+    assert_eq!(states, [(first, OfferState::Update), (second, OfferState::Installed)], "one repo offers its update");
+    let cards = plugins.cards("en".into());
+    assert_eq!(offer_of(&offers, ID, cards.first()).map(|(_, o)| o.repo.url.as_str()), Some(first), "its page offers it");
+
+    let updated = nori_tasks::block_on(plugins.update(0)).updated;
+    assert_eq!(updated.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), [ID]);
+    let now = plugins.installed();
+    assert!(now[0].runs_here() && now[0].enabled, "it runs, still on");
+    assert_eq!(now[0].repo.as_deref(), Some(first), "and updates from that repo from now on");
+
+    plugins.install(&fixture("")).unwrap();
+    assert_eq!(plugins.installed()[0].repo, None, "a file's again");
+    plugins.offers_stand(&mut offers);
+    assert!(offers.iter().all(|o| o.state == OfferState::Installed));
+    assert!(offer_of(&offers, ID, plugins.cards("en".into()).first()).is_none(), "one that runs is offered nothing");
+    assert!(nori_tasks::block_on(plugins.update(0)).updated.is_empty());
+}
+
 #[test]
 fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
     use sha2::Digest;
@@ -599,7 +636,7 @@ fn updates_come_daily_from_a_plugins_own_repo_unless_held() {
     let pkg = package();
     let sha: String = sha2::Sha256::digest(&pkg).iter().map(|b| format!("{b:02x}")).collect();
     let index = |versions: &[&str]| {
-        let v: Vec<String> = versions.iter().map(|v| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}"}}"#)).collect();
+        let v: Vec<String> = versions.iter().map(|v| format!(r#"{{"version": "{v}", "api": 10, "url": "t-{v}.noriplugin", "sha256": "{sha}"}}"#)).collect();
         format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}]}}]}}"#, v.join(",")).into_bytes()
     };
     let serve = |own_versions: &[&str]| {
@@ -964,8 +1001,8 @@ fn the_key_a_plugin_is_first_signed_by_signs_every_update() {
     add_repo(&session, &plugins, repo);
     let pkg = package();
     let ((sha, a, by_a), (_, b, by_b)) = (signed(&pkg, 1), signed(&pkg, 2));
-    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
-    let versions = [listed("0.1.0", &a, &by_a), listed("0.2.0", &a, &by_b), listed("0.3.0", &b, &by_b), format!(r#"{{"version": "0.4.0", "api": 7, "url": "t-0.4.0.noriplugin", "sha256": "{sha}"}}"#)];
+    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 10, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
+    let versions = [listed("0.1.0", &a, &by_a), listed("0.2.0", &a, &by_b), listed("0.3.0", &b, &by_b), format!(r#"{{"version": "0.4.0", "api": 10, "url": "t-0.4.0.noriplugin", "sha256": "{sha}"}}"#)];
     let mut serves = vec![(repo.to_string(), format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}]}}]}}"#, versions.join(",")).into_bytes())];
     serves.extend(["0.1.0", "0.2.0", "0.3.0", "0.4.0"].map(|v| (format!("https://friend.example/t-{v}.noriplugin"), pkg.clone())));
     *session.web.serves.lock().unwrap() = serves;
@@ -1031,7 +1068,7 @@ fn a_restore_leaves_another_authors_plugin_as_it_is() {
     add_repo(&session, &plugins, repo);
     let pkg = package();
     let ((sha, a, by_a), (_, b, by_b)) = (signed(&pkg, 1), signed(&pkg, 2));
-    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
+    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 10, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
     let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.3.0", &b, &by_b), listed("0.1.0", &a, &by_a));
     let mut serves = vec![(repo.to_string(), index.into_bytes())];
     serves.extend(["0.1.0", "0.3.0"].map(|v| (format!("https://friend.example/t-{v}.noriplugin"), pkg.clone())));

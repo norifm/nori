@@ -73,6 +73,10 @@ jobs:
           for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$scale" 0
           done
+          # A system app that stops answering on the loaded emulator (System UI, seen once) would put its
+          # dialog over nori and take the focus from it. nori's own crashes and ANRs are still checked,
+          # from the dropbox, not from dialogs.
+          adb shell settings put global hide_error_dialogs 1
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
           .github/actions/background.sh wait ui-dump

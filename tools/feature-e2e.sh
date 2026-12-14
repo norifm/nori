@@ -678,7 +678,7 @@ if want notification; then section "the notification's seal and shuffle"
   check "the notification has a seal and a shuffle button" bash -c '[[ "'"$buttons"'" == *seal* && "'"$buttons"'" == *shuffle* ]]'
   # What the system's notification and lock screen draw: the platform session's custom actions, by name.
   system_actions() { adb shell dumpsys media_session | grep -o "custom actions=\[.*" | grep -o "mName='[^,]*"; }
-  seal_and_shuffle() { local a; a=$(system_actions); [[ "$a" == *favorites* && "$a" == *Shuffle* ]]; }
+  seal_and_shuffle() { local a; a=$(system_actions); [[ "$a" == *Shuffle*favorites* ]]; }
   check "the system's notification has the seal and shuffle ($(system_actions | tr '\n' ' '))" wait_until 10 seal_and_shuffle
   was=$(field starred); flip=$([ "$was" = True ] && echo False || echo True)
   "$app" do "notification favourite" >/dev/null
@@ -844,12 +844,12 @@ if want paused-card; then section "a paused card closes from the system's contro
   adb shell cmd media_session dispatch pause >/dev/null; silent 10
   check "the paused card offers Close" card_button Close
   # SystemUI reads custom actions in session order, even when the buttons specify slots.
-  seal_before_close() {
+  close_before_seal() {
     local actions
     actions=$(adb shell dumpsys media_session | grep 'custom actions=' | grep "mName='Close" | grep -o "mName='[^,]*" | head -2)
-    [[ "$actions" == *favorites*"mName='Close"* ]]
+    [[ "$actions" == *"mName='Close"*favorites* ]]
   }
-  check "the seal stays on the left when Close appears" wait_until 5 seal_before_close
+  check "the seal stays on the right when Close appears" wait_until 5 close_before_seal
   tapnode content-desc Close
   adb shell cmd statusbar collapse
   check "Close takes the notification down" wait_until 10 eval '! media_notified'

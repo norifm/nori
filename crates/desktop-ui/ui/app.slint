@@ -1744,17 +1744,23 @@ component Capsule inherits Rectangle {
     }
 }
 
-// A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
-// let go, `moved` where it is while held.
-// The mix out of a song on its seek bar, fading in once as it is made.
+// Keep one mark across skips. A missing plan retracts to the end of the track, so a
+// new plan can reverse the motion from wherever the mark has reached.
 component MixMark inherits Rectangle {
-    opacity: 0;
-    init => {
-        self.opacity = 1;
-    }
-    animate opacity { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
+    in property <float> start;
+    in property <float> end;
+    property <bool> marked: end > start;
+    property <float> left-edge: marked ? start : 1;
+    property <float> right-edge: marked ? end : 1;
+    opacity: marked ? 1 : 0;
+    animate left-edge, right-edge, opacity { duration: Motion.move; easing: ease-in-out; enabled: !Motion.reduced; }
+    in property <length> track-width;
+    x: track-width * left-edge;
+    width: track-width * max(0, right-edge - left-edge);
 }
 
+// A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
+// let go, `moved` where it is while held.
 component Bar inherits Rectangle {
     in property <bool> wheel-enabled;
     callback wheel(int);
@@ -1777,12 +1783,6 @@ component Bar inherits Rectangle {
     // A part of the track drawn stronger, from `mark-from` to `mark-to` (0 to 1): the mix out of the song.
     in property <float> mark-from;
     in property <float> mark-to;
-    // Counts the songs the bar has shown: each song's mark is a mark of its own.
-    in property <int> mark-song;
-    // Shown once the core's plan is final, the mark fades in where it is and never slides; gone (another
-    // song, a gapless ending) it goes at once. A song's mark is made anew for each song, the two branches
-    // taking turns, so a new song's mark fades in even when its plan comes with it.
-    property <bool> marked: root.mark-to > root.mark-from;
     // The song's place: an accent dot at the end of the fill, larger under the pointer.
     in property <bool> playhead;
     // A setting's value: a white knob at the end of the fill, as Android's slider.
@@ -1802,14 +1802,10 @@ component Bar inherits Rectangle {
         border-radius: self.height / 2;
         background: root.track;
         clip: true;
-        if root.marked && Math.mod(root.mark-song, 2) == 0: MixMark {
-            x: parent.width * root.mark-from;
-            width: parent.width * (root.mark-to - root.mark-from);
-            background: root.fill.with-alpha(0.45);
-        }
-        if root.marked && Math.mod(root.mark-song, 2) == 1: MixMark {
-            x: parent.width * root.mark-from;
-            width: parent.width * (root.mark-to - root.mark-from);
+        if root.progress: MixMark {
+            track-width: parent.width;
+            start: root.mark-from;
+            end: root.mark-to;
             background: root.fill.with-alpha(0.45);
         }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
@@ -2685,10 +2681,13 @@ component CardView inherits Moving {
             animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
         }
     }
-    Text {
-        x: root.words-x;
+    property <bool> marked: root.card.remote || root.card.pinned;
+    property <bool> mark-title: root.marked && root.card.sub == "";
+    property <length> mark-space: 18px;
+    title-line := Text {
+        x: root.words-x + (root.mark-title ? root.mark-space : 0);
         y: root.tile ? 11px : root.side + 8px;
-        width: root.words-w;
+        width: root.words-w - (root.mark-title ? root.mark-space : 0);
         text: root.card.title;
         color: Theme.text;
         font-size: 14px;
@@ -2705,19 +2704,19 @@ component CardView inherits Moving {
             }
         }
     }
-    property <bool> marked: root.card.remote || root.card.pinned;
     if root.marked: Icon {
-        x: root.round ? (root.width - min(root.words-w, sub-line.preferred-width) - 18px) / 2 : root.words-x;
-        y: root.tile ? 31px : root.side + 27px;
+        property <length> line-width: root.mark-title ? title-line.preferred-width : sub-line.preferred-width;
+        x: root.words-x + (root.round ? max(0px, (root.words-w - root.mark-space - self.line-width) / 2) : 0px);
+        y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
         glyph: root.card.remote ? Icons.cloud-download : Icons.pin;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
     }
     sub-line := Link {
-        x: root.words-x + (root.marked && !root.round ? 18px : 0);
+        x: root.words-x + (root.marked && !root.mark-title ? root.mark-space : 0);
         y: root.tile ? 30px : root.side + 26px;
-        width: root.words-w - (root.marked && !root.round ? 18px : 0);
+        width: root.words-w - (root.marked && !root.mark-title ? root.mark-space : 0);
         text: root.card.sub;
         artist: root.card.sub-artist;
         source: root.card.source;
@@ -4219,20 +4218,31 @@ component TopResult inherits ResultFace {
             font-weight: 600;
             letter-spacing: 0.7px;
         }
-        Text {
-            text: root.card.title;
-            color: Theme.text;
-            font-family: Type.title;
-            font-size: 26px;
-            font-weight: 600;
-            wrap: word-wrap;
-            overflow: elide;
-            max-lines: 2;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            if root.card.remote && root.card.sub == "": Icon {
+                y: (title-line.font-metrics.ascent - title-line.font-metrics.descent - self.height) / 2;
+                glyph: Icons.cloud-download;
+                colour: Theme.dim;
+                width: 20px;
+                height: 20px;
+            }
+            title-line := Text {
+                text: root.card.title;
+                color: Theme.text;
+                font-family: Type.title;
+                font-size: 26px;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+                max-lines: 2;
+            }
         }
         HorizontalLayout {
             spacing: 4px;
             alignment: start;
-            if root.card.remote: Icon {
+            if root.card.remote && root.card.sub != "": Icon {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.cloud-download;
                 colour: Theme.dim;
@@ -4339,8 +4349,9 @@ component ShelfSong inherits Moving {
         }
     }
     property <length> words-end: root.time == "" ? root.width : root.width - 52px;
-    Text {
-        x: 56px;
+    property <bool> mark-title: root.card.remote && root.card.sub == "";
+    title-line := Text {
+        x: root.mark-title ? 74px : 56px;
         y: 9px;
         width: root.words-end - self.x;
         text: root.card.title;
@@ -4351,14 +4362,14 @@ component ShelfSong inherits Moving {
     }
     if root.card.remote: Icon {
         x: 56px;
-        y: 30px;
+        y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
         glyph: Icons.cloud-download;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
     }
-    Link {
-        x: root.card.remote ? 74px : 56px;
+    sub-line := Link {
+        x: root.card.remote && !root.mark-title ? 74px : 56px;
         y: 29px;
         width: min(self.preferred-width, root.words-end - self.x);
         text: root.card.sub;
@@ -4645,8 +4656,6 @@ component PlayerControls inherits Rectangle {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
-    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
-    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -4897,7 +4906,6 @@ component PlayerControls inherits Rectangle {
                     track: Theme.text.with-alpha(0.22);
                     mark-from: root.mix-from;
                     mark-to: root.mix-to;
-                    mark-song: root.mix-song;
                     moved(v) => {
                         if root.can-seek {
                             root.dragged = v * root.duration-ms;
@@ -6101,8 +6109,8 @@ component QueueView inherits Rectangle {
             rows := VerticalLayout {
             width: parent.width;
             alignment: start;
-            // Room after the last song, so any song, the last too, can be the list's first row.
-            padding-bottom: max(60px, root.height - 54px);
+            // Keep the last song clear of the fade and the undo button.
+            padding-bottom: 60px;
             for s[i] in root.queue: qrow := Rectangle {
                 width: parent.width;
                 property <length> top: self.y + rows.y + queue-scroll.content-y;
@@ -6138,7 +6146,7 @@ component QueueView inherits Rectangle {
                     running: !parent.opened;
                     triggered => { parent.opened = true; }
                 }
-                // The song playing is the list's first row: when it opens, and when the next one takes over.
+                // Follow the playing song to the top until the last row is in view.
                 function follow() {
                     if s.playing {
                         root.playing-at = self.y + self.caption-h;
@@ -10043,6 +10051,8 @@ export component AppWindow inherits Window {
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
     in property <[Card]> favorite-albums;
     in property <[Card]> favorite-artists;
+    // Others' playlists saved to the account's library, where its source keeps such.
+    in property <[Card]> favorite-playlists;
 
     // The search's results page (the core's `search_layout`): the kind chips (All first) and the one lit,
     // the Library switch, the top result, the songs listed and a
@@ -10146,8 +10156,6 @@ export component AppWindow inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
-    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
-    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -10313,7 +10321,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12625,8 +12633,30 @@ export component AppWindow inherits Window {
                                     play => { root.play-artist(self.c.id, self.c.source); }
                                 }
                             }
+                            if root.favorite-playlists.length > 0: liked-playlists := ShelfView {
+                                flow: root.slide-flow;
+                                lag: root.page-lag;
+                                swing: root.slide-swing;
+                                opacity: waiting.answer;
+                                pad: root.page-gutter;
+                                to-pad: root.gutter-to;
+                                from-pad: root.gutter-from;
+                                least: Frame.least;
+                                title: L10n.t("Playlists");
+                                count: root.favorite-playlists.length;
+                                for slot in liked-playlists.slots: CardView {
+                                    property <int> i: liked-playlists.first + slot;
+                                    property <Card> c: root.favorite-playlists[self.i];
+                                    x: liked-playlists.gap + self.i * liked-playlists.step;
+                                    side: liked-playlists.side;
+                                    card: self.c;
+                                    picture: root.art(self.c.art, 0, root.covers-rev);
+                                    open => { root.open-playlist(self.c); }
+                                    play => { root.play-playlist(self.c.id, self.c.source, self.c.mixed); }
+                                }
+                            }
                             // Headed only under the shelves; alone, the page's title heads them.
-                            if root.songs.length > 0 && (root.favorite-albums.length > 0 || root.favorite-artists.length > 0): HorizontalLayout {
+                            if root.songs.length > 0 && (root.favorite-albums.length > 0 || root.favorite-artists.length > 0 || root.favorite-playlists.length > 0): HorizontalLayout {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 padding-bottom: 6px;
@@ -14709,7 +14739,6 @@ export component AppWindow inherits Window {
                         track: Theme.text.with-alpha(0.22);
                         mark-from: root.mix-from;
                         mark-to: root.mix-to;
-                        mark-song: root.mix-song;
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
@@ -17407,8 +17436,6 @@ export component PlayerBar inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
-    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
-    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -17470,7 +17497,6 @@ export component PlayerBar inherits Window {
         duration-ms: root.duration-ms;
         mix-from: root.mix-from;
         mix-to: root.mix-to;
-        mix-song: root.mix-song;
         live: root.live;
         shuffle: root.shuffle;
         repeat: root.repeat;

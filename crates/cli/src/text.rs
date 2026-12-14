@@ -1237,9 +1237,9 @@ pub fn playlist_caption(d: &PlaylistDetail) -> String {
 
 /// Beside a playlist's name: "12 songs", or its own line (a provider's, who made it) when not counted.
 pub fn playlist_line(p: &Playlist) -> String {
-    match &p.comment {
-        Some(line) if p.song_count == 0 => line.clone(),
-        _ => count(p.song_count as u64, "song", "songs"),
+    match (p.song_count, &p.comment) {
+        (Some(n), _) => count(n as u64, "song", "songs"),
+        (None, line) => line.clone().unwrap_or_default(),
     }
 }
 
@@ -1769,7 +1769,7 @@ pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, sourc
         (None, holds) => holds,
     };
     let holds = match holds {
-        0 => count(c.playlist.song_count as u64, "song", "songs"),
+        0 => c.playlist.song_count.map(|n| count(n as u64, "song", "songs")).unwrap_or_default(),
         h if h == asked && asked == 1 => tr("has it ✓").into(),
         h if h == asked => tr("has all {asked} ✓").replace("{asked}", &asked.to_string()),
         h => message(tr("has {h} of {asked}"), &[("h", h.to_string()), ("asked", asked.to_string())]),
@@ -2816,5 +2816,7 @@ mod tests {
         assert_eq!(plural_for("pl", "songs", 2, "%d song", "%d songs"), "2 utwory");
         assert_eq!(plural_for("pl", "songs", 5, "%d song", "%d songs"), "5 utworów");
         assert_eq!(plural_for("pl", "songs", 22, "%d song", "%d songs"), "22 utwory");
+        assert_eq!(lookup_for("zh-Hant", "Albums"), "專輯");
+        assert_eq!(plural_for("zh-Hans", "songs", 1, "%d song", "%d songs"), "1 首歌");
     }
 }

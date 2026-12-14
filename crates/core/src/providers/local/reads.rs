@@ -39,7 +39,7 @@ const PLAYED: &str = "JOIN (SELECT so.album_id AS a, max(s.last_played_ms) AS la
   JOIN items so ON so.server=s.server AND so.kind=2 AND so.id=s.song_id WHERE s.server=sid() GROUP BY so.album_id) p ON p.a=i.id";
 
 /// `read`'s page from the index of `core`, whose profile reads `folders`; None for a read it has nothing for.
-pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
+pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
     let c = core.db.lock();
     let c = &*c;
     let page = match read {
@@ -70,10 +70,11 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         Read::ArtistById { id } => {
             let Some(artist) = artists(c, "AND id=?1", [&id])?.pop() else { return Ok(None) };
             let own = albums(c, "AND artist_id=?1 ORDER BY year, name_key", [&id])?;
-            // Songs on others' albums: a compilation's, or as a guest.
+            // Songs on others' albums: a compilation's, or as a guest. `artists` packs each as its id and
+            // name after a record separator (30) and before a unit separator (31): match the whole id.
             let elsewhere = songs(
                 c,
-                "AND (artist_id=?1 OR instr(artists, ?1) > 0) AND coalesce(album_id, '') NOT IN (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id=?1)
+                "AND (artist_id=?1 OR instr(char(30) || coalesce(artists, ''), char(30) || ?1 || char(31)) > 0) AND coalesce(album_id, '') NOT IN (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id=?1)
                  ORDER BY album_key, disc_number, track",
                 [&id],
             )?;
@@ -143,7 +144,7 @@ pub(crate) fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
         let list = Playlist {
             id: nori_local::playlist::id(&f.path),
             name: f.name,
-            song_count: listed.len() as u32,
+            song_count: Some(listed.len() as u32),
             duration: listed.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: listed.iter().find_map(|s| s.cover_art.clone()),
             ..Default::default()
@@ -197,6 +198,8 @@ pub(super) fn star(core: &Core, kind: Starrable, id: &str, on: bool) -> Result<(
         Starrable::Song => ItemKind::Song,
         Starrable::Album => ItemKind::Album,
         Starrable::Artist => ItemKind::Artist,
+        // Refused before (LocalProvider::write): its playlists are files of its own.
+        Starrable::Playlist => return Ok(()),
     };
     let mut c = core.db.lock();
     let tx = c.transaction()?;

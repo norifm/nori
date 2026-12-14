@@ -735,8 +735,10 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         }
                     }
                 }
-                state.error?.let { Text(say.playbackError(it), Modifier.padding(horizontal = PLAYER_GUTTER), color = scheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (state.bridging || state.waiting) LookText(
+                // The seek bar's times say an error or a wait in their centre slot, so nothing above the bar moves;
+                // a live stream has no times, so it says them here.
+                if (radio) state.error?.let { Text(say.playbackError(it), Modifier.padding(horizontal = PLAYER_GUTTER), color = scheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (radio && (state.bridging || state.waiting)) LookText(
                     if (state.bridging) say.bridging else say.waitingForServer, { live.color(CoverLook.ON_55) },
                     Modifier.padding(horizontal = PLAYER_GUTTER, vertical = 2.dp),
                     style = MaterialTheme.typography.bodySmall,
@@ -2801,16 +2803,16 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
     val mix = vm.mixOut.collectAsStateWithLifecycle()
-    val mark = remember { MixMark(mix.value, state.index) }
-    LaunchedEffect(mix.value, state.index) { mark.follow(mix.value, state.index) }
+    val mark = remember { MixMark(mix.value) }
+    LaunchedEffect(mix.value) { mark.follow(mix.value) }
     drawing.look = look
     drawing.length = length
-    drawing.mix = mix.value?.takeIf { mark.shown && mark.song == state.index }
+    drawing.mix = mark.settled
     drawing.rate = if (playing) 1f else 0f
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
     drawing.thickness = with(drawing.density) { SEEK_THICKNESS.dp.toPx() }
-    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
+    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && mark.settled == mix.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
     // Handed back, what the island stepped the pace to is shown here at once.
     val wasApart = remember { booleanArrayOf(false) }
     androidx.compose.runtime.SideEffect {
@@ -2957,14 +2959,14 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
                     val markAlpha = mark.alpha.value
-                    if (markAlpha > 0f && mark.song == state.index) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to - mark.from.value), h), r, alpha = markAlpha)
+                    if (markAlpha > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to.value - mark.from.value), h), r, alpha = markAlpha)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
                 },
         )
         val mixing = vm.mixing.collectAsStateWithLifecycle()
-        SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
+        SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
     }
 }
 
@@ -2978,7 +2980,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
 private fun SeekTimes(
     times: androidx.compose.runtime.LongState, fadingFrom: androidx.compose.runtime.LongState, fade: androidx.compose.runtime.FloatState,
     dragging: androidx.compose.runtime.State<Boolean>, drag: androidx.compose.runtime.FloatState, held: androidx.compose.runtime.State<Long?>,
-    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>,
+    eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, waiting: String?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>,
     glyphs: TimeGlyphs, island: IslandSlot, onLeft: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit, onRight: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
 ) {
     val look = LocalLook.current
@@ -3007,7 +3009,7 @@ private fun SeekTimes(
             LookTime({ gone().let { if (it < 0) "" else duration(it ushr 32) } }, duration(longest), quiet, style, end = false, modifier = outAlpha, glyphs = glyphs)
             LookTime({ duration(now() ushr 32) }, duration(longest), quiet, style, end = false, modifier = inAlpha.onGloballyPositioned(onLeft), glyphs = glyphs)
         }
-        // The centre slot carries whatever needs saying: an error, or the sleep timer. Empty the
+        // The centre slot carries whatever needs saying: an error, a wait for the server, or the sleep timer. Empty the
         // rest of the time, holding its space so the two times either side never move.
         // While a timer is set the times are read here, so it recomposes this once a second and
         // keeps the minutes current; otherwise nothing here reads them. How the timer reads is
@@ -3017,7 +3019,7 @@ private fun SeekTimes(
         // and subtracting one from the other gives a number about fifty years wide, which the
         // rounding then turned into a cheerful "1 min" for every timer ever set.
         if (sleepAt > 0) times.longValue
-        val centre = error?.let(say::playbackError) ?: if (sleepAtEndOfTrack || sleepAt > 0) say.sleep(sleepAtEndOfTrack, if (sleepAt > 0) sleepAt - android.os.SystemClock.elapsedRealtime() else 0) else ""
+        val centre = error?.let(say::playbackError) ?: waiting ?: if (sleepAtEndOfTrack || sleepAt > 0) say.sleep(sleepAtEndOfTrack, if (sleepAt > 0) sleepAt - android.os.SystemClock.elapsedRealtime() else 0) else ""
         val errorColour = MaterialTheme.colorScheme.error
         Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
             LookText(
@@ -3027,7 +3029,7 @@ private fun SeekTimes(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            // An error or the sleep timer has the slot to itself.
+            // An error, a wait or the sleep timer has the slot to itself.
             MixingLabel(mixing, free = centre.isEmpty(), quiet)
         }
         if (still) LookTime({ if (durationMs > 0) duration(longest) else "" }, duration(longest), quiet, style, end = true)
@@ -3639,44 +3641,25 @@ private val EINK_BLOCK_GAP = 3.dp
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
 
-/**
- * The mix mark as the bar draws it, from [start], the mark the bar comes on screen with, drawn where it is:
- * shown once the core's plan is final, it fades in where it is and never slides; gone (another song, a
- * gapless ending) it goes at once. [moving] while it fades in, when the bar is drawn by composition; the
- * island draws it only once it is [shown] in full.
- */
-private class MixMark(start: dev.nori.music.playback.MixOnBar?, song: Int) {
-    val from = Animatable(start?.from ?: 0f)
+/** The island draws the settled range. Compose moves its edges and opacity together,
+ * including when a new plan arrives partway through retracting the old one. */
+private class MixMark(start: dev.nori.music.playback.MixOnBar?) {
+    val from = Animatable(start?.from ?: 1f)
+    val to = Animatable(start?.to ?: 1f)
     val alpha = Animatable(if (start != null) 1f else 0f)
-    var to = start?.to ?: 1f
     var moving by mutableStateOf(false)
-    var shown by mutableStateOf(start != null)
-    /** The song (queue index) the mark is of: another song's first mark fades in too. */
-    var song by mutableIntStateOf(song)
+    var settled by mutableStateOf(start)
 
-    suspend fun follow(target: dev.nori.music.playback.MixOnBar?, of: Int) {
-        if (of != song) {
-            song = of
-            shown = false
-            alpha.snapTo(0f)
-        }
-        if (target == null) {
-            shown = false
-            return alpha.snapTo(0f)
-        }
-        from.snapTo(target.from)
-        to = target.to
-        if (alpha.value == 1f) {
-            shown = true
-            return
-        }
+    suspend fun follow(target: dev.nori.music.playback.MixOnBar?) {
+        if (!moving && target == settled) return
         moving = true
-        try {
-            alpha.animateTo(1f, AppMotion.show())
-            shown = true
-        } finally {
-            moving = false
+        kotlinx.coroutines.coroutineScope {
+            launch { from.animateTo(target?.from ?: 1f, AppMotion.move()) }
+            launch { to.animateTo(target?.to ?: 1f, AppMotion.move()) }
+            alpha.animateTo(if (target != null) 1f else 0f, AppMotion.move())
         }
+        settled = target
+        moving = false
     }
 }
 

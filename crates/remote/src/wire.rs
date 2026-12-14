@@ -309,6 +309,15 @@ impl Entry {
     }
 }
 
+/// The final transition out of the current queue entry, in that song's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct MixRange {
+    pub start_ms: i64,
+    pub length_ms: i64,
+}
+
 /// What a device publishes whenever its playback or queue changes (not as time passes: a reader
 /// carries the position on from `at_us`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -328,6 +337,9 @@ pub struct DeviceState {
 
     /// A transition is audible at the host.
     pub mixing: bool,
+    /// Shown on the seek bar before the mix is audible. Absent on older devices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix_out: Option<MixRange>,
     /// Where the song was at `at_us`, or as this was published.
     pub position_ms: i64,
     /// When the listener heard `position_ms`, on the device's clock ([`crate::clock::now_us`]); None from
@@ -577,10 +589,11 @@ mod tests {
         let st: DeviceState = serde_json::from_str(r#"{"playing":true,"index":1,"entries":[{"index":1,"id":"s2","title":"Two"}],"later":7}"#).unwrap();
         assert_eq!((st.seq, st.len, st.entries[0].turn, st.entries[0].starred), (0, 0, 0, false));
         assert!(st.instance.is_none());
+        assert_eq!(st.mix_out, None);
         assert!(!st.listen_handoff, "older devices keep their existing accounting");
         let old: Op = serde_json::from_str(r#"{"op":"transfer","to":"phone"}"#).unwrap();
         assert!(matches!(old, Op::Transfer { listen_handoff: false, .. }));
-        let running = DeviceState { instance: Some(7), seq: 8, ..st };
+        let running = DeviceState { instance: Some(7), seq: 8, mix_out: Some(MixRange { start_ms: 73_000, length_ms: 7_000 }), ..st };
         let json = serde_json::to_string(&running).unwrap();
         assert_eq!(serde_json::from_str::<DeviceState>(&json).unwrap(), running);
 

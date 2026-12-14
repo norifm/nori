@@ -3026,6 +3026,11 @@ impl App {
                 if !matches!(self.library.favorites, Load::Loading) {
                     self.library.favorites = Load::Idle;
                 }
+                // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like
+                // changes which it lists. Read again in place, the list and the cursor kept while it comes.
+                if matches!(self.view, View::Artists | View::Albums) {
+                    self.read_rows(self.view);
+                }
             }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
@@ -5635,7 +5640,12 @@ impl App {
                     Item::Album(al) => (Starrable::Album, nori_core::Keyed::key(&al), al.starred),
                     Item::DownloadedAlbum(a) => (Starrable::Album, nori_core::Keyed::key(&a), a.starred),
                     Item::Artist(ar) | Item::DownloadedArtist(ar) => (Starrable::Artist, nori_core::Keyed::key(&ar), ar.starred),
-                    Item::Playlist(_) | Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => return,
+                    // Someone else's playlist its source can save to the account's library.
+                    Item::Playlist(p) => match p.starred {
+                        Some(listed) => (Starrable::Playlist, nori_core::Keyed::key(&p), listed),
+                        None => return,
+                    },
+                    Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => return,
                 };
                 self.star(kind, id, listed);
             }
@@ -6172,6 +6182,8 @@ impl App {
         let (kind, id, listed) = match self.page() {
             Some(Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. }) => (Starrable::Album, nori_core::Keyed::key(&d.album), d.album.starred),
             Some(Page::Artist { detail: Load::Ready(d), .. }) => (Starrable::Artist, nori_core::Keyed::key(&d.artist), d.artist.starred),
+            // Someone else's playlist its source can save: the seal saves it there instead of pinning it here.
+            Some(Page::Playlist { detail: Load::Ready(d), .. }) if d.playlist.starred.is_some() => (Starrable::Playlist, nori_core::Keyed::key(&d.playlist), d.playlist.starred == Some(true)),
             Some(Page::Playlist { detail: Load::Ready(d), .. }) => {
                 let pin = nori_core::browse::playlist_pin(&d.playlist, &nori_core::settings::server_db_id(&self.prefs.active_server_id));
                 let on = !self.prefs.pinned_playlists.contains(&pin);

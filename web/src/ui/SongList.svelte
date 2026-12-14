@@ -62,8 +62,8 @@
         {:else}
           <span class="art"><Cover src={s.cover} radius="var(--row-art)" mark={sources.mark(s)} /></span>
         {/if}
-        <span class="title clip">{s.title}</span>
-        <span class="artist clip">{#if one && s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span>
+        <span class="title clip">{#if one && s.isExternal && !s.artist}<Icon name="cloud-download" inline />{/if}{s.title}</span>
+        <span class="artist clip">{#if one && s.isExternal && s.artist}<Icon name="cloud-download" inline />{/if}{s.artist}</span>
         {#if !numbered}<span class="album clip">{s.album}</span>{/if}
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>

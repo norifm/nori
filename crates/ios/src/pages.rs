@@ -429,7 +429,17 @@ pub(crate) fn playlist_json(p: &Playlist) -> Value {
     if let Some(line) = &p.comment {
         v["s"] = json!(line);
     }
+    saved_json(&mut v, p);
     v
+}
+
+/// Someone else's playlist its source can save to the account's library (a plugin's): `saves`, and `st`
+/// whether it is saved, so its seal saves it there rather than pinning it here.
+fn saved_json(v: &mut Value, p: &Playlist) {
+    if let Some(saved) = p.starred {
+        v["saves"] = json!(true);
+        v["st"] = json!(saved);
+    }
 }
 
 fn shared_playlist_json(p: &Playlist) -> Value {
@@ -1116,6 +1126,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 Some(json!({ "sections": [
                     section("albums", true, v.albums.iter().map(album_json).collect()),
                     section("artists", false, v.artists.iter().map(artist_json).collect()),
+                    section("playlists", true, v.playlists.iter().map(shared_playlist_json).collect()),
                     songs_section("songs", &v.songs, 0),
                 ], "list": list }))
             }
@@ -1359,16 +1370,15 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let at = nori_core::sources::playlist_at(pl);
                 let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. }).then(|| pl.id.clone());
                 let list = keep(List { id: 0, token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept });
-                Some(with_list(json!({
-                    "head": {
+                let mut head = json!({
                         "k": "playlist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
                         // Filling, as many as its source says, its length still unknown.
                         "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
                         "note": pl.comment.as_deref().unwrap_or(""),
                         "imported": imported,
-                    },
-                    "sections": [songs_section("songs", &v.songs, 0)],
-                }), list))
+                });
+                saved_json(&mut head, pl);
+                Some(with_list(json!({ "head": head, "sections": [songs_section("songs", &v.songs, 0)] }), list))
             }
             _ => None,
             });
@@ -1991,12 +2001,13 @@ pub unsafe extern "C" fn nori_ios_enqueue_collection(kind: i32, id: *const c_cha
     })
 }
 
-/// A song (1), album (2) or artist (3) by its code.
+/// A song (1), album (2), artist (3) or saved playlist (4) by its code.
 fn starrable(kind: i32) -> Option<Starrable> {
     match kind {
         1 => Some(Starrable::Song),
         2 => Some(Starrable::Album),
         3 => Some(Starrable::Artist),
+        4 => Some(Starrable::Playlist),
         _ => None,
     }
 }
@@ -2517,7 +2528,7 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
     })
 }
 
-/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`). Free with `nori_ios_free`.
+/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"pl"`, `"zh-Hans"`, …). Free with `nori_ios_free`.
 ///
 /// # Safety
 /// `system_locale` is NULL or NUL-terminated UTF-8.

@@ -804,6 +804,7 @@ pub(crate) mod tests {
             buffering: false,
 
             mixing: false,
+            mix_out: None,
             position_ms: 10_000,
             rate: 1.0,
             at_us: 0,

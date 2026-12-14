@@ -226,10 +226,13 @@ if [ "$GUIDED" = 1 ]; then
     else
       tools/changelog.py --notes "$new" > "$scratch/notes.md"
       cat "$scratch/notes.md"
+      echo "CI can summarize these changes for listeners. Editing supplies the exact notes instead."
       read -erp "edit these release notes first? [y/N] " a
       if [[ "$a" =~ ^[Yy]$ ]]; then
         "${EDITOR:-nano}" "$scratch/notes.md"
         [ -s "$scratch/notes.md" ] || die "release notes are empty"
+      else
+        rm "$scratch/notes.md"
       fi
     fi
   fi
@@ -243,7 +246,7 @@ if [ "$GUIDED" = 1 ]; then
     gh workflow run release.yml --ref master -f source="$sha" -f publish=true -f draft="$draft"
   else
     fields=(-f version="$new" -f base="$sha" -f draft="$draft")
-    if ! is_beta "$new"; then fields+=(-F "notes=@$scratch/notes.md"); fi
+    if [ -f "$scratch/notes.md" ]; then fields+=(-F "notes=@$scratch/notes.md"); fi
     gh workflow run prepare-release.yml --ref master "${fields[@]}"
   fi
   echo "Release requested for $new (draft=$draft). Follow it in GitHub Actions."

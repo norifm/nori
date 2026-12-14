@@ -28,7 +28,7 @@ func LF(_ en: String, _ args: CVarArg...) -> String {
 enum Say {
     static var lang: String = "en"
     static var bundle: Bundle? = nil
-    static let languageCodes = ["SYSTEM", "ENGLISH", "SPANISH", "POLISH"]
+    static let languageCodes = ["SYSTEM", "ENGLISH", "SPANISH", "POLISH", "CHINESE_SIMPLIFIED", "CHINESE_TRADITIONAL"]
     static var language: String { L("Language") }
     static var ok: String { L("OK") }
     static func languageChoice(_ code: String) -> String {
@@ -37,6 +37,8 @@ enum Say {
         case "ENGLISH": return "English"
         case "SPANISH": return "Español"
         case "POLISH": return "Polski"
+        case "CHINESE_SIMPLIFIED": return "简体中文"
+        case "CHINESE_TRADITIONAL": return "繁體中文"
         default: return code
         }
     }

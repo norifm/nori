@@ -80,9 +80,10 @@ pub trait Provider: Send + Sync {
     }
 
     /// Whether the account open keeps favorites of `kind`. One it has nowhere for is kept on this
-    /// device, where the provider keeps any ([`Provider::favorites_here`]).
-    fn keeps_favorites(&self, _kind: crate::client::Starrable) -> bool {
-        true
+    /// device, where the provider keeps any ([`Provider::favorites_here`]); a saved playlist only where
+    /// the provider says so, a plugin's.
+    fn keeps_favorites(&self, kind: crate::client::Starrable) -> bool {
+        kind != crate::client::Starrable::Playlist
     }
 
     /// `read` asked of the source now; None when it has nothing for such a read (the empty page). How
@@ -1154,8 +1155,14 @@ impl Client {
         self.core.rules() != before
     }
 
-    /// The file on this device song `id` plays from; None for a song that streams.
+    /// The file on this device song `id` plays from, its source's or its local copy's
+    /// ([`crate::copies`]); None for a song that streams.
     pub fn file_of(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
+        self.source_file(id).or_else(|| self.copy_file(id))
+    }
+
+    /// The file song `id`'s source plays it from.
+    pub(crate) fn source_file(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
         match &id.source {
             None => self.core.provider().file(self, &id.id),
             Some(source) => {
@@ -1253,6 +1260,9 @@ impl Client {
                     }
                 }
             }
+        }
+        if synced {
+            self.match_copies_again();
         }
         match (synced, err) {
             (true, _) => Ok(total),

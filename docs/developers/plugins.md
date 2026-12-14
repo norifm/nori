@@ -99,18 +99,22 @@ For cross-origin HTTP, check the [web proxy](plugin-host.md#when-a-web-plugin-ca
 
 ## How plugins reach listeners
 
-Distribute a `.noriplugin` file directly or publish packages alongside a static
-`index.json`. Users can add a repository by URL or enter `user/repo` if the index is at
-the root of the default GitHub branch. The built-in
-[nori-plugins repository](https://github.com/norifm/nori-plugins) provides examples.
-**Get plugins** uses the manifest's `category` to group listings.
+To list a plugin in nori's built-in **Get plugins** catalog, fork
+[nori-plugins](https://github.com/norifm/nori-plugins), add your MIT-licensed plugin to the workspace, and
+open a pull request (see its [submission guide](https://github.com/norifm/nori-plugins#submit-a-plugin)).
+Maintainers review and publish releases from there, and may update plugins in the repository to keep them
+compatible across plugin API changes.
+
+If you prefer to host a plugin yourself (or under another license), distribute a `.noriplugin` file
+directly or publish packages alongside a static `index.json`. Users can add a repository by URL or enter
+`user/repo` if the index is at the root of the default GitHub branch. **Get plugins** uses the manifest's
+`category` to group listings.
 
 The first signed installation pins the author's Ed25519 key. Future updates must use the
 same key. nori checks the original repository at most once a day. Users can pin a version.
 F-Droid, Flathub and Nix builds ask before updating (`Side::asks_before_updates`).
 
-The SDK chooses the oldest compatible [plugin API](plugin-reference.md#api-version).
-Check that section before using pipes or streaming partial search results.
+The SDK builds for the [plugin API](plugin-reference.md#api-version) this nori runs.
 
 ## Next steps
 

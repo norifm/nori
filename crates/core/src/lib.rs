@@ -34,6 +34,7 @@ pub mod destination;
 pub mod providers;
 pub mod scrobblers;
 pub mod sources;
+mod copies;
 pub mod mixed_playlists;
 pub mod imported;
 mod favorites;
@@ -48,6 +49,21 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 pub use nori_db::{self as db, background};
+
+/// The kv prefix of a library list still settling ([`Core::settle_list`]): the time it settles, in ms.
+const SETTLE: &str = "settle:";
+/// How long a source may take to list a heart's change to its library lists; YouTube Music took about
+/// 15 s for a subscription.
+pub(crate) const SETTLE_MS: i64 = 60_000;
+/// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
+pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
+
+/// Whether page `key` is a library list still settling ([`Core::settle_list`]).
+fn settling(c: &rusqlite::Connection, key: &str) -> bool {
+    MEMBERSHIP_PAGES.iter().filter(|p| key.starts_with(*p)).any(|p| {
+        db::kv_get(c, &format!("{SETTLE}{p}")).ok().flatten().and_then(|t| t.parse::<i64>().ok()).is_some_and(|until| db::now_ms() < until)
+    })
+}
 pub use nori_model::{alog, deciders, door, heap, lines, locked, model, numbers, recovery, CoreError, SmartProblem, Unopened};
 #[cfg(feature = "plugins")]
 pub use nori_backup as backup;
@@ -655,8 +671,23 @@ impl Core {
         if revision.is_some_and(|r| r != self.cache_revision.load(Ordering::Relaxed)) {
             return Ok(());
         }
-        c.prepare_cached("INSERT OR REPLACE INTO cache(server, key, body, ts) VALUES(sid(), ?1, ?2, ?3)")?.execute(params![key, body, db::now_ms()])?;
+        let ts = if settling(&c, &key) { 0 } else { db::now_ms() };
+        c.prepare_cached("INSERT OR REPLACE INTO cache(server, key, body, ts) VALUES(sid(), ?1, ?2, ?3)")?.execute(params![key, body, ts])?;
         Ok(())
+    }
+
+    /// Library list `prefix` changed at the source a moment ago, which may list the change only seconds
+    /// later (YouTube Music's subscriptions and saved releases): an answer kept within [`SETTLE_MS`] is
+    /// kept stale, so the next read asks again. Kept in the database, past a restart.
+    pub(crate) fn settle_list(&self, prefix: &str) -> Result<()> {
+        let c = self.db.lock();
+        db::kv_put(&c, &format!("{SETTLE}{prefix}"), &(db::now_ms() + SETTLE_MS).to_string())?;
+        Ok(())
+    }
+
+    /// Whether page `key` is a list still settling ([`Core::settle_list`]).
+    pub(crate) fn settling(&self, key: &str) -> bool {
+        settling(&self.db.lock(), key)
     }
 
     /// Drops cached responses whose key starts with `prefix`.

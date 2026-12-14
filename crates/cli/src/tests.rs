@@ -3034,7 +3034,7 @@ fn the_menu_lists_what_the_core_offers() {
     assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["1"], "the song whole");
     let one = songs[0].clone();
     let choice = |id: &str, name: &str, adds: &[&str], holds| nori_core::menus::PlaylistChoice {
-        playlist: nori_core::Playlist { id: id.into(), name: name.into(), song_count: 3, ..Default::default() },
+        playlist: nori_core::Playlist { id: id.into(), name: name.into(), song_count: Some(3), ..Default::default() },
         adds: adds.iter().map(|_| one.clone()).collect(),
         holds,
         refused: None,
@@ -3049,7 +3049,7 @@ fn the_menu_lists_what_the_core_offers() {
     key(&mut a, KeyCode::Char('A'));
     key(&mut a, KeyCode::Char('I'));
     key(&mut a, KeyCode::Enter);
-    let rain = nori_core::Playlist { id: "pl-1".into(), name: "Rain".into(), song_count: 3, ..Default::default() };
+    let rain = nori_core::Playlist { id: "pl-1".into(), name: "Rain".into(), song_count: Some(3), ..Default::default() };
     assert_eq!(a.cmds.last(), Some(&Cmd::AddToPlaylist { playlist: rain, songs: vec![one.clone()] }));
     key(&mut a, KeyCode::Char('m'));
     if let Some(Overlay::Menu { sel, .. }) = &mut a.overlay {
@@ -4055,6 +4055,9 @@ fn app_with_provider(dir: &nori_testdir::TempDir) -> App {
     let plugins = nori_plugins::open(dir.join("plugins"), a.shared.settings.clone(), std::sync::Arc::new(nori_plugins::testing::Quiet));
     plugins.install(&nori_plugins::testing::fixture("")).unwrap();
     plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+    // Let the fixture finish starting before the form's timed readiness check.
+    let worker = plugins.worker(nori_plugins::testing::FIXTURE).unwrap();
+    block_on(worker.call(|_, _| Ok(()))).expect("the fixture started");
     a.settings.own.kinds = nori_core::providers::Kinds::with_plugins(plugins);
     a.view = View::Login;
     a
@@ -5591,7 +5594,7 @@ fn downloads_show_the_reason_for_each_failed_song() {
 fn playlists_separate_mine_and_shared_when_other_users_exist() {
     let mut a = app();
     a.go(View::Playlists);
-    let pl = |id: &str, name: &str| nori_core::Playlist { id: id.into(), name: name.into(), song_count: 5, ..Default::default() };
+    let pl = |id: &str, name: &str| nori_core::Playlist { id: id.into(), name: name.into(), song_count: Some(5), ..Default::default() };
     let answer = |mine, shared| Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine, shared })));
     // Own playlists only: flat list, no section headings.
     a.handle(answer(vec![pl("1", "Morning"), pl("2", "Smart Mix")], Vec::new()));

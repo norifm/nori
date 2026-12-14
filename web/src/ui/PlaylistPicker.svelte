@@ -70,7 +70,7 @@
         {@const full = c.adds.length === 0}
         <button class="group-row row" disabled={full} onclick={() => void add(c)}>
           <span class="art"><Cover src={c.playlist.cover} mark={sources.mark(c.playlist)} /></span>
-          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, c.playlist.songCount)}</span></span>
+          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, c.playlist.songCount ?? 0)}</span></span>
           {#if full}<Icon name="check" />{/if}
         </button>
       {/each}

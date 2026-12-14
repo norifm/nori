@@ -489,6 +489,8 @@ fn option_words(name: &str, v: &str) -> String {
         ("language", "ENGLISH") => "English".into(),
         ("language", "SPANISH") => "Español".into(),
         ("language", "POLISH") => "Polski".into(),
+        ("language", "CHINESE_SIMPLIFIED") => "简体中文".into(),
+        ("language", "CHINESE_TRADITIONAL") => "繁體中文".into(),
         ("autoFill", "OFF") => tr("Stop").into(),
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
