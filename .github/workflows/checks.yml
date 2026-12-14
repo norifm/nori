@@ -398,7 +398,7 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'macos-widgets')
     timeout-minutes: 10
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
         with:

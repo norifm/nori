@@ -135,6 +135,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
         self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
         self.assertEqual(self.plan("ios/Sources/Iconoir.swift")[0], {"ipod", "macos-widgets"})
+        for path in ["macos/Widgets/build.py", "ios/Sources/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
