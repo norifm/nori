@@ -224,6 +224,10 @@ impl Provider for Local {
         Some(0)
     }
 
+    fn holds(&self) -> nori_library::merged::SourceKind {
+        nori_library::merged::SourceKind::Device
+    }
+
     fn cover_address(&self, _: &Core, cover: &str, _: u32) -> String {
         self.own.read().cover_address(cover)
     }

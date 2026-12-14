@@ -34,6 +34,7 @@ pub mod destination;
 pub mod providers;
 pub mod scrobblers;
 pub mod sources;
+mod copies;
 pub mod mixed_playlists;
 pub mod imported;
 mod favorites;

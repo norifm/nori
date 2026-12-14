@@ -65,7 +65,7 @@ impl Core {
     }
 
     /// Every song of this profile's index, in index order.
-    fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
+    pub(crate) fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
         let c = self.db.lock();
         let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
         let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;

@@ -269,9 +269,29 @@ selected member.
 | An item's own page (`read_each_in`, `read_now_in`, `PageAsk`, `Fetch`), a song's share link | The item's source |
 | A playlist's page, songs and changes (`PlaylistAt`, `Client::playlist_change`) | Where the playlist is kept |
 | A favorite (`star_in`) | The item's source |
-| A song's stream, its resolver and how far ahead it is fetched | The song's source |
+| A song's stream, its resolver and how far ahead it is fetched | The song's source, or its file here ([A local copy](#a-local-copy)) |
 | A play's scrobble and now playing | The song's source, and the scrobbling accounts of the profile that keeps it |
 | What may be done with an item (`Core::rules_of`) | The item's source's rules |
+
+### A local copy
+
+A group of a server and a local profile plays the server's songs from the matching local files
+(`crates/core/src/copies.rs`), whether the server is reachable or not, and never fetches them
+ahead. The server's copy stays the one shown, so playlists, favorites and plays stay on the
+server.
+
+- `Client::file_of` falls back to `Client::copy_file`, so both players open the file as they open
+  a local song, and `precache_targets` skips it. A file gone since the last scan (an unplugged
+  drive) doesn't count, and the song streams.
+- Match files to songs with `OneItem::same` ([One copy of an item](#one-copy-of-an-item)).
+  `merged::file_ending` counts the trailing folders two paths share: a server gives the path inside
+  its library (gonic starts it with its own name for the library folder), a device the full path.
+  Accept a pair only when neither side shares more of its path with another candidate. Leave a song
+  or file that could still be several unmatched; it streams.
+- Match on the sync thread after each sync (`Client::match_copies_again`), from the members' indexes,
+  and keep the matches in `copy_matches`, writing only the rows that changed. The player looks a song
+  up there, so a song plays from its file from the moment the group opens, and the engine logs
+  "… opens from its file".
 
 ### From 1.2.1
 
@@ -411,12 +431,13 @@ both entries when the available metadata can't establish a match.
 
 | Item | Match when both have MusicBrainz IDs | Fallback |
 | --- | --- | --- |
-| Song | Same ID | Same title, artist and album ignoring case and spacing. Both durations must be known and within two seconds. |
+| Song | Same ID | Same file: the same name, size and format, from two sources ([A local copy](#a-local-copy)). Else the same title, artist and album ignoring case and spacing, both durations known and within two seconds. |
 | Album | Same ID | Same name and artist. Compare year and track count when both sources supply them. |
 | Artist | Same name | Same name |
 
-Prefer a library copy (`SourceKind::Library`) to a service result. Treat `ext-` items as
-service results. Break ties by member order.
+Prefer a server's library copy (`SourceKind::Library`), then a local profile's
+(`SourceKind::Device`), then a service result. Treat `ext-` items as service results. Break ties
+by member order.
 
 Mark every sourced item in a group, even when it has no duplicate. Use `merged::marked`
 for merged lists, `ListMerge::page`, device playlists and the queue. Resolve the saved
