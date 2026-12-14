@@ -1989,8 +1989,14 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
                 (PageDown, Some(at)) => at + page,
                 _ => unreachable!(),
             };
-            // A grid's row that the step would leave stays where it is.
-            let to = if matches!(action, Up | Down) && (to < 0 || to >= len as i32) { at.unwrap_or(0) } else { to.clamp(0, len as i32 - 1) };
+            // Down from the row before a shorter last one, past its end, goes to its last card; otherwise a grid's
+            // row that the step would leave stays where it is.
+            let last = len as i32 - 1;
+            let to = match (action, at) {
+                (Down, Some(at)) if to > last && at / columns < last / columns => last,
+                (Up | Down, _) if to < 0 || to > last => at.unwrap_or(0),
+                _ => to.clamp(0, last),
+            };
             pick.set_at(to);
         }
         (Menu, _, Some(_)) => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
@@ -10706,6 +10712,32 @@ pub(crate) mod tests {
         let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
         assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
         assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+    }
+
+    /// Down from the row before a shorter last one goes to its last card, from a column past its end too.
+    #[test]
+    fn down_reaches_a_shorter_last_row() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let albums = |n: i32| cards((1..=n).map(|i| Card { title: format!("Album {i}").into(), id: format!("a{i}").into(), ..Default::default() }));
+        ui.set_albums(albums(30));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        let pick = ui.global::<crate::KeyPick>();
+        let columns = pick.get_columns();
+        // Two whole rows and one card under them.
+        ui.set_albums(albums(2 * columns + 1));
+        settled(&ui);
+        pick.set_at(2 * columns - 1);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns, "the last row's only card");
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns, "the last row stays");
+        pick.set_at(columns - 1);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns - 1, "a whole row below: straight down");
     }
 
     /// x plays the card chosen and X shuffles it, a and A queue it; with nothing chosen on a page, x and X are
