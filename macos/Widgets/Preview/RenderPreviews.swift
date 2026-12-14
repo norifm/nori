@@ -219,7 +219,7 @@ struct WallpaperCanvas<Content: View>: View {
 
 // MARK: - Sample Snapshot Builder with Real Album Art from .dev/music
 
-func makeSnapshot(covers: [String], mode: PreviewMode) -> WidgetSnapshot {
+func makeSnapshot(covers: [String], mode: PreviewMode, playing: Bool = true, favorite: Bool = true) -> WidgetSnapshot {
     func cover(_ i: Int) -> String? {
         guard !covers.isEmpty else { return nil }
         return covers[i % covers.count]
@@ -283,13 +283,13 @@ func makeSnapshot(covers: [String], mode: PreviewMode) -> WidgetSnapshot {
             albumId: "a1",
             source: nil,
             coverFile: cover(0),
-            playing: true,
+            playing: playing,
             buffering: false,
             durationMs: 239_000,
             positionMs: 142_000,
             positionAtMs: nowMs,
             speed: 1.0,
-            favorite: true,
+            favorite: favorite,
             remoteDevice: nil,
             coverLook: coverLook
         ),
@@ -389,6 +389,28 @@ func sheet(_ snap: WidgetSnapshot, mode: PreviewMode, large: Bool) -> some View 
     .fixedSize()
 }
 
+@MainActor
+func playerStates(covers: [String]) -> some View {
+    WallpaperCanvas(style: .deepLake) {
+        VStack(spacing: 20) {
+            ForEach([PreviewMode.fullColorDark, .fullColorLight, .monochrome], id: \.self) { mode in
+                let snap = makeSnapshot(covers: covers, mode: mode,
+                                        playing: mode != .fullColorLight, favorite: mode != .fullColorLight)
+                let paper = Color(argb: snap.nowPlaying?.coverLook?.page ?? snap.theme.page)
+                HStack(spacing: 20) {
+                    ForEach([WidgetFamily.systemSmall, .systemMedium], id: \.self) { family in
+                        WidgetFrame(family: family, mode: mode, paper: paper) {
+                            NowPlayingWidgetView(snapshot: snap, overrideFamily: family)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+    }
+    .fixedSize()
+}
+
 @main
 struct RenderPreviewsMain {
     @MainActor
@@ -398,6 +420,7 @@ struct RenderPreviewsMain {
         let out = URL(fileURLWithPath: args.count > 1 ? args[1] : "/tmp/nori-widget-previews", isDirectory: true)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let covers = Array(args.dropFirst(2))
+        renderPNG(playerStates(covers: covers), to: out.appendingPathComponent("player-states.png"))
         for mode in PreviewMode.allCases {
             let snap = makeSnapshot(covers: covers, mode: mode)
             for large in [true, false] {

@@ -89,15 +89,14 @@ struct NowPlayingWidgetView: View {
         VStack(alignment: .leading, spacing: WidgetSpacing.compact) {
             HStack(spacing: WidgetSpacing.gap) {
                 artwork(np, art, app)
-                VStack(spacing: 0) {
-                    FavoriteButton(filled: np.favorite, appearance: app)
-                    Spacer(minLength: 0)
+                VStack(spacing: np.remoteDevice == nil ? WidgetSpacing.gap : 0) {
+                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
                     if let device = np.remoteDevice {
-                        Image(systemName: "hifispeaker.fill").accessibilityLabel(device)
+                        NoriGlyph(Iconoir.airplay, size: 16)
+                            .accessibilityLabel(device)
                             .foregroundStyle(app.secondaryInk)
-                        Spacer(minLength: 0)
                     }
-                    playButton(playing: np.playing && snapshot.appRunning, app: app, size: 32, glyphSize: 13)
+                    FavoriteButton(filled: np.favorite, appearance: app)
                 }
             }
             trackLabel(np, app, size: 13, lines: 1)
@@ -143,7 +142,7 @@ struct NowPlayingWidgetView: View {
                     FavoriteButton(filled: np.favorite, appearance: app)
                 }
                 if let device = np.remoteDevice {
-                    Label(device, systemImage: "hifispeaker.fill")
+                    Label { Text(device) } icon: { NoriGlyph(Iconoir.airplay, size: 14) }
                         .font(NoriFonts.body(11))
                         .foregroundStyle(app.secondaryInk)
                         .lineLimit(1)
@@ -157,42 +156,24 @@ struct NowPlayingWidgetView: View {
     }
 
     private func transport(_ np: NowPlayingSnapshot, _ app: NoriAppearance) -> some View {
-        return HStack(spacing: 16) {
+        HStack(spacing: WidgetSpacing.gap) {
             Button(intent: PreviousTrackIntent()) {
-                Image(systemName: "backward.fill").frame(width: 32, height: 32)
+                NoriGlyph(Iconoir.rewindSolid, size: 23)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
-            playButton(playing: np.playing && snapshot.appRunning, app: app,
-                       size: 34, glyphSize: 14)
+            .accessibilityLabel("Previous Track")
+            PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 34)
             Button(intent: NextTrackIntent()) {
-                Image(systemName: "forward.fill").frame(width: 32, height: 32)
+                NoriGlyph(Iconoir.forwardSolid, size: 23)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("Next Track")
         }
         .buttonStyle(.plain)
-        .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(app.primaryInk)
         .frame(maxWidth: .infinity)
-    }
-
-    private func playButton(playing: Bool, app: NoriAppearance, size: CGFloat, glyphSize: CGFloat) -> some View {
-        Button(intent: TogglePlaybackIntent()) {
-            ZStack {
-                Circle()
-                    .fill(app.pillFill)
-                    .overlay {
-                        if app.isGlass {
-                            Circle().strokeBorder(Color.primary.opacity(0.24), lineWidth: 0.75)
-                        }
-                    }
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: glyphSize, weight: .bold))
-                    .offset(x: playing ? 0 : 1)
-                    .foregroundStyle(app.pillInk)
-            }
-            .frame(width: size, height: size)
-            .widgetAccentable(app.isGlass && playing)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(playing ? "Pause" : "Play")
     }
 
     /// Nori Seasons seek bar: track at 22% ink, played portion in ink, playhead in accent.
@@ -229,8 +210,7 @@ struct NowPlayingWidgetView: View {
     private func emptyView(app: NoriAppearance) -> some View {
         Button(intent: OpenNoriRouteIntent(route: "library")) {
             VStack(spacing: 8) {
-                Image(systemName: "music.note")
-                    .font(NoriFonts.display(28, weight: .regular))
+                NoriGlyph(Iconoir.musicNote, size: 28)
                     .foregroundStyle(app.tertiaryInk)
                 Text("Nothing playing")
                     .font(NoriFonts.display(14, weight: .semibold))

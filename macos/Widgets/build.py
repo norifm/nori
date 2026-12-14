@@ -81,6 +81,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
     fonts_dst.mkdir(parents=True)
 
     sources = sorted(SOURCES_DIR.glob("*.swift"))
+    sources.append(ROOT / "ios/Sources/Iconoir.swift")
     target = f"{arch}-apple-macos14.0"
     binary = macos_dir / "NoriWidgets"
 

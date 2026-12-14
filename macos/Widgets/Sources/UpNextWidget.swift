@@ -96,7 +96,7 @@ struct UpNextWidgetView: View {
                     }
                     .buttonStyle(.plain)
 
-                    miniPlayButton(playing: np.playing && snapshot.appRunning, app: app, size: 24)
+                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 24)
                 }
             }
 
@@ -146,13 +146,14 @@ struct UpNextWidgetView: View {
                     }
 
                     HStack(spacing: 10) {
-                        miniPlayButton(playing: np.playing && snapshot.appRunning, app: app, size: 26)
+                        PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 26)
                         Button(intent: NextTrackIntent()) {
-                            Image(systemName: "forward.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
+                            NoriGlyph(Iconoir.forwardSolid, size: 20)
                                 .foregroundStyle(app.primaryInk)
                                 .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Next Track")
                         .buttonStyle(.plain)
                     }
                 }
@@ -225,7 +226,7 @@ struct UpNextWidgetView: View {
                     }
                     .buttonStyle(.plain)
 
-                    miniPlayButton(playing: np.playing && snapshot.appRunning, app: app, size: 32)
+                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
                 }
             }
 
@@ -306,45 +307,24 @@ struct UpNextWidgetView: View {
     private func queueModeBadges(app: NoriAppearance) -> some View {
         HStack(spacing: 5) {
             if snapshot.queue.shuffle {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 10, weight: .semibold))
+                NoriGlyph(Iconoir.shuffle, size: 16)
+                    .accessibilityLabel("Shuffle")
                     .foregroundStyle(app.accentInk)
                     .widgetAccentable(true)
             }
             if snapshot.queue.repeatMode != "off" {
-                Image(systemName: snapshot.queue.repeatMode == "one" ? "repeat.1" : "repeat")
-                    .font(.system(size: 10, weight: .semibold))
+                NoriGlyph(snapshot.queue.repeatMode == "one" ? Iconoir.repeatOnce : Iconoir.repeat, size: 16)
+                    .accessibilityLabel(snapshot.queue.repeatMode == "one" ? "Repeat One" : "Repeat All")
                     .foregroundStyle(app.accentInk)
                     .widgetAccentable(true)
             }
         }
-    }
-
-    private func miniPlayButton(playing: Bool, app: NoriAppearance, size: CGFloat) -> some View {
-        Button(intent: TogglePlaybackIntent()) {
-            ZStack {
-                Circle()
-                    .fill(app.pillFill)
-                    .overlay {
-                        if app.isGlass {
-                            Circle().strokeBorder(Color.primary.opacity(0.24), lineWidth: 0.75)
-                        }
-                    }
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: size * 0.40, weight: .bold))
-                    .offset(x: playing ? 0 : 0.75)
-                    .foregroundStyle(app.pillInk)
-            }
-            .frame(width: size, height: size)
-        }
-        .buttonStyle(.plain)
     }
 
     private func emptyQueue(app: NoriAppearance) -> some View {
         Button(intent: OpenNoriRouteIntent(route: "library")) {
             VStack(spacing: 6) {
-                Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                    .font(.system(size: 18, weight: .medium))
+                NoriGlyph(Iconoir.playlist, size: 22)
                     .foregroundStyle(app.secondaryInk)
                 Text("Queue is empty")
                     .font(NoriFonts.display(13.5, weight: .semibold))
