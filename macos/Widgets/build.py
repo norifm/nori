@@ -67,6 +67,30 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
     return out_dylib
 
 
+def verify_extension_entrypoint(binary: Path, arch: str, env: dict[str, str]) -> None:
+    """Ensure LC_MAIN points at Foundation's _NSExtensionMain stub, not Swift's _main."""
+    load_cmds = subprocess.check_output(
+        ["xcrun", "otool", "-l", "-arch", arch, str(binary)], text=True, env=env
+    )
+    in_main = False
+    entryoff = None
+    for line in load_cmds.splitlines():
+        if "cmd LC_MAIN" in line:
+            in_main = True
+        elif in_main and "entryoff" in line:
+            entryoff = int(line.split()[-1])
+            break
+    assert entryoff is not None, f"missing LC_MAIN in {binary}"
+    entry_addr = f"0x{0x100000000 + entryoff:016x}"
+    stubs = subprocess.check_output(
+        ["xcrun", "otool", "-Iv", "-arch", arch, str(binary)], text=True, env=env
+    )
+    matched = [line.strip() for line in stubs.splitlines() if entry_addr in line]
+    assert any("_NSExtensionMain" in line for line in matched), (
+        f"{binary} ({arch}) LC_MAIN {entry_addr} must resolve to _NSExtensionMain, got: {matched}"
+    )
+
+
 def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Path) -> Path:
     """Compile NoriWidgets.appex with SwiftUI, WidgetKit, AppIntents metadata, and bundled fonts."""
     env = {**os.environ, "DEVELOPER_DIR": str(dev_dir)}
@@ -120,12 +144,17 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
             "-framework", "SwiftUI",
             "-framework", "AppIntents",
             "-framework", "AppKit",
+            "-framework", "Foundation",
             "-framework", "CoreText",
+            # WidgetKit extensions must enter through Foundation's _NSExtensionMain so
+            # ExtensionFoundation initializes before WidgetBundle.main() bootstraps.
+            "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../Frameworks",
             *[str(s) for s in sources],
             "-o", str(binary),
         ], check=True, env=env)
+        verify_extension_entrypoint(binary, arch, env)
 
         # Generate Metadata.appintents so interactive AppIntent buttons & Edit Widget work in Chrono.
         processor = dev_dir / "Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"
