@@ -1797,7 +1797,7 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
         Devices => return false,
         NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
         NowPlaying | Shortcuts => return false,
-        Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | Star | Unpick => return list_key(m, action),
+        Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick => return list_key(m, action),
         Quit => unreachable!(),
     }
     true
@@ -1958,8 +1958,10 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
     let at = Some(pick.get_at()).filter(|&at| at >= 0 && (at as usize) < len);
     match (action, &keyed, at) {
         (Star | Menu, _, None) => return playing_song_key(m, action),
+        // Play and Shuffle with nothing chosen: the page's own buttons.
+        (PlayAll | ShuffleAll, _, None) if m.get_view() == View::Page => m.invoke_play_page(action == ShuffleAll),
         (Unpick, _, Some(_)) => pick.set_at(-1),
-        (_, None, _) | (Unpick | Open | Enqueue | PlayNext, _, None) => return false,
+        (_, None, _) | (Unpick | Open | Enqueue | PlayNext | PlayAll | ShuffleAll, _, None) => return false,
         // Left and right move along a grid's row once a card is chosen; in a list of songs they seek.
         (Left | Right, Some(Keyed::Songs(..) | Keyed::Artists(_)), _) | (Left | Right, _, None) => return false,
         (Up | Down | Left | Right | PageUp | PageDown | Top | Bottom, Some(keyed), at) => {
@@ -2001,17 +2003,41 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
                 m.invoke_choose_artist(card.id, card.source);
             }
         }
-        (Open | Enqueue | PlayNext | Star, Some(Keyed::Songs(list, rows)), Some(at)) => {
-            let Some(row) = rows.row_data(at as usize) else { return false };
-            // The song menu's kinds (`menu_lines`): -1 plays from the row.
-            let how = match action {
-                Open => -1,
-                PlayNext => 5,
-                Enqueue => 6,
-                _ => 0,
-            };
+        (PlayAll | ShuffleAll | Enqueue | PlayNext, Some(Keyed::Cards(cards) | Keyed::Artists(cards)), Some(at)) => {
+            let Some(card) = cards.row_data(at as usize) else { return false };
+            return card_key(m, &card, action);
+        }
+        // Shuffle on a page's song: the page shuffled, as its button.
+        (ShuffleAll, Some(Keyed::Songs(0, _)), Some(_)) => m.invoke_play_page(true),
+        (_, Some(Keyed::Songs(list, rows)), Some(at)) => {
+            let (Some(row), Some(how)) = (rows.row_data(at as usize), song_how(action)) else { return false };
             m.invoke_song(*list, if *list == 0 { row.index } else { at }, row.id, how);
         }
+        _ => return false,
+    }
+    true
+}
+
+/// What `action` does to a song, as a line of its menu (`SongGo::kind`, `menu_lines`); -1 plays from it.
+fn song_how(action: keys::Action) -> Option<i32> {
+    use keys::Action::*;
+    match action {
+        Open | PlayAll => Some(-1),
+        PlayNext => Some(5),
+        Enqueue => Some(6),
+        Star => Some(0),
+        _ => None,
+    }
+}
+
+/// x, X, a or A on a card (an album, an artist, a playlist, a mix): it plays, shuffled, or goes in the
+/// queue, as its menu's lines do.
+fn card_key(m: &AppWindow, card: &crate::Card, action: keys::Action) -> bool {
+    use keys::Action::*;
+    let (kind, id, source, mixed) = (card.kind, card.id.clone(), card.source.clone(), card.mixed);
+    match action {
+        PlayAll | ShuffleAll => m.invoke_play_card(kind, id, source, mixed, action == ShuffleAll),
+        Enqueue | PlayNext => m.invoke_queue_card(kind, id, source, mixed, action == PlayNext),
         _ => return false,
     }
     true
@@ -2045,7 +2071,7 @@ fn section_key(m: &AppWindow, of: SectionsOf, sections: &[Section], action: keys
     match action {
         Unpick => pick.set_at(-1),
         Menu => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
-        Open | Enqueue | PlayNext | Star => return section_act(m, of, section, at, action),
+        Open | Enqueue | PlayNext | Star | PlayAll | ShuffleAll => return section_act(m, of, section, at, action),
         _ => return section_step(sections, on, action).map(|to| choose(m, to)).is_some(),
     }
     true
@@ -2062,46 +2088,47 @@ fn choose(m: &AppWindow, (section, at): (usize, usize)) {
 /// what its menu's line does. False where it has no such thing (an album has no favorite here).
 fn section_act(m: &AppWindow, of: SectionsOf, section: usize, at: usize, action: keys::Action) -> bool {
     use keys::Action::*;
-    // The song menu's kinds (`menu_lines`): -1 plays from it.
-    let how = match action {
-        Open => -1,
-        PlayNext => 5,
-        Enqueue => 6,
-        _ => 0,
-    };
     let open = |card: crate::Card| match card.kind {
         1 => m.invoke_open_artist(card),
         2 => m.invoke_open_playlist(card),
         _ => m.invoke_open_album(card),
     };
     match (of, section) {
-        (SectionsOf::Home, 0) if action == Open => {
+        (SectionsOf::Home, 0) => {
             let Some(mix) = m.get_picks().row_data(at) else { return false };
+            if action != Open {
+                return card_key(m, &crate::Card { kind: 4, id: mix.id, title: mix.title, ..Default::default() }, action);
+            }
             m.invoke_open_mix(mix.id);
         }
-        (SectionsOf::Home, shelf) if shelf > 0 => {
+        (SectionsOf::Home, shelf) => {
             let Some(row) = m.get_shelves().row_data(shelf - 1) else { return false };
             let Some(card) = row.cards.row_data(at) else { return false };
             if row.shape == ShelfShape::Songs || card.kind == 3 {
+                let Some(how) = song_how(action) else { return false };
                 m.invoke_home_song(shelf as i32 - 1, at as i32, how);
             } else if action == Open {
                 open(card);
             } else {
-                return false;
+                return card_key(m, &card, action);
             }
         }
         (SectionsOf::Search, 0) if action == Open => m.invoke_search_top_open(),
+        (SectionsOf::Search, 0) if action == PlayAll => m.invoke_search_top_play(),
         (SectionsOf::Search, 1) => {
-            let Some(row) = m.get_search_songs().row_data(at) else { return false };
+            let (Some(row), Some(how)) = (m.get_search_songs().row_data(at), song_how(action)) else { return false };
             m.invoke_song(2, at as i32, row.id, how);
         }
-        (SectionsOf::Search, found @ 2..=4) if action == Open => {
+        (SectionsOf::Search, found @ 2..=4) => {
             let cards = match found {
                 2 => m.get_search_albums(),
                 3 => m.get_search_artists(),
                 _ => m.get_search_playlists(),
             };
             let Some(card) = cards.row_data(at) else { return false };
+            if action != Open {
+                return card_key(m, &card, action);
+            }
             open(card);
         }
         _ => return false,
@@ -2288,6 +2315,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_play_playlist, h, |a, id, source, mixed| a.play_fetch(Fetch::Playlist(id.into(), playlist_of(&source, mixed))));
     on!(ui.on_play_mix, h, |a, id| a.play_fetch(Fetch::Mix(id.into())));
     on!(ui.on_queue_card, h, |a, kind, id, source, mixed, next| a.queue_card(kind, id.into(), &source, mixed, next));
+    on!(ui.on_play_card, h, |a, kind, id, source, mixed, shuffle| a.play_card(kind, id.into(), &source, mixed, shuffle));
     let plugin_menus = ui.global::<crate::PluginMenus>();
     plugin_menus.on_matches(matching_choices);
     on!(plugin_menus.on_run, h, |a, kind, i, id, title| a.plugin_card_menu(kind, i as usize, None, id.into(), title.into()));
@@ -5279,6 +5307,13 @@ impl App {
         }
         if let Some(what) = card_fetch(kind, id, source, mixed) {
             self.on_session(|s| s.enqueue_later(what, next));
+        }
+    }
+
+    /// Card `id` of `kind` (`Card::kind`, or 4 a mix) plays, shuffled or in order.
+    fn play_card(&self, kind: i32, id: String, source: &SharedString, mixed: bool, shuffle: bool) {
+        if let Some(what) = card_fetch(kind, id, source, mixed) {
+            self.on_session(|s| s.play_later(what, shuffle));
         }
     }
 
@@ -10671,6 +10706,48 @@ pub(crate) mod tests {
         let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
         assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
         assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+    }
+
+    /// x plays the card chosen and X shuffles it, a and A queue it; with nothing chosen on a page, x and X are
+    /// its Play and Shuffle.
+    #[test]
+    fn x_plays_what_is_chosen() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
+        let seen = heard.clone();
+        ui.on_queue_card(move |kind, id, _, _, next| seen.borrow_mut().push(format!("queue {kind} {id} {next}")));
+        let seen = heard.clone();
+        ui.on_play_page(move |shuffle| seen.borrow_mut().push(format!("page {shuffle}")));
+        let seen = heard.clone();
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        ui.set_albums(cards((1..=6).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], "x");
+        assert!(heard.borrow().is_empty(), "nothing chosen, and no page: {:?}", heard.borrow());
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "x");
+        chord(&ui, &[Key::Shift], "X");
+        chord(&ui, &[], "a");
+        chord(&ui, &[Key::Shift], "A");
+        assert_eq!(*heard.borrow(), ["play 0 a1 false", "play 0 a1 true", "queue 0 a1 false", "queue 0 a1 true"]);
+
+        heard.borrow_mut().clear();
+        ui.set_page_songs(song_rows(&["One", "Two"]));
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_view(View::Page);
+        Spot::default().start(&ui);
+        settled(&ui);
+        chord(&ui, &[], "x");
+        chord(&ui, &[Key::Shift], "X");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "x");
+        assert_eq!(*heard.borrow(), ["page false", "page true", "song 0 0 -1"], "the page, then its song chosen");
     }
 
     /// The artists' column: Enter shows the artist chosen beside it, and again opens its page.

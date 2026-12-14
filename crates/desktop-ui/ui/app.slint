@@ -11315,6 +11315,8 @@ export component AppWindow inherits Window {
     callback jam-play(int, string, string, bool);
     // Card `id` (`Card::kind`, or 4 a mix) next (true) or at the end of the queue.
     callback queue-card(int, string, string, bool, bool);
+    // Card `id` (`Card::kind`, or 4 a mix) plays, shuffled (true) or in order.
+    callback play-card(int, string, string, bool, bool);
     callback play-mix(string);
     // The page's songs added at the end of the queue.
     // The album's or artist's seal: offered where the profile keeps the account's favorites, and its state.

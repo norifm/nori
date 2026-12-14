@@ -55,6 +55,9 @@ pub enum Action {
     Menu,
     Enqueue,
     PlayNext,
+    /// What is chosen plays (a song from there), or shuffled; with nothing chosen, the page's songs.
+    PlayAll,
+    ShuffleAll,
     /// Favorites what is chosen, or the song playing.
     Star,
     /// Lets go of what is chosen; with nothing chosen, Escape goes back.
@@ -280,6 +283,9 @@ pub const BINDINGS: &[Binding] = &[
     b(List, Open, true, keys![named(Key::Return, NONE)]),
     b(List, Enqueue, true, keys![bare("a")]),
     b(List, PlayNext, false, keys![bare("A")]),
+    // The terminal's keys for Play and Shuffle.
+    b(List, PlayAll, true, keys![bare("x")]),
+    b(List, ShuffleAll, false, keys![bare("X")]),
     b(List, Star, true, keys![bare("f")]),
     b(List, Menu, true, keys![named(Key::Menu, NONE), named(Key::F10, SHIFT), bare("m")]),
     b(List, Unpick, true, keys![named(Key::Escape, NONE)]),
@@ -341,6 +347,7 @@ pub fn words(a: Action) -> &'static str {
         PageUp | PageDown => tr("A page up or down"),
         Open => tr("Open, or play from here"),
         Enqueue | PlayNext => tr("Add to the queue, or play next"),
+        PlayAll | ShuffleAll => tr("Play what is chosen, or shuffle it; with nothing chosen, the page"),
         Star => tr("Favorite or not"),
         Menu => tr("The menu of what is selected, or of the song playing in the player"),
         Unpick => tr("Let go of what is chosen"),
@@ -386,7 +393,7 @@ mod tests {
     use super::*;
 
     fn action(text: &str, mods: Mods, in_field: bool) -> Option<Action> {
-        actions(text, mods, in_field).find(|a| !matches!(a, Up | Down | Left | Right | Top | Bottom | PageUp | PageDown | Open | Menu | Enqueue | PlayNext | Star | Unpick))
+        actions(text, mods, in_field).find(|a| !matches!(a, Up | Down | Left | Right | Top | Bottom | PageUp | PageDown | Open | Menu | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick))
     }
 
     fn text(k: Key) -> SharedString {
