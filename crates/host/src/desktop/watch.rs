@@ -562,6 +562,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn writes_the_dump_asked() {
+        let _turn = crate::spawning();
         if let Some(code) = write_asked() {
             std::process::exit(code);
         }
@@ -572,6 +573,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn threads_are_dumped_while_another_holds_the_heap() {
+        let _turn = crate::spawning();
         use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock, HeapUnlock};
         let dir = nori_testdir::TempDir::new("watch-dump");
         let path = dir.join("held.dmp");
@@ -644,6 +646,7 @@ mod tests {
     /// crashes again and again, ends its watcher with its code.
     #[test]
     fn a_crashed_app_is_started_again() {
+        let _turn = crate::spawning();
         const CRASH_FIRST: &str = "NORI_WATCH_CRASH_FIRST";
         const LOG: &str = "NORI_WATCH_LOG";
         if let Some(log) = std::env::var_os(LOG) {
@@ -693,6 +696,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_crashed_process_starts_again_in_place() {
+        let _turn = crate::spawning();
         const CRASHES_LEFT: &str = "NORI_AGAIN_CRASHES";
         const LOG: &str = "NORI_AGAIN_LOG";
         if let Some(log) = std::env::var_os(LOG) {

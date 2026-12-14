@@ -611,6 +611,22 @@ impl PlaceSeen {
     }
 }
 
+/// Tests that spawn a process take this shared, and tests that rely on a released file lock or a closed
+/// port take it alone. A child holds copies of every open file and socket until it executes, so under
+/// `cargo test`'s threads a spawn can keep another test's released lock or closed port alive.
+#[cfg(test)]
+pub(crate) static SPAWNS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+pub(crate) fn spawning() -> std::sync::RwLockReadGuard<'static, ()> {
+    SPAWNS.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) fn no_spawns() -> std::sync::RwLockWriteGuard<'static, ()> {
+    SPAWNS.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use nori_core::settings::{SavedScrobbler, SavedServer, StoredPrefs};
@@ -658,6 +674,7 @@ mod tests {
     /// In a process of its own: the hook is the whole process's.
     #[test]
     fn a_panic_is_kept_in_the_log() {
+        let _turn = crate::spawning();
         const DATA: &str = "NORI_KEPT_LOG";
         if let Some(data) = std::env::var_os(DATA) {
             super::keep_log(std::path::Path::new(&data));

@@ -530,6 +530,7 @@ mod tests {
     /// One app runs on a directory: a terminal, or the desktop app; whichever comes later is told which.
     #[test]
     fn a_directory_has_one_terminal_or_desktop_app() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = terminal(&data).unwrap();
         assert_eq!(terminal(&data).err(), Some(Client::Terminal));
@@ -544,6 +545,7 @@ mod tests {
     /// Terminals and desktop launches at once on a free directory: exactly one runs.
     #[test]
     fn launches_of_both_clients_at_once_give_one_holder() {
+        let _turn = crate::no_spawns();
         for _ in 0..16 {
             let data = Arc::new(nori_testdir::TempDir::new("instance"));
             let start = Arc::new(Barrier::new(4));
@@ -571,6 +573,7 @@ mod tests {
     /// a folder stands where the lock goes.
     #[test]
     fn a_lock_that_cant_be_taken_ends_the_launch() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         std::fs::create_dir(data.join(LOCK)).unwrap();
         assert!(launch(&data).is_err(), "a desktop launch");
@@ -617,6 +620,7 @@ mod tests {
     /// directory once the first has let it go, and shows its window to the third.
     #[test]
     fn a_launch_told_the_app_ends_takes_the_directory_once_it_has() {
+        let _turn = crate::no_spawns();
         let data = Arc::new(nori_testdir::TempDir::new("instance"));
         let first = held(&data);
         let (tx, told) = mpsc::channel();
@@ -638,6 +642,7 @@ mod tests {
     /// directory only once its holder has let it go.
     #[test]
     fn a_stranger_on_the_port_decides_nothing() {
+        let _turn = crate::no_spawns();
         let says: [fn(&str) -> Vec<u8>; 4] = [
             // A running nightly's answer, and any program's newline.
             |_| b"\n".to_vec(),
@@ -678,6 +683,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_its_user_reads_the_port_file() {
+        let _turn = crate::no_spawns();
         use std::os::unix::fs::PermissionsExt;
         for wider in [None, Some(0o644)] {
             let data = nori_testdir::TempDir::new("instance");
@@ -695,6 +701,7 @@ mod tests {
     /// naming it opens it, and its activation token, for the window to come forward with.
     #[test]
     fn a_second_launch_hands_over_its_server_and_activation() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let (tx, handed) = mpsc::channel();
@@ -717,6 +724,7 @@ mod tests {
     /// A launch from before the activation token sends its server alone; anything else is nothing.
     #[test]
     fn a_line_without_a_token_names_its_server_alone() {
+        let _turn = crate::no_spawns();
         let named = Given { server: Some(given()), activation: None };
         let old = String::from_utf8(given_line(&named)).unwrap();
         assert_eq!(given_of(&old), named);
@@ -728,6 +736,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_shows_the_first() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
@@ -737,6 +746,7 @@ mod tests {
 
     #[test]
     fn a_failed_show_leaves_the_running_app_available() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let fail = std::cell::Cell::new(true);
@@ -754,6 +764,7 @@ mod tests {
 
     #[test]
     fn another_directory_is_its_own() {
+        let _turn = crate::no_spawns();
         let (a, b) = (nori_testdir::TempDir::new("instance"), nori_testdir::TempDir::new("instance"));
         let _first = held(&a);
         assert_eq!(outcome(launch(&b)), "held");
@@ -761,6 +772,7 @@ mod tests {
 
     #[test]
     fn the_holder_gone_frees_the_directory() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         // A process spawned meanwhile holds a copy of the lock's descriptor until its exec closes it.
@@ -776,6 +788,7 @@ mod tests {
 
     #[test]
     fn launches_at_once_give_one_holder() {
+        let _turn = crate::no_spawns();
         let data = Arc::new(nori_testdir::TempDir::new("instance"));
         let start = Arc::new(Barrier::new(8));
         let launches: Vec<_> = (0..8)
@@ -800,6 +813,7 @@ mod tests {
 
     #[test]
     fn a_holder_that_does_not_answer_keeps_the_directory() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let _first = held(&data);
         assert_eq!(outcome(claim_waiting(&data, Client::Desktop, &Given::default(), Duration::from_millis(200), nori_testdir::STUCK)), "unanswered");
@@ -809,6 +823,7 @@ mod tests {
     /// instead of waiting unseen.
     #[test]
     fn a_holder_that_never_lets_go_is_stuck() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let _first = held(&data);
         let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
@@ -820,6 +835,7 @@ mod tests {
     /// one stuck too, not wait.
     #[test]
     fn a_note_held_on_is_stuck() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let note = note_file(&data).unwrap();
         note.lock().unwrap();
@@ -830,6 +846,7 @@ mod tests {
     /// A launch that asks only after the running app took its connection is answered.
     #[test]
     fn a_launch_slow_to_ask_is_answered() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
@@ -849,6 +866,7 @@ mod tests {
     /// nothing; once they go, launches are answered again.
     #[test]
     fn asks_past_the_cap_are_told_the_app_is_busy() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
@@ -866,6 +884,7 @@ mod tests {
     /// app is busy, rather than waiting on the lock of an app that runs on.
     #[test]
     fn an_ask_hung_up_on_unread_is_told_busy() {
+        let _turn = crate::no_spawns();
         let data = Arc::new(nori_testdir::TempDir::new("instance"));
         let _first = held(&data);
         let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -885,6 +904,7 @@ mod tests {
 
     #[test]
     fn an_ask_without_the_token_is_ignored() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
@@ -900,6 +920,7 @@ mod tests {
     /// A connection that never asks holds up no later launch.
     #[test]
     fn a_silent_connection_holds_up_no_launch() {
+        let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);

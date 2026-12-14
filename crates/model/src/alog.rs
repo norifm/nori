@@ -446,6 +446,11 @@ mod tests {
         assert!(!run_crash(&format!("{earlier}2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n")).contains("## Page open"), "an earlier run's page is not this one's");
     }
 
+    /// Held while a test spawns a process or holds a file lock it checks. A child holds copies of
+    /// every open file until it executes, and with them their locks, so under `cargo test`'s
+    /// threads a spawn in one test can keep another test's closed file locked.
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A launcher that has exited leaves stderr a pipe nobody reads.
     #[test]
     fn a_line_with_nobody_reading_stderr_panics_nothing() {
@@ -456,6 +461,7 @@ mod tests {
             }
             return;
         }
+        let spawning = SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "alog::tests::a_line_with_nobody_reading_stderr_panics_nothing", "--nocapture"])
             .env(CHILD, "1")
@@ -463,6 +469,7 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        drop(spawning);
         drop(child.stderr.take());
         assert!(child.wait().unwrap().success());
     }
@@ -476,7 +483,8 @@ mod tests {
             keep(&format!("journal-test {k} {long}"));
         }
         keep("stream https://user:password@private.example/track?apiKey=secret failed\nproxy socks5h://user:password@private.example:1080");
-        let last = recent().last().unwrap().1.clone();
+        // Other tests of this process log too, so this test finds its own lines rather than the newest.
+        let last = recent().into_iter().rev().find(|(_, l)| l.starts_with("stream ")).unwrap().1;
         assert_eq!(last, "stream [URL removed] failed\nproxy [URL removed]");
         let all = journal_text(JournalKind::Full);
         assert!(all.contains(&last));
@@ -516,7 +524,7 @@ mod tests {
         // Recent keeps the last lines in order: the last ten minutes' or the last 500, whichever are more,
         // and no more than 5000.
         info("alog-test line");
-        assert_eq!(recent().last().map(|(_, l)| l.as_str()), Some("alog-test line"));
+        assert!(recent().iter().rev().take(50).any(|(_, l)| l == "alog-test line"));
         for (every_ms, kept_from) in [(1_000, 1_000 - 601), (3_600_000, 1_000 - KEPT), (0, 0)] {
             let mut kept = VecDeque::new();
             let n = if every_ms == 0 { KEPT_MOST + 100 } else { 1_000 };
@@ -542,6 +550,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rotation_closes_the_log_before_renaming_it() {
+        let _no_spawns = SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = nori_testdir::TempDir::new("alog-close-before-rename");
         let active = dir.join("nori-crash.log");
         let previous = dir.join("nori-crash.log.1");

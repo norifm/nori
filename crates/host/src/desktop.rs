@@ -891,6 +891,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn browser_open_checks_the_launch_and_exit_status() {
+        let _turn = crate::spawning();
         use std::process::Command;
         assert!(!browser_accepted(Command::new("nori-test-no-such-browser-opener")));
         for (status, accepted) in [("exit 0", true), ("exit 3", false)] {
