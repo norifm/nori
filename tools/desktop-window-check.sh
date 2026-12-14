@@ -98,7 +98,7 @@ start_player() {
 }
 
 # The shortcuts from the window's own keys, which reach the app through the compositor rather than Slint: a
-# section and Search with Ctrl, Ctrl+1 from the search field, and Space.
+# section and Search with Ctrl, Ctrl+1 from the search field, a key typed alone, and Space.
 shortcuts() {
   view_is() { [[ $(python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c 'import json, sys; print(json.load(sys.stdin)["view"])') == "$1" ]]; }
   xdotool windowfocus --sync "$(window)" key ctrl+2
@@ -108,6 +108,8 @@ shortcuts() {
   xdotool type nori
   xdotool key ctrl+1
   check "Ctrl+1 goes Home from the search field" wait_until 10 view_is Home
+  xdotool key 3
+  check "3 opens Artists" wait_until 10 view_is Artists
   xdotool key space
   check "Space pauses" wait_until 10 status Paused
   xdotool key space

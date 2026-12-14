@@ -21,6 +21,8 @@ pub enum Action {
     SeekForwardLong,
     VolumeUp,
     VolumeDown,
+    Shuffle,
+    Repeat,
     Search,
     /// Index into [`GO`].
     Go(u8),
@@ -210,41 +212,44 @@ use Action::*;
 use Group::*;
 
 /// Every binding, in the sheet's order. On macOS ⌘ takes Ctrl's place, and page history uses ⌘[ and ⌘] as
-/// Safari and Finder do.
+/// Safari and Finder do. The keys typed alone are the terminal's where it has them (n, p, s, r, /, ?, 1 … 9,
+/// Q, L, F); they answer only while no text field has the keys.
 pub const BINDINGS: &[Binding] = &[
     b(Controls, TogglePlay, true, keys![bare(" ")]),
-    b(Controls, Next, true, keys![named(Key::RightArrow, PRIMARY)]),
-    b(Controls, Previous, false, keys![named(Key::LeftArrow, PRIMARY)]),
+    b(Controls, Next, true, keys![named(Key::RightArrow, PRIMARY), bare("n")]),
+    b(Controls, Previous, false, keys![named(Key::LeftArrow, PRIMARY), bare("p")]),
     b(Controls, SeekBack, true, keys![named(Key::LeftArrow, NONE)]),
     b(Controls, SeekForward, false, keys![named(Key::RightArrow, NONE)]),
     b(Controls, SeekBackLong, true, keys![named(Key::LeftArrow, SHIFT)]),
     b(Controls, SeekForwardLong, false, keys![named(Key::RightArrow, SHIFT)]),
-    b(Controls, VolumeUp, true, keys![named(Key::UpArrow, PRIMARY)]),
-    b(Controls, VolumeDown, false, keys![named(Key::DownArrow, PRIMARY)]),
-    b(View, Search, true, keys![primary("f")]),
-    b(View, Go(0), true, keys![primary("1")]),
-    b(View, Go(1), false, keys![primary("2")]),
-    b(View, Go(2), false, keys![primary("3")]),
-    b(View, Go(3), false, keys![primary("4")]),
-    b(View, Go(4), false, keys![primary("5")]),
-    b(View, Go(5), false, keys![primary("6")]),
-    b(View, Go(6), false, keys![primary("7")]),
-    b(View, Go(7), false, keys![primary("8")]),
-    b(View, Go(8), false, keys![primary("9")]),
+    b(Controls, VolumeUp, true, keys![named(Key::UpArrow, PRIMARY), bare("+"), bare("=")]),
+    b(Controls, VolumeDown, false, keys![named(Key::DownArrow, PRIMARY), bare("-")]),
+    b(Controls, Shuffle, true, keys![bare("s")]),
+    b(Controls, Repeat, true, keys![bare("r")]),
+    b(View, Search, true, keys![primary("f"), bare("/")]),
+    b(View, Go(0), true, keys![primary("1"), bare("1")]),
+    b(View, Go(1), false, keys![primary("2"), bare("2")]),
+    b(View, Go(2), false, keys![primary("3"), bare("3")]),
+    b(View, Go(3), false, keys![primary("4"), bare("4")]),
+    b(View, Go(4), false, keys![primary("5"), bare("5")]),
+    b(View, Go(5), false, keys![primary("6"), bare("6")]),
+    b(View, Go(6), false, keys![primary("7"), bare("7")]),
+    b(View, Go(7), false, keys![primary("8"), bare("8")]),
+    b(View, Go(8), false, keys![primary("9"), bare("9")]),
     b(View, Settings, true, keys![primary(",")]),
-    b(View, Back, true, if MAC { keys![primary("[")] } else { keys![named(Key::LeftArrow, ALT)] }),
+    b(View, Back, true, if MAC { keys![primary("["), named(Key::Backspace, NONE), named(Key::Escape, NONE)] } else { keys![named(Key::LeftArrow, ALT), named(Key::Backspace, NONE), named(Key::Escape, NONE)] }),
     b(View, Forward, false, if MAC { keys![primary("]")] } else { keys![named(Key::RightArrow, ALT)] }),
-    b(View, Queue, true, keys![primary("u")]),
-    b(View, Lyrics, true, keys![primary("l")]),
-    b(View, NowPlaying, true, keys![Chord { key: Press::Char("f"), mods: PRIMARY_SHIFT }]),
-    b(View, Shortcuts, true, keys![named(Key::F1, NONE), primary("/")]),
+    b(View, Queue, true, keys![primary("u"), bare("Q")]),
+    b(View, Lyrics, true, keys![primary("l"), bare("L")]),
+    b(View, NowPlaying, true, keys![Chord { key: Press::Char("f"), mods: PRIMARY_SHIFT }, bare("F")]),
+    b(View, Shortcuts, true, keys![named(Key::F1, NONE), primary("/"), bare("?")]),
     b(View, Quit, true, keys![primary("q")]),
 ];
 
 /// The actions whose chord a macOS menu bar item has (menu.rs): there the menu answers them, not the window.
 /// Settings is the app menu's, so the View menu has no item for its section; Quit is the app menu's own.
 pub fn in_mac_menu(a: Action) -> bool {
-    !matches!(a, SeekBack | SeekForward | SeekBackLong | SeekForwardLong | TogglePlay | Go(8))
+    !matches!(a, SeekBack | SeekForward | SeekBackLong | SeekForwardLong | TogglePlay | Shuffle | Repeat | Go(8))
 }
 
 /// The action `text` pressed with `mods` has. From a text field (`in_field`), only chords that edit no
@@ -275,6 +280,8 @@ pub fn words(a: Action) -> &'static str {
         SeekBack | SeekForward => tr("Back or forward 5 seconds"),
         SeekBackLong | SeekForwardLong => tr("Back or forward 30 seconds"),
         VolumeUp | VolumeDown => tr("Volume up or down"),
+        Shuffle => tr("Shuffle the queue on or off"),
+        Repeat => tr("Repeat: off, all, one"),
         Search => tr("Search"),
         Go(_) => tr("Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings"),
         Settings => tr("Settings"),
@@ -304,8 +311,9 @@ pub fn sheet() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
         .collect()
 }
 
-/// A row's keys as the terminal's help writes them: the actions' first chords side by side, then their
-/// second ones after a slash. A long run of chords (the sections) shows its ends.
+/// A row's keys: the actions' first chords side by side, as the terminal's help writes them, then their
+/// second ones after a dot (a slash would read as the / key). A long run of chords (the sections) shows its
+/// ends.
 fn row_keys(row: &[&Binding]) -> String {
     let most = row.iter().map(|b| b.chords.len()).max().unwrap_or(0);
     (0..most)
@@ -317,7 +325,7 @@ fn row_keys(row: &[&Binding]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" / ")
+        .join(" · ")
 }
 
 #[cfg(test)]
@@ -340,6 +348,14 @@ mod tests {
         assert_eq!(action(" ", NONE, false), Some(TogglePlay));
         assert_eq!(action(" ", SHIFT, false), Some(TogglePlay));
         assert_eq!(action("x", NONE, false), None);
+        assert_eq!(action("n", NONE, false), Some(Next));
+        assert_eq!(action("n", NONE, true), None, "typed into a field");
+        assert_eq!(action("?", SHIFT, false), Some(Shortcuts));
+        assert_eq!(action("F", SHIFT, false), Some(NowPlaying));
+        assert_eq!(action("f", NONE, false), None);
+        assert_eq!(action("+", SHIFT, false), Some(VolumeUp));
+        assert_eq!(action(&text(Key::Escape), NONE, false), Some(Back));
+        assert_eq!(action(&text(Key::Backspace), NONE, true), None, "a field's backspace");
         assert_eq!(action("f", ALT, false), None);
         assert_eq!(action(&text(Key::F1), NONE, true), Some(Shortcuts), "F1 has no ⌘ for the menu to take");
     }
@@ -381,10 +397,10 @@ mod tests {
         assert_eq!(sheet.len(), Group::ALL.len());
         let view = &sheet[1].1;
         let go = view.iter().find(|(_, w)| w.starts_with("Home,")).expect("the sections' row");
-        assert_eq!(go.0, if MAC { "⌘1 … ⌘9" } else { "Ctrl+1 … Ctrl+9" });
+        assert_eq!(go.0, if MAC { "⌘1 … ⌘9 · 1 … 9" } else { "Ctrl+1 … Ctrl+9 · 1 … 9" });
         let seek = sheet[0].1.iter().find(|(_, w)| *w == "Back or forward 5 seconds").unwrap();
         assert_eq!(seek.0, "← →");
         let help = view.iter().find(|(_, w)| *w == "Keyboard shortcuts").unwrap();
-        assert_eq!(help.0, if MAC { "F1 / ⌘/" } else { "F1 / Ctrl+/" });
+        assert_eq!(help.0, if MAC { "F1 · ⌘/ · ?" } else { "F1 · Ctrl+/ · ?" });
     }
 }

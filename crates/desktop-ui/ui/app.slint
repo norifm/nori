@@ -11227,8 +11227,9 @@ export component AppWindow inherits Window {
     callback zoom-window();
     // Worker messages are waiting in the app's inbox.
     callback messages-arrived();
-    // A key the page did not take, with Ctrl (⌘ on macOS), Shift and Alt: true when it was a shortcut.
-    callback shortcut(string, bool, bool, bool) -> bool;
+    // A key the page did not take, with Ctrl (⌘ on macOS), Shift and Alt, and whether a text field has the
+    // keys: true when it was a shortcut.
+    callback shortcut(string, bool, bool, bool, bool) -> bool;
 
     function clock(ms: int) -> string {
         let s = floor(max(0, ms) / 1000);
@@ -11249,8 +11250,11 @@ export component AppWindow inherits Window {
                 root.inspector = Panel.none;
                 return accept;
             }
-            // Meta is the system's (Control on macOS, the Windows or Super key elsewhere).
-            if !e.modifiers.meta && root.shortcut(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt) {
+            // Meta is the system's (Control on macOS, the Windows or Super key elsewhere). A key that comes up from
+            // a text field of the page (the scope itself does not have the keys) is the field's to type or edit
+            // with; a dialog's own scope passes on only what it does not take.
+            let in-field = !self.has-focus && !root.dialog-open;
+            if !e.modifiers.meta && root.shortcut(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, in-field) {
                 return accept;
             }
             reject

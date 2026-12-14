@@ -1732,6 +1732,8 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
         }
         VolumeUp => m.invoke_wheel_volume(1),
         VolumeDown => m.invoke_wheel_volume(-1),
+        Shuffle => m.invoke_toggle_shuffle(),
+        Repeat => m.invoke_cycle_repeat(),
         Search | Settings | Go(_) => {
             let view = match action {
                 Search => View::Search,
@@ -1798,9 +1800,9 @@ fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
 /// The keys the page passes on, as the table has them.
 fn page_shortcuts(ui: &AppWindow) {
     let main = ui.as_weak();
-    ui.on_shortcut(move |text, primary, shift, alt| {
+    ui.on_shortcut(move |text, primary, shift, alt, in_field| {
         let Some(m) = main.upgrade() else { return false };
-        keys::action(&text, keys::Mods { primary, shift, alt }, false).is_some_and(|a| shortcut(&m, a))
+        keys::action(&text, keys::Mods { primary, shift, alt }, in_field).is_some_and(|a| shortcut(&m, a))
     });
 }
 
@@ -9954,6 +9956,52 @@ pub(crate) mod tests {
         assert!(!ui.get_shortcuts_open(), "Escape");
         chord(&ui, &[], " ");
         assert_eq!(*heard.borrow(), ["toggle"]);
+    }
+
+    /// Keys typed alone are the terminal's, while the page has the keys; in a text field of the page they type
+    /// (and Backspace and Escape edit) instead, and once the field lets go they are shortcuts again.
+    #[test]
+    fn single_keys_are_shortcuts_outside_text_fields() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_toggle_shuffle(move || seen.borrow_mut().push("shuffle".into()));
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let seen = typed.clone();
+        ui.on_find_edited(move |t| seen.borrow_mut().push(t.to_string()));
+        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_page_filter_offered(true);
+        ui.show().unwrap();
+        settled(&ui);
+        for key in ["n", "s", "/", "2"] {
+            chord(&ui, &[], key);
+        }
+        chord(&ui, &[], Key::Escape);
+        chord(&ui, &[], Key::Backspace);
+        assert_eq!(*heard.borrow(), ["next", "shuffle", "go Search", "go Albums", "back", "back"]);
+        chord(&ui, &[Key::Shift], "?");
+        settled(&ui);
+        assert!(ui.get_shortcuts_open(), "? shows the shortcuts");
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open());
+
+        heard.borrow_mut().clear();
+        let field = middle(&ui, "Filter").expect("the page's filter field");
+        press(ui.window(), field.0, field.1, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        chord(&ui, &[], "n");
+        chord(&ui, &[], Key::Backspace);
+        chord(&ui, &[], Key::Backspace);
+        chord(&ui, &[], Key::Escape);
+        chord(&ui, &[Key::Control], Key::RightArrow);
+        assert!(heard.borrow().is_empty(), "the field's keys: {:?}", heard.borrow());
+        assert_eq!(typed.borrow().first().map(String::as_str), Some("n"), "n is typed");
     }
 
     #[test]
