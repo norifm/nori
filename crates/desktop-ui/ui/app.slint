@@ -3098,6 +3098,8 @@ export global KeyPick {
     in-out property <int> at: -1;
     in-out property <int> menu-asked;
     in-out property <int> open-asked;
+    // The page's Find field is asked to take the keys (`/`, or Ctrl+F).
+    in-out property <int> find-asked;
     // The columns of the grid the keys move in, for their up and down.
     in-out property <int> columns: 1;
     // Where a list scrolled to `y` (its content-y), `seen` high with `content` in it, scrolls for its stretch
@@ -4821,6 +4823,9 @@ component Field inherits Rectangle {
     in-out property <string> text;
     callback edited(string);
     callback accepted;
+    // Down leaves the field for what it narrows (`down`), where it narrows a list.
+    in property <bool> leads-down;
+    callback down();
     height: 34px;
     border-radius: 9px;
     background: Theme.panel;
@@ -4846,6 +4851,13 @@ component Field inherits Rectangle {
             clip: true;
             // Escape lets go of the keys, which the page takes back, and goes on up: a dialog it is in closes.
             FocusScope {
+                capture-key-pressed(e) => {
+                    if root.leads-down && e.text == Key.DownArrow && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                        root.down();
+                        return accept;
+                    }
+                    reject
+                }
                 key-pressed(e) => {
                     if e.text == Key.Escape {
                         input.clear-focus();
@@ -11333,6 +11345,25 @@ export component AppWindow inherits Window {
     public function take-keys() {
         keys.focus();
     }
+    // A library list's field that narrows it, at the page's top right.
+    property <bool> list-find-shown: root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites);
+    // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
+    // field, they search (app.rs).
+    public function find-in-page() -> bool {
+        if keys.has-focus && (root.list-find-shown || (root.view == View.page && root.page-filter-offered)) {
+            KeyPick.find-asked += 1;
+            return true;
+        }
+        return false;
+    }
+    // Down or Enter in the Find field: the keys go to its list, on the first of what it found. Without a list
+    // the keys move in, the field keeps them.
+    function into-list() {
+        KeyPick.at = -1;
+        if root.shortcut(Key.DownArrow, false, false, false, false) {
+            keys.focus();
+        }
+    }
     // The page's keys: escape leaves Now Playing, then closes the side panel; the rest are the shortcuts'
     // (keys.rs). A text field that has the keys keeps those it types or edits with.
     keys := FocusScope {
@@ -12616,17 +12647,32 @@ export component AppWindow inherits Window {
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         opacity: waiting.answer;
-                        for a in root.artists: Rectangle {
+                        // The row the keys chose comes into view.
+                        property <int> picked: KeyPick.at;
+                        changed picked => {
+                            if self.picked >= 0 {
+                                self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                            }
+                        }
+                        for a[i] in root.artists: Rectangle {
                             height: 56px;
+                            // The row the keys chose opens its menu when asked, as a right click does.
+                            property <int> menu-asked: KeyPick.menu-asked;
+                            changed menu-asked => {
+                                if KeyPick.at == i {
+                                    Go.card-menu(a, @image-url(""), self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                                }
+                            }
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
-                                // The one chosen is raised, a step of paper and a hairline, never filled.
+                                // The one chosen is raised, a step of paper and a hairline, never filled; the one the
+                                // keys chose is outlined in the accent.
                                 Rectangle {
                                     border-radius: 9px;
-                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover, ar.pressed, transparent);
-                                    border-width: root.artist-chosen == a.id ? 1px : 0;
-                                    border-color: Theme.hairline;
+                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || KeyPick.at == i, ar.pressed, transparent);
+                                    border-width: root.artist-chosen == a.id || KeyPick.at == i ? 1px : 0;
+                                    border-color: KeyPick.at == i ? Theme.accent : Theme.hairline;
                                     HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
@@ -14108,6 +14154,11 @@ export component AppWindow inherits Window {
                                         placeholder: L10n.t("Filter");
                                         text <=> root.find-text;
                                         edited(t) => { root.find-edited(t); }
+                                        property <int> asked: KeyPick.find-asked;
+                                        changed asked => { self.take-focus(); }
+                                        leads-down: true;
+                                        down => { root.into-list(); }
+                                        accepted => { root.into-list(); }
                                     }
                                     if root.page-songs.length == 0: Text {
                                         text: root.find-note;
@@ -14534,7 +14585,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 // A field that narrows what the page lists.
-                if root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites): Field {
+                if root.list-find-shown: Field {
                     x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
                     width: 226px;
@@ -14544,6 +14595,11 @@ export component AppWindow inherits Window {
                     placeholder: L10n.f("Find in {value}", root.list-name);
                     text <=> root.find-text;
                     edited(t) => { root.find-edited(t); }
+                    property <int> asked: KeyPick.find-asked;
+                    changed asked => { self.take-focus(); }
+                    leads-down: true;
+                    down => { root.into-list(); }
+                    accepted => { root.into-list(); }
                 }
                 if root.in-library: Flickable {
                     x: root.page-gutter;

@@ -325,7 +325,7 @@ pub fn words(a: Action) -> &'static str {
         VolumeUp | VolumeDown => tr("Volume up or down"),
         Shuffle => tr("Shuffle the queue on or off"),
         Repeat => tr("Repeat: off, all, one"),
-        Search => tr("Search"),
+        Search => tr("Find in this list, or search"),
         Go(_) => tr("Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings"),
         Settings => tr("Settings"),
         Back | Forward => tr("Back or forward"),
