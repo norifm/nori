@@ -16734,31 +16734,44 @@ export component AppWindow inherits Window {
             title: L10n.t("Keyboard shortcuts");
             sheet-width: 520px;
             dismissed => { root.shortcuts-open = false; }
-            Flickable {
-                content-width: self.width;
+            // What scrolls past either edge fades into the sheet, while there is more that way, as the Support
+            // page's.
+            Rectangle {
                 vertical-stretch: 1;
                 min-height: min(groups.preferred-height, 120px);
                 preferred-height: groups.preferred-height;
-                content-height: groups.preferred-height;
-                groups := VerticalLayout {
-                    width: parent.width;
-                    spacing: 12px;
-                    for g in root.shortcut-groups: VerticalLayout {
-                        spacing: 6px;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            Caption {
-                                text: g.title;
+                shortcuts-flick := Flickable {
+                    content-width: self.width;
+                    content-height: groups.preferred-height;
+                    groups := VerticalLayout {
+                        width: parent.width;
+                        spacing: 12px;
+                        for g in root.shortcut-groups: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                Caption {
+                                    text: g.title;
+                                }
                             }
-                        }
-                        DialogGroup {
-                            for r[i] in g.rows: ShortcutLine {
-                                words: r.label;
-                                keys: r.value;
-                                divider: i < g.rows.length - 1;
+                            DialogGroup {
+                                for r[i] in g.rows: ShortcutLine {
+                                    words: r.label;
+                                    keys: r.value;
+                                    divider: i < g.rows.length - 1;
+                                }
                             }
                         }
                     }
+                }
+                Veil {
+                    scrolled: -shortcuts-flick.content-y;
+                }
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 28px;
+                    opacity: clamp((shortcuts-flick.content-height + shortcuts-flick.content-y - shortcuts-flick.height) / 28px, 0, 1);
+                    background: @linear-gradient(0deg, Theme.ground 0%, Theme.ground.transparentize(1) 100%);
                 }
             }
             HorizontalLayout {
